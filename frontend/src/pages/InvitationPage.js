@@ -15,12 +15,14 @@ import { errorSentence, forgetCohortCode, rememberCohortCode } from '../utils/co
 // declined or closed, the page says so in one sentence instead of the
 // letter (the server no longer sends it).
 //
-// Someone else at the link (Peter, 2026-11-30): signed out, one quiet line
-// under the buttons names whom the invitation is for and offers the
-// waiting list for the Beta (Sign in with X, after which the account waits
-// for the founder). Signed in with an account that is not the invited one,
-// the letter stays readable and the two buttons give way to the waiting
-// list; "Not for me" is the invited person's only.
+// Someone else at the link (Peter, 2026-11-30): signed out, nobody can be
+// told apart, so everyone sees the same page, plus one quiet line that
+// names whom the invitation is for and offers the waiting list for the
+// Beta (Sign in with X). Signed in with an account that is not the invited
+// one, the account is on the waiting list at once (the server puts it
+// there when it answers this page, and tells the founder once): the letter
+// stays readable and one sentence says so in place of the buttons. "Not
+// for me" is refused to such an account.
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL || '';
 
@@ -35,11 +37,13 @@ export const INVITATION_TEXT = {
   startNote: 'Next you sign in with your X account and choose whether to talk or type.',
   othersJoin: 'Join the waiting list for the Beta',
   forOnePerson: 'This invitation is for one person.',
-  tryLoore: 'If you want to try Loore, join the waiting list for the Beta.',
-  onWaitlist: 'You are on the waiting list for the Beta.',
-  joinButton: 'Join the waiting list',
   continueLink: 'Continue',
 };
+
+// For an account on the waiting list after coming through this link.
+export function onWaitlistLine(founder) {
+  return `You are on the waiting list for the Loore Beta; ${founder || 'the founder'} has been told.`;
+}
 
 // The quiet line for a visitor who is not signed in.
 export function notYouLine(handle) {
@@ -275,21 +279,7 @@ export default function InvitationPage() {
     window.location.href = xSignInUrl('/alpha-thank-you', code);
   };
 
-  const join = async () => {
-    setBusy(true);
-    setError('');
-    try {
-      const res = await api.post(`/invitation/${encodeURIComponent(code)}/waitlist`);
-      setInvitation((inv) => ({
-        ...inv,
-        viewer: { ...(inv.viewer || {}), on_waitlist: !!res.data.on_waitlist },
-      }));
-    } catch (err) {
-      setError(errorSentence(err));
-    } finally {
-      setBusy(false);
-    }
-  };
+
 
   const decline = async () => {
     setBusy(true);
@@ -372,15 +362,9 @@ export default function InvitationPage() {
     actions = (
       <div className="loore-invitation-others" style={{ marginTop: '2.75rem' }}>
         <p className="loore-invitation-sentence">
-          {INVITATION_TEXT.forOnePerson}{' '}
-          {viewer.on_waitlist ? INVITATION_TEXT.onWaitlist : (!viewer.let_in && INVITATION_TEXT.tryLoore)}
+          {INVITATION_TEXT.forOnePerson}
+          {viewer.on_waitlist ? ` ${onWaitlistLine(founder)}` : ''}
         </p>
-        {!viewer.let_in && !viewer.on_waitlist && (
-          <button type="button" className="loore-invitation-btn loore-invitation-start"
-            onClick={join} disabled={busy}>
-            {INVITATION_TEXT.joinButton}
-          </button>
-        )}
         {viewer.on_waitlist && (
           <Link className="loore-invitation-link" to="/">{INVITATION_TEXT.continueLink}</Link>
         )}

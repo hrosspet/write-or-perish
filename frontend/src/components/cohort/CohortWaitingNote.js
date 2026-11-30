@@ -23,7 +23,7 @@ export function waitlistSentence(waitlist) {
   if (!waitlist || !waitlist.cohort) return null;
   const { cohort, founder } = waitlist;
   return `You opened ${founder}'s invitation to ${cohort}. It is for one person, so this account is on `
-    + `the waiting list for the Beta, and ${founder} has been told that you came through the link. `
+    + `the waiting list for the Loore Beta, and ${founder} has been told that you came through the link. `
     + `If the invitation is for you, sign out, open the link again, and sign in with the X account ${founder} sent it to.`;
 }
 

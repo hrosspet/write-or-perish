@@ -1930,13 +1930,16 @@ def test_payments_off_someone_else_waits_as_in_the_alpha(app, notices):
     assert notices["queued"] == [wil.id]
 
 
-def test_a_signed_in_account_that_is_not_invited_reads_the_letter_and_joins(
-        app, notices):
-    """Signed in with another account: the letter is there, Not for me
-    is refused, and the account joins the waiting list from the page. An
-    account let in already stays as it is."""
+def test_a_signed_in_account_that_is_not_invited_waits_at_once(app, notices):
+    """Peter's follow-up (2026-11-30): signed in with an account that is
+    not the invited one, the page itself puts it on the waiting list (no
+    button to press), the letter is still there, Not for me is refused,
+    and the founder's notice goes once per account: also when the link is
+    opened again, or another invitation's link. An account let in already
+    stays as it is."""
     cid = _cohort(app)
     code = _invite(app, cid)
+    other = _invite(app, cid, handle="chidi")
     vic = User(username="vic", twitter_id="954", twitter_handle="vic",
                default_ai_usage="chat", approved=False)
     _db.session.add(vic)
@@ -1945,37 +1948,42 @@ def test_a_signed_in_account_that_is_not_invited_reads_the_letter_and_joins(
     body = c.get(f"/api/invitation/{code}").get_json()
     assert body["letter"] == LETTER and body["for"] == "mara"
     assert body["viewer"] == {"invited": False, "founder": False,
-                              "let_in": False, "on_waitlist": False}
+                              "let_in": False, "on_waitlist": True}
+    vic = _user("vic")
+    assert vic.came_through_invitation_id == _inv(code).id
+    assert vic.approval_hold_at is not None
+    assert notices["queued"] == [vic.id]
+    for link in (code, code, other):
+        assert c.get(f"/api/invitation/{link}").get_json()["viewer"][
+            "on_waitlist"] is True
+    assert notices["queued"] == [vic.id]
+    assert _user("vic").came_through_invitation_id == _inv(code).id
     r = c.post(f"/api/invitation/{code}/decline")
     assert r.status_code == 403 and r.get_json()["code"] == "cohort_not_yours"
     assert _inv(code).declined_at is None
-    r = c.post(f"/api/invitation/{code}/waitlist")
-    assert r.status_code == 200
-    assert r.get_json() == {"waiting": True, "on_waitlist": True}
-    assert _user("vic").came_through_invitation_id == _inv(code).id
-    assert notices["queued"] == [_user("vic").id]
     # Ben is let in already: nothing changes for him.
     b = _client(app, "ben")
-    assert b.get(f"/api/invitation/{code}").get_json()["viewer"][
-        "let_in"] is True
-    assert b.post(f"/api/invitation/{code}/waitlist").get_json() == {
-        "waiting": False, "on_waitlist": False}
+    assert b.get(f"/api/invitation/{code}").get_json()["viewer"] == {
+        "invited": False, "founder": False, "let_in": True,
+        "on_waitlist": False}
     assert _user("ben").came_through_invitation_id is None
     assert b.post(f"/api/invitation/{code}/decline").status_code == 403
-    # The founder: his own group's invitation is not his to decline, and
-    # he is not put on a list.
+    # The founder: his group's invitation is not his to decline, and he is
+    # put on no list.
     p = _client(app, "peter")
     assert p.get(f"/api/invitation/{code}").get_json()["viewer"][
         "founder"] is True
-    assert p.post(f"/api/invitation/{code}/waitlist").status_code == 409
+    assert _user("peter").came_through_invitation_id is None
     assert p.post(f"/api/invitation/{code}/decline").status_code == 403
-    # Mara, the invited one, may.
+    # Signed out nobody is asked who they are: the page can't tell, and
+    # Not for me works as it always did before anyone accepted (the
+    # founder's Reopen undoes a mistaken one).
+    anon = app.test_client()
+    assert anon.get(f"/api/invitation/{code}").get_json()["viewer"] is None
+    assert notices["queued"] == [_user("vic").id]
+    # Mara, the invited one, accepts.
     assert _claim(app, "mara", code).status_code == 200
-    assert _client(app, "mara").post(
-        f"/api/invitation/{code}/waitlist").status_code == 409
-    # Signed out nobody is asked who they are (the page can't tell).
-    anon = app.test_client().get(f"/api/invitation/{code}").get_json()
-    assert anon["viewer"] is None
+    assert _user("mara").came_through_invitation_id is None
 
 
 def test_peter_invites_someone_who_came_through_the_link(app, notices):

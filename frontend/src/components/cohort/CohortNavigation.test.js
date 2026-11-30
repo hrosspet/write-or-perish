@@ -146,7 +146,7 @@ describe('CohortWaitingNote', () => {
     expect(mockGet).not.toHaveBeenCalled();
     expect(screen.getByRole('status')).toHaveTextContent(
       "You opened Peter's invitation to First Eight. It is for one person, so this account is on "
-      + 'the waiting list for the Beta, and Peter has been told that you came through the link.');
+      + 'the waiting list for the Loore Beta, and Peter has been told that you came through the link.');
     expect(waitlistSentence(null)).toBeNull();
   });
 });

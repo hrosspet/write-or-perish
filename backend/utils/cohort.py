@@ -103,7 +103,6 @@ DECLINE_NOT_YOURS = ("Only the person who accepted this invitation can "
                      "decline it.")
 DECLINE_NOT_FOR_YOU = ("This invitation is for someone else, so only they "
                        "can decline it.")
-WAITLIST_YOURS = "This invitation is for you."
 
 
 def cohort_circle_text(cohort):
@@ -659,11 +658,20 @@ def came_through(user, inv, now=None):
     if user.deleted_at is not None or came_through_status(user) != "waiting":
         return False
     now = now or datetime.utcnow()
-    user.came_through_invitation_id = inv.id
-    user.came_through_at = now
-    if user.approval_hold_at is None:
-        user.approval_hold_at = now
+    # One conditional update: of two requests at once (the page and the
+    # sign-in, or a page loaded twice) one marks the account, and only
+    # that one queues the notice: one notice per account, ever.
+    marked = User.query.filter(
+        User.id == user.id,
+        User.came_through_invitation_id.is_(None)).update(
+        {User.came_through_invitation_id: inv.id,
+         User.came_through_at: now,
+         User.approval_hold_at: func.coalesce(User.approval_hold_at, now)},
+        synchronize_session=False)
     db.session.commit()
+    db.session.refresh(user)
+    if not marked:
+        return False
     queue_came_through_notice(user.id)
     return True
 

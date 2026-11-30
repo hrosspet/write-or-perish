@@ -169,26 +169,22 @@ test('signed out, one quiet line names whom it is for and offers the waiting lis
   expect(pendingCohortCode()).toBeNull();
 });
 
-test('signed in as someone else: the letter stays, the buttons give way to the waiting list', async () => {
+test('signed in as someone else: the letter stays, and the account is on the waiting list at once', async () => {
   mockUser = { id: 9, username: 'zed', approved: false };
   mockGet.mockResolvedValue({
-    data: { ...OPEN, for: 'mara', viewer: { invited: false, founder: false, let_in: false, on_waitlist: false } },
+    data: { ...OPEN, for: 'mara', viewer: { invited: false, founder: false, let_in: false, on_waitlist: true } },
   });
-  mockPost.mockResolvedValue({ data: { waiting: true, on_waitlist: true } });
   await renderPage();
   expect(screen.getByRole('heading', { name: 'A letter from Peter' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Start the interview' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Not for me' })).toBeNull();
+  // Nothing to press: the page itself put the account on the list.
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(mockPost).not.toHaveBeenCalled();
   expect(screen.getByText(
-    'This invitation is for one person. If you want to try Loore, join the waiting list for the Beta.',
+    'This invitation is for one person. You are on the waiting list for the Loore Beta; Peter has been told.',
   )).toBeInTheDocument();
   expect(screen.getByText('If you are @mara, sign out and open this link again.')).toBeInTheDocument();
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Join the waiting list' }));
-  });
-  expect(mockPost).toHaveBeenCalledWith(`/invitation/${CODE}/waitlist`);
-  expect(screen.getByText(/You are on the waiting list for the Beta\./)).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Join the waiting list' })).toBeNull();
   expect(screen.getByRole('link', { name: 'Continue' })).toBeInTheDocument();
 });
 
