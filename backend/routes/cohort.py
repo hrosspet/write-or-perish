@@ -282,7 +282,7 @@ def get_invitation(code):
         "cohort": {"name": cohort.name, "about": cohort.about},
         "founder": ch.founder_name(cohort),
         "state": state,
-        "viewer": _viewer_json(inv, mark=True),
+        "viewer": _viewer_json(inv),
     }
     if state == "open":
         body["letter"] = inv.get_letter()
@@ -293,21 +293,17 @@ def get_invitation(code):
     return _no_store(jsonify(body)), 200
 
 
-def _viewer_json(inv, mark=False):
+def _viewer_json(inv):
     """Who is looking, for the page's buttons: null when nobody is signed
     in; else whether the invitation is theirs, whether they founded the
     group, whether the account is let in, and whether it is on the
-    waiting list for having come through an invitation's link. *mark*:
-    a signed-in account that is not the invited one and not let in is put
-    on the waiting list now (utils/cohort.came_through; Peter,
-    2026-11-30: the account exists, so it waits at once, with no button
-    to press; the founder's notice goes once per account)."""
+    waiting list for having come through an invitation's link. Reads
+    only: the GET that answers it changes nothing about the viewer (a
+    page elsewhere could make a browser fetch it)."""
     if not current_user.is_authenticated:
         return None
     from backend.utils.approval import counts_as_approved
     user = current_user._get_current_object()
-    if mark:
-        ch.came_through(user, inv)
     return {
         "invited": ch.invitation_is_for(inv, user),
         "founder": ch.is_founder_of(inv, user),
@@ -345,6 +341,28 @@ def decline_invitation(code):
     _sync_if_member(inv)
     db.session.commit()
     return _no_store(jsonify({"state": "declined"})), 200
+
+
+@invitation_bp.route("/<code>/waitlist", methods=["POST"])
+def join_waitlist(code):
+    """The page at the link sends this when it loads for a signed-in
+    account that is not the invited one (Peter, 2026-11-30: that account
+    exists already, so it is on the waiting list at once, with nothing to
+    press): utils/cohort.came_through, once per account, for a live
+    invitation only. A POST with a JSON body, so that another site can't
+    make a signed-in browser send it (the session cookie is SameSite=Lax,
+    and a cross-site JSON request needs the browser's permission first).
+    Answers the viewer as the GET does. Reachable for an account waiting
+    for approval (the invitation's routes are)."""
+    if not request.is_json:
+        return _no_store(jsonify({"error": "JSON body required"})), 400
+    if not current_user.is_authenticated:
+        return _no_store(jsonify({"error": "Authentication required"})), 401
+    inv = ch.invitation_by_code(code)
+    if inv is None:
+        return _no_store(_not_found()[0]), 404
+    ch.came_through(current_user._get_current_object(), inv)
+    return _no_store(jsonify({"viewer": _viewer_json(inv)})), 200
 
 
 # ── The invited person ──────────────────────────────────────────────────

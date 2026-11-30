@@ -169,18 +169,19 @@ test('signed out, one quiet line names whom it is for and offers the waiting lis
   expect(pendingCohortCode()).toBeNull();
 });
 
-test('signed in as someone else: the letter stays, and the account is on the waiting list at once', async () => {
+test('signed in as someone else: the page puts the account on the waiting list once, with nothing to press', async () => {
   mockUser = { id: 9, username: 'zed', approved: false };
-  mockGet.mockResolvedValue({
-    data: { ...OPEN, for: 'mara', viewer: { invited: false, founder: false, let_in: false, on_waitlist: true } },
-  });
+  const viewer = { invited: false, founder: false, let_in: false, on_waitlist: false };
+  mockGet.mockResolvedValue({ data: { ...OPEN, for: 'mara', viewer } });
+  mockPost.mockResolvedValue({ data: { viewer: { ...viewer, on_waitlist: true } } });
   await renderPage();
+  expect(mockPost).toHaveBeenCalledTimes(1);
+  expect(mockPost).toHaveBeenCalledWith(`/invitation/${CODE}/waitlist`, {});
   expect(screen.getByRole('heading', { name: 'A letter from Peter' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Start the interview' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Not for me' })).toBeNull();
   // Nothing to press: the page itself put the account on the list.
   expect(screen.queryByRole('button')).toBeNull();
-  expect(mockPost).not.toHaveBeenCalled();
   expect(screen.getByText(
     'This invitation is for one person. You are on the waiting list for the Loore Beta; Peter has been told.',
   )).toBeInTheDocument();
@@ -194,6 +195,7 @@ test('signed in as someone already in Loore: one sentence, no waiting list', asy
     data: { ...OPEN, for: 'mara', viewer: { invited: false, founder: false, let_in: true, on_waitlist: false } },
   });
   await renderPage();
+  expect(mockPost).not.toHaveBeenCalled();
   expect(screen.getByText(/A letter from Peter/)).toBeInTheDocument();
   expect(screen.getByText('This invitation is for one person.')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /waiting list/ })).toBeNull();

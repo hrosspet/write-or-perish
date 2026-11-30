@@ -19,8 +19,8 @@ import { errorSentence, forgetCohortCode, rememberCohortCode } from '../utils/co
 // told apart, so everyone sees the same page, plus one quiet line that
 // names whom the invitation is for and offers the waiting list for the
 // Beta (Sign in with X). Signed in with an account that is not the invited
-// one, the account is on the waiting list at once (the server puts it
-// there when it answers this page, and tells the founder once): the letter
+// one, the account is on the waiting list at once (the page tells the
+// server when it loads, and the founder is told once): the letter
 // stays readable and one sentence says so in place of the buttons. "Not
 // for me" is refused to such an account.
 
@@ -257,6 +257,26 @@ export default function InvitationPage() {
       });
     return () => { alive = false; };
   }, [code]);
+
+  // Signed in with an account that is not the invited one and not let in:
+  // the page tells the server once, and the account is on the waiting list
+  // at once (Peter, 2026-11-30). A POST of the page's own, never the GET
+  // (which another site could make a browser send).
+  const viewerOfPage = invitation && invitation.viewer;
+  const shouldJoin = !!(viewerOfPage && !viewerOfPage.invited && !viewerOfPage.founder
+    && !viewerOfPage.let_in && !viewerOfPage.on_waitlist);
+  useEffect(() => {
+    if (!shouldJoin) return undefined;
+    let alive = true;
+    api.post(`/invitation/${encodeURIComponent(code)}/waitlist`, {})
+      .then((res) => {
+        if (alive && res.data && res.data.viewer) {
+          setInvitation((inv) => ({ ...inv, viewer: res.data.viewer }));
+        }
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [shouldJoin, code]);
 
   useEffect(() => {
     document.title = invitation && invitation.cohort

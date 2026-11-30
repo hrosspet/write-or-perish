@@ -644,14 +644,17 @@ def is_founder_of(inv, user):
 
 
 def came_through(user, inv, now=None):
-    """*user* came to *inv*'s page and is not the person it is for: put
+    """*user* came to *inv*'s page (a live invitation: not declined, not
+    closed) and is not the person it is for: put
     them on the waiting list (not approved, held from letting itself in
     while payments are on, the gate's own hold), mark where they came
     from, and queue the founder's notice. Nothing for the invited
     account, the founder, an account already let in, a blocked or
     deleting one, or one marked before (one notice per account). Returns
     True when marked now. Commits."""
-    if inv is None or user is None or invitation_is_for(inv, user):
+    if inv is None or user is None or not is_live(inv):
+        return False
+    if invitation_is_for(inv, user):
         return False
     if is_founder_of(inv, user) or user.came_through_invitation_id:
         return False

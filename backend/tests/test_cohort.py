@@ -1945,34 +1945,50 @@ def test_a_signed_in_account_that_is_not_invited_waits_at_once(app, notices):
     _db.session.add(vic)
     _db.session.commit()
     c = _client(app, "vic")
-    body = c.get(f"/api/invitation/{code}").get_json()
+    # The GET reads only (security review): another page could make a
+    # browser fetch it, so it marks nobody and sends no notice.
+    for _ in range(2):
+        body = c.get(f"/api/invitation/{code}").get_json()
     assert body["letter"] == LETTER and body["for"] == "mara"
     assert body["viewer"] == {"invited": False, "founder": False,
-                              "let_in": False, "on_waitlist": True}
+                              "let_in": False, "on_waitlist": False}
+    assert _user("vic").came_through_invitation_id is None
+    assert _user("vic").approval_hold_at is None
+    assert notices["queued"] == []
+    # The page's own POST on load, with a JSON body, marks the account.
+    assert c.post(f"/api/invitation/{code}/waitlist",
+                  data="{}").status_code == 400
+    assert _user("vic").came_through_invitation_id is None
+    r = c.post(f"/api/invitation/{code}/waitlist", json={})
+    assert r.status_code == 200
+    assert r.get_json()["viewer"] == {"invited": False, "founder": False,
+                                      "let_in": False, "on_waitlist": True}
     vic = _user("vic")
     assert vic.came_through_invitation_id == _inv(code).id
     assert vic.approval_hold_at is not None
     assert notices["queued"] == [vic.id]
     for link in (code, code, other):
-        assert c.get(f"/api/invitation/{link}").get_json()["viewer"][
-            "on_waitlist"] is True
+        r = c.post(f"/api/invitation/{link}/waitlist", json={})
+        assert r.get_json()["viewer"]["on_waitlist"] is True
     assert notices["queued"] == [vic.id]
+    assert app.test_client().post(f"/api/invitation/{code}/waitlist",
+                                  json={}).status_code == 401
     assert _user("vic").came_through_invitation_id == _inv(code).id
     r = c.post(f"/api/invitation/{code}/decline")
     assert r.status_code == 403 and r.get_json()["code"] == "cohort_not_yours"
     assert _inv(code).declined_at is None
     # Ben is let in already: nothing changes for him.
     b = _client(app, "ben")
-    assert b.get(f"/api/invitation/{code}").get_json()["viewer"] == {
-        "invited": False, "founder": False, "let_in": True,
-        "on_waitlist": False}
+    assert b.post(f"/api/invitation/{code}/waitlist", json={}).get_json()[
+        "viewer"] == {"invited": False, "founder": False, "let_in": True,
+                      "on_waitlist": False}
     assert _user("ben").came_through_invitation_id is None
     assert b.post(f"/api/invitation/{code}/decline").status_code == 403
     # The founder: his group's invitation is not his to decline, and he is
     # put on no list.
     p = _client(app, "peter")
-    assert p.get(f"/api/invitation/{code}").get_json()["viewer"][
-        "founder"] is True
+    assert p.post(f"/api/invitation/{code}/waitlist", json={}).get_json()[
+        "viewer"]["founder"] is True
     assert _user("peter").came_through_invitation_id is None
     assert p.post(f"/api/invitation/{code}/decline").status_code == 403
     # Signed out nobody is asked who they are: the page can't tell, and
@@ -1984,6 +2000,22 @@ def test_a_signed_in_account_that_is_not_invited_waits_at_once(app, notices):
     # Mara, the invited one, accepts.
     assert _claim(app, "mara", code).status_code == 200
     assert _user("mara").came_through_invitation_id is None
+    # A closed or declined invitation puts nobody on the list.
+    wes = User(username="wes", twitter_id="956", twitter_handle="wes",
+               default_ai_usage="chat", approved=False)
+    _db.session.add(wes)
+    _db.session.commit()
+    closed = _invite(app, cid, handle="dana")
+    assert _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/invitations/{_inv(closed).id}/close"
+    ).status_code == 200
+    r = _client(app, "wes").post(f"/api/invitation/{closed}/waitlist",
+                                 json={})
+    assert r.get_json()["viewer"]["on_waitlist"] is False
+    assert _user("wes").came_through_invitation_id is None
+    _x_sign_in(app, closed, "956", "wes")
+    assert _user("wes").came_through_invitation_id is None
+    assert notices["queued"] == [_user("vic").id]
 
 
 def test_peter_invites_someone_who_came_through_the_link(app, notices):
