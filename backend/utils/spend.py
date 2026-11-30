@@ -276,10 +276,9 @@ def trial_capped(user):
                 and under_trial_ceiling(user))
 
 
-def enforce_trial_cap(user, config, send_email=None):
-    """Set (or clear) the trial block from the spend since the trial's
-    start. Commits when it changed. Returns True when the user is
-    blocked by it."""
+def _trial_cap_state(user, config):
+    """(blocked, spend in microdollars, limit in USD) of the trial's (or a
+    free month's, or a first-cohort free period's) ceiling now."""
     limit = trial_limit_usd(user, config)
     since = trial_ceiling_start(user)
     blocked = False
@@ -287,6 +286,29 @@ def enforce_trial_cap(user, config, send_email=None):
     if limit > 0 and since is not None:
         spend = user_spend_since_microdollars(user.id, since)
         blocked = spend >= _usd_to_microdollars(limit)
+    return blocked, spend, limit
+
+
+def reconcile_trial_cap(user, config):
+    """Set or clear the stored trial block (``subscription_trial_capped``)
+    to match its inputs now, after one of them changed without new spend:
+    the admin's limit or plan edit (an admin's limit or a plan set by hand
+    replaces the trial's ceiling, trial_limit_usd), or a first-cohort
+    invitation accepted (its free period's ceiling starts then). Without
+    this the flag kept an earlier answer until the next cost row, which a
+    blocked account never makes. Does not commit, sends no email. Returns
+    True when the account is blocked by it."""
+    blocked, _spend, _limit = _trial_cap_state(user, config)
+    if bool(user.subscription_trial_capped) != blocked:
+        user.subscription_trial_capped = blocked
+    return blocked
+
+
+def enforce_trial_cap(user, config, send_email=None):
+    """Set (or clear) the trial block from the spend since the trial's
+    start. Commits when it changed. Returns True when the user is
+    blocked by it."""
+    blocked, spend, limit = _trial_cap_state(user, config)
     if bool(user.subscription_trial_capped) == blocked:
         return blocked
     user.subscription_trial_capped = blocked
@@ -663,6 +685,9 @@ def set_user_spend_limit(user, limit_usd, config, now=None):
     when the new limit is 0). Does not commit."""
     roll_spend_carry(user, config, now)
     user.monthly_spend_limit_usd = limit_usd
+    # An admin's limit replaces the trial's ceiling (trial_limit_usd): the
+    # stored trial block follows at once, not at the next cost row.
+    reconcile_trial_cap(user, config)
     return reconcile_user_spend_block(user, config, now=now)
 
 
@@ -673,6 +698,8 @@ def set_user_plan(user, plan, config, now=None):
     commit."""
     roll_spend_carry(user, config, now)
     user.plan = plan
+    # A plan set by hand has no trial ceiling: the stored block follows.
+    reconcile_trial_cap(user, config)
     return reconcile_user_spend_block(user, config, now=now)
 
 
@@ -831,7 +858,11 @@ def user_is_capped(user, now=None):
             return False
     if _ceiling_blocked(user, now):
         return True
-    # The trial's own ceiling (#438); always False while payments are off.
+    # The trial's own ceiling (#438), an alpha tester's free month's, and a
+    # first-cohort free period's (COHORT_V1). While payments are off only
+    # the last can apply: to an invited account without a plan set by
+    # hand (new accounts get "alpha" while payments are off, so in
+    # practice one made while they were on).
     return trial_capped(user)
 
 

@@ -106,7 +106,8 @@ DECLINE_NOT_FOR_YOU = ("This invitation is for someone else, so only they "
 
 
 def cohort_circle_text(cohort):
-    return (f"Loore keeps this circle for {cohort.name}: its name and its "
+    name = cohort.name if cohort is not None else "a group"
+    return (f"Loore keeps this circle for {name}: its name and its "
             "people follow the group.")
 
 
@@ -374,8 +375,18 @@ def free_ceiling_start(user):
     LIMIT_USD in all) counts the spend from the moment the person accepted
     the invitation (``claimed_at``). None when the account is not in a
     cohort's free period (free_access: also None while COHORT_V1 is off,
-    and for an account whose own subscription applies)."""
+    and for an account whose own subscription applies), and for one whose
+    plan was set by hand apart from the cohort."""
     if not free_access(user):
+        return None
+    # A plan set by hand apart from the cohort (alpha, pro, an alpha
+    # tester's free month still to come) gives access by itself, with no
+    # trial ceiling: the invitation does not add one (an invitation does
+    # not make an account worse off; as for an own subscription, W5).
+    # The cohort's own free period counts as set by hand through
+    # free_access, which is not what is read here.
+    if ((getattr(user, "plan", None) or "free") in User.VOICE_MODE_PLANS
+            or getattr(user, "alpha_free_month_upcoming", False)):
         return None
     inv = invitation_for_user(user.id)
     if not is_live(inv):
@@ -1246,6 +1257,15 @@ def group_name_of_share(node_id, reader_id):
 
 def cohort_of_circle(circle):
     if circle is None or not circle.cohort_id or not cohort_enabled():
+        return None
+    return db.session.get(Cohort, circle.cohort_id)
+
+
+def kept_circle_cohort(circle):
+    """The cohort of a group's circle whatever COHORT_V1 says (the circle
+    list marks it, and hand edits stay refused, after the experiment is
+    switched off), or None for an ordinary circle."""
+    if circle is None or not circle.cohort_id:
         return None
     return db.session.get(Cohort, circle.cohort_id)
 

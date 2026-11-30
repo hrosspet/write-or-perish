@@ -407,7 +407,21 @@ def claim():
         db.session.refresh(inv)
         if not bound and inv.user_id != current_user.id:
             raise ch.CohortError(ch.TAKEN, 409, code="cohort_taken")
+        _reconcile_free_ceiling([current_user.id])
     return jsonify({"invitation": _me_json(inv)}), 200
+
+
+def _reconcile_free_ceiling(user_ids):
+    """The free period's ceiling starts or changes (an invitation
+    accepted, the cohort's Free until edited): the stored trial block of
+    each account follows at once (spend.reconcile_trial_cap), so a block
+    left by an earlier ceiling, with nothing spent since acceptance, does
+    not stop it. Commits."""
+    from backend.utils.spend import reconcile_trial_cap
+    ch.forget_cohort_cache()
+    for user in User.query.filter(User.id.in_(list(user_ids))).all():
+        reconcile_trial_cap(user, current_app.config)
+    db.session.commit()
 
 
 @cohort_bp.route("/interview/start", methods=["POST"])
@@ -1033,16 +1047,24 @@ def admin_get_cohort(cohort_id):
 def admin_update_cohort(cohort_id):
     cohort = _owned_cohort_or_404(cohort_id)
     data = request.get_json(silent=True) or {}
-    old_name = cohort.name
+    old_name, old_free_until = cohort.name, cohort.free_until
     try:
         _apply_cohort_fields(cohort, data)
     except _BadField as e:
         db.session.rollback()
         return jsonify({"error": str(e)}), 400
     if cohort.name != old_name:
-        # The circles Loore keeps for the group carry its name.
+        # The circle Loore keeps for the group carries its name.
         ch.sync_cohort_circles(cohort)
     db.session.commit()
+    if cohort.free_until != old_free_until:
+        # The free period's ceiling follows its dates at once.
+        _reconcile_free_ceiling([uid for (uid,) in db.session.query(
+            CohortInvitation.user_id).filter(
+            CohortInvitation.cohort_id == cohort.id,
+            CohortInvitation.user_id.isnot(None),
+            CohortInvitation.declined_at.is_(None),
+            CohortInvitation.closed_at.is_(None))])
     return jsonify({"cohort": _admin_cohort_json(cohort)}), 200
 
 

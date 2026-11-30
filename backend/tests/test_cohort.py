@@ -2190,3 +2190,205 @@ def test_the_founders_delete_all_my_content_leaves_the_groups_circle(app):
     assert _db.session.get(Circle, group.id) is not None
     assert Circle.query.filter_by(name="Mine").count() == 0
     assert _can_read(app, "ben", nid) and _can_read(app, "peter", nid)
+
+
+# ── Review of round 2 (M1-M3) ───────────────────────────────────────────
+
+def test_with_the_flag_off_the_groups_circle_stays_as_it_was(app):
+    """The experiment is switched off while Circles stays on: the group's
+    circle still holds the members' shares, so nobody edits it by hand
+    (the list still marks it), nobody shares anything new with it, and
+    what was shared stays readable by the people it was shared with,
+    nobody else."""
+    cid, _codes = _admitted_group(app)
+    group, _ = _group(cid)
+    ben_entry = _share_with_group(app, "ben", cid, "BEN-ONLY-FOR-THE-GROUP")
+    peter_entry = _share_with_group(app, "peter", cid, "PETER-FOR-THE-GROUP")
+    app.config["COHORT_V1"] = False
+    app.config["CIRCLES_V1"] = True
+    ch.forget_cohort_cache()
+    p = _client(app, "peter")
+    listed = [c for c in p.get("/api/circles").get_json()["circles"]
+              if c["id"] == group.id]
+    assert listed[0]["cohort"] == {"name": "First Eight",
+                                   "slug": "first-eight"}
+    for r in (p.post(f"/api/circles/{group.id}/members",
+                     json={"username": "chidi", "include_existing": True}),
+              p.post(f"/api/circles/{group.id}/members/preview",
+                     json={"username": "chidi"}),
+              p.put(f"/api/circles/{group.id}", json={"name": "Friends"}),
+              p.delete(f"/api/circles/{group.id}/members",
+                       json={"username": "ben"}),
+              p.delete(f"/api/circles/{group.id}")):
+        assert r.status_code == 409, r.get_json()
+        assert r.get_json()["code"] == "cohort_circle"
+    assert _group(cid)[1] == ["ben", "mara", "peter"]
+    assert _group(cid)[0].name == "First Eight"
+    assert not _can_read(app, "chidi", ben_entry)
+    # Nothing new is shared with it, by its owner or a member.
+    for who in ("peter", "ben"):
+        r = _client(app, who).post("/api/nodes/", json={
+            "content": f"{who} new", "privacy_level": "circles",
+            "ai_usage": "chat", "circle_ids": [group.id]})
+        assert r.status_code == 400, (who, r.get_json())
+        assert r.get_json()["code"] == "circle_not_found"
+    r = p.post("/api/circles/audience-preview", json={"circle_ids": [group.id]})
+    assert r.status_code == 400
+    # An entry shared with it already keeps it through an edit.
+    r = p.put(f"/api/nodes/{peter_entry}/audience",
+              json={"circle_ids": [group.id]})
+    assert r.status_code == 200, r.get_json()
+    # What was shared stays readable by the group.
+    assert _can_read(app, "mara", ben_entry)
+    assert _can_read(app, "peter", ben_entry)
+    assert _can_read(app, "ben", peter_entry)
+
+
+def _capped_member(app, who="mara", handle="mara"):
+    from backend.utils import spend
+    app.config["PAYMENTS_ENABLED"] = True
+    app.config["SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD"] = 30.0
+    cid = _cohort(app)
+    code = _invite(app, cid, handle=handle)
+    assert _claim(app, who, code).status_code == 200
+    _spend(_user(who).id, 31, _inv(code).claimed_at + timedelta(minutes=5))
+    spend.enforce_user_spend_cap(_user(who).id, app.config,
+                                 send_email=lambda **kw: None)
+    _db.session.expire_all()
+    assert spend.user_is_capped(_user(who))
+    return cid, code
+
+
+def test_the_admins_limit_or_plan_lifts_the_free_periods_block_at_once(app):
+    """"Write to Peter about it": Peter's limit in the Users tab replaces
+    the free period's ceiling and lifts the block at once, without new
+    spend; so does a plan set by hand."""
+    from backend.utils import spend
+    _capped_member(app)
+    mara = _user("mara")
+    r = _client(app, "peter").put(
+        f"/api/admin/users/{mara.id}/update_spend_limit",
+        json={"limit_usd": 500})
+    assert r.status_code == 200, r.get_json()
+    _db.session.expire_all()
+    mara = _user("mara")
+    assert not mara.subscription_trial_capped
+    assert not spend.user_is_capped(mara)
+    r = _client(app, "mara").post("/api/cohort/interview/start",
+                                  json={"mode": "text"})
+    assert r.status_code == 202, r.get_json()
+
+
+def test_a_plan_set_by_hand_lifts_the_free_periods_block(app):
+    from backend.utils import spend
+    _capped_member(app)
+    mara = _user("mara")
+    r = _client(app, "peter").put(f"/api/admin/users/{mara.id}/update_plan",
+                                  json={"plan": "pro"})
+    assert r.status_code == 200, r.get_json()
+    _db.session.expire_all()
+    assert not spend.user_is_capped(_user("mara"))
+
+
+def test_a_trial_block_lifts_at_once_with_the_admins_limit(app):
+    """The same stored flag of an ordinary Stripe trial: an admin's limit
+    replaces the trial's ceiling (trial_limit_usd), and now the block
+    follows at once, as it does for the monthly block."""
+    from backend.utils import spend
+    app.config["PAYMENTS_ENABLED"] = True
+    chidi = _user("chidi")
+    chidi.plan = "free"
+    chidi.subscription_status = "trialing"
+    chidi.subscription_level = "standard"
+    chidi.subscription_trial_start = datetime.utcnow() - timedelta(days=3)
+    chidi.subscription_trial_capped = True
+    _db.session.commit()
+    assert spend.user_is_capped(chidi)
+    r = _client(app, "peter").put(
+        f"/api/admin/users/{chidi.id}/update_spend_limit",
+        json={"limit_usd": 100})
+    assert r.status_code == 200
+    _db.session.expire_all()
+    assert not spend.user_is_capped(_user("chidi"))
+
+
+def test_a_block_left_by_an_earlier_ceiling_does_not_stop_an_invitee(app):
+    """An alpha tester whose free month's block was left set, with no
+    subscription since, accepts an invitation: nothing spent since, so
+    not blocked; the free period's own ceiling counts from now."""
+    from backend.utils import spend
+    app.config["PAYMENTS_ENABLED"] = True
+    app.config["SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD"] = 30.0
+    ben = _user("ben")
+    ben.plan = "free"
+    ben.subscription_trial_capped = True
+    ben.alpha_free_granted_at = datetime.utcnow() - timedelta(days=60)
+    ben.alpha_free_start = datetime.utcnow() - timedelta(days=60)
+    ben.alpha_free_until = datetime.utcnow() - timedelta(days=30)
+    _db.session.commit()
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="ben")
+    assert _claim(app, "ben", code).status_code == 200
+    _db.session.expire_all()
+    ben = _user("ben")
+    assert not ben.subscription_trial_capped
+    assert not spend.user_is_capped(ben)
+    assert spend.trial_ceiling_start(ben) == _inv(code).claimed_at
+    r = _client(app, "ben").post("/api/cohort/interview/start",
+                                 json={"mode": "text"})
+    assert r.status_code == 202, r.get_json()
+
+
+def test_an_invitee_whose_plan_was_set_by_hand_gets_no_free_period_ceiling(
+        app):
+    """Ben's plan is "pro", set by hand, with no subscription: no trial
+    ceiling before the invitation, none after. Mara, invited the
+    ordinary way, has the $30 from her acceptance."""
+    from backend.utils import spend
+    app.config["PAYMENTS_ENABLED"] = True
+    app.config["SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD"] = 30.0
+    ben = _user("ben")
+    ben.plan = "pro"
+    _db.session.commit()
+    assert spend.trial_limit_usd(ben, app.config) == 0
+    cid = _cohort(app)
+    ben_code = _invite(app, cid, handle="ben")
+    mara_code = _invite(app, cid, handle="mara")
+    assert _claim(app, "ben", ben_code).status_code == 200
+    assert _claim(app, "mara", mara_code).status_code == 200
+    _db.session.expire_all()
+    ben, mara = _user("ben"), _user("mara")
+    assert ben.plan_set_by_hand and mara.plan_set_by_hand
+    assert spend.cohort_free_since(ben) is None
+    assert spend.trial_limit_usd(ben, app.config) == 0
+    assert spend.cohort_free_since(mara) == _inv(mara_code).claimed_at
+    assert spend.trial_limit_usd(mara, app.config) == 30.0
+    for who, code in (("ben", ben_code), ("mara", mara_code)):
+        _spend(_user(who).id, 31,
+               _inv(code).claimed_at + timedelta(minutes=1))
+        spend.enforce_user_spend_cap(_user(who).id, app.config,
+                                     send_email=lambda **kw: None)
+    _db.session.expire_all()
+    assert not spend.user_is_capped(_user("ben"))
+    assert spend.user_is_capped(_user("mara"))
+    # An "alpha" plan (every new account while payments are off) the
+    # same way as "pro".
+    ben = _user("ben")
+    ben.plan = "alpha"
+    _db.session.commit()
+    assert spend.cohort_free_since(ben) is None
+
+
+def test_free_until_edited_later_reconciles_the_members_block(app):
+    """The founder moves Free until: the members' stored block follows
+    the free period's ceiling at once."""
+    from backend.utils import spend
+    cid, _code = _capped_member(app)
+    mara = _user("mara")
+    mara.subscription_trial_capped = True
+    _db.session.commit()
+    _client(app, "peter").put(f"/api/admin/cohorts/{cid}", json={
+        "free_until": (date.today() - timedelta(days=1)).isoformat()})
+    _db.session.expire_all()
+    assert not _user("mara").subscription_trial_capped
+    assert not spend.under_trial_ceiling(_user("mara"))

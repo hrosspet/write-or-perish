@@ -67,20 +67,23 @@ def _serialize_circles(circles):
 
 
 def _cohort_of(circle):
+    """The cohort of a circle Loore keeps for a group, whatever COHORT_V1
+    says: such a circle holds other people's shares, so it stays out of
+    hand edits also after the experiment is switched off."""
     if not getattr(circle, "cohort_id", None):
         return None
-    from backend.utils.cohort import cohort_of_circle
-    return cohort_of_circle(circle)
+    from backend.utils.cohort import kept_circle_cohort
+    return kept_circle_cohort(circle)
 
 
 def _kept_by_loore(circle):
     """409 for a hand edit of a circle Loore keeps for a cohort (its name,
-    its deletion, its people), else None."""
-    cohort = _cohort_of(circle)
-    if cohort is None:
+    its deletion, its people), else None. Any circle with a ``cohort_id``,
+    with COHORT_V1 on or off."""
+    if not getattr(circle, "cohort_id", None):
         return None
     from backend.utils.cohort import cohort_circle_text
-    return jsonify({"error": cohort_circle_text(cohort),
+    return jsonify({"error": cohort_circle_text(_cohort_of(circle)),
                     "code": "cohort_circle"}), 409
 
 
@@ -304,11 +307,6 @@ def audience_preview():
     with it (a member added since with "Only new entries" is not named);
     without it, a new entry."""
     data = request.get_json(silent=True) or {}
-    try:
-        circles, people = cz.resolve_audience(
-            current_user, data.get("circle_ids"), data.get("usernames"))
-    except cz.AudienceError as e:
-        return e.response()
     entry = None
     try:
         node_id = int(data["node_id"]) if data.get("node_id") else None
@@ -318,6 +316,12 @@ def audience_preview():
         node = db.session.get(Node, node_id)
         if node is not None and cz.entry_owner_id(node) == current_user.id:
             entry = node
+    try:
+        circles, people = cz.resolve_audience(
+            current_user, data.get("circle_ids"), data.get("usernames"),
+            entry=entry)
+    except cz.AudienceError as e:
+        return e.response()
     readers = cz.preview_readers(circles, people, current_user.id,
                                  entry=entry)
     # ``content``: the text about to be shared. It may not quote a node

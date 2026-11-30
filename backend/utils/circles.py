@@ -253,13 +253,20 @@ def own_circle(circle_id, user_id):
     return Circle.query.filter_by(id=circle_id, user_id=user_id).first()
 
 
-def usable_circle(circle_id, user_id):
+def usable_circle(circle_id, user_id, kept=()):
     """A circle the user may share with: their own, or (the first cohort,
     COHORT_V1 only) the group's circle they are in, which its founder
     owns and every member shares with. Any other circle, someone else's
-    included, looks the same as one that does not exist."""
+    included, looks the same as one that does not exist. A group's circle
+    while COHORT_V1 is off takes no new share, not even from its owner
+    (it holds the members' shares and its people stay as they were); an
+    entry already shared with it (*kept*, circle ids) keeps it."""
     circle = own_circle(circle_id, user_id)
     if circle is not None:
+        if circle.cohort_id and circle.id not in kept:
+            from backend.utils.cohort import cohort_enabled
+            if not cohort_enabled():
+                return None
         return circle
     from backend.utils.cohort import member_group_circle
     return member_group_circle(circle_id, user_id)
@@ -444,13 +451,18 @@ def audience_for_viewer(node, viewer_id):
     return data
 
 
-def resolve_audience(user, circle_ids, usernames):
+def resolve_audience(user, circle_ids, usernames, entry=None):
     """(circles, people) the user asked to share with. Raises
     AudienceError for a circle they may not share with (usable_circle), a
-    name nobody has, or too many names."""
+    name nobody has, or too many names. *entry*: the entry being saved,
+    whose circles it is shared with already stay usable."""
+    kept = set()
+    if entry is not None and entry.id is not None:
+        kept = {cid for (cid,) in db.session.query(NodeCircle.circle_id)
+                .filter(NodeCircle.node_id == entry.id)}
     circles = []
     for cid in circle_ids or []:
-        circle = usable_circle(cid, user.id)
+        circle = usable_circle(cid, user.id, kept)
         if circle is None:
             raise AudienceError("That circle no longer exists.",
                                 code="circle_not_found")
@@ -1019,7 +1031,8 @@ def set_audience(node, user, circle_ids, usernames, now=None,
         # leads up to a shared entry (share_thread_path), never alone.
         raise AudienceError(PROMPT_ALONE, code="circle_prompt_node")
     usernames = names_not_taken_off(node, usernames, usernames_from)
-    circles, people = resolve_audience(user, circle_ids, usernames)
+    circles, people = resolve_audience(user, circle_ids, usernames,
+                                       entry=node)
     if not preview_readers(circles, people, user.id, entry=node):
         raise AudienceError(NO_READERS, code="circle_no_readers")
 
