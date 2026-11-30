@@ -2171,3 +2171,22 @@ def test_the_free_periods_ceiling_leaves_everyone_else_as_they_were(app):
     ch.forget_cohort_cache()
     assert spend.cohort_free_since(_user("mara")) is None
     assert spend.trial_limit_usd(_user("mara"), app.config) == 0
+
+
+def test_the_founders_delete_all_my_content_leaves_the_groups_circle(app):
+    """It holds the members' shares: only the founder's own circles go
+    (his shares go with his entries)."""
+    from backend.utils.circles import user_rows_filters
+    cid, _codes = _admitted_group(app)
+    group, _ = _group(cid)
+    own = Circle(user_id=_user("peter").id, name="Mine")
+    _db.session.add(own)
+    _db.session.commit()
+    nid = _share_with_group(app, "mara", cid, "MARA-STAYS-SHARED")
+    for model, cond, _key in user_rows_filters(_user("peter").id,
+                                               everything=False):
+        model.query.filter(cond).delete(synchronize_session=False)
+    _db.session.commit()
+    assert _db.session.get(Circle, group.id) is not None
+    assert Circle.query.filter_by(name="Mine").count() == 0
+    assert _can_read(app, "ben", nid) and _can_read(app, "peter", nid)
