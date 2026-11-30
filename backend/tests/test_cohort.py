@@ -1694,6 +1694,13 @@ def test_the_interview_prompt_mentions_a_profile_only_when_there_is_one(app):
     text = _db.session.get(Node, started["interview_node_id"]).get_content()
     assert ch.PROFILE_NOTE_NO in text and ch.PROFILE_NOTE_YES not in text
     assert "{profile_note}" not in text
+    # Peter, 2026-11-30: with a profile the first question is a specific
+    # guess, not the general opener; saving is ordinary Loore behaviour
+    # in the interview too.
+    assert "### Your first question" in text
+    assert "a guess specific enough to be wrong" in text
+    assert "If no profile was prepared, ask what is taking most" in text
+    assert "Do not save memories" not in text
     _db.session.add(UserProfile(user_id=_user("ben").id, content="Ben, a sailor.",
                                 generated_by="gpt-5", ai_usage="chat"))
     _db.session.commit()
