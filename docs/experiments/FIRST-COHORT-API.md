@@ -41,13 +41,15 @@ Anyone holding the link. Records `first_opened_at` once (a time, nothing else ab
 ```
 
 - `founder`: the name the founder signs with (`founder_name`), else his username.
+- `for`: the X handle the invitation is for (no `@`), only while `state` is `"open"`; `null` for an invitation made without a handle.
+- `viewer`: `null` when nobody is signed in. Otherwise `{"invited": bool, "founder": bool, "let_in": bool, "on_waitlist": bool}`: whether the invitation is the signed-in account's (bound to it, or made for its X account), whether it founded the group, whether it is let in (approved), and whether it waits on the waiting list for having come through an invitation's link. This GET changes nothing about the viewer (another site could make a browser fetch it); for a signed-in account that is not the invited one, not the founder, not let in and not on the list, the page sends `POST .../waitlist` (below) when it loads.
 - `letter` is present only while `state` is `"open"`. For `claimed`, `declined`, `closed` it is absent: show one plain sentence. The bound person reads the letter through `GET /api/cohort/me`. An invitation accepted once never shows `"open"` again (when the account that accepted it is deleted, it is closed).
 
 Errors: `404 {"error": "Not found"}` for an unknown code (no other detail).
 
 ### POST /api/invitation/&lt;code&gt;/decline
 
-"Not for me". No body, no reason asked. Before the invitation is accepted, anyone holding the link may decline; afterwards only the signed-in account it is bound to.
+"Not for me". No body, no reason asked. Before the invitation is accepted, anyone holding the link may decline (signed out, the page can't tell who is there; the founder's Reopen undoes a mistaken one); afterwards only the signed-in account it is bound to. A signed-in account the invitation is not for is refused (403 below), before and after.
 
 200: `{"state": "declined"}` (also when it was declined already).
 
@@ -55,6 +57,19 @@ Errors:
 - 404 `{"error": "Not found"}`: unknown code.
 - 409 `{"error": "This invitation is no longer open.", "code": "cohort_not_open"}`: closed by the founder.
 - 403 `{"error": "Only the person who accepted this invitation can decline it.", "code": "cohort_not_yours"}`.
+- 403 `{"error": "This invitation is for someone else, so only they can decline it.", "code": "cohort_not_yours"}`: signed in with an account it is not for.
+
+### POST /api/invitation/&lt;code&gt;/waitlist
+
+Sent by the page when it loads for a signed-in account that is not the invited one (Peter, 2026-11-30: that account exists already, so it is on the waiting list at once, with nothing to press). Body: `{}` as JSON (a request without a JSON body answers 400: another site can't make a signed-in browser send one). The account goes on the waiting list when the invitation is live (not declined, not closed) and the account is not the invited one, not the founder, not let in and not blocked; once per account, whichever link (the founder's notice goes once). The page then shows the letter and, in place of the buttons, "This invitation is for one person. You are on the waiting list for the Loore Beta; Peter has been told."
+
+200: `{"viewer": Viewer}` as in the GET. Errors: 400 `{"error": "JSON body required"}`, 401, 404.
+
+### Someone else at the link (Peter, 2026-11-30)
+
+- Sign in with X from the page carries the code: `GET /auth/login?next=<path>&cohort=<code>` ("Start the interview" with `next=/cohort`; the quiet line "Not you? Join the waiting list for the Beta" with `next=/alpha-thank-you`). When X's return makes or finds an account that is not the invited one and is not let in, it waits on the waiting list (not approved; held from letting itself in while payments are on), `user.came_through_invitation_id` is set, and the founder gets one email. The invited account signs in as before.
+- The waiting list is the Alpha's: the waiting page (`/alpha-thank-you`), the Users tab's Waiting and Activate.
+- Nothing about the visitor's own writing is read or sent.
 
 Declining an admitted member takes them out of the group's circles.
 
@@ -295,9 +310,9 @@ The group page, for its members: admitted members and the founder. Query: `?coho
 }
 ```
 
-- `circle_id`: the caller's own group circle. To share an entry with the group, share it with this circle id (it is also in `GET /api/circles`, marked `cohort`).
+- `circle_id`: the group's circle (the founder's, which every member is in; the same id for everyone in the group). To share an entry with the group, share it with this circle id (it is also in each member's `GET /api/circles`, marked `cohort`).
 - `members`: the founder first, then by username. `intro_node_id` only when the introduction is shared with the group and the caller can open it; else `null`.
-- `entries`: newest share first, at most 50: what members shared through the group's circles that the caller reads, and the caller's own entries shared with their group circle. `title`/`preview` as Shared with you computes them. Open an entry at `/node/<node_id>`.
+- `entries`: newest share first, at most 50: what members (and the founder) shared with the group's circle that the caller reads, and the caller's own entries shared with it. `title`/`preview` as Shared with you computes them. Open an entry at `/node/<node_id>`.
 
 Errors: 403 `cohort_members_only`: "Only members of the group can do this." (also for an unknown slug).
 
@@ -343,7 +358,7 @@ Signed in, admin, and the cohort's owner. A non-admin gets `403 {"error": "Forbi
 
 ### GET /api/admin/cohorts
 
-200: `{"cohorts": [Cohort, …]}` (the caller's own, oldest first).
+200: `{"cohorts": [Cohort, …], "free_days": 14}` (the caller's own, oldest first). `free_days`: the trial's length (`SUBSCRIPTION_TRIAL_DAYS`); the new-cohort form sets Free until to today plus it.
 
 ### POST /api/admin/cohorts
 
@@ -353,7 +368,7 @@ Body: `{"name", "slug"?, "about"?, "founder_name"?, "booking_url"?, "call_url"?,
 - `slug`: optional, `[a-z0-9][a-z0-9-]{0,63}`; made from the name when absent.
 - `about`: at most 20,000 characters. `question`: at most 5,000. `founder_name`: at most 64.
 - `booking_url`, `call_url`: must start with `https://` or `http://`, at most 512.
-- `next_call_at`: ISO date and time. A `Z` or an offset is converted to UTC; a time without either is stored as it is, as UTC (so a `datetime-local` value must be converted first: the Admin page sends the founder's local time as UTC with a `Z`). It is answered as UTC with a `Z`; pages show it in the viewer's own time zone. `free_until`: `YYYY-MM-DD`, the last free day; without it nobody is let in for free (payments on).
+- `next_call_at`: ISO date and time. A `Z` or an offset is converted to UTC; a time without either is stored as it is, as UTC (so a `datetime-local` value must be converted first: the Admin page sends the founder's local time as UTC with a `Z`). It is answered as UTC with a `Z`; pages show it in the viewer's own time zone. `free_until`: `YYYY-MM-DD`, the last free day; without it nobody is let in for free (payments on). The free period is the trial: two weeks by default on the Admin page, and the trial's model-cost ceiling applies (section 4).
 - Empty strings and `null` clear a field.
 
 201: `{"cohort": Cohort}`. Errors: 400 `{"error": "<field> …"}` (the sentence names the field), 400 `{"error": "slug can hold a-z, 0-9 and -."}`, 409 `{"error": "That slug is taken."}`.
@@ -370,7 +385,21 @@ Body: any of the POST fields except `slug`; only the fields present change. A ch
 
 ### GET /api/admin/cohorts/&lt;id&gt;/invitations
 
-200: `{"invitations": [AdminInvitation, …]}` (oldest first).
+200: `{"invitations": [AdminInvitation, …], "came_through": [CameThrough, …]}` (oldest first).
+
+**CameThrough** (an account that came through one of this cohort's links without being the person invited):
+
+```json
+{"user_id": 40, "username": "zed", "x_handle": "zed", "came_at": "…Z",
+ "invitation_for": "mara", "status": "waiting", "in_archive": true,
+ "has_profile": false, "invited": false}
+```
+
+`status`: `"waiting"` | `"let_in"` | `"blocked"` (blocked by the admin, or held as spam: no action here). `in_archive`: whether the X handle is in the Community Archive, `null` when not known (no key, the lookup failed, or not looked up yet). `has_profile`: a profile with text exists for the account. `invited`: a live invitation of this cohort was made for the account since. No content.
+
+### POST /api/admin/cohorts/&lt;id&gt;/came_through/&lt;user_id&gt;/activate
+
+Activate for a row of `came_through`: an approval by hand, as the Users tab's Activate (never a toggle). Idempotent: an account let in already stays as it is. 200: `{"status": "let_in"}`. Errors: 404 for an account that did not come through this cohort's links; 409 `cohort_account_blocked` ("@zed's account is blocked. Unblock it in Users first."), also for an account held as spam; 409 `cohort_account_deleted`.
 
 ### POST /api/admin/cohorts/&lt;id&gt;/invitations
 
@@ -404,13 +433,13 @@ Errors: 409 `cohort_not_open`; 409 `cohort_not_claimed` ("Nobody has accepted th
 
 ### POST /api/admin/cohorts/&lt;id&gt;/invitations/&lt;iid&gt;/admit
 
-No body. Sets `admitted_at` (once) and syncs the group's circles: every member and the founder get a circle named after the cohort holding all the other members; the person added also reads what the group shared before (with one note per member's circle that holds entries, for its newest). 200: `{"invitation": AdminInvitation}`.
+No body. Sets `admitted_at` (once) and syncs the group's circle: the person is added to the one circle the group has, the founder's, named after the cohort (made at the first admit, with the founder in it too). The person added also reads what the group shared before, with one note for its newest entry. 200: `{"invitation": AdminInvitation}`.
 
 Errors: as `call_done`.
 
 ### POST /api/admin/cohorts/&lt;id&gt;/invitations/&lt;iid&gt;/close
 
-No body. Sets `closed_at` (once; a declined invitation stays declined). An admitted member leaves every circle of the group and their own group circle is deleted; each entry of theirs that only the group read goes back to Only me (one also shared with someone else keeps that audience). Loore tells nobody. 200: `{"invitation": AdminInvitation}`.
+No body. Sets `closed_at` (once; a declined invitation stays declined). An admitted member leaves the group's circle; each entry of theirs that only the group read goes back to Only me (one also shared with someone else keeps that audience, without the group). Loore tells nobody. 200: `{"invitation": AdminInvitation}`.
 
 ### POST /api/admin/cohorts/&lt;id&gt;/invitations/&lt;iid&gt;/reopen
 
@@ -424,10 +453,13 @@ Errors: 409 `{"error": "Only an invitation declined before anyone accepted it ca
 
 - `GET /api/dashboard/` → `user.cohort` (the key is there for every account while the flag is on, so `"cohort" in user` tells the web app the flag is on): `null`, or `{"name", "slug", "role": "invited" | "member" | "founder", "state": <invitation state or null for a founder>, "report_step_done": bool}`. Present for an account with a live invitation, or a founder. Use it for the NavBar link (named after the cohort) and for the once-per-session redirect from Home to `/cohort` while `role` is `"invited"` or `"member"` and `report_step_done` is `false`.
 - `user.subscription.cohort_free_until` (payments on): the free period's last day, or `null` (also for an account with a subscription of its own, which keeps applying unchanged). During it `user.subscription.state` is `"set_by_hand"`, so `notLetIn` already lets the account in; no separate frontend rule is needed.
+- `user.cohort_waitlist`: `null`, or `{"cohort": "First Eight", "founder": "Peter"}` for an account waiting because it came through an invitation's link (the waiting page says so).
+- **The free period's model-cost ceiling** (the trial's, `SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD` in all, counted from the invitation's acceptance; an admin's per-user limit replaces it). Its 402 is the usual `monthly_spend_limit_reached` with `"lifts_on": null`, `"lifts_with_founder": true` (never `lifts_with_payment`) and the message "You've reached the usage limit of your free period in First Eight. Write to Peter about it." A 2xx that skipped a reply for it carries `spend_capped`, `spend_cap_lifts_with_founder: true` and `spend_cap_message`; the current user carries `spend_blocked`, `spend_cap_lifts_with_founder` and `spend_cap_message`. The recording and upload warnings say "…because you've reached the usage limit of your free period."
 - `user.circles_enabled` is `true` for a founder and for every account bound to a live invitation.
 - `GET /api/updates`: a note about an entry shared through a group's circle with a member has `"group": "<cohort name>"` and the title "@mara shared an entry with First Eight."; the web app then offers "Read it" only (no "Don't show"). Other notes have `"group": null`.
-- `GET /api/circles`: a circle Loore keeps for a group has `"cohort": {"name", "slug"}`. Renaming or deleting it, adding or removing its people (and the add preview) answer `409 {"error": "Loore keeps this circle for First Eight: its name and its people follow the group.", "code": "cohort_circle"}`. Hide those controls.
-- `POST /api/circles/leave` and `/leave/preview`, for an entry read through a group circle: `409 {"error": "You read this as a member of First Eight. To stop seeing someone's entries, hide them. To leave the group, tell Peter.", "code": "cohort_circle"}`.
+- `GET /api/circles`: the caller's own circles, then the group's circle when the caller is in it without owning it. The group's circle has `"cohort": {"name", "slug"}`, and its `members` are everyone in it but the caller (the founder included, for a member). Renaming or deleting it, adding or removing its people (and the add preview) answer `409 {"error": "Loore keeps this circle for First Eight: its name and its people follow the group.", "code": "cohort_circle"}`, to its owner and to its members. Hide those controls.
+- Sharing (`circle_ids` on `POST /api/nodes/`, `PUT /api/nodes/<id>`, `PUT /api/nodes/<id>/audience`, `POST /api/circles/audience-preview`): a person may name their own circles and the group's circle they are in. Any other circle id, someone else's ordinary circle included, answers `400 {"error": "That circle no longer exists.", "code": "circle_not_found"}`, as one that does not exist.
+- `POST /api/circles/leave` and `/leave/preview`, for an entry read through the group's circle (whoever shared it): `409 {"error": "You read this as a member of First Eight. To stop seeing someone's entries, hide them. To leave the group, tell Peter.", "code": "cohort_circle"}`.
 - `GET /api/prompts/` and `GET /api/prompts/<key>`: every prompt now has `"editable": bool`. The keys `cohort_interview` ("Interview"), `cohort_report` ("Interview report"), `cohort_intro` ("Group introduction") are listed for a founder and invited people only, with `"editable": false`; `PUT`, revert and acknowledge answer `403 {"error": "This prompt can't be changed."}`. A person's `cohort_interview` version (made when their interview starts) has `"generated_by": "cohort"` and holds their whole interview prompt.
 
 ## 5. Opening the interview in the existing Text and Voice pages
@@ -450,3 +482,10 @@ The interview is an ordinary agentic thread (prompt key `cohort_interview`, trea
 - Take back after Send: `PUT /api/nodes/<id>` with `{"content": "<current text>", "privacy_level": "private"}`. The founder can no longer open it, and it leaves his Shared with you.
 - The introduction is read and saved the same way, and shared through `POST /api/cohort/intro {"node_id", "share": true}` (or the normal share step with the member's `circle_id`, followed by `POST /api/cohort/intro {"node_id"}`).
 - An introduction the member writes without a draft (no report, No AI, or by choice): `POST /api/nodes/` with `{"content", "privacy_level": "private", "ai_usage"}` (the account's default AI usage), then `POST /api/cohort/intro {"node_id", "share": true}`. `POST /api/nodes/` asks for no AI reply by itself.
+
+## Changes after Peter's feedback, 30 November
+
+- The group has one circle, the founder's, which every member is in and shares with (`circle_id` is the same for everyone; members list it in `GET /api/circles`). Sharing with any other circle one does not own is refused as a circle that does not exist.
+- The page at the link answers `for` and `viewer` (the GET reads only); `POST .../waitlist`, sent by the page on load, puts a signed-in account that is not the invited one on the waiting list. X sign-in from it carries `cohort=<code>`; either way only for a live invitation. `POST .../decline` refuses a signed-in account the invitation is not for.
+- Admin: `came_through` beside the invitations, `POST .../came_through/<user_id>/activate`, `free_days` on the cohort list.
+- The free period's ceiling: `lifts_with_founder`, `spend_cap_lifts_with_founder`, `spend_cap_message`; `user.cohort_waitlist`.

@@ -15,19 +15,23 @@ Mara gets a short message from you on X with a link. The link opens a page that 
 - who you are, in two sentences;
 - what the experiment is, as above;
 - why her: two or three reasons, each with something she wrote in public;
-- what it asks: an interview with Loore of about twenty minutes, one call with you, then one call a week with the group for six weeks;
-- what it costs: nothing for those six weeks, and no card is asked for. After that she decides whether to stay and pay, or leave with her writing;
+- what it asks: an interview with Loore of about twenty minutes, one call with you, then one call a week with the group;
+- what it costs: nothing for the first two weeks, the same free period as Loore's trial: Loore itself (with the trial's limit on model costs), the call with you, and two group calls. No card is asked for. After that she decides whether to stay and pay, or leave with her writing;
 - what happens with her words: nobody reads what she writes in Loore, including you. The group sees only what she shares with it. You see only the report she sends you herself;
 - that a profile was prepared from her public tweets, which she can correct, and which is removed if she says no.
 
-Two buttons: "Start the interview" and "Not for me". "Not for me" asks nothing more.
+Two buttons: "Start the interview" and "Not for me". "Not for me" asks nothing more. Under them, one quiet line: "This invitation is for @mara. Not you? Join the waiting list for the Beta."
+
+### Someone else at the link
+
+Links get passed on. Someone who is not Mara and opens it sees the same page (signed out, nobody can be told apart). If they sign in with X from it, with either button or the quiet line, their account is made and waits on the waiting list for the Loore Beta, as accounts waited in the Alpha: it does not walk into a trial by itself. You get an email saying who came through which invitation, whether their handle is in the Community Archive and whether a profile was prepared for them, and Admin → Cohorts lists them, with "Invite to this group" and "Activate". You decide: invite them to this cohort, let them into the trial, or keep them waiting. Someone already signed in with another account reads the letter, and in place of the buttons: "This invitation is for one person. You are on the waiting list for the Loore Beta; Peter has been told."
 
 ### The interview
 
 She signs in with X, accepts the terms, and lands directly in the interview. She does not see the home page first. Loore speaks first, by voice or in text, as she prefers:
 
 - it says who it is, that this conversation stays hers, and that at the end it will draft a report for you which she can change or empty;
-- then it asks, one question at a time, and follows what she says: what is alive for her now; what the changes around AI do to her; what she would want from such a group and what would make her leave it; what she would bring; whether there is something she wants you to know, or not to know.
+- then it asks, one question at a time, and follows what she says. When a profile was prepared, the first question is not a general one but a short, specific guess built on something she wrote in public, which she can confirm or correct. Then: what is alive for her now; what the changes around AI do to her; what she would want from such a group and what would make her leave it; what she would bring; whether there is something she wants you to know, or not to know.
 
 The interview knows her letter and her prepared profile, so it does not ask what her tweets already say. It asks what they do not say. It gives no interpretations of her. This is also her first reflection in Loore, which was the thing we could not start with a reply on X.
 
@@ -50,9 +54,9 @@ Now a page called after the cohort appears for her:
 
 From then on she uses Loore as anyone does: she reflects privately, by voice. When something is for the group, she picks the cohort in the sharing choice of the entry. The others can read it and reply under it. Before each call, the page asks her what she wants to bring.
 
-### After six weeks
+### After the free period
 
-She decides to stay or to leave. You decide with her. What staying costs is yours to set; I leave a placeholder.
+The free period ends after two weeks (two group calls). She decides to stay or to leave. You decide with her. What staying costs is yours to set; I leave a placeholder.
 
 ## Your side
 
@@ -74,7 +78,7 @@ When a report is sent, it appears under "Shared with you", like any entry someon
 
 ### Admitting
 
-After the call you press Admit. Loore then gives every member a circle with the name of the cohort that holds all the other members, and keeps it current as people join. This is what lets "share with the group" work, because a circle in Circles belongs to one person.
+After the call you press Admit. The person joins the group's one circle, which is yours, carries the cohort's name, and holds every member. Anyone in it can pick it when they share, and everyone else in it reads what was shared, you included. Loore keeps it current as people join and leave; nobody edits it by hand.
 
 ### Every week
 
@@ -84,18 +88,18 @@ You set the question and the call time. You read what is shared, as a member. Af
 
 - Does the interview start the habit: how many reflect again in the week after it, without being asked?
 - Does sharing happen: entries shared with the group per person per week.
-- Do they come back to the calls, and do they stay after six weeks?
+- Do they come back to the calls, and do they stay after the free period?
 - Did anyone understand someone they would have dismissed? Only the calls can tell you that.
 
 ## Numbers and choices I made, for you to change
 
-- **Six weeks free.** My number.
+- **Two weeks free, the trial's length** (Peter, 2026-11-30: "the same as the free trial period we designed earlier"): Loore with the trial's limit on model costs, the call with you, and two group calls. The date is set per cohort; a new cohort starts with today plus the trial's 14 days.
 - **Eight invited.** From my reply above.
 - **The interview has about six questions and aims at twenty minutes.** My numbers.
 - **The interview prompt is visible to the person,** like other prompts in Loore.
 - **Opening the invitation page is recorded as a time,** nothing else about the visitor.
 - **"Not for me" marks the invitation as declined.** The prepared account is then removed by the existing clean-up, not instantly.
 - **A person you do not admit keeps their account for the free period.** Telling them is yours, on the call or after; Loore sends no refusal.
-- **Joining the group puts a person into the other members' circles without a separate question to each.** The letter says the group will see what members share with it; accepting the invitation is the consent.
+- **Joining the group puts a person into the group's circle without a separate question to each member.** The letter says the group will see what members share with it; accepting the invitation is the consent.
 - **Web only.** The iPhone app gets nothing new in this experiment; members can still write and share from it once Circles is on for them.
 - **Everything is behind one switch,** off by default, and Circles is turned on only for cohort members.
