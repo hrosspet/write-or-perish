@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 import api from "../api";
-import { markSpendBlocked } from "../utils/spendCap";
+import { freePeriodMessageOf, markSpendBlocked } from "../utils/spendCap";
 import { rememberSubscription } from "../utils/subscription";
 import { forgetInvite } from "../utils/invite";
 import { choicesSignedIn, choicesSignedOut } from "../utils/deviceChoices";
@@ -31,7 +31,8 @@ export const UserProvider = ({ children }) => {
         // voice recording) can be blocked up front this session (issue #85).
         if (fetchedUser?.spend_blocked) {
           markSpendBlocked(fetchedUser.spend_cap_lifts_on,
-            fetchedUser.spend_cap_lifts_with_payment);
+            fetchedUser.spend_cap_lifts_with_payment,
+            freePeriodMessageOf(fetchedUser));
         }
         // Payments (#438): inert unless the server sends payments_enabled.
         rememberSubscription(fetchedUser);

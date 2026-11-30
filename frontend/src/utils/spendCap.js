@@ -27,6 +27,14 @@ import { paymentsEnabled } from './subscription';
 let _capped = false;
 let _liftsOn = null;
 let _liftsWithPayment = false;
+// The first cohort (COHORT_V1): a free period's ceiling, which no payment
+// lifts. The server's own sentence (it names the founder to write to), or
+// null for every other cap.
+let _freePeriodMessage = null;
+
+function rememberFreePeriod(message) {
+  _freePeriodMessage = typeof message === 'string' && message ? message : null;
+}
 
 function rememberLiftDate(liftsOn) {
   if (typeof liftsOn === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(liftsOn)) {
@@ -40,14 +48,24 @@ if (typeof window !== 'undefined') {
     rememberLiftDate(e && e.detail && e.detail.liftsOn);
     // A 402 (api.js) says which cap it is; the banner raised here without
     // a detail keeps what is known.
-    if (e && e.detail) _liftsWithPayment = !!e.detail.liftsWithPayment;
+    if (e && e.detail) {
+      _liftsWithPayment = !!e.detail.liftsWithPayment;
+      rememberFreePeriod(e.detail.freePeriodMessage);
+    }
   });
 }
 
-export function markSpendBlocked(liftsOn, liftsWithPayment) {
+export function markSpendBlocked(liftsOn, liftsWithPayment, freePeriodMessage) {
   _capped = true;
   rememberLiftDate(liftsOn);
   _liftsWithPayment = !!liftsWithPayment;
+  rememberFreePeriod(freePeriodMessage);
+}
+
+// The free period's sentence from a payload's fields (the current user's,
+// or a 2xx's spend_capped fields), or null.
+export function freePeriodMessageOf(data) {
+  return data && data.spend_cap_lifts_with_founder ? data.spend_cap_message || null : null;
 }
 
 export function isSpendBlocked() {
@@ -60,11 +78,12 @@ export function isSpendBlocked() {
 // (`spend_capped`) passes its `spend_cap_lifts_on` and
 // `spend_cap_lifts_with_payment`; a press refused here passes nothing and
 // keeps what is known.
-export function notifySpendBlocked(liftsOn, liftsWithPayment) {
+export function notifySpendBlocked(liftsOn, liftsWithPayment, freePeriodMessage) {
   _capped = true;
   rememberLiftDate(liftsOn);
   if (liftsOn !== undefined || liftsWithPayment !== undefined) {
     _liftsWithPayment = !!liftsWithPayment;
+    rememberFreePeriod(freePeriodMessage);
   }
   try {
     window.dispatchEvent(new CustomEvent('loore:spend-capped', {}));
@@ -122,6 +141,7 @@ export const SPEND_CAP_UNTIL_PAYMENT_MESSAGE =
   "You've reached your usage limit. It lifts with your first payment.";
 
 export function spendCapBannerMessage(now = new Date()) {
+  if (_freePeriodMessage) return _freePeriodMessage;
   if (_liftsWithPayment) return SPEND_CAP_UNTIL_PAYMENT_MESSAGE;
   const lifts = spendCapLiftDate(now);
   if (lifts.getTime() === nextMonthStart(now).getTime()) {
@@ -137,11 +157,15 @@ export function resetSpendCapForTests() {
   _capped = false;
   _liftsOn = null;
   _liftsWithPayment = false;
+  _freePeriodMessage = null;
 }
 
 export function spendCapToastMessage(action, now = new Date()) {
   const what = action === 'upload' ? 'upload audio'
     : action === 'glean' ? 'glean' : 'start a new recording';
+  if (_freePeriodMessage) {
+    return `You've reached the usage limit of your free period, so you can't ${what}.`;
+  }
   if (_liftsWithPayment) {
     return `You've reached your usage limit, so you can't ${what} `
       + 'until your first payment.';

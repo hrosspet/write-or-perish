@@ -134,6 +134,11 @@ def _serialize_current_user():
         "spend_cap_lifts_on": cap.get("lifts_on"),
         **({"spend_cap_lifts_with_payment": True}
            if cap.get("lifts_with_payment") else {}),
+        # A first-cohort free period's ceiling (COHORT_V1): no payment
+        # lifts it; the sentence says to write to the founder.
+        **({"spend_cap_lifts_with_founder": True,
+            "spend_cap_message": cap.get("message")}
+           if cap.get("lifts_with_founder") else {}),
         # Public side (#228): enabled = deployed (env) AND the user's
         # own opt-in — every frontend surface keys off this. available
         # = deployed only; it decides whether Account shows the toggle.

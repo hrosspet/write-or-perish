@@ -2031,3 +2031,103 @@ def test_a_blocked_account_that_came_through_is_never_let_in_from_the_list(
     assert r.status_code == 409
     _db.session.expire_all()
     assert approval.held_as_spam(_db.session.get(User, uma.id))
+
+
+# ── The free period is the trial (Peter, 2026-11-30) ────────────────────
+
+def _spend(user_id, usd, at):
+    _db.session.add(APICostLog(user_id=user_id, model_id="gpt-5",
+                               request_type="chat", created_at=at,
+                               cost_microdollars=int(usd * 1_000_000)))
+    _db.session.commit()
+
+
+def test_a_member_in_the_free_period_has_the_trials_ceiling_from_acceptance(
+        app):
+    """$30 in all (SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD), counted from the
+    moment she accepted the invitation; the block names the free period
+    and Peter, never a payment; an admin's own limit for her replaces
+    it; it ends with the free period."""
+    from backend.tasks import streaming_transcription as st
+    from backend.utils import spend
+    app.config["PAYMENTS_ENABLED"] = True
+    app.config["SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD"] = 30.0
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _claim(app, "mara", code)
+    mara = _user("mara")
+    accepted = _inv(code).claimed_at
+    assert mara.plan_set_by_hand
+    assert spend.trial_ceiling_start(mara) == accepted
+    assert spend.trial_limit_usd(mara, app.config) == 30.0
+    # Spend from before she accepted does not count.
+    _spend(mara.id, 25, accepted - timedelta(days=2))
+    _spend(mara.id, 20, accepted + timedelta(minutes=5))
+    sent = []
+    spend.enforce_user_spend_cap(mara.id, app.config,
+                                 send_email=lambda **kw: sent.append(kw))
+    _db.session.expire_all()
+    mara = _user("mara")
+    assert not spend.user_is_capped(mara)
+    _spend(mara.id, 11, accepted + timedelta(minutes=9))
+    spend.enforce_user_spend_cap(mara.id, app.config,
+                                 send_email=lambda **kw: sent.append(kw))
+    _db.session.expire_all()
+    mara = _user("mara")
+    assert spend.user_is_capped(mara)
+    assert len(sent) == 1 and sent[0]["limit_usd"] == 30.0
+    assert spend.cap_lifts_with_founder(mara)
+    assert not spend.cap_lifts_with_payment(mara)
+    with app.test_request_context():
+        body = spend.spend_cap_payload(mara)
+        fields = spend.spend_capped_fields(mara)
+    assert body["lifts_with_founder"] is True
+    assert "lifts_with_payment" not in body and body["lifts_on"] is None
+    assert body["message"] == ("You've reached the usage limit of your free "
+                               "period in First Eight. Write to Peter about "
+                               "it.")
+    assert "payment" not in body["message"]
+    assert fields["spend_cap_lifts_with_founder"] is True
+    assert fields["spend_cap_message"] == body["message"]
+    assert st.voice_reply_skipped_spend_cap(mara.id) == \
+        st.VOICE_REPLY_SKIPPED_SPEND_CAP_FREE_PERIOD
+    # The 402 of a route says so too.
+    r = _client(app, "mara").post("/api/cohort/interview/start",
+                                  json={"mode": "text"})
+    assert r.status_code == 402, r.get_json()
+    assert r.get_json()["lifts_with_founder"] is True
+    assert "Write to Peter" in r.get_json()["message"]
+    user = _client(app, "mara").get("/api/dashboard/").get_json()["user"]
+    assert user["spend_blocked"] is True
+    assert user["spend_cap_lifts_with_founder"] is True
+    assert "spend_cap_lifts_with_payment" not in user
+    # An admin's own limit for her replaces the free period's ceiling.
+    mara.monthly_spend_limit_usd = 100.0
+    _db.session.commit()
+    assert spend.trial_limit_usd(mara, app.config) == 0
+    mara.monthly_spend_limit_usd = None
+    _db.session.commit()
+    # After the free period the ceiling is not hers any more (nor is
+    # access, with payments on).
+    cohort = _db.session.get(Cohort, cid)
+    cohort.free_until = date.today() - timedelta(days=1)
+    _db.session.commit()
+    mara = _user("mara")
+    assert spend.cohort_free_since(mara) is None
+    assert not spend.under_trial_ceiling(mara)
+
+
+def test_the_free_periods_ceiling_leaves_everyone_else_as_they_were(app):
+    """Ben has no invitation: no cohort ceiling, whatever the flag. With
+    COHORT_V1 off nobody has one."""
+    from backend.utils import spend
+    app.config["PAYMENTS_ENABLED"] = True
+    assert spend.cohort_free_since(_user("ben")) is None
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _claim(app, "mara", code)
+    assert spend.cohort_free_since(_user("mara")) is not None
+    app.config["COHORT_V1"] = False
+    ch.forget_cohort_cache()
+    assert spend.cohort_free_since(_user("mara")) is None
+    assert spend.trial_limit_usd(_user("mara"), app.config) == 0

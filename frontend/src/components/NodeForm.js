@@ -27,6 +27,7 @@ import api from "../api";
 import { uploadFileInChunks } from "../utils/chunkedUpload";
 import {
   isSpendBlocked, notifySpendBlocked, isSpendCapError, spendCapToastMessage,
+  freePeriodMessageOf,
 } from "../utils/spendCap";
 import { noteSkippedReply } from "../utils/subscription";
 import useSubmitShortcut from "../hooks/useSubmitShortcut";
@@ -858,7 +859,8 @@ const NodeForm = forwardRef(
           // Spend cap: backend kept the system + user nodes but skipped the
           // LLM placeholder (e.g. /textmode/start). Surface the banner.
           if (data && data.spend_capped) {
-            notifySpendBlocked(data.spend_cap_lifts_on, data.spend_cap_lifts_with_payment);
+            notifySpendBlocked(data.spend_cap_lifts_on, data.spend_cap_lifts_with_payment,
+              freePeriodMessageOf(data));
           }
           noteSkippedReply(data);
           // The entry was saved but the reply was refused (e.g. an
@@ -897,7 +899,8 @@ const NodeForm = forwardRef(
           // LLM placeholder. Surface the banner; the no-llm_node_id branch
           // below lands the user on their new thread without a placeholder.
           if (res.data.spend_capped) {
-            notifySpendBlocked(res.data.spend_cap_lifts_on, res.data.spend_cap_lifts_with_payment);
+            notifySpendBlocked(res.data.spend_cap_lifts_on, res.data.spend_cap_lifts_with_payment,
+              freePeriodMessageOf(res.data));
           }
           noteSkippedReply(res.data);
           if (res.data.llm_error && !replySkippedForLength(res.data)) {
@@ -947,7 +950,8 @@ const NodeForm = forwardRef(
           setStreamingSessionId(null);
           if (response.data.spend_capped) {
             notifySpendBlocked(response.data.spend_cap_lifts_on,
-              response.data.spend_cap_lifts_with_payment);
+              response.data.spend_cap_lifts_with_payment,
+              freePeriodMessageOf(response.data));
           }
           noteSkippedReply(response.data);
           // Saved, but the reply was refused: say why, as the typed paths
