@@ -337,6 +337,25 @@ export default function InvitationPage() {
     );
   }
 
+  // Someone else, signed in, at an invitation accepted already: they are
+  // on the waiting list as on an open one, and the page says so (no way
+  // into the group).
+  const otherViewer = invitation.viewer && !invitation.viewer.invited
+    && !invitation.viewer.founder;
+  if (invitation.state === 'claimed' && otherViewer) {
+    return (
+      <Frame>
+        <p className="loore-invitation-sentence">
+          {INVITATION_TEXT.claimed}
+          {invitation.viewer.on_waitlist ? ` ${onWaitlistLine(invitation.founder)}` : ''}
+        </p>
+        {invitation.viewer.on_waitlist && (
+          <Link className="loore-invitation-link" to="/">{INVITATION_TEXT.continueLink}</Link>
+        )}
+      </Frame>
+    );
+  }
+
   if (invitation.state === 'claimed') {
     return (
       <Frame>

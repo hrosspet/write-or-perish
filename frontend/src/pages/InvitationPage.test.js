@@ -212,3 +212,17 @@ test('the founder reads his letter as it is, without the buttons', async () => {
   expect(screen.queryByRole('button', { name: 'Not for me' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Start the interview' })).toBeNull();
 });
+
+test('signed in as someone else at an invitation accepted already: they read that they are on the waiting list', async () => {
+  mockUser = { id: 9, username: 'zed', approved: false };
+  const viewer = { invited: false, founder: false, let_in: false, on_waitlist: false };
+  mockGet.mockResolvedValue({ data: { cohort: OPEN.cohort, founder: 'Peter', state: 'claimed', viewer } });
+  mockPost.mockResolvedValue({ data: { viewer: { ...viewer, on_waitlist: true } } });
+  await renderPage();
+  expect(mockPost).toHaveBeenCalledWith(`/invitation/${CODE}/waitlist`, {});
+  expect(screen.getByText(
+    'This invitation has been accepted. You are on the waiting list for the Loore Beta; Peter has been told.',
+  )).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: /Open First Eight/ })).toBeNull();
+  expect(screen.getByRole('link', { name: 'Continue' })).toBeInTheDocument();
+});
