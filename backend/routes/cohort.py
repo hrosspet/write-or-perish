@@ -1099,6 +1099,24 @@ def admin_create_invitation(cohort_id):
     return jsonify({"invitation": body, "link": body["link"]}), 201
 
 
+@cohort_admin_bp.route(
+    "/<int:cohort_id>/came_through/<int:user_id>/activate", methods=["POST"])
+@_error_answers
+def admin_activate_came_through(cohort_id, user_id):
+    """Activate an account listed under "Came through an invitation link"
+    (an account that came through one of this cohort's links): an explicit
+    approval by hand, refused for a blocked account (utils/cohort.
+    activate_came_through). Any other account answers 404."""
+    cohort = _owned_cohort_or_404(cohort_id)
+    user = db.session.get(User, user_id)
+    inv = (db.session.get(CohortInvitation, user.came_through_invitation_id)
+           if user is not None and user.came_through_invitation_id else None)
+    if inv is None or inv.cohort_id != cohort.id:
+        raise ch.CohortError(ch.NOT_FOUND, 404)
+    ch.activate_came_through(user)
+    return jsonify({"status": ch.came_through_status(user)}), 200
+
+
 def _owned_invitation_or_404(cohort_id, invitation_id):
     cohort = _owned_cohort_or_404(cohort_id)
     inv = db.session.get(CohortInvitation, invitation_id)

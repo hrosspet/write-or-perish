@@ -1848,19 +1848,28 @@ def test_someone_else_signing_in_from_the_link_waits_and_peter_is_told(
     (row,) = data["came_through"]
     assert row["username"] == zed.username and row["x_handle"] == "zed"
     assert row["invitation_for"] == "mara"
-    assert row["waiting"] is True and row["in_archive"] is True
+    assert row["status"] == "waiting" and row["in_archive"] is True
     assert row["has_profile"] is False and row["invited"] is False
     assert LETTER not in json.dumps(row)
-    # Activate (the Users tab's action) lets him in; he no longer waits.
-    r = _client(app, "peter").post(f"/api/admin/users/{zed.id}/toggle")
-    assert r.status_code == 200, r.get_json()
-    _db.session.expire_all()
-    zed = _db.session.get(User, zed.id)
-    assert zed.approved and zed.approval_hold_at is None
+    # Activate lets him in by hand; he no longer waits. Pressing it again
+    # (a stale row) changes nothing: it is no toggle.
+    activate = f"/api/admin/cohorts/{cid}/came_through/{zed.id}/activate"
+    for _ in range(2):
+        r = _client(app, "peter").post(activate)
+        assert r.status_code == 200, r.get_json()
+        assert r.get_json() == {"status": "let_in"}
+        _db.session.expire_all()
+        zed = _db.session.get(User, zed.id)
+        assert zed.approved and zed.approval_hold_at is None
+        assert zed.let_in_at is None
     assert ch.waitlist_fields(zed) is None
     (row,) = _client(app, "peter").get(
         f"/api/admin/cohorts/{cid}/invitations").get_json()["came_through"]
-    assert row["waiting"] is False
+    assert row["status"] == "let_in"
+    # Only for an account that came through this cohort's links.
+    assert _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/came_through/{_user('ben').id}/activate"
+    ).status_code == 404
 
 
 def test_a_failed_archive_lookup_says_unknown_and_never_blocks_the_sign_in(
@@ -1983,5 +1992,42 @@ def test_peter_invites_someone_who_came_through_the_link(app, notices):
     assert dana.approved
     (row,) = _client(app, "peter").get(
         f"/api/admin/cohorts/{cid}/invitations").get_json()["came_through"]
-    assert row["invited"] is True and row["waiting"] is False
+    assert row["invited"] is True and row["status"] == "let_in"
     assert _claim(app, "dana", new_code).status_code == 200
+
+
+def test_a_blocked_account_that_came_through_is_never_let_in_from_the_list(
+        app, notices):
+    """Security review: a blocked account (or one held as spam) reads as
+    blocked, not waiting, and Activate in the list refuses it instead of
+    flipping it on; the account stays blocked."""
+    from backend.utils import approval
+    app.config["PAYMENTS_ENABLED"] = True
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _x_sign_in(app, code, "955", "uma")
+    uma = User.query.filter_by(twitter_id="955").one()
+    approval.block(uma)
+    _db.session.commit()
+    (row,) = _client(app, "peter").get(
+        f"/api/admin/cohorts/{cid}/invitations").get_json()["came_through"]
+    assert row["status"] == "blocked"
+    r = _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/came_through/{uma.id}/activate")
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "cohort_account_blocked"
+    _db.session.expire_all()
+    uma = _db.session.get(User, uma.id)
+    assert not uma.approved and approval.is_blocked(uma)
+    # Held as spam (approved by the gate earlier, then marked): also
+    # blocked here.
+    uma.approved, uma.deactivated_at = True, None
+    uma.let_in_at = datetime.utcnow()
+    uma.spam = True
+    _db.session.commit()
+    assert ch.came_through_status(uma) == "blocked"
+    r = _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/came_through/{uma.id}/activate")
+    assert r.status_code == 409
+    _db.session.expire_all()
+    assert approval.held_as_spam(_db.session.get(User, uma.id))

@@ -18,8 +18,9 @@ import { errorSentence, fromLocalInput, toLocalInput } from '../utils/cohort';
 // Below the invitations, the accounts that came through one of the
 // group's links without being the person invited (Peter, 2026-11-30):
 // they wait on the waiting list, and each row offers Invite to this group
-// (the new-invitation form, filled with the handle) and Activate (the
-// Users tab's own action).
+// (the new-invitation form, filled with the handle) and Activate (an
+// approval by hand, as the Users tab's; never a toggle, and not for a
+// blocked account).
 
 const inputStyle = {
   width: '100%', boxSizing: 'border-box', minHeight: '42px', padding: '0 12px',
@@ -599,11 +600,12 @@ function yesNo(value) {
 
 // What a row of "Came through an invitation link" says the account is now.
 export function cameThroughState(row) {
+  if (row.status === 'blocked') return 'Blocked';
   if (row.invited) return 'Invited';
-  return row.waiting ? 'Waiting' : 'Let in';
+  return row.status === 'waiting' ? 'Waiting' : 'Let in';
 }
 
-function CameThrough({ rows, onInvite, onChanged }) {
+function CameThrough({ cohortId, rows, onInvite, onChanged }) {
   const [busyId, setBusyId] = useState(null);
   const [error, setError] = useState('');
   if (!rows || rows.length === 0) return null;
@@ -611,8 +613,9 @@ function CameThrough({ rows, onInvite, onChanged }) {
     setBusyId(row.user_id);
     setError('');
     try {
-      // The Users tab's Activate.
-      await api.post(`/admin/users/${row.user_id}/toggle`);
+      // An approval by hand, as the Users tab's Activate; never a toggle,
+      // and refused for a blocked account.
+      await api.post(`/admin/cohorts/${cohortId}/came_through/${row.user_id}/activate`);
       await onChanged();
     } catch (err) {
       setError(errorSentence(err));
@@ -647,13 +650,13 @@ function CameThrough({ rows, onInvite, onChanged }) {
                 {' '}In the Community Archive: {yesNo(row.in_archive)}. Profile prepared: {yesNo(row.has_profile)}.
               </div>
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                {!row.invited && row.x_handle && (
+                {!row.invited && row.x_handle && row.status !== 'blocked' && (
                   <button type="button" style={smallButton} disabled={busy}
                     onClick={() => onInvite(row.x_handle)}>
                     Invite to this group
                   </button>
                 )}
-                {row.waiting && (
+                {row.status === 'waiting' && (
                   <button type="button" style={smallButton} disabled={busy}
                     onClick={() => activate(row)}>
                     Activate
@@ -779,7 +782,7 @@ export default function AdminCohorts() {
             <h2 style={h2Style}>Invitations</h2>
             <InvitationTable cohort={cohort} invitations={invitations} onChanged={refresh} />
           </div>
-          <CameThrough rows={cameThrough} onChanged={refresh}
+          <CameThrough cohortId={cohort.id} rows={cameThrough} onChanged={refresh}
             onInvite={(handle) => setFill({ handle, at: Date.now() })} />
         </>
       )}

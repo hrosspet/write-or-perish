@@ -369,6 +369,33 @@ def free_until_of(user):
     return cohort.free_until if cohort else None
 
 
+def free_ceiling_start(user):
+    """The free period's model-cost ceiling (Peter, 2026-11-30: the free
+    period is the trial: the trial's ceiling, SUBSCRIPTION_TRIAL_SPEND_
+    LIMIT_USD in all) counts the spend from the moment the person accepted
+    the invitation (``claimed_at``). None when the account is not in a
+    cohort's free period (free_access: also None while COHORT_V1 is off,
+    and for an account whose own subscription applies)."""
+    if not free_access(user):
+        return None
+    inv = invitation_for_user(user.id)
+    if not is_live(inv):
+        return None
+    return inv.claimed_at
+
+
+def free_cap_message(user):
+    """The sentence for an account stopped by the free period's ceiling:
+    it names the state and whom to write to, never a payment."""
+    inv = invitation_for_user(user.id)
+    cohort = db.session.get(Cohort, inv.cohort_id) if inv else None
+    if cohort is None:
+        return ("You've reached the usage limit of your free period. Write "
+                "to the founder of your group about it.")
+    return (f"You've reached the usage limit of your free period in "
+            f"{cohort.name}. Write to {founder_name(cohort)} about it.")
+
+
 # The routes an account reaches before it has claimed its invitation,
 # whatever its subscription or approval (the subscription gate and the
 # approval gate ask these while COHORT_V1 is on).
@@ -625,13 +652,11 @@ def came_through(user, inv, now=None):
     account, the founder, an account already let in, a blocked or
     deleting one, or one marked before (one notice per account). Returns
     True when marked now. Commits."""
-    from backend.utils.approval import counts_as_approved, is_blocked
     if inv is None or user is None or invitation_is_for(inv, user):
         return False
     if is_founder_of(inv, user) or user.came_through_invitation_id:
         return False
-    if (user.deleted_at is not None or is_blocked(user)
-            or counts_as_approved(user)):
+    if user.deleted_at is not None or came_through_status(user) != "waiting":
         return False
     now = now or datetime.utcnow()
     user.came_through_invitation_id = inv.id
@@ -724,11 +749,47 @@ def send_came_through_notice(user_id, look_up=True):
     return True
 
 
+def came_through_status(user):
+    """"blocked" (the admin blocked it, or it is held as spam: no action
+    here lets it in), "waiting" (on the waiting list), or "let_in"."""
+    from backend.utils.approval import (
+        counts_as_approved, held_as_spam, is_blocked)
+    if is_blocked(user) or held_as_spam(user):
+        return "blocked"
+    return "let_in" if counts_as_approved(user) else "waiting"
+
+
+def activate_came_through(user, now=None):
+    """Admin -> Cohorts' Activate for an account that came through a link:
+    an explicit approval by hand (as the Users tab's Activate approves),
+    never a toggle, so a stale row can't turn an account off. Nothing for
+    an account let in already. Refuses (CohortError) a blocked account, one
+    held as spam, and one being deleted: those are the Users tab's to
+    decide. Commits."""
+    from backend.utils.approval import approved_by_hand
+    from backend.utils.subscriptions import convert_if_alpha
+    if user.deleted_at is not None:
+        raise CohortError(f"@{user.username}'s account is being deleted.",
+                          409, code="cohort_account_deleted")
+    status = came_through_status(user)
+    if status == "blocked":
+        raise CohortError(f"@{user.username}'s account is blocked. Unblock "
+                          "it in Users first.", 409,
+                          code="cohort_account_blocked")
+    if status == "let_in":
+        return False
+    user.approved = True
+    user.approved_at = now or datetime.utcnow()
+    approved_by_hand(user)
+    convert_if_alpha(user)
+    db.session.commit()
+    return True
+
+
 def came_through_rows(cohort):
     """Admin -> Cohorts' "Came through an invitation link": the accounts
     that came through one of *cohort*'s links, oldest first. Names,
     times and yes/no only."""
-    from backend.utils.approval import counts_as_approved
     inv_ids = {i.id: i for i in CohortInvitation.query.filter_by(
         cohort_id=cohort.id)}
     if not inv_ids:
@@ -752,7 +813,9 @@ def came_through_rows(cohort):
             "x_handle": u.twitter_handle,
             "came_at": u.came_through_at,
             "invitation_for": via.x_handle,
-            "waiting": not counts_as_approved(u),
+            # "waiting" | "let_in" | "blocked" (came_through_status); only a
+            # waiting account is offered Activate.
+            "status": came_through_status(u),
             "in_archive": u.came_through_in_archive,
             "has_profile": profile_prepared(u.id),
             "invited": mine,

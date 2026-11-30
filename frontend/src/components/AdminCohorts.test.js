@@ -268,11 +268,11 @@ test('the new-cohort form starts with the trial\'s length', async () => {
 
 const came = (overrides) => ({
   user_id: 40, username: 'zed', x_handle: 'zed', came_at: '2026-11-30T09:00:00Z',
-  invitation_for: 'mara', waiting: true, in_archive: true, has_profile: false,
+  invitation_for: 'mara', status: 'waiting', in_archive: true, has_profile: false,
   invited: false, ...overrides,
 });
 
-test('who came through a link: invite fills the form, Activate is the Users tab\'s', async () => {
+test('who came through a link: invite fills the form, Activate approves (never a toggle)', async () => {
   let rows = [came(), came({ user_id: 41, username: 'yan', x_handle: 'yan', in_archive: null })];
   mockGet.mockImplementation((url) => {
     if (url === '/admin/cohorts') return Promise.resolve({ data: { cohorts: [COHORT], free_days: 14 } });
@@ -283,7 +283,7 @@ test('who came through a link: invite fills the form, Activate is the Users tab\
   });
   mockPost.mockReset();
   mockPost.mockImplementation(() => {
-    rows = [came({ waiting: false }), rows[1]];
+    rows = [came({ status: 'let_in' }), rows[1]];
     return Promise.resolve({ data: { approved: true } });
   });
   await act(async () => { render(<AdminCohorts />); });
@@ -298,10 +298,24 @@ test('who came through a link: invite fills the form, Activate is the Users tab\
   await act(async () => {
     fireEvent.click(within(zed).getByRole('button', { name: 'Activate' }));
   });
-  expect(mockPost).toHaveBeenCalledWith('/admin/users/40/toggle');
+  expect(mockPost).toHaveBeenCalledWith('/admin/cohorts/1/came_through/40/activate');
   const after = within(screen.getByRole('list', { name: 'Came through an invitation link' }))
     .getAllByRole('listitem')[0];
   expect(within(after).getByText(/@zed · Let in/)).toBeInTheDocument();
   expect(within(after).queryByRole('button', { name: 'Activate' })).toBeNull();
   expect(cameThroughState(came({ invited: true }))).toBe('Invited');
+});
+
+test('a blocked account in the list offers no action', async () => {
+  mockGet.mockImplementation((url) => {
+    if (url === '/admin/cohorts') return Promise.resolve({ data: { cohorts: [COHORT], free_days: 14 } });
+    if (url === '/admin/cohorts/1/invitations') {
+      return Promise.resolve({ data: { invitations: [], came_through: [came({ status: 'blocked' })] } });
+    }
+    return Promise.reject(new Error(url));
+  });
+  await act(async () => { render(<AdminCohorts />); });
+  const item = within(screen.getByRole('list', { name: 'Came through an invitation link' })).getByRole('listitem');
+  expect(within(item).getByText(/@zed · Blocked/)).toBeInTheDocument();
+  expect(within(item).queryByRole('button')).toBeNull();
 });
