@@ -44,17 +44,22 @@ def _serialize_circles(circles):
     counts = cz.shared_entry_counts(ids)
     out = []
     for c in circles:
+        # The first cohort (COHORT_V1 only): the circle Loore keeps for
+        # the group, which nobody can rename, delete or edit. Its people
+        # are listed to each of them without themselves (the founder is
+        # in his own group's circle, so that he reads what is shared
+        # with it).
+        cohort = _cohort_of(c)
+        people = [(m, u) for m, u in members[c.id]
+                  if cohort is None or u.id != current_user.id]
         row = {
             "id": c.id,
             "name": c.name,
             "members": [{"username": u.username,
                          "only_new": m.entries_from is not None}
-                        for m, u in members[c.id]],
+                        for m, u in people],
             "shared_count": counts.get(c.id, 0),
         }
-        # The first cohort (COHORT_V1 only): the circle Loore keeps for
-        # the group, which its owner can't rename, delete or edit.
-        cohort = _cohort_of(c)
         if cohort is not None:
             row["cohort"] = {"name": cohort.name, "slug": cohort.slug}
         out.append(row)
@@ -84,6 +89,24 @@ def _own_circles():
             .order_by(Circle.created_at.asc(), Circle.id.asc()).all())
 
 
+def _listed_circles():
+    """The user's own circles, then the first-cohort groups' circles they
+    are in without owning them (they share with those too)."""
+    from backend.utils.cohort import member_group_circles
+    return _own_circles() + member_group_circles(current_user.id)
+
+
+def _circle_to_change(circle_id):
+    """The circle a change route names: the user's own, or a group's
+    circle they are in (which then answers the 409 of _kept_by_loore);
+    None for any other, which looks like one that does not exist."""
+    circle = cz.own_circle(circle_id, current_user.id)
+    if circle is None:
+        from backend.utils.cohort import member_group_circle
+        circle = member_group_circle(circle_id, current_user.id)
+    return circle
+
+
 def _clean_circle_name(data, circle_id=None):
     """(name, error response)."""
     name = " ".join(((data or {}).get("name") or "").split())
@@ -107,7 +130,7 @@ def _clean_circle_name(data, circle_id=None):
 @circles_bp.route("", methods=["GET"])
 @login_required
 def list_circles():
-    return jsonify({"circles": _serialize_circles(_own_circles())}), 200
+    return jsonify({"circles": _serialize_circles(_listed_circles())}), 200
 
 
 @circles_bp.route("", methods=["POST"])
@@ -130,7 +153,7 @@ def create_circle():
 @circles_bp.route("/<int:circle_id>", methods=["PUT"])
 @login_required
 def rename_circle(circle_id):
-    circle = cz.own_circle(circle_id, current_user.id)
+    circle = _circle_to_change(circle_id)
     if circle is None:
         return jsonify({"error": "Not found"}), 404
     kept = _kept_by_loore(circle)
@@ -147,7 +170,7 @@ def rename_circle(circle_id):
 @circles_bp.route("/<int:circle_id>", methods=["DELETE"])
 @login_required
 def delete_circle(circle_id):
-    circle = cz.own_circle(circle_id, current_user.id)
+    circle = _circle_to_change(circle_id)
     if circle is None:
         return jsonify({"error": "Not found"}), 404
     kept = _kept_by_loore(circle)
@@ -182,7 +205,7 @@ def _lookup(username):
 def preview_member(circle_id):
     """Before adding: does the name exist, and how many entries are
     already shared with the circle (the add dialog states the count)."""
-    circle = cz.own_circle(circle_id, current_user.id)
+    circle = _circle_to_change(circle_id)
     if circle is None:
         return jsonify({"error": "Not found"}), 404
     kept = _kept_by_loore(circle)
@@ -208,7 +231,7 @@ def add_member(circle_id):
     """Add a person. ``include_existing`` true ("Add <name>"): they also
     read the entries already shared with the circle. False ("Only new
     entries"): only what is shared with it from now on."""
-    circle = cz.own_circle(circle_id, current_user.id)
+    circle = _circle_to_change(circle_id)
     if circle is None:
         return jsonify({"error": "Not found"}), 404
     kept = _kept_by_loore(circle)
@@ -251,7 +274,7 @@ def remove_member(circle_id):
     entries are closed to them from this moment. Found among the
     circle's members only, so a removed account that can no longer be
     looked up can still be removed."""
-    circle = cz.own_circle(circle_id, current_user.id)
+    circle = _circle_to_change(circle_id)
     if circle is None:
         return jsonify({"error": "Not found"}), 404
     kept = _kept_by_loore(circle)
@@ -549,7 +572,8 @@ def _leave_target():
     if author is None or author.id == current_user.id:
         return None
     plan = cz.leave_plan(current_user.id, author.id, entry=entry)
-    if not plan:
+    if not plan and not (entry is not None
+                         and _group_read_through(entry) is not None):
         return None
     return author, entry, plan
 
@@ -558,15 +582,28 @@ def _leave_answer(author, plan):
     return {"author": author.username, "closes": plan.closes}
 
 
-def _cohort_leave_refusal(plan):
+def _group_read_through(entry):
+    """The first-cohort group through whose circle the user reads
+    *entry* (COHORT_V1 only), or None. That circle is the founder's, not
+    the entry's author's, so leave_plan (the author's circles) does not
+    find it."""
+    from backend.utils.cohort import group_of_share
+    return group_of_share(entry.id, current_user.id)
+
+
+def _cohort_leave_refusal(plan, entry=None):
     """409 when leaving would take the user out of a circle Loore keeps
-    for a cohort they are a member of (COHORT_V1 only): the group is left
-    by telling its founder, and a person's entries are hidden with the
-    mute."""
-    if not plan.member_ids:
-        return None
+    for a cohort they are a member of, or when they read *entry* through
+    one (COHORT_V1 only): the group is left by telling its founder, and a
+    person's entries are hidden with the mute."""
     from backend.utils.cohort import cohort_enabled, cohort_leave_text
     if not cohort_enabled():
+        return None
+    group = _group_read_through(entry) if entry is not None else None
+    if group is not None:
+        return jsonify({"error": cohort_leave_text(group),
+                        "code": "cohort_circle"}), 409
+    if not plan.member_ids:
         return None
     circle = (Circle.query.join(CircleMember,
                                 CircleMember.circle_id == Circle.id)
@@ -587,8 +624,8 @@ def leave_preview():
     target = _leave_target()
     if target is None:
         return jsonify({"error": "Not found"}), 404
-    author, _entry, plan = target
-    refused = _cohort_leave_refusal(plan)
+    author, entry, plan = target
+    refused = _cohort_leave_refusal(plan, entry)
     if refused:
         return refused
     return jsonify(_leave_answer(author, plan)), 200
@@ -604,8 +641,8 @@ def leave():
     target = _leave_target()
     if target is None:
         return jsonify({"error": "Not found"}), 404
-    author, _entry, plan = target
-    refused = _cohort_leave_refusal(plan)
+    author, entry, plan = target
+    refused = _cohort_leave_refusal(plan, entry)
     if refused:
         return refused
     cz.leave(plan)

@@ -101,11 +101,11 @@ def _shared_with_founder(inv, node):
 
 
 def _shared_with_group(inv, node):
-    """*node* is shared with the member's own cohort circle."""
+    """*node* is shared with the group's circle."""
     from backend.utils.circles import is_shared_entry
     if node is None or not is_shared_entry(node):
         return False
-    circle = ch.cohort_circle_of(inv.user_id, inv.cohort_id)
+    circle = ch.group_circle(db.session.get(Cohort, inv.cohort_id))
     return circle is not None and NodeCircle.query.filter_by(
         node_id=node.id, circle_id=circle.id).first() is not None
 
@@ -689,11 +689,14 @@ def set_intro():
     if not ch.own_node(node, user.id) or node.is_system_prompt:
         raise ch.CohortError(ch.NOT_YOURS, 403, code="cohort_not_yours")
     cohort = db.session.get(Cohort, inv.cohort_id)
-    circle = ch.cohort_circle_of(user.id, cohort.id)
-    if circle is None:
+    circle = ch.group_circle(cohort)
+    if circle is None or ch.member_group_circle(circle.id, user.id) is None:
         ch.sync_cohort_circles(cohort)
         db.session.commit()
-        circle = ch.cohort_circle_of(user.id, cohort.id)
+        circle = ch.group_circle(cohort)
+    if circle is None:
+        raise ch.CohortError(ch.NO_GROUP_CIRCLE, 409,
+                             code="cohort_no_group_circle")
     if data.get("share") is True and not _shared_with_group(inv, node):
         from backend.utils.circles import is_shared_entry
         circle_ids, names = [circle.id], []
@@ -775,7 +778,7 @@ def group_page():
             "preview": preview,
             "last_reply_by": repliers.get(n.id),
         })
-    circle = ch.cohort_circle_of(uid, cohort.id)
+    circle = ch.group_circle(cohort)
     return jsonify({
         "cohort": {
             "id": cohort.id, "slug": cohort.slug, "name": cohort.name,
@@ -1095,8 +1098,9 @@ def admin_call_done(cohort_id, invitation_id):
     methods=["POST"])
 @_error_answers
 def admin_admit(cohort_id, invitation_id):
-    """Admit: the person joins the group. Every member and the founder
-    then have a circle with all the other members (sync_cohort_circles)."""
+    """Admit: the person joins the group: they are added to the group's
+    circle, the founder's, which every member shares with
+    (sync_cohort_circles)."""
     cohort, inv = _owned_invitation_or_404(cohort_id, invitation_id)
     refused = _needs_claimed_live(inv)
     if refused:
@@ -1135,8 +1139,9 @@ def admin_reopen(cohort_id, invitation_id):
 @_error_answers
 def admin_close(cohort_id, invitation_id):
     """Close: the invitation ends (a person not admitted, or a member who
-    leaves). A member is taken out of every circle of the group and their
-    own group circle goes. Loore tells nobody."""
+    leaves). A member is taken out of the group's circle, and what they
+    shared with it that nobody else reads goes back to Only me. Loore
+    tells nobody."""
     cohort, inv = _owned_invitation_or_404(cohort_id, invitation_id)
     if inv.closed_at is None and inv.declined_at is None:
         inv.closed_at = _now()

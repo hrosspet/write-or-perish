@@ -4,9 +4,10 @@ A founder invites a few people in person. Each gets a letter at a link
 that needs no sign-in, signs in with X, is interviewed by Loore in a
 private thread of their own, and may send the founder a report drafted
 from it: their own node, shared with the founder alone through Circles.
-After a call the founder admits them; Loore then keeps, for every member
-and the founder, a circle holding all the other members, so "share with
-the group" is a normal Circles share. The story is in
+After a call the founder admits them; Loore then keeps one circle for
+the group, the founder's, holding the members and the founder, which
+every one of them may share with, so "share with the group" is a normal
+Circles share. The story is in
 docs/experiments/FIRST-COHORT.md, the build in FIRST-COHORT-SPEC.md, the
 routes in FIRST-COHORT-API.md.
 
@@ -18,7 +19,7 @@ the Circles audience the person sets by pressing Send.
 This module holds what the routes and the draft task share: the flag,
 the two access hooks (Circles for cohort people, the free period), the
 states, preparing an invited account, the interview's prompt and its
-transcript, the circles Loore keeps, and the group page's entries. Ids,
+transcript, the group's circle, and the group page's entries. Ids,
 usernames and timestamps, except where a function says it reads text.
 """
 import logging
@@ -88,6 +89,8 @@ MEMBERS_ONLY = "Only members of the group can do this."
 NO_REPORT_FOR_INTRO = ("There is no report to draft an introduction from. "
                        "You can write your introduction yourself.")
 INTRO_NOT_SHARED = "Share it with the group first."
+NO_GROUP_CIRCLE = ("The group has no circle to share with: its founder's "
+                   "account is gone.")
 NOT_YOURS = "That entry is not yours."
 AI_OFF = ("Your account is set to No AI, so Loore drafts nothing. You can "
           "write it yourself.")
@@ -423,8 +426,46 @@ def is_member(cohort, user_id):
     return user_id is not None and user_id in member_ids(cohort)
 
 
-def cohort_circle_of(user_id, cohort_id):
-    return Circle.query.filter_by(user_id=user_id, cohort_id=cohort_id).first()
+def group_circle(cohort):
+    """The one circle Loore keeps for *cohort*: its founder's, marked
+    with the cohort (sync_cohort_circles). None before the first admit,
+    and for a cohort whose founder's account is gone."""
+    if cohort is None or not cohort.owner_user_id:
+        return None
+    return (Circle.query.filter_by(cohort_id=cohort.id,
+                                   user_id=cohort.owner_user_id)
+            .order_by(Circle.id.asc()).first())
+
+
+def member_group_circle(circle_id, user_id):
+    """The circle *circle_id* when it is a group's circle that *user_id*
+    is in (a member, or the founder, who is in his own), else None. The
+    only circle a person shares with without owning it
+    (circles.usable_circle). None while COHORT_V1 is off."""
+    if not cohort_enabled():
+        return None
+    try:
+        circle_id = int(circle_id)
+    except (TypeError, ValueError):
+        return None
+    return (Circle.query.join(CircleMember,
+                              CircleMember.circle_id == Circle.id)
+            .filter(Circle.id == circle_id, Circle.cohort_id.isnot(None),
+                    CircleMember.user_id == user_id).first())
+
+
+def member_group_circles(user_id):
+    """The groups' circles *user_id* is in but does not own (they are
+    listed with the person's own circles). Empty while COHORT_V1 is
+    off."""
+    if not cohort_enabled() or user_id is None:
+        return []
+    return (Circle.query.join(CircleMember,
+                              CircleMember.circle_id == Circle.id)
+            .filter(Circle.cohort_id.isnot(None),
+                    CircleMember.user_id == user_id,
+                    Circle.user_id != user_id)
+            .order_by(Circle.created_at.asc(), Circle.id.asc()).all())
 
 
 def new_code():
@@ -731,11 +772,11 @@ def intro_prompt():
     return load_default_prompt(INTRO_KEY) or ""
 
 
-# ── The circles Loore keeps ─────────────────────────────────────────────
+# ── The group's circle ──────────────────────────────────────────────────
 
 def _circle_name(cohort, owner_id, circle_id=None):
-    """The cohort's name for a member's circle, unless the member has a
-    circle of their own by that name already."""
+    """The cohort's name for the group's circle, unless its owner (the
+    founder) has a circle of his own by that name already."""
     from backend.utils.circles import MAX_CIRCLE_NAME_CHARS
     name = (cohort.name or "Group")[:MAX_CIRCLE_NAME_CHARS]
     clash = Circle.query.filter(Circle.user_id == owner_id,
@@ -747,64 +788,118 @@ def _circle_name(cohort, owner_id, circle_id=None):
     return name
 
 
+def _lock_cohort(cohort):
+    """Hold the cohort's row until the caller commits, so that two syncs
+    (two admits at the same moment) run one after the other: the second
+    sees the circle the first made. PostgreSQL only; SQLite has no row
+    locks and runs one writer at a time anyway."""
+    db.session.query(Cohort.id).filter(
+        Cohort.id == cohort.id).with_for_update().first()
+
+
 def sync_cohort_circles(cohort, now=None):
-    """For every member and the founder, a circle of their own marked with
-    the cohort and named after it, whose people are exactly all the other
-    members and the founder. A person added also reads what was shared
-    with it before (NEW_MEMBERS_READ_EARLIER_ENTRIES). The circle
-    of someone who left the group is deleted (their entries that only the
-    group read go back to Only me), and they leave everyone else's. Members are added and removed through the Circles functions
+    """The group's one circle (Peter, 2026-11-30: "Couldn't the circle be
+    mine, because I'll be adding/removing members, and anyone who is part
+    of that circle can then use this circle?"): owned by the founder,
+    marked with the cohort and named after it, whose people are exactly
+    the admitted members and the founder himself (in his own circle, so
+    that he reads what members share with it, with the usual note). Every
+    person in it may share with it (circles.usable_circle); what is
+    shared with it is read by everyone in it but its author. A person
+    added also reads what was shared with it before
+    (NEW_MEMBERS_READ_EARLIER_ENTRIES). Someone who left the group leaves
+    the circle, and their entries that only the group read go back to
+    Only me (_release_entries).
+
+    Circles of the earlier design (one per member, holding the others)
+    are converted once: the founder's becomes the group's circle, and
+    each member's shares move into it with their times; a member's
+    circle is then deleted.
+
+    Members are added and removed through the Circles functions
     (circles.add_circle_member / remove_circle_member), so their side
     effects stay what an owner's own add or remove does. The caller
     commits."""
     from backend.utils import circles as cz
     now = now or datetime.utcnow()
+    _lock_cohort(cohort)
+    owner_id = cohort.owner_user_id
     members = member_ids(cohort)
-    users = {u.id: u for u in User.query.filter(User.id.in_(members))} \
-        if members else {}
-    existing = {c.user_id: c for c in Circle.query.filter_by(
-        cohort_id=cohort.id)}
-    for uid in sorted(members):
-        circle = existing.get(uid)
-        if circle is None:
-            circle = Circle(user_id=uid, cohort_id=cohort.id,
-                            name=_circle_name(cohort, uid), created_at=now)
-            db.session.add(circle)
-            db.session.flush()
-        else:
-            want_name = _circle_name(cohort, uid, circle.id)
-            if circle.name != want_name:
-                circle.name = want_name
-        want = members - {uid}
-        have = {m.user_id: m for m in CircleMember.query.filter_by(
-            circle_id=circle.id)}
-        for gone in sorted(have.keys() - want):
-            cz.remove_circle_member(have[gone])
-        for new in sorted(want - have.keys()):
-            cz.add_circle_member(circle, users[new],
-                                 NEW_MEMBERS_READ_EARLIER_ENTRIES, now=now)
-    for uid, circle in existing.items():
-        if uid not in members:
-            _release_group_entries(circle)
+    kept = (Circle.query.filter_by(cohort_id=cohort.id)
+            .order_by(Circle.id.asc()).all())
+    circle = next((c for c in kept if c.user_id == owner_id), None) \
+        if owner_id else None
+    if circle is None and owner_id and len(members) > 1:
+        circle = Circle(user_id=owner_id, cohort_id=cohort.id,
+                        name=_circle_name(cohort, owner_id), created_at=now)
+        db.session.add(circle)
+        db.session.flush()
+    # The earlier design's circles: shares move into the group's circle
+    # (or go back to their author when there is none), then they go.
+    for old in kept:
+        if circle is not None and old.id == circle.id:
+            continue
+        if circle is not None:
+            _move_shares(old, circle)
+        _release_entries(old, keep_authors=set())
+        cz.delete_circle(old)
+    db.session.flush()
+    if circle is None:
+        return
+    want_name = _circle_name(cohort, owner_id, circle.id)
+    if circle.name != want_name:
+        circle.name = want_name
+    users = {u.id: u for u in User.query.filter(User.id.in_(members))}
+    have = {m.user_id: m for m in CircleMember.query.filter_by(
+        circle_id=circle.id)}
+    for gone in sorted(have.keys() - members):
+        cz.remove_circle_member(have[gone])
+    for new in sorted(members - have.keys()):
+        cz.add_circle_member(circle, users[new],
+                             NEW_MEMBERS_READ_EARLIER_ENTRIES, now=now)
+    db.session.flush()
+    _release_entries(circle, keep_authors=members)
     db.session.flush()
 
 
-def _release_group_entries(circle):
-    """Delete the group circle of someone who left the group, and give
-    back to them, as Only me, each entry of theirs that nobody else reads
-    then: its audience was the group (decided by the coordinator: what a
-    closed member shared with the group is no longer read by it). An entry
-    also shared with someone else keeps that audience. The same steps as
-    the author's own take-back (an edit to Only me)."""
+def _move_shares(old, circle):
+    """Each share with *old* (a member's circle of the earlier design)
+    becomes a share with the group's *circle*, keeping its time."""
+    there = {nid for (nid,) in db.session.query(NodeCircle.node_id)
+             .filter(NodeCircle.circle_id == circle.id)}
+    for row in NodeCircle.query.filter_by(circle_id=old.id).all():
+        if row.node_id not in there:
+            db.session.add(NodeCircle(node_id=row.node_id,
+                                      circle_id=circle.id,
+                                      shared_at=row.shared_at))
+            there.add(row.node_id)
+    db.session.flush()
+
+
+def _release_entries(circle, keep_authors):
+    """Take out of *circle* every share of an author not in
+    *keep_authors* (someone who left the group), and give each such entry
+    back to its author as Only me when nobody else reads it then: its
+    audience was the group (decided by the coordinator: what a closed
+    member shared with the group is no longer read by it). An entry also
+    shared with someone else keeps that audience. The same steps as the
+    author's own take-back (an edit to Only me)."""
     from backend.models import NodeReader
     from backend.utils import circles as cz
     from backend.utils.privacy import PrivacyLevel
-    node_ids = [nid for (nid,) in db.session.query(NodeCircle.node_id)
-                .filter(NodeCircle.circle_id == circle.id)]
-    cz.delete_circle(circle)
+    owner = func.coalesce(Node.human_owner_id, Node.user_id)
+    rows = (db.session.query(NodeCircle, owner)
+            .join(Node, Node.id == NodeCircle.node_id)
+            .filter(NodeCircle.circle_id == circle.id).all())
+    leaving = [row for row, author in rows if author not in keep_authors]
+    if not leaving:
+        return
+    node_ids = [row.node_id for row in leaving]
+    for row in leaving:
+        db.session.delete(row)
     db.session.flush()
-    for node in (Node.query.filter(Node.id.in_(node_ids)).all()
-                 if node_ids else []):
+    cz.forget_circle_access()
+    for node in Node.query.filter(Node.id.in_(node_ids)).all():
         if not cz.is_shared_entry(node):
             continue
         if (NodeCircle.query.filter_by(node_id=node.id).first() is not None
@@ -838,21 +933,25 @@ def close_for_deleted_account(user_id, now=None):
     return closed
 
 
-def group_of_share(node_id, actor_id, reader_id):
-    """The name of the cohort through whose circle *actor_id* shared
-    *node_id* with *reader_id* (a member of that circle), or None. Reads
-    no text; None while COHORT_V1 is off."""
+def group_of_share(node_id, reader_id):
+    """The cohort through whose circle *reader_id* (someone in it) reads
+    the entry *node_id*, or None. Reads no text; None while COHORT_V1 is
+    off."""
     if not cohort_enabled():
         return None
-    row = (db.session.query(Cohort.name)
-           .join(Circle, Circle.cohort_id == Cohort.id)
-           .join(NodeCircle, NodeCircle.circle_id == Circle.id)
-           .join(CircleMember, CircleMember.circle_id == Circle.id)
-           .filter(NodeCircle.node_id == node_id,
-                   Circle.user_id == actor_id,
-                   CircleMember.user_id == reader_id)
-           .first())
-    return row[0] if row else None
+    return (Cohort.query
+            .join(Circle, Circle.cohort_id == Cohort.id)
+            .join(NodeCircle, NodeCircle.circle_id == Circle.id)
+            .join(CircleMember, CircleMember.circle_id == Circle.id)
+            .filter(NodeCircle.node_id == node_id,
+                    CircleMember.user_id == reader_id)
+            .first())
+
+
+def group_name_of_share(node_id, reader_id):
+    """The name of group_of_share's cohort, or None (the Updates note)."""
+    cohort = group_of_share(node_id, reader_id)
+    return cohort.name if cohort is not None else None
 
 
 def cohort_of_circle(circle):
@@ -864,38 +963,31 @@ def cohort_of_circle(circle):
 # ── The group page ──────────────────────────────────────────────────────
 
 def page_entries(cohort, viewer_id, limit=PAGE_ENTRIES):
-    """The newest *limit* entries shared through the cohort's circles by
-    its members that *viewer_id* reads (the "Shared with you" set,
+    """The newest *limit* entries the group's members shared with its
+    circle that *viewer_id* reads (the "Shared with you" set,
     privacy.readable_entry_ids), and the viewer's own entries shared with
-    their cohort circle, newest share first: [(node, shared_at)]. Reads
-    no text."""
+    it, newest share first: [(node, shared_at)]. Reads no text."""
     from backend.utils.circles import is_shared_entry
     from backend.utils.privacy import readable_entry_ids
+    circle = group_circle(cohort)
+    if circle is None:
+        return []
     members = member_ids(cohort)
     readable = set(readable_entry_ids(viewer_id))
-    rows = (db.session.query(NodeCircle.node_id, NodeCircle.shared_at,
-                             Circle.user_id)
-            .join(Circle, Circle.id == NodeCircle.circle_id)
-            .filter(Circle.cohort_id == cohort.id,
-                    Circle.user_id.in_(members)).all()) if members else []
-    newest = {}
-    for node_id, shared_at, circle_owner in rows:
-        if circle_owner != viewer_id and node_id not in readable:
-            continue
-        if node_id not in newest or shared_at > newest[node_id][0]:
-            newest[node_id] = (shared_at, circle_owner)
-    if not newest:
+    shared = dict(db.session.query(NodeCircle.node_id, NodeCircle.shared_at)
+                  .filter(NodeCircle.circle_id == circle.id).all())
+    if not shared:
         return []
-    nodes = {n.id: n for n in Node.query.filter(Node.id.in_(list(newest)))}
     out = []
-    for node_id, (shared_at, circle_owner) in newest.items():
-        n = nodes.get(node_id)
-        if n is None or n.deleted_at is not None or not is_shared_entry(n):
+    for n in Node.query.filter(Node.id.in_(list(shared))):
+        if n.deleted_at is not None or not is_shared_entry(n):
             continue
         owner = n.human_owner_id or n.user_id
-        if owner != circle_owner:
+        if owner not in members:
             continue
-        out.append((n, shared_at))
+        if owner != viewer_id and n.id not in readable:
+            continue
+        out.append((n, shared[n.id]))
     out.sort(key=lambda t: (t[1], t[0].id), reverse=True)
     return out[:limit]
 

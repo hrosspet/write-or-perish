@@ -760,61 +760,195 @@ def _admitted_group(app):
     return cid, codes
 
 
-def _members_of(owner, cohort_id):
-    circle = Circle.query.filter_by(user_id=_user(owner).id,
-                                    cohort_id=cohort_id).one()
+def _group(cohort_id):
+    """(the group's one circle, the usernames of everyone in it)."""
+    circle = Circle.query.filter_by(cohort_id=cohort_id).one()
     return circle, sorted(u.username for u in User.query.join(
         CircleMember, CircleMember.user_id == User.id).filter(
         CircleMember.circle_id == circle.id))
 
 
-def test_admit_makes_circles_both_ways_and_close_removes(app):
+def _share_with_group(app, who, cohort_id, text, usernames=None):
+    body = {"content": text, "privacy_level": "circles", "ai_usage": "chat",
+            "circle_ids": [_group(cohort_id)[0].id]}
+    if usernames:
+        body["circle_usernames"] = usernames
+    r = _client(app, who).post("/api/nodes/", json=body)
+    assert r.status_code == 201, r.get_json()
+    return r.get_json()["id"]
+
+
+def test_admit_puts_members_in_the_founders_one_circle_and_close_removes(app):
+    """One circle per cohort, the founder's (Peter, 2026-11-30), holding
+    the admitted members and the founder himself; nobody else owns a
+    circle of the group."""
     cid, codes = _admitted_group(app)
-    assert _members_of("peter", cid)[1] == ["ben", "mara"]
-    assert _members_of("mara", cid)[1] == ["ben", "peter"]
-    circle, members = _members_of("ben", cid)
-    assert members == ["mara", "peter"] and circle.name == "First Eight"
+    circle, members = _group(cid)
+    assert circle.user_id == _user("peter").id
+    assert circle.name == "First Eight"
+    assert members == ["ben", "mara", "peter"]
+    assert Circle.query.filter_by(cohort_id=cid).count() == 1
+    assert Circle.query.filter(Circle.user_id != _user("peter").id).count() == 0
     # A member reads also what the group shared before they joined.
     assert all(m.entries_from is None for m in CircleMember.query)
-    assert Circle.query.filter_by(user_id=_user("chidi").id).count() == 0
-    # A renamed group renames its circles.
+    # One circle per cohort, also in the schema.
+    assert Circle.__table__.c.cohort_id.unique
+    # A renamed group renames its circle.
     _client(app, "peter").put(f"/api/admin/cohorts/{cid}",
                               json={"name": "The Eight"})
-    assert _members_of("mara", cid)[0].name == "The Eight"
+    assert _group(cid)[0].name == "The Eight"
 
     iid = _inv(codes["ben"]).id
     r = _client(app, "peter").post(
         f"/api/admin/cohorts/{cid}/invitations/{iid}/close")
     assert r.status_code == 200 and r.get_json()["invitation"][
         "state"] == "closed"
-    assert _members_of("peter", cid)[1] == ["mara"]
-    assert _members_of("mara", cid)[1] == ["peter"]
-    assert Circle.query.filter_by(user_id=_user("ben").id,
-                                  cohort_id=cid).count() == 0
+    assert _group(cid)[1] == ["mara", "peter"]
     from backend.utils.privacy import circles_enabled_for
     assert circles_enabled_for(_user("mara").id)
     assert not circles_enabled_for(_user("ben").id)
 
 
+def test_a_member_shares_with_the_group_and_everyone_else_reads_it(app):
+    """A member picks the group's circle in the share step; the founder
+    and every other member read the entry, and nobody else. The founder
+    shares with it the same way."""
+    cid, _codes = _admitted_group(app)
+    circle, _ = _group(cid)
+    listed = {c["id"]: c for c in _client(app, "ben").get(
+        "/api/circles").get_json()["circles"]}
+    assert listed[circle.id]["name"] == "First Eight"
+    assert listed[circle.id]["cohort"] == {"name": "First Eight",
+                                           "slug": "first-eight"}
+    assert [m["username"] for m in listed[circle.id]["members"]] == [
+        "mara", "peter"]
+    r = _client(app, "ben").post("/api/circles/audience-preview", json={
+        "circle_ids": [circle.id]})
+    assert r.status_code == 200 and r.get_json()["readers"] == [
+        "mara", "peter"]
+    nid = _share_with_group(app, "ben", cid, "BEN-FOR-THE-GROUP")
+    for who in ("mara", "peter"):
+        assert _can_read(app, who, nid), who
+        assert nid in _shared_ids(app, who), who
+    assert not _can_read(app, "chidi", nid)
+    assert not _can_read(app, "eve", nid)
+    audience = _client(app, "ben").get(f"/api/nodes/{nid}").get_json()[
+        "audience"]
+    assert audience["readers"] == ["mara", "peter"]
+    assert audience["circle_ids"] == [circle.id]
+    # The founder's own share: the members read it.
+    pid = _share_with_group(app, "peter", cid, "PETER-FOR-THE-GROUP")
+    for who in ("mara", "ben"):
+        assert _can_read(app, who, pid), who
+    assert not _can_read(app, "chidi", pid)
+    # The founder lists his group's circle once, without himself.
+    mine = [c for c in _client(app, "peter").get("/api/circles").get_json()[
+        "circles"] if c["id"] == circle.id]
+    assert [m["username"] for m in mine[0]["members"]] == ["ben", "mara"]
+
+
+def test_only_the_groups_circle_can_be_shared_with_by_someone_not_its_owner(
+        app):
+    """Ordinary circles stay their owner's: a person in Mara's "Friends"
+    can't share with it, list it or learn that it exists (the answer is
+    the one for a circle that does not exist). Chidi, invited but not
+    admitted, can't share with the group's circle."""
+    cid, _codes = _admitted_group(app)
+    group, _ = _group(cid)
+    r = _client(app, "mara").post("/api/circles", json={"name": "Friends"})
+    friends = r.get_json()["circle"]["id"]
+    assert _client(app, "mara").post(
+        f"/api/circles/{friends}/members",
+        json={"username": "ben", "include_existing": True}).status_code == 201
+    ben = _client(app, "ben")
+    assert friends not in [c["id"] for c in ben.get("/api/circles").get_json()[
+        "circles"]]
+    missing = ben.post("/api/nodes/", json={
+        "content": "to nowhere", "privacy_level": "circles",
+        "ai_usage": "chat", "circle_ids": [987654]})
+    for who, cid_ in (("ben", friends), ("chidi", group.id)):
+        c = _client(app, who)
+        r = c.post("/api/nodes/", json={
+            "content": f"{who} tries", "privacy_level": "circles",
+            "ai_usage": "chat", "circle_ids": [cid_]})
+        assert r.status_code == missing.status_code, (who, r.get_json())
+        assert r.get_json() == missing.get_json(), who
+        r = c.post("/api/circles/audience-preview",
+                   json={"circle_ids": [cid_]})
+        assert r.status_code != 200, who
+    # Eve has no Circles: what she marks "circles" stays hers alone.
+    r = _client(app, "eve").post("/api/nodes/", json={
+        "content": "eve tries", "privacy_level": "circles",
+        "ai_usage": "chat", "circle_ids": [group.id]})
+    assert NodeCircle.query.filter_by(node_id=r.get_json()["id"]).count() == 0
+    assert not _can_read(app, "ben", r.get_json()["id"])
+    # An existing entry of ben's can't be moved to Mara's circle either.
+    nid = _answer(app, "ben", None, "ben's private words")
+    r = ben.put(f"/api/nodes/{nid}/audience", json={"circle_ids": [friends]})
+    assert r.status_code == 400
+    assert r.get_json()["code"] == "circle_not_found"
+    assert NodeCircle.query.filter_by(circle_id=friends).count() == 0
+    # Nor renamed, emptied or deleted by him: it is not there for him.
+    for r in (ben.put(f"/api/circles/{friends}", json={"name": "Mine"}),
+              ben.delete(f"/api/circles/{friends}")):
+        assert r.status_code == 404
+
+
 def test_cohort_circles_cannot_be_changed_by_hand(app):
     cid, _codes = _admitted_group(app)
-    circle, _ = _members_of("mara", cid)
-    c = _client(app, "mara")
-    listed = c.get("/api/circles").get_json()["circles"]
-    assert listed[0]["cohort"] == {"name": "First Eight",
-                                   "slug": "first-eight"}
-    for r in (c.put(f"/api/circles/{circle.id}", json={"name": "Mine"}),
-              c.delete(f"/api/circles/{circle.id}"),
-              c.post(f"/api/circles/{circle.id}/members",
-                     json={"username": "chidi", "include_existing": True}),
-              c.post(f"/api/circles/{circle.id}/members/preview",
-                     json={"username": "chidi"}),
-              c.delete(f"/api/circles/{circle.id}/members",
-                       json={"username": "ben"})):
-        assert r.status_code == 409, r.get_json()
-        assert r.get_json()["code"] == "cohort_circle"
-        assert "Loore keeps this circle for First Eight" in r.get_json()["error"]
-    assert _members_of("mara", cid)[1] == ["ben", "peter"]
+    circle, _ = _group(cid)
+    for who in ("mara", "peter"):
+        c = _client(app, who)
+        for r in (c.put(f"/api/circles/{circle.id}", json={"name": "Mine"}),
+                  c.delete(f"/api/circles/{circle.id}"),
+                  c.post(f"/api/circles/{circle.id}/members",
+                         json={"username": "chidi",
+                               "include_existing": True}),
+                  c.post(f"/api/circles/{circle.id}/members/preview",
+                         json={"username": "chidi"}),
+                  c.delete(f"/api/circles/{circle.id}/members",
+                           json={"username": "ben"})):
+            assert r.status_code == 409, (who, r.get_json())
+            assert r.get_json()["code"] == "cohort_circle"
+            assert ("Loore keeps this circle for First Eight"
+                    in r.get_json()["error"])
+    assert _group(cid)[1] == ["ben", "mara", "peter"]
+    assert _group(cid)[0].name == "First Eight"
+
+
+def test_old_per_member_circles_are_converted_into_one(app):
+    """A local database from before 2026-11-30 holds one circle per
+    member. The next sync keeps the founder's as the group's circle,
+    moves each member's shares into it (with their times) and deletes
+    the members' circles."""
+    from sqlalchemy import text
+    _db.session.execute(text("DROP INDEX IF EXISTS ix_circle_cohort_id"))
+    _db.session.commit()
+    cid, _codes = _admitted_group(app)
+    group, _ = _group(cid)
+    mara, ben = _user("mara"), _user("ben")
+    old = Circle(user_id=mara.id, cohort_id=cid, name="First Eight")
+    _db.session.add(old)
+    _db.session.flush()
+    for person in (ben, _user("peter")):
+        _db.session.add(CircleMember(circle_id=old.id, user_id=person.id))
+    entry = Node(user_id=mara.id, human_owner_id=mara.id,
+                 node_type="user", privacy_level="circles", ai_usage="chat")
+    entry.set_content("MARA-OLD-SHARE")
+    _db.session.add(entry)
+    _db.session.flush()
+    entry.audience_root_id = entry.id
+    then = datetime.utcnow() - timedelta(days=3)
+    _db.session.add(NodeCircle(node_id=entry.id, circle_id=old.id,
+                               shared_at=then))
+    _db.session.commit()
+    ch.sync_cohort_circles(_db.session.get(Cohort, cid))
+    _db.session.commit()
+    assert [c.id for c in Circle.query.filter_by(cohort_id=cid)] == [group.id]
+    row = NodeCircle.query.filter_by(node_id=entry.id).one()
+    assert row.circle_id == group.id and row.shared_at == then
+    assert _can_read(app, "ben", entry.id)
+    assert _can_read(app, "peter", entry.id)
 
 
 def test_the_group_page_is_for_members_only(app):
@@ -823,13 +957,8 @@ def test_the_group_page_is_for_members_only(app):
     assert _client(app, "eve").get("/api/cohort/page").status_code == 403
     assert _client(app, "eve").get(
         "/api/cohort/page?cohort=first-eight").status_code == 403
-    mara_circle, _ = _members_of("mara", cid)
     # Mara shares an entry with the group; Ben and Peter find it there.
-    r = _client(app, "mara").post("/api/nodes/", json={
-        "content": "For the group: my week", "privacy_level": "circles",
-        "ai_usage": "chat", "circle_ids": [mara_circle.id]})
-    assert r.status_code == 201, r.get_json()
-    nid = r.get_json()["id"]
+    nid = _share_with_group(app, "mara", cid, "For the group: my week")
     for who in ("ben", "peter", "mara"):
         page = _client(app, who).get("/api/cohort/page").get_json()
         assert [e["node_id"] for e in page["entries"]] == [nid], who
@@ -839,7 +968,9 @@ def test_the_group_page_is_for_members_only(app):
             "peter", "ben", "mara"]
         assert page["members"][0]["is_founder"] is True
     page = _client(app, "ben").get("/api/cohort/page").get_json()
-    assert page["circle_id"] == _members_of("ben", cid)[0].id
+    assert page["circle_id"] == _group(cid)[0].id
+    assert _client(app, "peter").get("/api/cohort/page").get_json()[
+        "circle_id"] == _group(cid)[0].id
     assert page["cohort"]["call_url"] == "https://call.example/eight"
     assert not _can_read(app, "chidi", nid)
 
@@ -892,7 +1023,6 @@ def test_a_member_admitted_later_reads_what_the_group_shared_before(app):
     Ordinary circles keep their default: a person their owner adds reads
     new entries only."""
     cid, codes = _admitted_group(app)
-    mara_circle, _ = _members_of("mara", cid)
     r = _client(app, "mara").post("/api/nodes/", json={
         "content": "Hello, I am Mara", "privacy_level": "private",
         "ai_usage": "chat"})
@@ -909,6 +1039,7 @@ def test_a_member_admitted_later_reads_what_the_group_shared_before(app):
     assert p.post(f"/api/admin/cohorts/{cid}/invitations/{iid}/admit"
                   ).status_code == 200
     assert _can_read(app, "chidi", intro_id)
+    assert _group(cid)[1] == ["ben", "chidi", "mara", "peter"]
     page = _client(app, "chidi").get("/api/cohort/page").get_json()
     assert [e["node_id"] for e in page["entries"]] == [intro_id]
     intros = {m["username"]: m["intro_node_id"] for m in page["members"]}
@@ -930,15 +1061,16 @@ def test_a_member_admitted_later_reads_what_the_group_shared_before(app):
 
 def test_leaving_a_group_circle_is_refused_with_the_way_out(app):
     cid, _codes = _admitted_group(app)
-    mara_circle, _ = _members_of("mara", cid)
-    r = _client(app, "mara").post("/api/nodes/", json={
-        "content": "group words", "privacy_level": "circles",
-        "ai_usage": "chat", "circle_ids": [mara_circle.id]})
-    nid = r.get_json()["id"]
-    r = _client(app, "ben").post("/api/circles/leave", json={"entry_id": nid})
-    assert r.status_code == 409 and r.get_json()["code"] == "cohort_circle"
-    assert "tell Peter" in r.get_json()["error"]
-    assert _can_read(app, "ben", nid)
+    nid = _share_with_group(app, "mara", cid, "group words")
+    pid = _share_with_group(app, "peter", cid, "founder's words")
+    for entry in (nid, pid):
+        for route in ("/api/circles/leave/preview", "/api/circles/leave"):
+            r = _client(app, "ben").post(route, json={"entry_id": entry})
+            assert r.status_code == 409, (route, r.get_json())
+            assert r.get_json()["code"] == "cohort_circle"
+            assert "tell Peter" in r.get_json()["error"]
+        assert _can_read(app, "ben", entry)
+    assert "ben" in _group(cid)[1]
 
 
 # ── The free period ─────────────────────────────────────────────────────
@@ -1105,11 +1237,7 @@ def test_an_introduction_cannot_share_an_ai_reply_from_anothers_thread(app):
     ben took the entry back (the audience route's 404, the same answer
     as for a node that does not exist)."""
     cid, _codes = _admitted_group(app)
-    ben_circle, _ = _members_of("ben", cid)
-    r = _client(app, "ben").post("/api/nodes/", json={
-        "content": "BEN-GROUP-ENTRY", "privacy_level": "circles",
-        "ai_usage": "chat", "circle_ids": [ben_circle.id]})
-    entry = r.get_json()["id"]
+    entry = _share_with_group(app, "ben", cid, "BEN-GROUP-ENTRY")
     r = _client(app, "mara").post("/api/nodes/", json={
         "content": "mara replies", "privacy_level": "circles",
         "ai_usage": "chat", "parent_id": entry})
@@ -1172,15 +1300,14 @@ def test_a_deleted_members_invitation_is_never_accepted_again(app):
     for c in (code, ben_code):
         assert p.post(f"/api/admin/cohorts/{cid}/invitations/"
                       f"{_inv(c).id}/admit").status_code == 200
-    assert _members_of("peter", cid)[1] == ["ben", "eve"]
+    assert _group(cid)[1] == ["ben", "eve", "peter"]
     _delete_account("eve")
     body = app.test_client().get(f"/api/invitation/{code}").get_json()
     assert body["state"] == "closed" and "letter" not in body
     assert ch.invitation_state(_inv(code)) == "closed"
     assert _claim(app, "chidi", code).status_code == 409
     assert _client(app, "chidi").get("/api/cohort/page").status_code == 403
-    assert _members_of("peter", cid)[1] == ["ben"]
-    assert _members_of("ben", cid)[1] == ["peter"]
+    assert _group(cid)[1] == ["ben", "peter"]
 
 
 def test_an_invitation_accepted_once_is_claimed_without_its_account(app):
@@ -1375,33 +1502,22 @@ def test_an_invitation_needs_a_handle_unless_the_dev_setting_is_on(app):
 
 def test_declining_after_admission_leaves_the_group(app):
     cid, codes = _admitted_group(app)
-    ben_circle, _ = _members_of("ben", cid)
-    r = _client(app, "ben").post("/api/nodes/", json={
-        "content": "BEN-BEFORE", "privacy_level": "circles",
-        "ai_usage": "chat", "circle_ids": [ben_circle.id]})
-    before = r.get_json()["id"]
+    before = _share_with_group(app, "ben", cid, "BEN-BEFORE")
     assert _can_read(app, "mara", before)
     assert _client(app, "mara").post(
         f"/api/invitation/{codes['mara']}/decline").status_code == 200
-    assert _members_of("peter", cid)[1] == ["ben"]
-    assert _members_of("ben", cid)[1] == ["peter"]
-    assert Circle.query.filter_by(user_id=_user("mara").id,
-                                  cohort_id=cid).count() == 0
+    assert _group(cid)[1] == ["ben", "peter"]
     assert not _can_read(app, "mara", before)
+    assert _can_read(app, "peter", before)
     assert _client(app, "mara").get("/api/cohort/page").status_code in (
         403, 404)
 
 
 def test_a_closed_member_no_longer_opens_group_entries(app):
     cid, codes = _admitted_group(app)
-    mara_circle, _ = _members_of("mara", cid)
 
     def share(text):
-        r = _client(app, "mara").post("/api/nodes/", json={
-            "content": text, "privacy_level": "circles", "ai_usage": "chat",
-            "circle_ids": [_members_of("mara", cid)[0].id]})
-        assert r.status_code == 201, r.get_json()
-        return r.get_json()["id"]
+        return _share_with_group(app, "mara", cid, text)
     before = share("MARA-BEFORE")
     assert _can_read(app, "ben", before)
     iid = _inv(codes["ben"]).id
@@ -1587,18 +1703,14 @@ def test_the_interview_prompt_mentions_a_profile_only_when_there_is_one(app):
 
 def test_a_note_about_a_group_share_names_the_group(app):
     cid, _codes = _admitted_group(app)
-    mara_circle, _ = _members_of("mara", cid)
-    r = _client(app, "mara").post("/api/nodes/", json={
-        "content": "For the group", "privacy_level": "circles",
-        "ai_usage": "chat", "circle_ids": [mara_circle.id]})
-    assert r.status_code == 201, r.get_json()
-    nid = r.get_json()["id"]
-    notes = [n for n in _client(app, "ben").get("/api/updates").get_json()[
-        "notifications"] if n.get("node_id") == nid]
-    assert len(notes) == 1
-    assert notes[0]["group"] == "First Eight"
-    assert notes[0]["title"] == "@mara shared an entry with First Eight."
-    assert ch.group_of_share(nid, _user("mara").id, _user("chidi").id) is None
+    nid = _share_with_group(app, "mara", cid, "For the group")
+    for who in ("ben", "peter"):
+        notes = [n for n in _client(app, who).get("/api/updates").get_json()[
+            "notifications"] if n.get("node_id") == nid]
+        assert len(notes) == 1, who
+        assert notes[0]["group"] == "First Eight"
+        assert notes[0]["title"] == "@mara shared an entry with First Eight."
+    assert ch.group_of_share(nid, _user("chidi").id) is None
 
 
 def test_a_closed_members_group_entries_go_back_to_only_me(app):
@@ -1606,17 +1718,10 @@ def test_a_closed_members_group_entries_go_back_to_only_me(app):
     him, and says so: Only me, not "circles" with no circle behind it.
     An entry also shared with someone else keeps that audience."""
     cid, codes = _admitted_group(app)
-    ben_circle, _ = _members_of("ben", cid)
-    ben = _client(app, "ben")
-    only_group = ben.post("/api/nodes/", json={
-        "content": "For the group only", "privacy_level": "circles",
-        "ai_usage": "chat", "circle_ids": [ben_circle.id]}).get_json()["id"]
-    also_chidi = ben.post("/api/nodes/", json={
-        "content": "For the group and Chidi", "privacy_level": "circles",
-        "ai_usage": "chat", "circle_ids": [ben_circle.id],
-        "circle_usernames": "chidi"})
-    assert also_chidi.status_code == 201, also_chidi.get_json()
-    also_chidi = also_chidi.get_json()["id"]
+    only_group = _share_with_group(app, "ben", cid, "For the group only")
+    also_chidi = _share_with_group(app, "ben", cid, "For the group and Chidi",
+                                   usernames="chidi")
+    mara_own = _share_with_group(app, "mara", cid, "MARA-STAYS")
     assert _can_read(app, "mara", only_group)
     iid = _inv(codes["ben"]).id
     r = _client(app, "peter").post(
@@ -1629,3 +1734,8 @@ def test_a_closed_members_group_entries_go_back_to_only_me(app):
     kept = _db.session.get(Node, also_chidi)
     assert kept.privacy_level == "circles"
     assert not _can_read(app, "mara", also_chidi)
+    assert NodeCircle.query.filter_by(node_id=also_chidi).count() == 0
+    # The others' shares stay in the group's circle; Ben reads them no
+    # more.
+    assert _can_read(app, "peter", mara_own)
+    assert not _can_read(app, "ben", mara_own)

@@ -1284,7 +1284,8 @@ def _enforce_node_content_encryption(mapper, connection, node):
 
 class Circle(db.Model):
     """A named list of people, owned by one user. Only the owner sees the
-    circle, its name and who is in it."""
+    circle, its name and who is in it (except a first-cohort group's
+    circle, which its people see and share with: ``cohort_id``)."""
     __tablename__ = "circle"
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
@@ -1292,12 +1293,13 @@ class Circle(db.Model):
     name = db.Column(db.String(80), nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow,
                            nullable=False)
-    # The first cohort (experiment): the circle Loore keeps for one member
-    # of a cohort, holding every other member (utils/cohort.py
-    # sync_cohort_circles). Its owner can't rename or delete it or change
-    # its people by hand. NULL for every circle a person made.
+    # The first cohort (experiment): the one circle Loore keeps for a
+    # cohort, owned by its founder and holding the members and the founder
+    # (utils/cohort.py sync_cohort_circles). Everyone in it may share with
+    # it; nobody can rename or delete it or change its people by hand.
+    # NULL for every circle a person made. Unique: one circle per cohort.
     cohort_id = db.Column(db.Integer, db.ForeignKey("cohort.id"),
-                          nullable=True, index=True)
+                          nullable=True, unique=True, index=True)
 
 
 class Cohort(db.Model):

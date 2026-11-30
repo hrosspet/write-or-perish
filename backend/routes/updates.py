@@ -131,8 +131,8 @@ def _circle_notes(rows):
         # Shared with a first-cohort group the reader belongs to: the
         # note says so, and offers no "Don't show" (the group is an
         # audience its members joined; hiding stays on Shared with you).
-        from backend.utils.cohort import group_of_share
-        group = group_of_share(node.id, actor.id, current_user.id)
+        from backend.utils.cohort import group_name_of_share
+        group = group_name_of_share(node.id, current_user.id)
         out.append({
             "id": n.id,
             "type": n.type,

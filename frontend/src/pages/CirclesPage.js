@@ -183,12 +183,14 @@ function CircleCard({ circle, open, onToggle, onChanged, onDeleted }) {
           </button>
         )}
       </div>
-      {/* A circle Loore keeps for a group of the first cohort: its name
-          and its people follow the group (the server refuses changes). */}
+      {/* The one circle Loore keeps for a group of the first cohort: its
+          founder's, which everyone in the group shares with; its name and
+          its people follow the group (the server refuses changes). */}
       {kept && (
         <div style={{ ...hintStyle, fontSize: '0.875rem' }}>
-          Loore keeps this circle for {circle.cohort.name}: its name and its
-          members change only with the group.
+          Loore keeps this circle for {circle.cohort.name}. Everyone in the
+          group can share with it and reads what is shared with it. Its name
+          and its members change only with the group.
         </div>
       )}
 

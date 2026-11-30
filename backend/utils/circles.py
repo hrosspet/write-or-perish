@@ -253,6 +253,18 @@ def own_circle(circle_id, user_id):
     return Circle.query.filter_by(id=circle_id, user_id=user_id).first()
 
 
+def usable_circle(circle_id, user_id):
+    """A circle the user may share with: their own, or (the first cohort,
+    COHORT_V1 only) the group's circle they are in, which its founder
+    owns and every member shares with. Any other circle, someone else's
+    included, looks the same as one that does not exist."""
+    circle = own_circle(circle_id, user_id)
+    if circle is not None:
+        return circle
+    from backend.utils.cohort import member_group_circle
+    return member_group_circle(circle_id, user_id)
+
+
 def circle_members(circle_ids):
     """{circle_id: [(CircleMember, User)]} ordered by name, in one query."""
     out = {cid: [] for cid in circle_ids}
@@ -434,11 +446,11 @@ def audience_for_viewer(node, viewer_id):
 
 def resolve_audience(user, circle_ids, usernames):
     """(circles, people) the user asked to share with. Raises
-    AudienceError for a circle that is not theirs, a name nobody has, or
-    too many names."""
+    AudienceError for a circle they may not share with (usable_circle), a
+    name nobody has, or too many names."""
     circles = []
     for cid in circle_ids or []:
-        circle = own_circle(cid, user.id)
+        circle = usable_circle(cid, user.id)
         if circle is None:
             raise AudienceError("That circle no longer exists.",
                                 code="circle_not_found")
@@ -994,7 +1006,7 @@ def names_not_taken_off(node, usernames, usernames_from):
 def set_audience(node, user, circle_ids, usernames, now=None,
                  usernames_from=None):
     """Make *node* a shared entry read by *circle_ids* (the user's own
-    circles) and *usernames* (for this entry only), replacing what it
+    circles, or a first-cohort group's circle they are in) and *usernames* (for this entry only), replacing what it
     was shared with. A circle it was already shared with keeps the time
     of that share, which a member's "Only new entries" cut-off is
     compared with. People who can read it now and could not before get
@@ -1637,7 +1649,11 @@ def user_rows_filters(user_id, everything=True, before=None):
     def until(cond, column):
         return cond if before is None else and_(cond, column <= before)
 
-    circles = until(Circle.user_id == user_id, Circle.created_at)
+    # A first-cohort group's circle stays: it holds what the members
+    # shared with the group (their shares, not the founder's own, whose
+    # rows go with his entries).
+    circles = until(and_(Circle.user_id == user_id,
+                         Circle.cohort_id.is_(None)), Circle.created_at)
     own_circles = select(Circle.id).where(circles)
     return (
         (NodeCircle, NodeCircle.circle_id.in_(own_circles), "node_circle"),
