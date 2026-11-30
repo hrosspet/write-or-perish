@@ -101,6 +101,9 @@ REPORT_AI_OFF = ("The report is set to No AI, so Loore can't draft from it. "
                  "You can write your introduction yourself.")
 DECLINE_NOT_YOURS = ("Only the person who accepted this invitation can "
                      "decline it.")
+DECLINE_NOT_FOR_YOU = ("This invitation is for someone else, so only they "
+                       "can decline it.")
+WAITLIST_YOURS = "This invitation is for you."
 
 
 def cohort_circle_text(cohort):
@@ -558,6 +561,219 @@ def claim_refusal(inv, user):
     return None
 
 
+# ── Someone else at an invitation's link ────────────────────────────────
+#
+# Peter, 2026-11-30: "anyone else can click the link for the Loore
+# interview. What will happen to them? I suggest they should go to a
+# waiting list (same as in Alpha, but it would say Beta). I, as the admin,
+# will be notified about it with info whether they are in CA and whether
+# we have a profile for them." An account that signs in with X from an
+# invitation's page (either button) and is not the one invited waits for
+# the founder through the Alpha's own waiting list: not approved, held
+# from letting itself in (``approval_hold_at``, as the gate's daily hold
+# does), until the admin's Activate. The founder gets the existing admin
+# notice email and finds the account in Admin -> Cohorts.
+
+# The session key that carries an invitation's code through the round trip
+# to X (routes/auth.login, as the referral invite's code travels).
+LINK_SESSION_KEY = "cohort_link_code"
+_LINK_CODE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+# How long the notice waits for the Community Archive before it says
+# "unknown" (the lookup's own default can take minutes with its retries).
+ARCHIVE_LOOKUP_SECONDS = 10
+
+
+def remember_link_code(code):
+    """A sign-in with X starts: keep *code* (an invitation's, from its
+    page) for the return from X, or forget the one an earlier start in
+    this browser left. Nothing while COHORT_V1 is off."""
+    from flask import session
+    if cohort_enabled() and isinstance(code, str) and _LINK_CODE.match(code):
+        session[LINK_SESSION_KEY] = code
+    else:
+        session.pop(LINK_SESSION_KEY, None)
+
+
+def invitation_is_for(inv, user):
+    """*inv* is *user*'s: the account it is bound to, or (before anyone
+    accepted it) the X account it was made for (its X id, else its handle
+    as seen at the last X sign-in). An invitation made without a handle
+    (only where COHORT_ALLOW_OPEN_INVITATIONS is on) is anyone's until it
+    is accepted. Ids and handles only."""
+    if inv is None or user is None:
+        return False
+    if is_claimed(inv):
+        return inv.user_id is not None and inv.user_id == user.id
+    if not inv.x_handle:
+        return True
+    if inv.x_id:
+        return bool(user.twitter_id) and user.twitter_id == inv.x_id
+    return (user.twitter_handle or "").lower() == inv.x_handle
+
+
+def is_founder_of(inv, user):
+    cohort = db.session.get(Cohort, inv.cohort_id) if inv else None
+    return bool(cohort is not None and user is not None
+                and cohort.owner_user_id == user.id)
+
+
+def came_through(user, inv, now=None):
+    """*user* came to *inv*'s page and is not the person it is for: put
+    them on the waiting list (not approved, held from letting itself in
+    while payments are on, the gate's own hold), mark where they came
+    from, and queue the founder's notice. Nothing for the invited
+    account, the founder, an account already let in, a blocked or
+    deleting one, or one marked before (one notice per account). Returns
+    True when marked now. Commits."""
+    from backend.utils.approval import counts_as_approved, is_blocked
+    if inv is None or user is None or invitation_is_for(inv, user):
+        return False
+    if is_founder_of(inv, user) or user.came_through_invitation_id:
+        return False
+    if (user.deleted_at is not None or is_blocked(user)
+            or counts_as_approved(user)):
+        return False
+    now = now or datetime.utcnow()
+    user.came_through_invitation_id = inv.id
+    user.came_through_at = now
+    if user.approval_hold_at is None:
+        user.approval_hold_at = now
+    db.session.commit()
+    queue_came_through_notice(user.id)
+    return True
+
+
+def note_link_sign_in(user, code):
+    """The X sign-in that *code* rode in on (routes/auth._finish_x_sign_in,
+    before the sign-in is recorded): came_through for an account that is
+    not the invitation's. Never raises: the sign-in goes on whatever
+    happens here."""
+    if not code or not cohort_enabled() or user is None:
+        return False
+    try:
+        return came_through(user, invitation_by_code(code))
+    except Exception:  # noqa: BLE001 - never in the way of a sign-in
+        logger.exception("Could not note an invitation-link sign-in "
+                         "for user %s", getattr(user, "id", None))
+        db.session.rollback()
+        return False
+
+
+def queue_came_through_notice(user_id):
+    """The founder's notice, in the background: the Community Archive
+    lookup must not hold up a sign-in. A queue that can't be reached is
+    logged; the account still waits, and Admin -> Cohorts lists it."""
+    try:
+        from backend.tasks.cohort_report import notify_came_through
+        notify_came_through.delay(user_id)
+    except Exception:  # noqa: BLE001 - logged; nothing else depends on it
+        logger.exception("Came-through notice for user %s not queued",
+                         user_id)
+
+
+def archive_status(user):
+    """Whether the account's X handle is in the Community Archive: True,
+    False (not there, or there for another X account), or None (not
+    known: no handle, no key, or the lookup failed). One lookup with a
+    short time budget."""
+    from backend.utils import community_archive as ca
+    handle = (user.twitter_handle or "").strip()
+    if not handle:
+        return None
+    try:
+        account = ca.fetch_account(handle, timeout=ARCHIVE_LOOKUP_SECONDS)
+    except Exception:  # noqa: BLE001 - "unknown", never an error
+        logger.warning("Community Archive lookup failed for user %s",
+                       user.id, exc_info=True)
+        return None
+    if account is None:
+        return False
+    found = str(account.get("account_id") or "")
+    return not (user.twitter_id and found and found != str(user.twitter_id))
+
+
+def profile_prepared(user_id):
+    """A profile with text exists for the account in this Loore. Reads no
+    content (the stored text's length only)."""
+    from backend.models import UserProfile
+    return db.session.query(UserProfile.id).filter(
+        UserProfile.user_id == user_id,
+        func.length(UserProfile.content) > 0).first() is not None
+
+
+def send_came_through_notice(user_id, look_up=True):
+    """The founder's notice about an account that came through an
+    invitation's link: its X handle and Loore name, which invitation, and
+    whether it is in the Community Archive and has a prepared profile.
+    No content of theirs. The archive answer is kept on the account for
+    Admin -> Cohorts. Returns True when the email was handed over."""
+    user = db.session.get(User, user_id)
+    if user is None or not user.came_through_invitation_id:
+        return False
+    inv = db.session.get(CohortInvitation, user.came_through_invitation_id)
+    cohort = db.session.get(Cohort, inv.cohort_id) if inv else None
+    in_archive = archive_status(user) if look_up else None
+    user.came_through_in_archive = in_archive
+    db.session.commit()
+    from backend.utils.email import send_admin_came_through_notice
+    send_admin_came_through_notice(
+        x_handle=user.twitter_handle, username=user.username,
+        cohort_name=cohort.name if cohort else None,
+        invited_handle=inv.x_handle if inv else None,
+        in_archive=in_archive, has_profile=profile_prepared(user.id))
+    return True
+
+
+def came_through_rows(cohort):
+    """Admin -> Cohorts' "Came through an invitation link": the accounts
+    that came through one of *cohort*'s links, oldest first. Names,
+    times and yes/no only."""
+    from backend.utils.approval import counts_as_approved
+    inv_ids = {i.id: i for i in CohortInvitation.query.filter_by(
+        cohort_id=cohort.id)}
+    if not inv_ids:
+        return []
+    users = (User.query.filter(
+        User.came_through_invitation_id.in_(list(inv_ids)),
+        User.deleted_at.is_(None))
+        .order_by(User.came_through_at.asc(), User.id.asc()).all())
+    invited = [i for i in inv_ids.values() if is_live(i)]
+    rows = []
+    for u in users:
+        # An invitation of this group made for them since (an open one,
+        # made without a handle, is nobody's in particular).
+        mine = any(i.user_id == u.id
+                   or (i.x_handle and invitation_is_for(i, u))
+                   for i in invited)
+        via = inv_ids[u.came_through_invitation_id]
+        rows.append({
+            "user_id": u.id,
+            "username": u.username,
+            "x_handle": u.twitter_handle,
+            "came_at": u.came_through_at,
+            "invitation_for": via.x_handle,
+            "waiting": not counts_as_approved(u),
+            "in_archive": u.came_through_in_archive,
+            "has_profile": profile_prepared(u.id),
+            "invited": mine,
+        })
+    return rows
+
+
+def waitlist_fields(user):
+    """The current-user payload's ``cohort_waitlist`` (COHORT_V1 only): for
+    an account waiting because it came through an invitation's link, the
+    group and founder the waiting page names; else None."""
+    from backend.utils.approval import counts_as_approved
+    if not user.came_through_invitation_id or counts_as_approved(user):
+        return None
+    inv = db.session.get(CohortInvitation, user.came_through_invitation_id)
+    cohort = db.session.get(Cohort, inv.cohort_id) if inv else None
+    if cohort is None:
+        return None
+    return {"cohort": cohort.name, "founder": founder_name(cohort)}
+
+
 # ── The interview ───────────────────────────────────────────────────────
 
 def _plain(text):
@@ -995,11 +1211,17 @@ def page_entries(cohort, viewer_id, limit=PAGE_ENTRIES):
 # ── The signed-in user's payload ────────────────────────────────────────
 
 def user_fields(user):
-    """The current-user payload's ``cohort`` (COHORT_V1 only; no key
-    while it is off): for an account with a live invitation or a
-    founder, what the NavBar link and the first-page redirect need."""
+    """The current-user payload's ``cohort`` and ``cohort_waitlist``
+    (COHORT_V1 only; no keys while it is off). ``cohort``: for an account
+    with a live invitation or a founder, what the NavBar link and the
+    first-page redirect need. ``cohort_waitlist``: waitlist_fields."""
     if not cohort_enabled() or user is None:
         return {}
+    return {**_cohort_role_fields(user),
+            "cohort_waitlist": waitlist_fields(user)}
+
+
+def _cohort_role_fields(user):
     inv = invitation_for_user(user.id)
     if is_live(inv):
         cohort = db.session.get(Cohort, inv.cohort_id)

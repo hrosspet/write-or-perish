@@ -14,6 +14,13 @@ import { errorSentence, forgetCohortCode, rememberCohortCode } from '../utils/co
 // me" declines and asks nothing more. Once the invitation was accepted,
 // declined or closed, the page says so in one sentence instead of the
 // letter (the server no longer sends it).
+//
+// Someone else at the link (Peter, 2026-11-30): signed out, one quiet line
+// under the buttons names whom the invitation is for and offers the
+// waiting list for the Beta (Sign in with X, after which the account waits
+// for the founder). Signed in with an account that is not the invited one,
+// the letter stays readable and the two buttons give way to the waiting
+// list; "Not for me" is the invited person's only.
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL || '';
 
@@ -26,7 +33,29 @@ export const INVITATION_TEXT = {
   closed: 'This invitation is closed.',
   justDeclined: 'You declined the invitation. Nothing more is needed from you.',
   startNote: 'Next you sign in with your X account and choose whether to talk or type.',
+  othersJoin: 'Join the waiting list for the Beta',
+  forOnePerson: 'This invitation is for one person.',
+  tryLoore: 'If you want to try Loore, join the waiting list for the Beta.',
+  onWaitlist: 'You are on the waiting list for the Beta.',
+  joinButton: 'Join the waiting list',
+  continueLink: 'Continue',
 };
+
+// The quiet line for a visitor who is not signed in.
+export function notYouLine(handle) {
+  return handle ? `This invitation is for @${handle}. Not you?` : 'This invitation is for one person. Not you?';
+}
+
+// For a signed-in account that is not the invited one.
+export function signOutHint(handle) {
+  return handle ? `If you are @${handle}, sign out and open this link again.` : null;
+}
+
+// Sign in with X from this page: the code rides along, so that an account
+// that is not the invited one waits for the founder from its first step.
+export function xSignInUrl(next, code) {
+  return `${backendUrl}/auth/login?next=${encodeURIComponent(next)}&cohort=${encodeURIComponent(code)}`;
+}
 
 const styles = `
   .loore-invitation {
@@ -148,6 +177,20 @@ const styles = `
     text-decoration: none;
   }
   .loore-invitation-link:hover { text-decoration: underline; }
+  .loore-invitation-quiet {
+    border: 0;
+    padding: 0;
+    background: transparent;
+    font: inherit;
+    color: var(--accent);
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .loore-invitation-quiet:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
   .loore-invitation-error {
     font-family: var(--sans);
     font-weight: 300;
@@ -225,7 +268,27 @@ export default function InvitationPage() {
       navigate(next);
       return;
     }
-    window.location.href = `${backendUrl}/auth/login?next=${encodeURIComponent(next)}`;
+    window.location.href = xSignInUrl(next, code);
+  };
+
+  const joinSignedOut = () => {
+    window.location.href = xSignInUrl('/alpha-thank-you', code);
+  };
+
+  const join = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await api.post(`/invitation/${encodeURIComponent(code)}/waitlist`);
+      setInvitation((inv) => ({
+        ...inv,
+        viewer: { ...(inv.viewer || {}), on_waitlist: !!res.data.on_waitlist },
+      }));
+    } catch (err) {
+      setError(errorSentence(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const decline = async () => {
@@ -291,7 +354,66 @@ export default function InvitationPage() {
     );
   }
 
-  const { cohort, founder, letter } = invitation;
+  const { cohort, founder, letter, viewer } = invitation;
+  const handle = invitation.for || null;
+  // The server says who is looking (null: nobody signed in).
+  const isFounder = !!(viewer && viewer.founder);
+  const someoneElse = !!(viewer && !viewer.invited && !viewer.founder);
+  let actions;
+  if (isFounder) {
+    actions = (
+      <p className="loore-invitation-note">
+        You sent this invitation. {handle ? `@${handle}` : 'The person it is for'} sees
+        the buttons Start the interview and Not for me here.
+      </p>
+    );
+  } else if (someoneElse) {
+    const hint = signOutHint(handle);
+    actions = (
+      <div className="loore-invitation-others" style={{ marginTop: '2.75rem' }}>
+        <p className="loore-invitation-sentence">
+          {INVITATION_TEXT.forOnePerson}{' '}
+          {viewer.on_waitlist ? INVITATION_TEXT.onWaitlist : (!viewer.let_in && INVITATION_TEXT.tryLoore)}
+        </p>
+        {!viewer.let_in && !viewer.on_waitlist && (
+          <button type="button" className="loore-invitation-btn loore-invitation-start"
+            onClick={join} disabled={busy}>
+            {INVITATION_TEXT.joinButton}
+          </button>
+        )}
+        {viewer.on_waitlist && (
+          <Link className="loore-invitation-link" to="/">{INVITATION_TEXT.continueLink}</Link>
+        )}
+        {hint && <p className="loore-invitation-note">{hint}</p>}
+      </div>
+    );
+  } else {
+    actions = (
+      <>
+        <div className="loore-invitation-actions">
+          {/* Not while the session loads: a signed-in person goes straight
+              to /cohort, without a second sign-in. */}
+          <button type="button" className="loore-invitation-btn loore-invitation-start"
+            onClick={start} disabled={busy || loading}>
+            Start the interview
+          </button>
+          <button type="button" className="loore-invitation-btn loore-invitation-decline"
+            onClick={decline} disabled={busy}>
+            Not for me
+          </button>
+        </div>
+        {!user && !loading && <p className="loore-invitation-note">{INVITATION_TEXT.startNote}</p>}
+        {!viewer && !user && !loading && (
+          <p className="loore-invitation-note">
+            {notYouLine(handle)}{' '}
+            <button type="button" className="loore-invitation-quiet" onClick={joinSignedOut}>
+              {INVITATION_TEXT.othersJoin}
+            </button>.
+          </p>
+        )}
+      </>
+    );
+  }
   return (
     <Frame>
       <h1>A letter from {founder}</h1>
@@ -304,19 +426,7 @@ export default function InvitationPage() {
           <MarkdownBody paragraphMargin="0.8em 0">{cohort.about}</MarkdownBody>
         </section>
       )}
-      <div className="loore-invitation-actions">
-        {/* Not while the session loads: a signed-in person goes straight
-            to /cohort, without a second sign-in. */}
-        <button type="button" className="loore-invitation-btn loore-invitation-start"
-          onClick={start} disabled={busy || loading}>
-          Start the interview
-        </button>
-        <button type="button" className="loore-invitation-btn loore-invitation-decline"
-          onClick={decline} disabled={busy}>
-          Not for me
-        </button>
-      </div>
-      {!user && !loading && <p className="loore-invitation-note">{INVITATION_TEXT.startNote}</p>}
+      {actions}
       {error && <p role="alert" className="loore-invitation-error">{error}</p>}
     </Frame>
   );

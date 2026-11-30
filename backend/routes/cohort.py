@@ -282,10 +282,33 @@ def get_invitation(code):
         "cohort": {"name": cohort.name, "about": cohort.about},
         "founder": ch.founder_name(cohort),
         "state": state,
+        "viewer": _viewer_json(inv),
     }
     if state == "open":
         body["letter"] = inv.get_letter()
+        # Whom it is for, so that anyone else at the link is told and
+        # offered the waiting list (Peter, 2026-11-30). Null for an
+        # invitation made without a handle.
+        body["for"] = inv.x_handle
     return _no_store(jsonify(body)), 200
+
+
+def _viewer_json(inv):
+    """Who is looking, for the page's buttons: null when nobody is signed
+    in; else whether the invitation is theirs, whether they founded the
+    group, whether the account is let in, and whether it is on the
+    waiting list for having come through an invitation's link."""
+    if not current_user.is_authenticated:
+        return None
+    from backend.utils.approval import counts_as_approved
+    user = current_user._get_current_object()
+    return {
+        "invited": ch.invitation_is_for(inv, user),
+        "founder": ch.is_founder_of(inv, user),
+        "let_in": counts_as_approved(user),
+        "on_waitlist": bool(user.came_through_invitation_id)
+        and not counts_as_approved(user),
+    }
 
 
 @invitation_bp.route("/<code>/decline", methods=["POST"])
@@ -305,10 +328,39 @@ def decline_invitation(code):
             current_user.is_authenticated and current_user.id == inv.user_id):
         return _no_store(jsonify({"error": ch.DECLINE_NOT_YOURS,
                                   "code": "cohort_not_yours"})), 403
+    # A signed-in account that is not the invited one does not decline
+    # someone else's invitation (Peter, 2026-11-30: "Not for me" is the
+    # invited person's). Signed out, the page can't tell who is there.
+    if current_user.is_authenticated and not ch.invitation_is_for(
+            inv, current_user):
+        return _no_store(jsonify({"error": ch.DECLINE_NOT_FOR_YOU,
+                                  "code": "cohort_not_yours"})), 403
     inv.declined_at = _now()
     _sync_if_member(inv)
     db.session.commit()
     return _no_store(jsonify({"state": "declined"})), 200
+
+
+@invitation_bp.route("/<code>/waitlist", methods=["POST"])
+def join_waitlist(code):
+    """A signed-in account at the page of an invitation that is not
+    theirs joins the waiting list for the Beta (Peter, 2026-11-30):
+    utils/cohort.came_through, as an X sign-in from the page does. An
+    account let in already stays as it is (``waiting`` false). Reachable
+    for an account waiting for approval (the invitation's routes are)."""
+    if not current_user.is_authenticated:
+        return _no_store(jsonify({"error": "Authentication required"})), 401
+    inv = ch.invitation_by_code(code)
+    if inv is None:
+        return _no_store(_not_found()[0]), 404
+    user = current_user._get_current_object()
+    if ch.invitation_is_for(inv, user) or ch.is_founder_of(inv, user):
+        return _no_store(jsonify({"error": ch.WAITLIST_YOURS,
+                                  "code": "cohort_is_yours"})), 409
+    ch.came_through(user, inv)
+    viewer = _viewer_json(inv)
+    return _no_store(jsonify({"waiting": not viewer["let_in"],
+                              "on_waitlist": viewer["on_waitlist"]})), 200
 
 
 # ── The invited person ──────────────────────────────────────────────────
@@ -939,7 +991,11 @@ def _apply_cohort_fields(cohort, data, creating=False):
 @cohort_admin_bp.route("", methods=["GET"])
 def admin_list_cohorts():
     return jsonify({"cohorts": [_admin_cohort_json(c) for c in
-                                ch.owned_cohorts(current_user.id)]}), 200
+                                ch.owned_cohorts(current_user.id)],
+                    # The free period's length by default: the trial's
+                    # (Peter, 2026-11-30); the form fills Free until with it.
+                    "free_days": int(current_app.config.get(
+                        "SUBSCRIPTION_TRIAL_DAYS", 14) or 0)}), 200
 
 
 @cohort_admin_bp.route("", methods=["POST"])
@@ -995,8 +1051,11 @@ def admin_list_invitations(cohort_id):
     rows = (CohortInvitation.query.filter_by(cohort_id=cohort.id)
             .order_by(CohortInvitation.created_at.asc(),
                       CohortInvitation.id.asc()).all())
+    came = [dict(r, came_at=iso_utc(r["came_at"]))
+            for r in ch.came_through_rows(cohort)]
     return jsonify({"invitations": [_admin_invitation_json(i)
-                                    for i in rows]}), 200
+                                    for i in rows],
+                    "came_through": came}), 200
 
 
 @cohort_admin_bp.route("/<int:cohort_id>/invitations", methods=["POST"])

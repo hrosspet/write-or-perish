@@ -16,7 +16,9 @@ jest.mock('./MarkdownBody', () => ({ children }) => <div>{children}</div>);
 
 import React from 'react';
 import { render, screen, act, fireEvent, within } from '@testing-library/react';
-import AdminCohorts, { cohortBody, formFromCohort, invitationActions } from './AdminCohorts';
+import AdminCohorts, {
+  cameThroughState, cohortBody, formFromCohort, freeUntilDefault, invitationActions,
+} from './AdminCohorts';
 
 const COHORT = {
   id: 1, slug: 'first-eight', name: 'First Eight', about: 'Eight people.',
@@ -239,4 +241,67 @@ test('on a narrow screen each invitation is a card with its actions in view', as
   } finally {
     window.matchMedia = realMatchMedia;
   }
+});
+
+// Peter, 2026-11-30: the free period is the trial's, and the accounts
+// that came through a link meant for someone else are listed with their
+// actions.
+
+test('a new cohort is free for the trial\'s length from today by default', () => {
+  expect(freeUntilDefault(14, new Date(2026, 10, 30, 23, 30))).toBe('2026-12-14');
+  expect(freeUntilDefault(14, new Date(2026, 11, 25))).toBe('2027-01-08');
+  expect(freeUntilDefault(0)).toBe('');
+  expect(formFromCohort(null, 14).free_until).toBe(freeUntilDefault(14));
+  // An existing cohort keeps its own date, also an empty one.
+  expect(formFromCohort({ ...COHORT, free_until: null }, 14).free_until).toBe('');
+});
+
+test('the new-cohort form starts with the trial\'s length', async () => {
+  mockGet.mockImplementation((url) => {
+    if (url === '/admin/cohorts') return Promise.resolve({ data: { cohorts: [], free_days: 14 } });
+    return Promise.reject(new Error(url));
+  });
+  await act(async () => { render(<AdminCohorts />); });
+  expect(screen.getByLabelText('Free until')).toHaveValue(freeUntilDefault(14));
+  expect(screen.getByText(/two group calls/)).toBeInTheDocument();
+});
+
+const came = (overrides) => ({
+  user_id: 40, username: 'zed', x_handle: 'zed', came_at: '2026-11-30T09:00:00Z',
+  invitation_for: 'mara', waiting: true, in_archive: true, has_profile: false,
+  invited: false, ...overrides,
+});
+
+test('who came through a link: invite fills the form, Activate is the Users tab\'s', async () => {
+  let rows = [came(), came({ user_id: 41, username: 'yan', x_handle: 'yan', in_archive: null })];
+  mockGet.mockImplementation((url) => {
+    if (url === '/admin/cohorts') return Promise.resolve({ data: { cohorts: [COHORT], free_days: 14 } });
+    if (url === '/admin/cohorts/1/invitations') {
+      return Promise.resolve({ data: { invitations: [], came_through: rows } });
+    }
+    return Promise.reject(new Error(url));
+  });
+  mockPost.mockReset();
+  mockPost.mockImplementation(() => {
+    rows = [came({ waiting: false }), rows[1]];
+    return Promise.resolve({ data: { approved: true } });
+  });
+  await act(async () => { render(<AdminCohorts />); });
+  const list = screen.getByRole('list', { name: 'Came through an invitation link' });
+  const [zed, yan] = within(list).getAllByRole('listitem');
+  expect(within(zed).getByText(/@zed · Waiting/)).toBeInTheDocument();
+  expect(within(zed).getByText(/through the link for @mara\. In the Community Archive: yes\. Profile prepared: no\./))
+    .toBeInTheDocument();
+  expect(within(yan).getByText(/In the Community Archive: unknown/)).toBeInTheDocument();
+  fireEvent.click(within(yan).getByRole('button', { name: 'Invite to this group' }));
+  expect(screen.getByLabelText('X handle')).toHaveValue('yan');
+  await act(async () => {
+    fireEvent.click(within(zed).getByRole('button', { name: 'Activate' }));
+  });
+  expect(mockPost).toHaveBeenCalledWith('/admin/users/40/toggle');
+  const after = within(screen.getByRole('list', { name: 'Came through an invitation link' }))
+    .getAllByRole('listitem')[0];
+  expect(within(after).getByText(/@zed · Let in/)).toBeInTheDocument();
+  expect(within(after).queryByRole('button', { name: 'Activate' })).toBeNull();
+  expect(cameThroughState(came({ invited: true }))).toBe('Invited');
 });

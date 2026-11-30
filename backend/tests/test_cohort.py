@@ -82,6 +82,9 @@ def _make_app():
     app.config["FRONTEND_BUILD_DIR"] = None
     app.config["PUBLIC_BASE_URL"] = "https://loore.org"
     app.config["DEFAULT_LLM_MODEL"] = "gpt-5"
+    app.config["FRONTEND_URL"] = "https://app.example"
+    app.config["TWITTER_API_KEY"] = "fake"
+    app.config["TWITTER_API_SECRET"] = "fake"
     app.config["SUPPORTED_MODELS"] = {
         "gpt-5": {"provider": "openai", "api_model": "gpt-5"},
         "claude-x": {"provider": "anthropic", "api_model": "claude-x"},
@@ -102,6 +105,12 @@ def _make_app():
     from backend.utils.subscriptions import block_accounts_without_subscription
     app.before_request(block_accounts_without_subscription)
 
+    from backend.oauth import init_twitter_blueprint
+    from backend.routes.admin import admin_bp
+    from backend.routes.auth import auth_bp
+    app.register_blueprint(auth_bp, url_prefix="/auth")
+    app.register_blueprint(admin_bp, url_prefix="/api/admin")
+    init_twitter_blueprint(app)
     from backend.routes.circles import circles_bp
     from backend.routes.cohort import (
         cohort_admin_bp, cohort_bp, invitation_bp)
@@ -1746,3 +1755,233 @@ def test_a_closed_members_group_entries_go_back_to_only_me(app):
     # more.
     assert _can_read(app, "peter", mara_own)
     assert not _can_read(app, "ben", mara_own)
+
+
+# ── Someone else at the link (Peter, 2026-11-30) ────────────────────────
+
+def _x(x_id, screen_name, authorized=True):
+    x = MagicMock()
+    x.authorized = authorized
+    x.get.return_value = MagicMock(
+        ok=True, json=lambda: {"id": x_id, "screen_name": screen_name})
+    return x
+
+
+def _x_sign_in(app, code, x_id, screen_name, next_url="/alpha-thank-you"):
+    """Sign in with X from an invitation's page: the start carries the
+    code, X's return makes or finds the account. Returns (client, the
+    redirect)."""
+    from unittest.mock import patch
+    client = app.test_client()
+    with patch("backend.routes.auth.twitter",
+               _x(x_id, screen_name, authorized=False)):
+        client.get(f"/auth/login?next={next_url}&cohort={code}")
+    with patch("backend.routes.auth.twitter", _x(x_id, screen_name)):
+        r = client.get("/auth/login")
+    assert r.status_code == 302, r.data
+    return client, r.headers["Location"]
+
+
+@pytest.fixture
+def notices(monkeypatch):
+    """The notice task, recorded instead of queued; the archive answers
+    from a table; the email is recorded."""
+    queued, sent = [], []
+    monkeypatch.setattr(cohort_tasks, "notify_came_through",
+                        MagicMock(delay=lambda uid: queued.append(uid)))
+    from backend.utils import community_archive, email
+    archive = {"zed": "950"}
+
+    def fetch(handle, timeout=None):
+        assert timeout == ch.ARCHIVE_LOOKUP_SECONDS
+        x_id = archive.get(handle.lower())
+        return {"account_id": x_id, "username": handle} if x_id else None
+    monkeypatch.setattr(community_archive, "fetch_account", fetch)
+    monkeypatch.setattr(email, "send_admin_came_through_notice",
+                        lambda **kw: sent.append(kw))
+    return {"queued": queued, "sent": sent, "archive": archive}
+
+
+def test_someone_else_signing_in_from_the_link_waits_and_peter_is_told(
+        app, notices):
+    """Payments on. Zed, whom the invitation is not for, signs in with X
+    from Mara's link: his account is made and waits on the waiting list
+    (not let in by the gate, so no trial of his own), it records the
+    link it came through, and the founder's notice says his handle, the
+    invitation, that he is in the Community Archive and has no profile.
+    Nothing of the letter or of anyone's writing is in the notice."""
+    from backend.utils import approval
+    app.config["PAYMENTS_ENABLED"] = True
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    client, location = _x_sign_in(app, code, "950", "zed")
+    assert location.endswith("/alpha-thank-you")
+    zed = User.query.filter_by(twitter_id="950").one()
+    assert zed.came_through_invitation_id == _inv(code).id
+    assert zed.came_through_at is not None
+    assert not zed.approved and zed.approval_hold_at is not None
+    # The gate does not let him in by himself: he waits for Peter.
+    assert approval.let_in_at_gate(zed) is False
+    assert not zed.approved
+    assert notices["queued"] == [zed.id]
+
+    assert ch.send_came_through_notice(zed.id) is True
+    (notice,) = notices["sent"]
+    assert notice == {"x_handle": "zed", "username": zed.username,
+                      "cohort_name": "First Eight", "invited_handle": "mara",
+                      "in_archive": True, "has_profile": False}
+    assert _db.session.get(User, zed.id).came_through_in_archive is True
+    assert LETTER not in json.dumps(notice)
+
+    # His own payload says why he waits; the page knows he is not invited.
+    me = client.get("/api/dashboard/").get_json()["user"]
+    assert me["cohort_waitlist"] == {"cohort": "First Eight",
+                                     "founder": "Peter"}
+    body = client.get(f"/api/invitation/{code}").get_json()
+    assert body["for"] == "mara"
+    assert body["viewer"] == {"invited": False, "founder": False,
+                              "let_in": False, "on_waitlist": True}
+
+    # Peter's Admin -> Cohorts lists him, without the letter.
+    data = _client(app, "peter").get(
+        f"/api/admin/cohorts/{cid}/invitations").get_json()
+    (row,) = data["came_through"]
+    assert row["username"] == zed.username and row["x_handle"] == "zed"
+    assert row["invitation_for"] == "mara"
+    assert row["waiting"] is True and row["in_archive"] is True
+    assert row["has_profile"] is False and row["invited"] is False
+    assert LETTER not in json.dumps(row)
+    # Activate (the Users tab's action) lets him in; he no longer waits.
+    r = _client(app, "peter").post(f"/api/admin/users/{zed.id}/toggle")
+    assert r.status_code == 200, r.get_json()
+    _db.session.expire_all()
+    zed = _db.session.get(User, zed.id)
+    assert zed.approved and zed.approval_hold_at is None
+    assert ch.waitlist_fields(zed) is None
+    (row,) = _client(app, "peter").get(
+        f"/api/admin/cohorts/{cid}/invitations").get_json()["came_through"]
+    assert row["waiting"] is False
+
+
+def test_a_failed_archive_lookup_says_unknown_and_never_blocks_the_sign_in(
+        app, notices, monkeypatch):
+    from backend.utils import community_archive
+    cid = _cohort(app)
+    code = _invite(app, cid)
+
+    def down(handle, timeout=None):
+        raise community_archive.CommunityArchiveError("no key")
+    monkeypatch.setattr(community_archive, "fetch_account", down)
+    # The queue itself is down too: the sign-in still goes through.
+    monkeypatch.setattr(cohort_tasks, "notify_came_through",
+                        MagicMock(delay=MagicMock(
+                            side_effect=ConnectionError("no broker"))))
+    _client_, location = _x_sign_in(app, code, "951", "yan")
+    assert location.endswith("/alpha-thank-you")
+    yan = User.query.filter_by(twitter_id="951").one()
+    assert yan.came_through_invitation_id == _inv(code).id
+    assert ch.send_came_through_notice(yan.id) is True
+    assert notices["sent"][0]["in_archive"] is None
+    assert _db.session.get(User, yan.id).came_through_in_archive is None
+    from backend.utils.email import _yes_no_unknown
+    assert _yes_no_unknown(None) == "unknown"
+
+
+def test_the_invited_person_signing_in_from_the_link_is_not_on_the_list(
+        app, notices):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    client, location = _x_sign_in(app, code, X_IDS["mara"], "mara",
+                                  next_url="/cohort")
+    assert location.endswith("/cohort")
+    mara = _user("mara")
+    assert mara.came_through_invitation_id is None and mara.approved
+    assert notices["queued"] == []
+    assert client.post("/api/cohort/claim", json={"code": code}
+                       ).status_code == 200
+    # Nor the founder, nor an account let in already, nor anyone with the
+    # flag off.
+    assert ch.came_through(_user("peter"), _inv(code)) is False
+    assert ch.came_through(_user("ben"), _inv(code)) is False
+    app.config["COHORT_V1"] = False
+    _x_sign_in(app, code, "952", "xia")
+    assert User.query.filter_by(
+        twitter_id="952").one().came_through_invitation_id is None
+
+
+def test_payments_off_someone_else_waits_as_in_the_alpha(app, notices):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _x_sign_in(app, code, "953", "wil")
+    wil = User.query.filter_by(twitter_id="953").one()
+    assert not wil.approved and wil.came_through_invitation_id is not None
+    assert notices["queued"] == [wil.id]
+    # One notice per account: a second visit adds nothing.
+    _x_sign_in(app, code, "953", "wil")
+    assert notices["queued"] == [wil.id]
+
+
+def test_a_signed_in_account_that_is_not_invited_reads_the_letter_and_joins(
+        app, notices):
+    """Signed in with another account: the letter is there, Not for me
+    is refused, and the account joins the waiting list from the page. An
+    account let in already stays as it is."""
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    vic = User(username="vic", twitter_id="954", twitter_handle="vic",
+               default_ai_usage="chat", approved=False)
+    _db.session.add(vic)
+    _db.session.commit()
+    c = _client(app, "vic")
+    body = c.get(f"/api/invitation/{code}").get_json()
+    assert body["letter"] == LETTER and body["for"] == "mara"
+    assert body["viewer"] == {"invited": False, "founder": False,
+                              "let_in": False, "on_waitlist": False}
+    r = c.post(f"/api/invitation/{code}/decline")
+    assert r.status_code == 403 and r.get_json()["code"] == "cohort_not_yours"
+    assert _inv(code).declined_at is None
+    r = c.post(f"/api/invitation/{code}/waitlist")
+    assert r.status_code == 200
+    assert r.get_json() == {"waiting": True, "on_waitlist": True}
+    assert _user("vic").came_through_invitation_id == _inv(code).id
+    assert notices["queued"] == [_user("vic").id]
+    # Ben is let in already: nothing changes for him.
+    b = _client(app, "ben")
+    assert b.get(f"/api/invitation/{code}").get_json()["viewer"][
+        "let_in"] is True
+    assert b.post(f"/api/invitation/{code}/waitlist").get_json() == {
+        "waiting": False, "on_waitlist": False}
+    assert _user("ben").came_through_invitation_id is None
+    assert b.post(f"/api/invitation/{code}/decline").status_code == 403
+    # The founder: his own group's invitation is not his to decline, and
+    # he is not put on a list.
+    p = _client(app, "peter")
+    assert p.get(f"/api/invitation/{code}").get_json()["viewer"][
+        "founder"] is True
+    assert p.post(f"/api/invitation/{code}/waitlist").status_code == 409
+    assert p.post(f"/api/invitation/{code}/decline").status_code == 403
+    # Mara, the invited one, may.
+    assert _claim(app, "mara", code).status_code == 200
+    assert _client(app, "mara").post(
+        f"/api/invitation/{code}/waitlist").status_code == 409
+    # Signed out nobody is asked who they are (the page can't tell).
+    anon = app.test_client().get(f"/api/invitation/{code}").get_json()
+    assert anon["viewer"] is None
+
+
+def test_peter_invites_someone_who_came_through_the_link(app, notices):
+    """"Invite to this cohort" for a row: the new invitation approves the
+    account the person signed in with, and the row says so."""
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _x_sign_in(app, code, X_IDS["dana"], "dana")
+    dana = User.query.filter_by(twitter_id=X_IDS["dana"]).one()
+    assert not dana.approved
+    new_code = _invite(app, cid, handle="dana")
+    _db.session.expire_all()
+    dana = _db.session.get(User, dana.id)
+    assert dana.approved
+    (row,) = _client(app, "peter").get(
+        f"/api/admin/cohorts/{cid}/invitations").get_json()["came_through"]
+    assert row["invited"] is True and row["waiting"] is False
+    assert _claim(app, "dana", new_code).status_code == 200

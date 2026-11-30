@@ -18,7 +18,7 @@ import { render, screen, act, fireEvent } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, Link, useLocation } from 'react-router-dom';
 import CohortArrival from './CohortArrival';
 import InterviewBackLink from './InterviewBackLink';
-import CohortWaitingNote, { waitingSentence } from './CohortWaitingNote';
+import CohortWaitingNote, { waitingSentence, waitlistSentence } from './CohortWaitingNote';
 import { markInterviewOpen, rememberCohortCode } from '../../utils/cohort';
 
 const CODE = 'Q2xvY2tfY29kZV9mb3JfdGVzdGluZzEy';
@@ -135,5 +135,18 @@ describe('CohortWaitingNote', () => {
     expect(mockGet).not.toHaveBeenCalled();
     expect(screen.queryByRole('status')).toBeNull();
     expect(waitingSentence({ ...OPEN, state: 'claimed' })).toBeNull();
+  });
+
+  test('an account that came through someone else\'s link reads that it is on the waiting list', async () => {
+    rememberCohortCode(CODE);
+    mockUser = { id: 9, approved: false, cohort: null,
+      cohort_waitlist: { cohort: 'First Eight', founder: 'Peter' } };
+    await act(async () => { render(<CohortWaitingNote />); });
+    // The server's own answer, without a second request.
+    expect(mockGet).not.toHaveBeenCalled();
+    expect(screen.getByRole('status')).toHaveTextContent(
+      "You opened Peter's invitation to First Eight. It is for one person, so this account is on "
+      + 'the waiting list for the Beta, and Peter has been told that you came through the link.');
+    expect(waitlistSentence(null)).toBeNull();
   });
 });

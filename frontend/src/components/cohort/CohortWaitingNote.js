@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import api from '../../api';
+import { useUser } from '../../contexts/UserContext';
 import { pendingCohortCode } from '../../utils/cohort';
 
 // On the waiting page (an account not approved yet, payments off): this
@@ -15,18 +16,32 @@ export function waitingSentence(invitation) {
     + `the X account ${founder} sent the link to: sign out, open the link again, and sign in with that X account.`;
 }
 
+// An account that came through an invitation's link without being the
+// person invited (Peter, 2026-11-30): it waits on the waiting list for the
+// Beta, and the founder was told (user.cohort_waitlist).
+export function waitlistSentence(waitlist) {
+  if (!waitlist || !waitlist.cohort) return null;
+  const { cohort, founder } = waitlist;
+  return `You opened ${founder}'s invitation to ${cohort}. It is for one person, so this account is on `
+    + `the waiting list for the Beta, and ${founder} has been told that you came through the link. `
+    + `If the invitation is for you, sign out, open the link again, and sign in with the X account ${founder} sent it to.`;
+}
+
 export default function CohortWaitingNote() {
+  const { user } = useUser();
+  const waitlist = user && user.cohort_waitlist;
   const [sentence, setSentence] = useState(null);
   useEffect(() => {
     const code = pendingCohortCode();
-    if (!code) return undefined;
+    if (!code || waitlist) return undefined;
     let alive = true;
     api.get(`/invitation/${encodeURIComponent(code)}`)
       .then((res) => { if (alive) setSentence(waitingSentence(res.data)); })
       .catch(() => {});
     return () => { alive = false; };
-  }, []);
-  if (!sentence) return null;
+  }, [waitlist]);
+  const shown = waitlistSentence(waitlist) || sentence;
+  if (!shown) return null;
   return (
     <p role="status" style={{
       fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.98rem',
@@ -35,7 +50,7 @@ export default function CohortWaitingNote() {
       border: '1px solid var(--border)', borderRadius: 12, padding: '1.2rem 1.5rem',
       textAlign: 'left',
     }}>
-      {sentence}
+      {shown}
     </p>
   );
 }

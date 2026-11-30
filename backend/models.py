@@ -461,6 +461,17 @@ class User(db.Model, UserMixin):
     # after the day's count has fallen. Cleared when the account is
     # approved. NULL: never held that way.
     approval_hold_at = db.Column(db.DateTime, nullable=True)
+    # The first cohort (experiment, COHORT_V1): this account signed in
+    # with X from the page of an invitation made for someone else, and
+    # waits for the founder (utils/cohort.note_link_sign_in; Peter,
+    # 2026-11-30). The invitation's id (no foreign key: an id that no
+    # longer resolves reads as none), when, and whether its X handle is in
+    # the Community Archive (NULL: not known, the lookup failed or was not
+    # made). NULL id: did not come that way.
+    came_through_invitation_id = db.Column(db.Integer, nullable=True,
+                                           index=True)
+    came_through_at = db.Column(db.DateTime, nullable=True)
+    came_through_in_archive = db.Column(db.Boolean, nullable=True)
     # Whether the account was approved when the admin blocked it (#697,
     # utils/approval.block), so Unblock restores exactly that. NULL: not
     # blocked by Block (an account deactivated before payments, or none).

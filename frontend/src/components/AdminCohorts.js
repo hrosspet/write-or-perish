@@ -15,6 +15,11 @@ import { errorSentence, fromLocalInput, toLocalInput } from '../utils/cohort';
 // himself, and follows each invitation by its state and times, with Call
 // done, Admit and Close. The server answers states, timestamps and the
 // founder's own letters only: nothing anyone wrote in Loore is here.
+// Below the invitations, the accounts that came through one of the
+// group's links without being the person invited (Peter, 2026-11-30):
+// they wait on the waiting list, and each row offers Invite to this group
+// (the new-invitation form, filled with the handle) and Activate (the
+// Users tab's own action).
 
 const inputStyle = {
   width: '100%', boxSizing: 'border-box', minHeight: '42px', padding: '0 12px',
@@ -87,8 +92,18 @@ const EMPTY_FORM = {
   next_call_at: '', question: '', free_until: '',
 };
 
-export function formFromCohort(c) {
-  if (!c) return { ...EMPTY_FORM };
+// The free period by default: the trial's length (the server's
+// SUBSCRIPTION_TRIAL_DAYS, sent with the cohorts), from today, as the
+// local date the date input shows.
+export function freeUntilDefault(days, now = new Date()) {
+  if (!days) return '';
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+export function formFromCohort(c, freeDays = 0) {
+  if (!c) return { ...EMPTY_FORM, free_until: freeUntilDefault(freeDays) };
   return {
     name: c.name || '',
     founder_name: c.founder_name || '',
@@ -156,8 +171,8 @@ function personOf(inv) {
   return opening ? `No handle: "${opening}…"` : 'No handle';
 }
 
-function CohortForm({ cohort, onSaved }) {
-  const [form, setForm] = useState(() => formFromCohort(cohort));
+function CohortForm({ cohort, onSaved, freeDays }) {
+  const [form, setForm] = useState(() => formFromCohort(cohort, freeDays));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -247,8 +262,10 @@ function CohortForm({ cohort, onSaved }) {
           onChange={set('free_until')} style={{ ...inputStyle, maxWidth: '220px' }} />
         <p style={hintStyle}>
           The last free day. Until then a person who accepted an invitation has
-          full access without a card. Empty: nobody gets access for free while
-          payments are on.
+          full access without a card, within the trial's limit on model costs
+          (counted from when they accepted). A new cohort starts with the
+          trial's length: Loore, the call with you, and two group calls.
+          Empty: nobody gets access for free while payments are on.
         </p>
       </div>
       <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -262,8 +279,18 @@ function CohortForm({ cohort, onSaved }) {
   );
 }
 
-function NewInvitation({ cohort, onAdded }) {
+function NewInvitation({ cohort, onAdded, fill }) {
   const [handle, setHandle] = useState('');
+  const handleRef = useRef(null);
+  // "Invite to this group" on a row below fills in the handle.
+  useEffect(() => {
+    if (!fill) return;
+    setHandle(fill.handle);
+    if (handleRef.current) {
+      handleRef.current.focus();
+      if (handleRef.current.scrollIntoView) handleRef.current.scrollIntoView({ block: 'center' });
+    }
+  }, [fill]);
   const [letter, setLetter] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -308,7 +335,7 @@ function NewInvitation({ cohort, onAdded }) {
       <h2 style={h2Style}>Add an invitation</h2>
       <div>
         <label htmlFor="invitation-handle" style={labelStyle}>X handle</label>
-        <input id="invitation-handle" type="text" value={handle} placeholder="@handle"
+        <input id="invitation-handle" ref={handleRef} type="text" value={handle} placeholder="@handle"
           autoCapitalize="none" autoCorrect="off" spellCheck={false}
           onChange={(e) => setHandle(e.target.value)} style={{ ...inputStyle, maxWidth: '320px' }} />
         <p style={hintStyle}>
@@ -549,7 +576,7 @@ function InvitationTable({ cohort, invitations, onChanged }) {
         open={!!closeAsk}
         title={`Close the invitation for ${closeAsk ? personOf(closeAsk) : ''}?`}
         body={closeAsk && closeAsk.admitted_at
-          ? 'They leave the group: they are taken out of every member\'s group circle and no longer read what the group shares. Their free period ends now. Loore tells nobody.'
+          ? 'They leave the group: they are taken out of the group\'s circle and no longer read what the group shares. What they shared only with the group goes back to Only me. Their free period ends now. Loore tells nobody.'
           : 'The invitation ends now: it can no longer be accepted or continued, and the free period ends for the person who accepted it. A report they sent stays theirs to take back. Loore tells nobody.'}
         note="This can't be undone from this page."
         confirmLabel="Close invitation"
@@ -565,15 +592,95 @@ function InvitationTable({ cohort, invitations, onChanged }) {
   );
 }
 
+function yesNo(value) {
+  if (value === null || value === undefined) return 'unknown';
+  return value ? 'yes' : 'no';
+}
+
+// What a row of "Came through an invitation link" says the account is now.
+export function cameThroughState(row) {
+  if (row.invited) return 'Invited';
+  return row.waiting ? 'Waiting' : 'Let in';
+}
+
+function CameThrough({ rows, onInvite, onChanged }) {
+  const [busyId, setBusyId] = useState(null);
+  const [error, setError] = useState('');
+  if (!rows || rows.length === 0) return null;
+  const activate = async (row) => {
+    setBusyId(row.user_id);
+    setError('');
+    try {
+      // The Users tab's Activate.
+      await api.post(`/admin/users/${row.user_id}/toggle`);
+      await onChanged();
+    } catch (err) {
+      setError(errorSentence(err));
+    }
+    setBusyId(null);
+  };
+  return (
+    <div style={{ ...boxStyle, maxWidth: '760px' }}>
+      <h2 style={h2Style}>Came through an invitation link</h2>
+      <p style={hintStyle}>
+        They signed in with X from an invitation made for someone else, and wait on the waiting list.
+      </p>
+      {error && <p role="alert" style={errorStyle}>{error}</p>}
+      <ul aria-label="Came through an invitation link" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+        {rows.map((row) => {
+          const handle = row.x_handle ? `@${row.x_handle}` : `@${row.username}`;
+          const busy = busyId === row.user_id;
+          return (
+            <li key={row.user_id} style={{
+              borderTop: '1px solid var(--border)', padding: '12px 0',
+              display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.88rem',
+            }}>
+              <div style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
+                {handle}
+                {row.x_handle && row.username && row.username.toLowerCase() !== row.x_handle.toLowerCase()
+                  ? ` (Loore: @${row.username})` : ''}
+                {' · '}{cameThroughState(row)}
+              </div>
+              <div style={{ color: 'var(--text-secondary)', fontSize: '0.82rem' }}>
+                {row.came_at ? `${formatDateTime(row.came_at)}, ` : ''}
+                through the link for {row.invitation_for ? `@${row.invitation_for}` : 'an invitation without a handle'}.
+                {' '}In the Community Archive: {yesNo(row.in_archive)}. Profile prepared: {yesNo(row.has_profile)}.
+              </div>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                {!row.invited && row.x_handle && (
+                  <button type="button" style={smallButton} disabled={busy}
+                    onClick={() => onInvite(row.x_handle)}>
+                    Invite to this group
+                  </button>
+                )}
+                {row.waiting && (
+                  <button type="button" style={smallButton} disabled={busy}
+                    onClick={() => activate(row)}>
+                    Activate
+                  </button>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 export default function AdminCohorts() {
   const [cohorts, setCohorts] = useState(null);
   const [selected, setSelected] = useState(null); // a cohort id, or 'new'
   const [invitations, setInvitations] = useState([]);
+  const [cameThrough, setCameThrough] = useState([]);
+  const [freeDays, setFreeDays] = useState(0);
+  const [fill, setFill] = useState(null);
   const [error, setError] = useState('');
 
   const loadCohorts = useCallback(() => api.get('/admin/cohorts')
     .then((res) => {
       const list = res.data.cohorts || [];
+      setFreeDays(res.data.free_days || 0);
       setCohorts(list);
       setSelected((current) => current || (list.length ? list[0].id : 'new'));
       return list;
@@ -589,11 +696,13 @@ export default function AdminCohorts() {
   const loadInvitations = useCallback(async () => {
     if (!cohortId) {
       setInvitations([]);
+      setCameThrough([]);
       return;
     }
     try {
       const res = await api.get(`/admin/cohorts/${cohortId}/invitations`);
       setInvitations(res.data.invitations || []);
+      setCameThrough(res.data.came_through || []);
     } catch (err) {
       setError(errorSentence(err, 'Invitations could not be loaded.'));
     }
@@ -662,14 +771,16 @@ export default function AdminCohorts() {
       {error && <p role="alert" style={{ ...errorStyle, marginBottom: '12px' }}>{error}</p>}
       {/* Keyed by the cohort: its fields are read once when it is
           opened, so reloading the counts never drops unsaved edits. */}
-      <CohortForm key={cohortId || 'new'} cohort={cohort} onSaved={onSaved} />
+      <CohortForm key={cohortId || 'new'} cohort={cohort} onSaved={onSaved} freeDays={freeDays} />
       {cohort && (
         <>
-          <NewInvitation cohort={cohort} onAdded={refresh} />
+          <NewInvitation cohort={cohort} onAdded={refresh} fill={fill} />
           <div style={{ ...boxStyle, maxWidth: 'none' }}>
             <h2 style={h2Style}>Invitations</h2>
             <InvitationTable cohort={cohort} invitations={invitations} onChanged={refresh} />
           </div>
+          <CameThrough rows={cameThrough} onChanged={refresh}
+            onInvite={(handle) => setFill({ handle, at: Date.now() })} />
         </>
       )}
     </div>

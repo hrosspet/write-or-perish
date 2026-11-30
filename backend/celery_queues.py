@@ -134,6 +134,9 @@ TASK_QUEUES = {
     # the person waits for on the page.
     "backend.tasks.cohort_report.draft_cohort_report": _I,
     "backend.tasks.cohort_report.draft_cohort_intro": _I,
+    # The founder's notice about someone who came through an invitation's
+    # link (nobody waits for it).
+    "backend.tasks.cohort_report.notify_came_through": _B,
 }
 
 # The queues each worker reads while the split is on.

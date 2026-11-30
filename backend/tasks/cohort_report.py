@@ -18,6 +18,10 @@ is billed to their account (request_type "cohort_report" /
 answer, a text cut off at the output cap or an error marks the draft
 failed, and the page offers to ask again; nothing is half saved. The cap
 leaves room for a model's reasoning (utils/cohort.draft_output_cap).
+
+Also the founder's notice about an account that came through an
+invitation's link without being the person invited (notify_came_through;
+no model call).
 """
 import logging
 from datetime import datetime
@@ -251,3 +255,19 @@ def draft_cohort_report(invitation_id, stamp=None):
 def draft_cohort_intro(invitation_id, stamp=None):
     with flask_app.app_context():
         return run_intro_draft(invitation_id, stamp)
+
+
+@celery.task
+def notify_came_through(user_id):
+    """The founder's notice about an account that came through an
+    invitation's link (utils/cohort.send_came_through_notice): in the
+    background, so that the Community Archive lookup never holds up the
+    sign-in."""
+    with flask_app.app_context():
+        try:
+            return ch.send_came_through_notice(user_id)
+        except Exception:  # noqa: BLE001 - a notice; the account waits anyway
+            logger.exception("Came-through notice for user %s failed",
+                             user_id)
+            db.session.rollback()
+            return False

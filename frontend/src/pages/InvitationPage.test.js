@@ -138,12 +138,14 @@ test('signed out, Start the interview keeps the code and goes to X sign-in, back
   expect(screen.getByText(INVITATION_TEXT.startNote)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Start the interview' }));
   expect(pendingCohortCode()).toBe(CODE);
-  expect(assigned).toMatch(/\/auth\/login\?next=%2Fcohort$/);
+  expect(assigned).toMatch(new RegExp(`/auth/login\\?next=%2Fcohort&cohort=${CODE}$`));
 });
 
 test('signed in, Start the interview keeps the code and opens /cohort', async () => {
   mockUser = { id: 5, username: 'mara', approved: true };
-  mockGet.mockResolvedValue({ data: OPEN });
+  mockGet.mockResolvedValue({
+    data: { ...OPEN, for: 'mara', viewer: { invited: true, founder: false, let_in: true, on_waitlist: false } },
+  });
   await renderPage();
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start the interview' }));
@@ -151,4 +153,64 @@ test('signed in, Start the interview keeps the code and opens /cohort', async ()
   expect(pendingCohortCode()).toBe(CODE);
   expect(assigned).toBeNull();
   expect(screen.getByText('COHORT PAGE')).toBeInTheDocument();
+});
+
+// Someone else at the link (Peter, 2026-11-30).
+
+test('signed out, one quiet line names whom it is for and offers the waiting list', async () => {
+  mockGet.mockResolvedValue({ data: { ...OPEN, for: 'mara', viewer: null } });
+  await renderPage();
+  expect(screen.getByRole('button', { name: 'Start the interview' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Not for me' })).toBeInTheDocument();
+  expect(screen.getByText(/This invitation is for @mara\. Not you\?/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Join the waiting list for the Beta' }));
+  expect(assigned).toMatch(new RegExp(`/auth/login\\?next=%2Falpha-thank-you&cohort=${CODE}$`));
+  // Joining keeps no code for /cohort: it is not their invitation.
+  expect(pendingCohortCode()).toBeNull();
+});
+
+test('signed in as someone else: the letter stays, the buttons give way to the waiting list', async () => {
+  mockUser = { id: 9, username: 'zed', approved: false };
+  mockGet.mockResolvedValue({
+    data: { ...OPEN, for: 'mara', viewer: { invited: false, founder: false, let_in: false, on_waitlist: false } },
+  });
+  mockPost.mockResolvedValue({ data: { waiting: true, on_waitlist: true } });
+  await renderPage();
+  expect(screen.getByRole('heading', { name: 'A letter from Peter' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Start the interview' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Not for me' })).toBeNull();
+  expect(screen.getByText(
+    'This invitation is for one person. If you want to try Loore, join the waiting list for the Beta.',
+  )).toBeInTheDocument();
+  expect(screen.getByText('If you are @mara, sign out and open this link again.')).toBeInTheDocument();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Join the waiting list' }));
+  });
+  expect(mockPost).toHaveBeenCalledWith(`/invitation/${CODE}/waitlist`);
+  expect(screen.getByText(/You are on the waiting list for the Beta\./)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Join the waiting list' })).toBeNull();
+  expect(screen.getByRole('link', { name: 'Continue' })).toBeInTheDocument();
+});
+
+test('signed in as someone already in Loore: one sentence, no waiting list', async () => {
+  mockUser = { id: 3, username: 'ben', approved: true };
+  mockGet.mockResolvedValue({
+    data: { ...OPEN, for: 'mara', viewer: { invited: false, founder: false, let_in: true, on_waitlist: false } },
+  });
+  await renderPage();
+  expect(screen.getByText(/A letter from Peter/)).toBeInTheDocument();
+  expect(screen.getByText('This invitation is for one person.')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /waiting list/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Not for me' })).toBeNull();
+});
+
+test('the founder reads his letter as it is, without the buttons', async () => {
+  mockUser = { id: 1, username: 'peter', approved: true };
+  mockGet.mockResolvedValue({
+    data: { ...OPEN, for: 'mara', viewer: { invited: false, founder: true, let_in: true, on_waitlist: false } },
+  });
+  await renderPage();
+  expect(screen.getByText(/You sent this invitation\. @mara sees/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Not for me' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start the interview' })).toBeNull();
 });
