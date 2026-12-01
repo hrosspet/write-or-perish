@@ -1,6 +1,6 @@
 # cohort_intro
 
-How to wire it: system prompt of the background draft. The user message is the person's report draft with every part they blacked out replaced by `[redacted]` (round 3: the introduction is built only from what was not blacked out; the free section, which was for the founder, is not in it). Output is the introduction text only.
+How to wire it: system prompt of the background draft. The user message is the report as the person sent it (the node Send made, never the draft), each run of bars replaced by `[redacted]` and without the free section, which was for the founder (round 3: the introduction is built only from what was not blacked out). Output is the introduction text only.
 
 ---
 

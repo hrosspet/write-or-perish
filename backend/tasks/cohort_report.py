@@ -8,9 +8,9 @@ edit wins.
 
 * The report reads the person's own interview thread and nothing else
   (utils/cohort.interview_transcript: their nodes, AI-readable only).
-* The introduction reads the person's own report draft with every part
-  they blacked out replaced by a marker (utils/cohort.intro_source_text),
-  never the interview, never the text under a redaction.
+* The introduction reads the report as the person sent it, each run of
+  bars replaced by a marker (utils/cohort.intro_source_text): never the
+  draft, never the interview, never the text under a redaction.
 
 The model is the person's own, chosen the way their replies are
 (llm_nodes.pick_model_for_generation): never another provider. The call
@@ -181,6 +181,12 @@ def run_report_draft(invitation_id, stamp=None):
             inv.report_task_status = ch.FAILED
             db.session.commit()
             return None
+        # The row is held while the draft and its redactions change
+        # together, and read again: a redaction made meanwhile is seen.
+        inv = ch.lock_invitation(inv)
+        if not _ours(inv, "report_task_status", stamp):
+            db.session.commit()
+            return None
         node = _save_node(user, draft, sources)
         inv.report_node_id = node.id
         # The redactions were made on the draft this one replaces: they
@@ -207,17 +213,16 @@ def run_intro_draft(invitation_id, stamp=None):
     if inv is None:
         return None
     try:
-        report = (db.session.get(Node, inv.report_node_id)
-                  if inv.report_node_id else None)
+        # The report as it was sent (round 3), never the draft: nothing
+        # the person blacked out is in it, whatever the draft is now.
+        report = ch.sent_report(inv, user.id)
         if (not _may_call(user) or not inv.admitted_at
-                or not ch.own_node(report, user.id)
+                or report is None
                 or report.ai_usage not in AI_ALLOWED):
             inv.intro_task_status = ch.FAILED
             db.session.commit()
             return None
-        # The report as the person sent it: the draft with what they
-        # blacked out left out (each part marked, never its text).
-        text = ch.intro_source_text(inv, report)
+        text = ch.intro_source_text(report)
         if not text:
             inv.intro_task_status = ch.NOTHING
             db.session.commit()

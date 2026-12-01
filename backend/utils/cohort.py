@@ -82,8 +82,8 @@ MAX_FREE_CHARS = 10_000
 FREE_HEADING = "Anything else"
 # What every redacted character becomes in the text the founder reads.
 REDACTION_CHAR = "█"
-# What a run of redacted characters becomes in the text the introduction
-# is drafted from (the model never reads what was blacked out).
+# What a run of bars becomes in the text the introduction is drafted from
+# (the report as sent: the model never reads what was blacked out).
 REDACTED_FOR_MODEL = "[redacted]"
 
 # ── Plain sentences the routes answer with ──────────────────────────────
@@ -131,6 +131,10 @@ REDACTIONS_EXIST = ("Drafting again discards your redactions. Confirm it "
                     "to go on.")
 REPORT_CHANGED = ("Your report changed in another window. Check it again, "
                   "then send.")
+DRAFT_CHANGED = ("Your draft changed since you blacked parts of it out, so "
+                 "those parts are no longer marked. Check it again, then "
+                 "send.")
+DRAFTING_NOW = "Loore is writing a new draft. Send it when it is ready."
 REDACTION_INVALID = ("That part of the report is no longer there. Reload "
                      "the page.")
 NO_DRAFT = "There is no draft to redact."
@@ -1294,19 +1298,6 @@ def redacted_text(text, ranges):
     return "".join(chars)
 
 
-def text_for_model(text, ranges):
-    """*text* with each redacted range replaced by REDACTED_FOR_MODEL:
-    what a model may read of a redacted report (the introduction's
-    draft). The blacked-out characters are not in it."""
-    out, at = [], 0
-    for s, e in sorted(ranges):
-        out.append(text[at:s])
-        out.append(REDACTED_FOR_MODEL)
-        at = e
-    out.append(text[at:])
-    return "".join(out)
-
-
 def draft_base(node):
     """Which version of the draft *node* redactions belong to: its id and
     how many times it was edited (every edit through the node route keeps
@@ -1352,6 +1343,68 @@ def clear_redactions(inv):
         inv.report_redaction_rev = (inv.report_redaction_rev or 0) + 1
 
 
+def shared_with_founder(inv, node):
+    """*node* is a shared entry the cohort's founder reads now."""
+    from backend.utils.circles import is_shared_entry, reader_ids
+    cohort = db.session.get(Cohort, inv.cohort_id)
+    if node is None or cohort is None or not cohort.owner_user_id:
+        return False
+    return (is_shared_entry(node)
+            and cohort.owner_user_id in reader_ids(node.id))
+
+
+def sent_report(inv, user_id):
+    """The report as the founder reads it: the node of the person's own
+    that Send made (round 3), or, for a report sent in an earlier round,
+    the draft itself while it is still shared with the founder."""
+    def alive(node_id):
+        node = db.session.get(Node, node_id) if node_id else None
+        return node if own_node(node, user_id) else None
+    node = alive(inv.report_sent_node_id)
+    if node is not None:
+        return node
+    if inv.report_sent_node_id is None and inv.report_sent_at:
+        draft = alive(inv.report_node_id)
+        if draft is not None and shared_with_founder(inv, draft):
+            return draft
+    return None
+
+
+def redactions_stale(inv, draft):
+    """Redactions are kept but do not belong to *draft* as it is now (a
+    new draft, or an edit made elsewhere). Whatever reads the draft for
+    someone else must then stop, not read it unredacted."""
+    return bool(inv.report_redactions) and (
+        draft is None or inv.report_redaction_base != draft_base(draft))
+
+
+def claim_redaction_rev(inv, seen_rev):
+    """One conditional update: the redaction counter moves from
+    *seen_rev* (the state the request checked) to the next, or nothing
+    happens because another request moved it first. Of a redaction and a
+    Send at the same moment, one goes on and the other is refused, so a
+    report never goes out without a redaction just made. Returns True for
+    the request that moved it; *inv* is then read again (the caller
+    commits)."""
+    seen = seen_rev or 0
+    moved = CohortInvitation.query.filter(
+        CohortInvitation.id == inv.id,
+        func.coalesce(CohortInvitation.report_redaction_rev, 0) == seen,
+    ).update({CohortInvitation.report_redaction_rev: seen + 1},
+             synchronize_session=False)
+    db.session.flush()
+    db.session.refresh(inv)
+    return bool(moved)
+
+
+def lock_invitation(inv):
+    """Hold *inv*'s row until the caller commits and read it again (the
+    draft task, before it replaces the draft and its redactions).
+    PostgreSQL only; SQLite has one writer at a time anyway."""
+    return (CohortInvitation.query.filter_by(id=inv.id)
+            .populate_existing().with_for_update().one())
+
+
 def redaction_version(inv, draft, free):
     """An opaque token for the state the person sees: the count of
     redaction changes, and which draft and free-section nodes at which
@@ -1363,18 +1416,28 @@ def redaction_version(inv, draft, free):
             f"{part(free)}")
 
 
-def intro_source_text(inv, draft):
-    """What the introduction is drafted from: the person's draft with
-    each redacted part replaced by REDACTED_FOR_MODEL (the free section
-    was for the founder only). "" when nothing unredacted is left. Reads
-    the draft."""
-    if draft is None:
+_BARS = re.compile(f"{REDACTION_CHAR}+")
+
+
+def intro_source_text(sent):
+    """What the introduction is drafted from: the report as it was sent
+    (*sent*, the node Send made; never the draft, so nothing under a
+    redaction can reach it, whatever happened to the draft since), each
+    run of bars replaced by REDACTED_FOR_MODEL, without the free section
+    (sent last, for the founder). The prompt leaves out the sections that
+    were for the founder only. "" when nothing but bars and
+    markers is left. Reads the sent report."""
+    if sent is None:
         return ""
-    text = text_for_model(draft.get_content() or "",
-                          stored_redactions(inv, draft)).strip()
-    if not text.replace(REDACTED_FOR_MODEL, "").strip():
-        return ""
-    return text
+    text = sent.get_content() or ""
+    # The free section, sent last under its heading, was for the founder.
+    heading = f"## {FREE_HEADING}\n"
+    cut = 0 if text.startswith(heading) else text.rfind("\n" + heading)
+    if cut >= 0:
+        text = text[:cut]
+    text = _BARS.sub(REDACTED_FOR_MODEL, text).strip()
+    rest = re.sub(r"[#\s\-*>]", "", text.replace(REDACTED_FOR_MODEL, ""))
+    return text if rest else ""
 
 
 def report_text_to_send(draft_text, ranges, free_text):

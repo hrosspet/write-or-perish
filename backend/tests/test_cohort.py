@@ -1082,6 +1082,7 @@ def test_an_introduction_from_the_report_shared_with_the_group(app, _stubs):
     r = mara.post("/api/cohort/intro/draft")
     assert r.status_code == 409
     _own_draft(app, codes["mara"], "# My report\n\nMY-REPORT-TEXT")
+    assert _send(app).status_code == 200
     r = mara.post("/api/cohort/intro/draft")
     assert r.status_code == 202, r.get_json()
     call = _stubs[-1]
@@ -1639,6 +1640,8 @@ def test_no_introduction_from_a_report_set_to_no_ai(app, _stubs):
     node = _db.session.get(Node, rid)
     node.ai_usage = "none"
     _db.session.commit()
+    # Sent from a No AI draft: the report as sent is No AI too.
+    assert _send(app).status_code == 200
     r = mara.post("/api/cohort/intro/draft")
     assert r.status_code == 403 and r.get_json()["code"] == "ai_usage_none"
     assert "report is set to No AI" in r.get_json()["error"]
@@ -1662,6 +1665,7 @@ def test_a_draft_cut_off_at_the_output_cap_is_failed_not_saved(app, _stubs,
     cid, codes = _admitted_group(app)
     mara = _client(app, "mara")
     _own_draft(app, codes["mara"], "# My report\n\nI teach drawing.")
+    assert _send(app).status_code == 200
     cut = []
 
     def truncated(model_id, system, text, max_tokens, user_id):
@@ -2668,9 +2672,15 @@ def test_r3_redactions_are_validated_merged_and_kept_off_markers():
     # Only markers or a line break: nothing to black out.
     assert ch.normalize_redactions(text, [[0, 2]]) == []
     assert ch.normalize_redactions(text, [[21, 23]]) == []
-    # What a model may read: never the blacked-out text.
-    model = ch.text_for_model(text, [(body, body + 10)])
+    # What a model may read for the introduction: the report as sent,
+    # bars marked, the free section left out.
+    sent = Node(content=ch.report_text_to_send(
+        text, [(body, body + 10)], "FREE-FOR-PETER"))
+    model = ch.intro_source_text(sent)
     assert "I fear X." not in model and "[redacted]I hope Y." in model
+    assert "FREE-FOR-PETER" not in model and "Anything else" not in model
+    assert ch.intro_source_text(Node(content=ch.report_text_to_send(
+        text, ch.normalize_redactions(text, [[0, len(text)]]), ""))) == ""
 
 
 def test_r3_redaction_route_keeps_ranges_until_the_draft_changes(app):
@@ -2764,9 +2774,11 @@ def test_r3_the_sent_report_is_barred_and_the_founder_never_gets_the_text(
         "content": sent_node.get_content(), "privacy_level": "private"})
     _redact(app, {"ranges": [[0, len(REDACTION_DRAFT)]],
                   "free_text": ""})
-    assert _send(app).status_code == 200
-    sent = _db.session.get(Node, sid).get_content()
-    assert set(sent) <= {bar, "\n", "#", " ", "-"}
+    r = _send(app)
+    assert r.status_code == 200
+    sent = _db.session.get(Node, r.get_json()["report"]["sent_node_id"]
+                           ).get_content()
+    assert set(sent) <= {bar, "\n", "#", " "}
 
 
 def test_r3_taken_back_she_changes_her_redactions_and_sends_again(app):
@@ -2774,52 +2786,39 @@ def test_r3_taken_back_she_changes_her_redactions_and_sends_again(app):
     _own_draft(app, _code, REDACTION_DRAFT)
     at = REDACTION_DRAFT.index(SECRET)
     _redact(app, {"add": [at, at + len(SECRET)]})
-    sid = _send(app).get_json()["report"]["sent_node_id"]
+    first = _send(app).get_json()["report"]["sent_node_id"]
     mara = _client(app, "mara")
     # While he can read it, nothing of it changes.
     r = mara.put("/api/cohort/report/redaction", json={
         "version": _redaction(app)["version"], "ranges": []})
     assert r.status_code == 409 and r.get_json()["code"] == "cohort_report_sent"
     # Taken back: her own draft, redactions still marked.
-    sent = _db.session.get(Node, sid)
-    assert mara.put(f"/api/nodes/{sid}", json={
+    sent = _db.session.get(Node, first)
+    assert mara.put(f"/api/nodes/{first}", json={
         "content": sent.get_content(),
         "privacy_level": "private"}).status_code == 200
-    assert not _can_read(app, "peter", sid)
+    assert not _can_read(app, "peter", first)
     me = mara.get("/api/cohort/me").get_json()["invitation"]
     assert me["report"]["shared_with_founder"] is False
     assert me["report"]["sent_at"] is not None
     state = _redaction(app)
     assert SECRET in state["text"]
     assert state["ranges"] == [[at, at + len(SECRET)]]
-    # She restores it, blacks out another word, and sends again: the same
-    # node, its text replaced, no version keeping the earlier one.
+    # She restores it, blacks out another word, and sends again: a new
+    # node (nothing made from the earlier text, such as its audio, comes
+    # with it), and the copy she took back goes.
     other = REDACTION_DRAFT.index(OTHER)
     _redact(app, {"ranges": [[other, other + len(OTHER)]]})
     r = _send(app)
     assert r.status_code == 200, r.get_json()
-    assert r.get_json()["report"]["sent_node_id"] == sid
-    text = _db.session.get(Node, sid).get_content()
+    second = r.get_json()["report"]["sent_node_id"]
+    assert second != first
+    text = _db.session.get(Node, second).get_content()
     assert SECRET in text and OTHER not in text
-    assert _can_read(app, "peter", sid)
-    from backend.models import NodeVersion
-    assert NodeVersion.query.filter_by(node_id=sid).count() == 0
-
-
-def test_r3_the_introduction_reads_only_what_was_not_blacked_out(
-        app, _stubs):
-    cid, codes = _admitted_group(app)
-    _own_draft(app, codes["mara"], REDACTION_DRAFT)
-    at = REDACTION_DRAFT.index(SECRET)
-    _redact(app, {"add": [at, at + len(SECRET)],
-                  "free_text": "FREE-FOR-PETER-ONLY"})
-    r = _client(app, "mara").post("/api/cohort/intro/draft")
-    assert r.status_code == 202, r.get_json()
-    call = _stubs[-1]
-    assert SECRET not in call["text"] and "[redacted]" in call["text"]
-    assert "FREE-FOR-PETER-ONLY" not in call["text"]
-    assert OTHER in call["text"]
-    assert "[redacted]" in call["system"]
+    assert _can_read(app, "peter", second)
+    assert not _can_read(app, "peter", first)
+    assert _db.session.get(Node, first).deleted_at is not None
+    assert _shared_ids(app, "peter") == [second]
 
 
 def test_r3_delete_my_account_is_the_existing_scheduled_deletion(app):
@@ -2983,3 +2982,128 @@ def test_r3_a_report_sent_in_an_earlier_round_still_reads_as_sent(app):
     r = _send(app)
     assert r.status_code == 200
     assert r.get_json()["report"]["sent_node_id"] != rid
+
+
+def test_r3_the_introduction_reads_only_what_was_sent(app, _stubs):
+    """Built from the report as sent, never the draft: also when the
+    draft was edited later and its redactions no longer fit it."""
+    cid, codes = _admitted_group(app)
+    rid = _own_draft(app, codes["mara"], REDACTION_DRAFT)
+    at = REDACTION_DRAFT.index(SECRET)
+    _redact(app, {"add": [at, at + len(SECRET)],
+                  "free_text": "FREE-FOR-PETER-ONLY"})
+    assert _send(app).status_code == 200
+    # Her draft edited elsewhere afterwards: its redactions no longer fit.
+    draft = _db.session.get(Node, rid)
+    r = _client(app, "mara").put(f"/api/nodes/{rid}", json={
+        "content": REDACTION_DRAFT + "\nLater.",
+        "base_content": draft.get_content()})
+    assert r.status_code == 200
+    assert ch.redactions_stale(_inv(codes["mara"]),
+                               _db.session.get(Node, rid))
+    r = _client(app, "mara").post("/api/cohort/intro/draft")
+    assert r.status_code == 202, r.get_json()
+    call = _stubs[-1]
+    assert SECRET not in call["text"] and "[redacted]" in call["text"]
+    assert "FREE-FOR-PETER-ONLY" not in call["text"]
+    assert "Later." not in call["text"]
+    assert OTHER in call["text"]
+    assert "[redacted]" in call["system"]
+
+
+def test_r3_stale_redactions_never_let_the_draft_out_unredacted(app):
+    """Fail closed: redactions kept for another version of the draft stop
+    Send, even with the version token of the state as it is now."""
+    _code, _root, _nodes = _interviewed(app)
+    rid = _own_draft(app, _code, REDACTION_DRAFT)
+    at = REDACTION_DRAFT.index(SECRET)
+    _redact(app, {"add": [at, at + len(SECRET)]})
+    draft = _db.session.get(Node, rid)
+    assert _client(app, "mara").put(f"/api/nodes/{rid}", json={
+        "content": REDACTION_DRAFT + "\nLater.",
+        "base_content": draft.get_content()}).status_code == 200
+    inv = _inv(_code)
+    version = ch.redaction_version(inv, _db.session.get(Node, rid), None)
+    r = _client(app, "mara").post("/api/cohort/report/send",
+                                  json={"version": version})
+    assert r.status_code == 409, r.get_json()
+    assert r.get_json()["code"] == "cohort_report_changed"
+    assert _shared_ids(app, "peter") == []
+    # While a new draft is being written, nothing is sent either.
+    inv = _inv(_code)
+    inv.report_redactions = None
+    inv.report_task_status = ch.PENDING
+    inv.report_task_started_at = datetime.utcnow()
+    _db.session.commit()
+    version = ch.redaction_version(inv, _db.session.get(Node, rid), None)
+    r = _client(app, "mara").post("/api/cohort/report/send",
+                                  json={"version": version})
+    assert r.status_code == 409 and r.get_json()["code"] == "cohort_drafting"
+    assert _shared_ids(app, "peter") == []
+
+
+def test_r3_a_redaction_and_a_send_at_the_same_moment(app, monkeypatch):
+    """Two requests on the same state at once: a redaction made in
+    another window commits between Send's check and its write. Send is
+    refused and nothing goes out; the redaction is kept."""
+    _code, _root, _nodes = _interviewed(app)
+    _own_draft(app, _code, REDACTION_DRAFT)
+    version = _redaction(app)["version"]
+    at = REDACTION_DRAFT.index(SECRET)
+    from backend.routes import cohort as routes
+    real = routes.ch.redaction_version
+    fired = []
+
+    def other_window_first(inv, draft, free):
+        value = real(inv, draft, free)
+        if not fired:
+            fired.append(True)
+            r = _client(app, "mara").put("/api/cohort/report/redaction",
+                                         json={"version": version,
+                                               "add": [at, at + len(SECRET)]})
+            assert r.status_code == 200, r.get_json()
+        return value
+    monkeypatch.setattr(routes.ch, "redaction_version", other_window_first)
+    r = _client(app, "mara").post("/api/cohort/report/send",
+                                  json={"version": version})
+    monkeypatch.setattr(routes.ch, "redaction_version", real)
+    assert r.status_code == 409, r.get_json()
+    assert r.get_json()["code"] == "cohort_report_changed"
+    assert r.get_json()["redaction"]["ranges"] == [[at, at + len(SECRET)]]
+    assert _shared_ids(app, "peter") == []
+    assert _inv(_code).report_sent_node_id is None
+    # Sent on the state now, the word is a bar.
+    r = _send(app)
+    assert r.status_code == 200
+    sent = _db.session.get(Node, r.get_json()["report"]["sent_node_id"])
+    assert SECRET not in sent.get_content()
+
+
+def test_r3_two_redaction_changes_at_the_same_moment(app, monkeypatch):
+    """Of two changes made on the same state at once, one is kept and the
+    other refused with the state now: neither is lost silently."""
+    _code, _root, _nodes = _interviewed(app)
+    _own_draft(app, _code, REDACTION_DRAFT)
+    version = _redaction(app)["version"]
+    at = REDACTION_DRAFT.index(SECRET)
+    other = REDACTION_DRAFT.index(OTHER)
+    from backend.routes import cohort as routes
+    real = routes.ch.claim_redaction_rev
+    fired = []
+
+    def other_window_first(inv, seen):
+        if not fired:
+            fired.append(True)
+            CohortInvitation.query.filter_by(id=inv.id).update({
+                CohortInvitation.report_redaction_rev: (seen or 0) + 1})
+            _db.session.commit()
+        return real(inv, seen)
+    monkeypatch.setattr(routes.ch, "claim_redaction_rev", other_window_first)
+    r = _client(app, "mara").put("/api/cohort/report/redaction", json={
+        "version": version, "add": [other, other + len(OTHER)]})
+    assert r.status_code == 409, r.get_json()
+    assert r.get_json()["code"] == "cohort_report_changed"
+    assert _redaction(app)["ranges"] == []
+    monkeypatch.setattr(routes.ch, "claim_redaction_rev", real)
+    _redact(app, {"add": [at, at + len(SECRET)]})
+    assert _redaction(app)["ranges"] == [[at, at + len(SECRET)]]

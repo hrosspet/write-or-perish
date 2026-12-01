@@ -95,27 +95,11 @@ def _own_alive(node_id, user_id):
 
 
 def _sent_node(inv, user_id):
-    """The report as the founder reads it: the node of the person's own
-    that Send made (round 3), or, for a report sent in an earlier round,
-    the draft itself when it is still shared with the founder."""
-    node = _own_alive(inv.report_sent_node_id, user_id)
-    if node is not None:
-        return node
-    if inv.report_sent_node_id is None and inv.report_sent_at:
-        draft = _own_alive(inv.report_node_id, user_id)
-        if draft is not None and _shared_with_founder(inv, draft):
-            return draft
-    return None
+    return ch.sent_report(inv, user_id)
 
 
 def _shared_with_founder(inv, node):
-    """*node* is a shared entry the cohort's founder reads now."""
-    from backend.utils.circles import is_shared_entry, reader_ids
-    cohort = db.session.get(Cohort, inv.cohort_id)
-    if node is None or cohort is None or not cohort.owner_user_id:
-        return False
-    return (is_shared_entry(node)
-            and cohort.owner_user_id in reader_ids(node.id))
+    return ch.shared_with_founder(inv, node)
 
 
 def _shared_with_group(inv, node):
@@ -808,10 +792,9 @@ def put_redaction():
     if sent is not None and _shared_with_founder(inv, sent):
         raise ch.CohortError(ch.REPORT_SENT_TAKE_BACK, 409,
                              code="cohort_report_sent")
-    if data.get("version") != ch.redaction_version(inv, draft, free):
-        raise ch.CohortError(ch.REPORT_CHANGED, 409,
-                             code="cohort_report_changed",
-                             redaction=_redaction_state(inv, user.id))
+    _claim_state(inv, user.id, data.get("version"), draft, free)
+    draft = _own_alive(inv.report_node_id, user.id)
+    free = _own_alive(inv.report_free_node_id, user.id)
     _drop_stale_redactions(inv, draft)
     if "add" in data or "ranges" in data:
         if draft is None:
@@ -830,6 +813,23 @@ def put_redaction():
         _save_free_text(inv, user, data.get("free_text"))
     db.session.commit()
     return jsonify({"redaction": _redaction_state(inv, user.id)}), 200
+
+
+def _claim_state(inv, user_id, version, draft, free):
+    """The request acts on the state the page showed (*version*), and on
+    nothing else: refused with the state now when it differs, and, of two
+    requests on the same state at the same moment (a redaction and a
+    Send), only the first goes on (ch.claim_redaction_rev). *inv* is read
+    again; the caller reads the draft and the free section again from
+    it. Raises CohortError."""
+    seen = inv.report_redaction_rev
+    if (version != ch.redaction_version(inv, draft, free)
+            or not ch.claim_redaction_rev(inv, seen)):
+        db.session.rollback()
+        db.session.refresh(inv)
+        raise ch.CohortError(ch.REPORT_CHANGED, 409,
+                             code="cohort_report_changed",
+                             redaction=_redaction_state(inv, user_id))
 
 
 def _save_free_text(inv, user, value):
@@ -874,28 +874,31 @@ def _strictest_ai_usage(nodes):
 
 
 def _write_sent_node(inv, user, text, sources):
-    """The node the founder will read: the one an earlier Send made, when
-    it is the person's own, alive, not shared now and never edited by
-    hand (its text is replaced, and no version keeps the old one);
-    otherwise a new private node of theirs. Flushes."""
-    from backend.models import NodeVersion
+    """A new private node of the person's own holding *text*, the report
+    to share: every Send makes a new one, so nothing made from an earlier
+    text (audio read aloud, versions, an embedding) is ever attached to
+    what the founder reads next. The copy an earlier Send made, taken
+    back since (shared with nobody, nothing under it), goes: the person's
+    report is their draft, and the copy was only what was sent. Flushes."""
+    from backend.models import NodeReader
+    from backend.utils.node_deletion import soft_delete_node
     from backend.utils.privacy import strongest_input
     from backend.utils.tokens import approximate_token_count
-    node = _own_alive(inv.report_sent_node_id, user.id)
-    if node is not None and (
-            node.privacy_level != "private"
-            or NodeVersion.query.filter_by(node_id=node.id).first()
-            is not None):
-        node = None
-    if node is None:
-        node = Node(user_id=user.id, human_owner_id=user.id, parent_id=None,
-                    node_type="user", privacy_level="private")
-        db.session.add(node)
-    node.ai_usage = _strictest_ai_usage(sources)
-    node.unlicensed_input = strongest_input(
-        s.unlicensed_input for s in sources)
-    node.token_count = approximate_token_count(text)
+    old = _own_alive(inv.report_sent_node_id, user.id)
+    if (old is not None and old.id != inv.report_node_id
+            and old.privacy_level == "private"
+            and NodeReader.query.filter_by(node_id=old.id).first() is None
+            and NodeCircle.query.filter_by(node_id=old.id).first() is None
+            and Node.query.filter(Node.parent_id == old.id).first() is None):
+        soft_delete_node(old.id, user.id, with_descendants=False)
+    node = Node(user_id=user.id, human_owner_id=user.id, parent_id=None,
+                node_type="user", privacy_level="private",
+                ai_usage=_strictest_ai_usage(sources),
+                unlicensed_input=strongest_input(
+                    s.unlicensed_input for s in sources),
+                token_count=approximate_token_count(text))
     node.set_content(text)
+    db.session.add(node)
     db.session.flush()
     return node
 
@@ -923,12 +926,19 @@ def send_report():
     if sent is not None and _shared_with_founder(inv, sent):
         raise ch.CohortError(ch.REPORT_SENT_TAKE_BACK, 409,
                              code="cohort_report_sent")
-    if data.get("version") != ch.redaction_version(inv, draft, free):
-        raise ch.CohortError(ch.REPORT_CHANGED, 409,
-                             code="cohort_report_changed",
-                             redaction=_redaction_state(inv, user.id))
+    _claim_state(inv, user.id, data.get("version"), draft, free)
+    draft = _own_alive(inv.report_node_id, user.id)
+    free = _own_alive(inv.report_free_node_id, user.id)
+    if ch.task_status(inv, "report_task_status") in ch.RUNNING:
+        raise ch.CohortError(ch.DRAFTING_NOW, 409, code="cohort_drafting")
     if draft is None and free is None and not inv.report_task_status:
         raise ch.CohortError(ch.NO_REPORT, 409, code="cohort_no_report")
+    # Fail closed: redactions that no longer fit the draft never let it
+    # go out unredacted.
+    if ch.redactions_stale(inv, draft):
+        raise ch.CohortError(ch.DRAFT_CHANGED, 409,
+                             code="cohort_report_changed",
+                             redaction=_redaction_state(inv, user.id))
     ranges = ch.stored_redactions(inv, draft)
     text = ch.report_text_to_send(
         draft.get_content() if draft is not None else "", ranges,
@@ -1012,8 +1022,9 @@ def draft_intro():
                              "group.", 409, code="cohort_intro_shared")
     if inv.intro_task_status in ch.RUNNING:
         return jsonify({"intro": _intro_json(inv, user.id)}), 202
-    report = _own_alive(inv.report_node_id, user.id)
-    if report is None or not ch.intro_source_text(inv, report):
+    # The report as it was sent, never the draft (round 3).
+    report = _sent_node(inv, user.id)
+    if report is None or not ch.intro_source_text(report):
         raise ch.CohortError(ch.NO_REPORT_FOR_INTRO, 409,
                              code="cohort_no_report")
     if report.ai_usage not in AI_ALLOWED:
