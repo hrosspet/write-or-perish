@@ -3378,7 +3378,7 @@ def test_r3_what_is_stored_for_the_founder_is_redacted_already(app):
 
 
 def test_r3_the_draft_the_free_section_and_the_sent_report_are_stored_encrypted(
-        app, monkeypatch):
+        app, monkeypatch, request):
     """With encryption on (a stand-in key service), the draft, the free
     section and the report as sent are stored as ciphertext: no plain
     copy in their rows."""
@@ -3397,6 +3397,13 @@ def test_r3_the_draft_the_free_section_and_the_sent_report_are_stored_encrypted(
                        "projects/t/locations/l/keyRings/r/cryptoKeys/k")
     monkeypatch.setattr(encryption, "_kms_encrypt", keys.encrypt)
     monkeypatch.setattr(encryption, "_kms_decrypt", keys.decrypt)
+
+    def forget_keys():
+        encryption._dek_cache.clear()
+        del encryption._dek_cache_order[:]
+    forget_keys()
+    # The keys this test makes stay in this test, whatever happens in it.
+    request.addfinalizer(forget_keys)
     _code, _root, _nodes = _interviewed(app)
     rid = _own_draft(app, _code, REDACTION_DRAFT)
     at = REDACTION_DRAFT.index(SECRET)
