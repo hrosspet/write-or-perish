@@ -227,11 +227,19 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
   const queue = useRef(Promise.resolve(true));
   // A change of this page's was refused since the dialog opened.
   const refused = useRef(false);
+  // Send is waiting for this page's saves before its dialog opens.
+  const [asking, setAsking] = useState(false);
+  // The free section as typed, and as the server last answered it: Send
+  // goes on only when they are the same.
+  const freeTyped = useRef('');
+  const freeSaved = useRef('');
 
   const apply = useCallback((redaction) => {
     version.current = redaction.version;
+    freeSaved.current = redaction.free_text || '';
     setState(redaction);
   }, []);
+  useEffect(() => { freeTyped.current = free; }, [free]);
 
   useEffect(() => {
     let alive = true;
@@ -281,11 +289,20 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
   // opens on the state now on screen, with editing off while it is open.
   const askToSend = async () => {
     setError('');
+    setAsking(true);
     refused.current = false;
-    if (freeDirty && !(await put({ free_text: free }))) return;
-    await queue.current;
-    if (refused.current) return;
-    setConfirmVersion(version.current);
+    try {
+      if (freeDirty && !(await put({ free_text: free }))) return;
+      await queue.current;
+      if (refused.current) return;
+      if (freeTyped.current !== freeSaved.current) {
+        setError(REPORT_TEXT.changed);
+        return;
+      }
+      setConfirmVersion(version.current);
+    } finally {
+      setAsking(false);
+    }
   };
 
   const send = async () => {
@@ -294,7 +311,8 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
     await queue.current;
     // The state changed since the dialog opened (a refused change, a new
     // draft elsewhere): nothing is sent; the person looks again.
-    if (refused.current || version.current !== seen) {
+    if (refused.current || version.current !== seen
+        || freeTyped.current !== freeSaved.current) {
       setError(REPORT_TEXT.changed);
       return;
     }
@@ -348,7 +366,7 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
   if (!hasDraft) lead = REPORT_TEXT.noDraft(founder);
   else lead = state.written_by_loore ? REPORT_TEXT.redact(founder) : REPORT_TEXT.own(founder);
   const confirming = confirmVersion !== null;
-  const working = busy || sending || confirming;
+  const working = busy || sending || confirming || asking;
 
   return (
     <>
@@ -371,7 +389,7 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
         <label htmlFor="cohort-free-text" style={{ ...textStyle, color: 'var(--text-primary)' }}>
           {hasDraft ? REPORT_TEXT.freeLabel(founder) : REPORT_TEXT.freeLabelAlone(founder)}
         </label>
-        <textarea id="cohort-free-text" value={free} disabled={sending || confirming}
+        <textarea id="cohort-free-text" value={free} disabled={sending || confirming || asking}
           onChange={(e) => setFree(e.target.value)}
           style={{
             width: '100%', boxSizing: 'border-box', minHeight: hasDraft ? '110px' : '220px',

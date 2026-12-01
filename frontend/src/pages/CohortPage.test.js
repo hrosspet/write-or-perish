@@ -953,3 +953,26 @@ test('while Send asks, nothing can be changed, and it sends the state it showed'
   });
   expect(mockPost).toHaveBeenCalledWith('/cohort/report/send', { version: '3.140:0.-' });
 });
+
+test('typing while Send waits for its saves: the field is closed, and a text not saved is never confirmed', async () => {
+  setMe(drafted());
+  routes.get['/cohort/report/redaction'] = { redaction: REDACTION() };
+  let save;
+  mockPut.mockImplementation(() => new Promise((resolve) => { save = resolve; }));
+  await renderPage();
+  const field = screen.getByLabelText('Anything else Peter should know?');
+  fireEvent.change(field, { target: { value: 'First words.' } });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
+  });
+  // While the save is on its way the field is closed.
+  expect(field).toBeDisabled();
+  fireEvent.change(field, { target: { value: 'Typed in the gap.' } });
+  // The server answers with a text other than the one on screen.
+  await act(async () => {
+    save({ data: { redaction: REDACTION({ free_text: 'Something else.', version: '4.140:0.150:0' }) } });
+  });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('alert')).toHaveTextContent('The report changed. Look at it again before sending.');
+  expect(mockPost).not.toHaveBeenCalledWith('/cohort/report/send', expect.anything());
+});
