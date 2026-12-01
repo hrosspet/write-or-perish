@@ -843,11 +843,13 @@ def _locked_state(inv, user_id, version, check=True):
         db.session.refresh(inv)
         # The page's state put right (what was forgotten is flushed
         # already by the reads that follow it): committed either way.
-        ch.repair_report(inv, user_id)
+        # When that dropped redactions (the draft changed), the answer
+        # says so, and so does the state it carries.
+        cleared = ch.repair_report(inv, user_id)
         db.session.commit()
-        raise ch.CohortError(ch.REPORT_CHANGED, 409,
-                             code="cohort_report_changed",
-                             redaction=_redaction_state(inv, user_id))
+        raise ch.CohortError(ch.DRAFT_CHANGED if cleared else ch.REPORT_CHANGED,
+                             409, code="cohort_report_changed",
+                             redaction=_redaction_state(inv, user_id, cleared))
 
     inv = ch.lock_invitation(inv)
     draft_id, free_id = inv.report_node_id, inv.report_free_node_id
@@ -973,9 +975,13 @@ def send_report():
     try:
         ranges = ch.redactions_for_send(inv, draft, state.draft_base)
     except ch.CohortError as e:
-        e.extra["redaction"] = _redaction_state(inv, user.id)
+        db.session.rollback()
+        db.session.refresh(inv)
+        cleared = ch.repair_report(inv, user.id)
+        db.session.commit()
+        e.extra["redaction"] = _redaction_state(inv, user.id, cleared)
         raise
-    text = ch.report_text_to_send(
+    text, body_chars = ch.report_parts_to_send(
         draft.get_content() if draft is not None else "", ranges,
         free.get_content() if free is not None else "")
     if not text.strip():
@@ -990,6 +996,7 @@ def send_report():
     node = _write_sent_node(inv, user, text,
                             [n for n in (draft, free) if n is not None])
     inv.report_sent_node_id = node.id
+    inv.report_sent_body_chars = body_chars
     inv.report_sent_at = _now()
     answer, status = share_entry(node, user, {
         "circle_ids": [], "circle_usernames": [founder.username]})
@@ -1063,7 +1070,7 @@ def draft_intro():
     report = ch.lock_node(report.id) if report is not None else None
     if report is None or not ch.own_node(report, user.id) \
             or not _shared_with_founder(inv, report) \
-            or not ch.intro_source_text(report):
+            or not ch.intro_source_text(inv, report):
         raise ch.CohortError(ch.NO_REPORT_FOR_INTRO, 409,
                              code="cohort_no_report")
     if report.ai_usage not in AI_ALLOWED:

@@ -1146,6 +1146,14 @@ def update_node(node_id):
         if new_content == base_content:
             new_content = stored if stored is not None else new_content
 
+    # The first cohort (round 3): a report sent to the group's founder is
+    # sent once, as it was; its audience can still be narrowed.
+    from backend.utils.cohort import sent_report_edit_refusal
+    frozen = sent_report_edit_refusal(node, new_content)
+    if frozen is not None:
+        db.session.rollback()
+        return frozen
+
     # Edits don't auto-split (re-parenting children mid-edit would be
     # surprising); above-cap content is rejected and the UI guides the
     # user to split into separate entries instead.

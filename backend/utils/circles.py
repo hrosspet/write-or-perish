@@ -565,16 +565,28 @@ PROMPT_ALONE = (
     "leading up to it.")
 
 
-def thread_path(node, user_id):
+# The first cohort's prompts (utils/cohort.INTERVIEW_KEY, REFLECTION_KEY):
+# they hold the founder's letter to the person, its private part, and the
+# question prepared for them, so they never join a shared discussion.
+_COHORT_PROMPT_KEYS = ("cohort_interview", "cohort_first_reflection")
+
+
+def thread_path(node, user_id, with_cohort_prompt=False):
     """The discussion leading up to *node*: the nodes above it that are
     *user_id*'s own (their entries, the thread's prompt, the AI replies
     they asked for), nearest first, up to the thread's start or the
-    first node that is someone else's. Only the path, no side branch."""
+    first node that is someone else's. Only the path, no side branch.
+    A first-cohort interview's or reflection's prompt is not part of it
+    (it holds the founder's private letter and the prepared question):
+    the person shares their words and the replies, never that prompt."""
     path = []
     current = node.parent if node is not None else None
     for _ in range(THREAD_PATH_HOPS):
         if (current is None
                 or (current.human_owner_id or current.user_id) != user_id):
+            break
+        if (not with_cohort_prompt and current.parent_id is None
+                and current.get_prompt_key() in _COHORT_PROMPT_KEYS):
             break
         path.append(current)
         current = current.parent
@@ -641,7 +653,9 @@ def release_thread_path(entry):
     if entry is None or entry.id is None:
         return
     released = False
-    for above in thread_path(entry, entry_owner_id(entry)):
+    # A cohort prompt shared before it was kept out goes back too.
+    for above in thread_path(entry, entry_owner_id(entry),
+                             with_cohort_prompt=True):
         if above.audience_root_id == entry.id:
             _back_to_author(above)
             released = True

@@ -1424,6 +1424,10 @@ class CohortInvitation(db.Model):
     report_redaction_rev = db.Column(db.Integer, nullable=True, default=0)
     report_free_node_id = db.Column(db.Integer, nullable=True)
     report_sent_node_id = db.Column(db.Integer, nullable=True)
+    # How many characters (code points) of the sent report are the
+    # redacted draft; the free section follows them. The introduction
+    # reads only these (the free section was for the founder).
+    report_sent_body_chars = db.Column(db.Integer, nullable=True)
     # The banner about the prepared profile is done with: the person
     # opened their profile page or dismissed it.
     profile_banner_done_at = db.Column(db.DateTime, nullable=True)

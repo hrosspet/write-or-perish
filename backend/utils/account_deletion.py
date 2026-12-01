@@ -767,6 +767,7 @@ def delete_identity(user_id, *, notify=True, reserve_handles=True):
          CohortInvitation.reflection_node_id: None,
          CohortInvitation.report_free_node_id: None,
          CohortInvitation.report_sent_node_id: None,
+         CohortInvitation.report_sent_body_chars: None,
          CohortInvitation.report_redactions: None,
          CohortInvitation.report_redaction_base: None},
         synchronize_session=False)

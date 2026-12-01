@@ -987,18 +987,33 @@ GROUP_ABOUT_DEFAULT = ("A small group that meets on calls about how the "
                        "and what they can do about it.")
 
 
+# What the prompt layer acts on when it reads a prompt for a reply: a
+# personal placeholder ({user_profile}, {user_export?days=7}, …), the
+# Community Archive's ({ca_tweets…}) and a quote ({quote:…},
+# {quote_ext:…}). Only these are neutralized in the stored question;
+# every other brace stays as written, so the question is asked word for
+# word ("What does {home} mean to you now?").
+_PROMPT_TOKEN = re.compile(r"\{((?:user_|ca_tweets|quote)[^{}]*)\}")
+
+
+def _inert(text):
+    """*text* with every token the prompt layer would act on turned into
+    plain text (its braces become parentheses); other braces kept."""
+    return _PROMPT_TOKEN.sub(lambda m: f"({m.group(1)})", text or "")
+
+
 def reflection_opening_instruction(cohort, inv):
     """The first-message instruction of the private reflection: with the
-    stored question word for word, or Peter's default. Reads the
-    question."""
+    stored question word for word (only a token the prompt layer would
+    act on is made inert), or Peter's default. Reads the question."""
     question = inv.get_first_question().strip()
     if question:
         return _fill(REFLECTION_WITH_QUESTION, {
-            "{founder_name}": founder_name(cohort),
-            "{first_question}": question,
+            "{founder_name}": _plain(founder_name(cohort)),
+            "{first_question}": _inert(question),
         })
     return _fill(REFLECTION_DEFAULT,
-                 {"{founder_name}": founder_name(cohort)})
+                 {"{founder_name}": _plain(founder_name(cohort))})
 
 
 def compose_reflection_prompt(user_id, cohort, inv, mode):
@@ -1012,8 +1027,8 @@ def compose_reflection_prompt(user_id, cohort, inv, mode):
     section = _fill(section, {
         "{founder_name}": _plain(founder_name(cohort)),
         "{invitation_letter}": _plain(personal_letter(inv)),
-        "{first_message}": _plain(reflection_opening_instruction(cohort,
-                                                                 inv)),
+        # Inert already: the question keeps its own braces.
+        "{first_message}": reflection_opening_instruction(cohort, inv),
     })
     return _base_prompt(user_id, mode).rstrip() + "\n\n" + section
 
@@ -1220,16 +1235,43 @@ _LINE_MARKERS = re.compile(
     r"(?:#{1,6}(?=[ \t]|$)[ \t]*"
     r"|[-*+](?=[ \t])[ \t]+(?:\[[ xX]\][ \t]+)?"
     r"|\d{1,9}[.)](?=[ \t])[ \t]+)?")
+# The same without a number: a line that opens with a number and a dot
+# ("1985. The year…") is a list item only next to another one; alone, its
+# number may be blacked out like any word.
+_LINE_MARKERS_NO_NUMBER = re.compile(
+    r"[ \t]*(?:>[ \t]?)*[ \t]*"
+    r"(?:#{1,6}(?=[ \t]|$)[ \t]*"
+    r"|[-*+](?=[ \t])[ \t]+(?:\[[ xX]\][ \t]+)?)?")
+_NUMBERED_LINE = re.compile(r"[ \t]*(?:>[ \t]?)*[ \t]*\d{1,9}[.)][ \t]")
+
+
+def _in_numbered_list(lines, i):
+    """Line *i* opens with a number and a dot and the nearest line with
+    text before or after it does too: an item of a numbered list."""
+    if not _NUMBERED_LINE.match(lines[i]):
+        return False
+    for step in (-1, 1):
+        j = i + step
+        while 0 <= j < len(lines) and not lines[j].strip():
+            j += step
+        if 0 <= j < len(lines) and _NUMBERED_LINE.match(lines[j]):
+            return True
+    return False
 
 
 def _redactable_spans(text):
     """[(start, end)] of each line's part that may be blacked out: after
-    its opening markers, before its line break (and a CR before it)."""
+    its opening markers (a heading's #s, a bullet, a quote's >, the
+    number of an item of a numbered list), before its line break (and a
+    CR before it)."""
+    lines = text.split("\n")
     spans, start = [], 0
-    for line in text.split("\n"):
+    for i, line in enumerate(lines):
         end = start + len(line)
         body_end = end - 1 if line.endswith("\r") else end
-        body_start = start + _LINE_MARKERS.match(line).end()
+        markers = (_LINE_MARKERS if _in_numbered_list(lines, i)
+                   else _LINE_MARKERS_NO_NUMBER)
+        body_start = start + markers.match(line).end()
         if body_start < body_end:
             spans.append((body_start, body_end))
         start = end + 1
@@ -1441,6 +1483,27 @@ def repair_report(inv, user_id):
     return False
 
 
+SENT_REPORT_FROZEN = "A sent report can't be changed."
+
+
+def sent_report_edit_refusal(node, new_content):
+    """The answer for an edit of *node*'s text when *node* is a report
+    sent to a cohort's founder (round 3: sending is one-off and the
+    report is redacted, never rewritten), else None. Its audience can
+    still be narrowed (Only me) and it can be deleted; only its text is
+    kept as sent. Nothing while COHORT_V1 is off."""
+    if node is None or node.id is None or not cohort_enabled():
+        return None
+    if CohortInvitation.query.filter_by(
+            report_sent_node_id=node.id).first() is None:
+        return None
+    if (new_content or "").strip() == (node.get_content() or "").strip():
+        return None
+    from flask import jsonify
+    return jsonify({"error": SENT_REPORT_FROZEN,
+                    "code": "cohort_report_sent"}), 409
+
+
 def shared_with_founder(inv, node):
     """*node* is a shared entry the cohort's founder reads now."""
     from backend.utils.circles import is_shared_entry, reader_ids
@@ -1517,22 +1580,22 @@ def redaction_version(inv, draft, free):
 _BARS = re.compile(f"{REDACTION_CHAR}+")
 
 
-def intro_source_text(sent):
+def intro_source_text(inv, sent):
     """What the introduction is drafted from: the report as it was sent
     (*sent*, the node Send made; never the draft, so nothing under a
-    redaction can reach it, whatever happened to the draft since), each
-    run of bars replaced by REDACTED_FOR_MODEL, without the free section
-    (sent last, for the founder). The prompt leaves out the sections that
-    were for the founder only. "" when nothing but bars and
-    markers is left. Reads the sent report."""
+    redaction can reach it, whatever happened to the draft since), only
+    its first ``report_sent_body_chars`` characters (the redacted draft;
+    the free section after it was for the founder), each run of bars
+    replaced by REDACTED_FOR_MODEL. A report sent in an earlier round
+    (no free section then) is read whole. The prompt leaves out the
+    sections that were for the founder only. "" when nothing but bars
+    and markers is left. Reads the sent report."""
     if sent is None:
         return ""
     text = sent.get_content() or ""
-    # The free section, sent last under its heading, was for the founder.
-    heading = f"## {FREE_HEADING}\n"
-    cut = 0 if text.startswith(heading) else text.rfind("\n" + heading)
-    if cut >= 0:
-        text = text[:cut]
+    if (inv is not None and inv.report_sent_node_id == sent.id
+            and inv.report_sent_body_chars is not None):
+        text = text[:inv.report_sent_body_chars]
     text = _BARS.sub(REDACTED_FOR_MODEL, text).strip()
     rest = re.sub(r"[#\s\-*>]", "", text.replace(REDACTED_FOR_MODEL, ""))
     return text if rest else ""
@@ -1542,11 +1605,19 @@ def report_text_to_send(draft_text, ranges, free_text):
     """What the founder reads: the draft with every redacted character
     replaced (line breaks kept), then the free section, word for word,
     under its heading when there is one."""
+    return report_parts_to_send(draft_text, ranges, free_text)[0]
+
+
+def report_parts_to_send(draft_text, ranges, free_text):
+    """(the text the founder reads, how many of its characters are the
+    redacted draft)."""
     body = redacted_text(draft_text or "", ranges).rstrip()
-    parts = [body] if body.strip() else []
+    if not body.strip():
+        body = ""
+    parts = [body] if body else []
     if (free_text or "").strip():
         parts.append(f"## {FREE_HEADING}\n\n{free_text}")
-    return "\n\n".join(parts)
+    return "\n\n".join(parts), len(body)
 
 
 # ── The group's circle ──────────────────────────────────────────────────

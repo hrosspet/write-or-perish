@@ -2685,13 +2685,18 @@ def test_r3_redactions_are_validated_merged_and_kept_off_markers():
     assert ch.normalize_redactions(text, [[21, 23]]) == []
     # What a model may read for the introduction: the report as sent,
     # bars marked, the free section left out.
-    sent = Node(content=ch.report_text_to_send(
-        text, [(body, body + 10)], "FREE-FOR-PETER"))
-    model = ch.intro_source_text(sent)
+    import types
+    sent_text, body_chars = ch.report_parts_to_send(
+        text, [(body, body + 10)], "FREE-FOR-PETER")
+    inv = types.SimpleNamespace(report_sent_node_id=None,
+                                report_sent_body_chars=body_chars)
+    model = ch.intro_source_text(inv, Node(content=sent_text))
     assert "I fear X." not in model and "[redacted]I hope Y." in model
     assert "FREE-FOR-PETER" not in model and "Anything else" not in model
-    assert ch.intro_source_text(Node(content=ch.report_text_to_send(
-        text, ch.normalize_redactions(text, [[0, len(text)]]), ""))) == ""
+    barred, chars = ch.report_parts_to_send(
+        text, ch.normalize_redactions(text, [[0, len(text)]]), "")
+    inv.report_sent_body_chars = chars
+    assert ch.intro_source_text(inv, Node(content=barred)) == ""
 
 
 def test_r3_redaction_route_keeps_ranges_until_the_draft_changes(app):
@@ -3421,3 +3426,161 @@ def test_r3_redacting_everything_sends_only_bars(app):
     sent = _db.session.get(Node, r.get_json()["report"]["sent_node_id"]
                            ).get_content()
     assert set(sent) <= {"█", "\n", "#", " "}
+
+
+def test_r3_redactions_dropped_by_an_edit_elsewhere_are_said_to_be_dropped(app):
+    """Review, must fix: Mara blacks out a word, fixes a typo in the
+    draft from her Log, and presses Send in the report tab still open.
+    The refusal says the draft changed and that her bars went
+    (``cleared``), from Send and from a change alike."""
+    _code, _root, _nodes = _interviewed(app)
+    rid = _own_draft(app, _code, REDACTION_DRAFT)
+    at = REDACTION_DRAFT.index(SECRET)
+    _redact(app, {"add": [at, at + len(SECRET)]})
+    seen = _redaction(app)["version"]
+    draft = _db.session.get(Node, rid)
+    fixed = REDACTION_DRAFT.replace("I sleep", "I sleeep")
+    assert _client(app, "mara").put(f"/api/nodes/{rid}", json={
+        "content": fixed, "base_content": draft.get_content()}).status_code == 200
+    r = _client(app, "mara").post("/api/cohort/report/send",
+                                  json={"version": seen})
+    assert r.status_code == 409, r.get_json()
+    body = r.get_json()
+    assert body["code"] == "cohort_report_changed"
+    assert body["error"] == ch.DRAFT_CHANGED
+    assert body["redaction"]["cleared"] is True
+    assert body["redaction"]["ranges"] == []
+    assert _shared_ids(app, "peter") == []
+    # The same through a change of the page's.
+    _redact(app, {"add": [at, at + len(SECRET)]})
+    seen = _redaction(app)["version"]
+    draft = _db.session.get(Node, rid)
+    assert _client(app, "mara").put(f"/api/nodes/{rid}", json={
+        "content": fixed + "\nMore.", "base_content": draft.get_content()}
+    ).status_code == 200
+    r = _client(app, "mara").put("/api/cohort/report/redaction", json={
+        "version": seen, "free_text": "x"})
+    assert r.status_code == 409
+    assert r.get_json()["error"] == ch.DRAFT_CHANGED
+    assert r.get_json()["redaction"]["cleared"] is True
+    # Without redactions to drop, the plain sentence.
+    r = _client(app, "mara").put("/api/cohort/report/redaction", json={
+        "version": "0.x.-", "free_text": "x"})
+    assert r.get_json()["error"] == ch.REPORT_CHANGED
+    assert r.get_json()["redaction"]["cleared"] is False
+
+
+def test_r3_a_sent_reports_text_cant_be_changed_but_its_audience_can_be_narrowed(app):
+    _code, _root, _nodes = _interviewed(app)
+    _own_draft(app, _code, REDACTION_DRAFT)
+    at = REDACTION_DRAFT.index(SECRET)
+    _redact(app, {"add": [at, at + len(SECRET)]})
+    sid = _send(app).get_json()["report"]["sent_node_id"]
+    sent = _db.session.get(Node, sid)
+    text = sent.get_content()
+    mara = _client(app, "mara")
+    r = mara.put(f"/api/nodes/{sid}", json={
+        "content": text.replace("█" * len(SECRET), SECRET),
+        "base_content": text})
+    assert r.status_code == 409
+    assert r.get_json() == {"error": "A sent report can't be changed.",
+                            "code": "cohort_report_sent"}
+    assert SECRET not in _client(app, "peter").get(
+        f"/api/nodes/{sid}").get_data(as_text=True)
+    # Narrowing stays hers: Only me with the text as it is, then delete.
+    r = mara.put(f"/api/nodes/{sid}", json={
+        "content": text, "privacy_level": "private"})
+    assert r.status_code == 200, r.get_json()
+    assert not _can_read(app, "peter", sid)
+    # Her other entries are untouched by this.
+    other = _answer(app, "mara", None, "an entry")
+    assert mara.put(f"/api/nodes/{other}", json={
+        "content": "an entry, changed"}).status_code == 200
+    # With the flag off, edits are as before the experiment.
+    app.config["COHORT_V1"] = False
+    assert mara.put(f"/api/nodes/{sid}", json={
+        "content": "changed with the flag off"}).status_code == 200
+    app.config["COHORT_V1"] = True
+    assert mara.delete(f"/api/nodes/{sid}").status_code == 200
+
+
+def test_r3_a_shared_discussion_never_carries_the_cohort_prompt(app):
+    """Review: "Share also the discussion" from the reflection carried the
+    thread's prompt, which holds the private part of the letter and the
+    question. The prompt stays hers; her words and Loore's replies go."""
+    cid = _cohort(app)
+    code = _invite_r3(app, cid)
+    assert _claim(app, "mara", code).status_code == 200
+    assert _claim(app, "ben", _invite(app, cid, handle="ben")).status_code == 200
+    started = _client(app, "mara").post(
+        "/api/cohort/reflection/start", json={"mode": "text"}).get_json()
+    root = started["reflection_node_id"]
+    opening = _db.session.get(Node, started["opening_node_id"])
+    opening.set_content("This is private. What would you build?")
+    opening.llm_task_status = "completed"
+    _db.session.commit()
+    a = _answer(app, "mara", opening.id, "MARA-SHARED-ANSWER")
+    r = _client(app, "mara").put(f"/api/nodes/{a}/audience", json={
+        "circle_ids": [], "circle_usernames": ["ben"], "share_path": True})
+    assert r.status_code == 200, r.get_json()
+    ben = _client(app, "ben")
+    assert _can_read(app, "ben", a) and _can_read(app, "ben", opening.id)
+    assert not _can_read(app, "ben", root)
+    for nid in (a, opening.id):
+        body = ben.get(f"/api/nodes/{nid}").get_data(as_text=True)
+        assert PRIVATE_WORDS not in body and QUESTION_WORDS not in body, nid
+    assert _db.session.get(Node, root).privacy_level == "private"
+    # The interview's prompt likewise.
+    iv = _start(app)
+    iopen = _db.session.get(Node, iv["opening_node_id"])
+    iopen.set_content("Hello.")
+    iopen.llm_task_status = "completed"
+    _db.session.commit()
+    b = _answer(app, "mara", iopen.id, "interview answer")
+    assert _client(app, "mara").put(f"/api/nodes/{b}/audience", json={
+        "circle_ids": [], "circle_usernames": ["ben"],
+        "share_path": True}).status_code == 200
+    assert not _can_read(app, "ben", iv["interview_node_id"])
+    assert PRIVATE_WORDS not in ben.get(f"/api/nodes/{b}").get_data(as_text=True)
+
+
+def test_r3_the_introduction_never_reads_the_free_section(app, _stubs):
+    """Review: the cut at the last "## Anything else" heading misplaced
+    it when the free text held such a line. The length of the redacted
+    draft is kept at Send and the introduction reads only that."""
+    cid, codes = _admitted_group(app)
+    _own_draft(app, codes["mara"], "# My report\n\nMY-REPORT-TEXT\n")
+    _redact(app, {"free_text": "FOR-PETER-ONLY: x.\n\n## Anything else\n\nand more"})
+    assert _send(app).status_code == 200
+    inv = _inv(codes["mara"])
+    assert inv.report_sent_body_chars == len("# My report\n\nMY-REPORT-TEXT")
+    assert _client(app, "mara").post("/api/cohort/intro/draft").status_code == 202
+    call = _stubs[-1]
+    assert call["text"] == "# My report\n\nMY-REPORT-TEXT"
+    assert "FOR-PETER-ONLY" not in call["text"] and "and more" not in call["text"]
+
+
+def test_r3_a_question_with_braces_is_asked_word_for_word(app):
+    cid = _cohort(app)
+    code = _invite_r3(app, cid, question="What does {home} mean to you now?")
+    _claim(app, "mara", code)
+    started = _client(app, "mara").post(
+        "/api/cohort/reflection/start", json={"mode": "text"}).get_json()
+    text = _db.session.get(Node, started["reflection_node_id"]).get_content()
+    assert "What does {home} mean to you now?" in text
+    # A token the prompt layer would act on stays inert.
+    assert ch._inert("Tell me {user_profile} and {quote:12} and {home}") == (
+        "Tell me (user_profile) and (quote:12) and {home}")
+
+
+def test_r3_a_number_opening_a_line_may_be_blacked_out_unless_it_numbers_a_list():
+    text = "1985. The year my father left.\nHe never came back.\n\n1. one\n2. two\n"
+    whole = ch.normalize_redactions(text, [[0, len(text)]])
+    red = ch.redacted_text(text, whole)
+    lines = red.split("\n")
+    assert lines[0] == "█" * len("1985. The year my father left.")
+    assert lines[3] == "1. \u2588\u2588\u2588" and lines[4] == "2. \u2588\u2588\u2588"
+    # Items of a list separated by a blank line are still a list.
+    spaced = "1. one\n\n2. two"
+    assert ch.redacted_text(spaced, ch.normalize_redactions(
+        spaced, [[0, len(spaced)]])) == "1. ███\n\n2. ███"

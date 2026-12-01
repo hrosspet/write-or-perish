@@ -241,7 +241,7 @@ def run_intro_draft(invitation_id, stamp=None):
             inv.intro_task_status = ch.FAILED
             db.session.commit()
             return None
-        text = ch.intro_source_text(report)
+        text = ch.intro_source_text(inv, report)
         if not text:
             inv.intro_task_status = ch.NOTHING
             db.session.commit()
