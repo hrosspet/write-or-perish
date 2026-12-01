@@ -36,17 +36,21 @@ import { render, screen, act, fireEvent, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import CohortPage, { COHORT_TEXT, notLetInSentence } from './CohortPage';
 import { INTERVIEW_TEXT, REPORT_TEXT } from '../components/cohort/CohortSteps';
+import { CHOICE_TEXT } from '../components/cohort/CohortChoice';
 import { pendingCohortCode, rememberCohortCode } from '../utils/cohort';
 
 const CODE = 'Q2xvY2tfY29kZV9mb3JfdGVzdGluZzEy';
 const COHORT = {
   name: 'First Eight', slug: 'first-eight', about: 'Eight people.',
   founder: 'Peter', founder_username: 'hrosspet', free_until: '2027-01-08',
+  offers_group: true, group_about: null,
 };
 
 function invitation(overrides = {}) {
   return {
-    id: 7, state: 'claimed', cohort: COHORT, letter: 'Dear Mara, a letter.',
+    id: 7, code: CODE, state: 'claimed', cohort: COHORT, letter: 'Dear Mara, a letter.',
+    letter_private: 'Only for you.', has_question: true,
+    reflection: { node_id: null, started_at: null, tip_node_id: null, tip_is_ai: null, tip_status: null, open: null },
     booking_url: null, claimed_at: '2026-11-27T10:00:00Z', call_done_at: null,
     admitted_at: null, declined_at: null, closed_at: null,
     interview: { node_id: null, started_at: null, tip_node_id: null, tip_is_ai: null, tip_status: null, open: null },
@@ -96,57 +100,6 @@ async function renderPage(props = {}, path = '/cohort') {
 
 const setMe = (inv, ownerOf = []) => { routes.get['/cohort/me'] = { invitation: inv, owner_of: ownerOf }; };
 
-test('claimed: the interview to start, by voice or text, with the letter folded', async () => {
-  setMe(invitation());
-  await renderPage();
-  expect(screen.getByRole('heading', { name: 'First Eight' })).toBeInTheDocument();
-  expect(screen.getByRole('heading', { name: 'The interview' })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Start by voice' })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Start in text' })).toBeInTheDocument();
-  expect(screen.getByText('Your letter from Peter')).toBeInTheDocument();
-  const steps = screen.getByRole('list', { name: 'Steps' });
-  expect(within(steps).getByText('The interview').closest('li')).toHaveAttribute('aria-current', 'step');
-  // Only this step's action.
-  expect(screen.queryByRole('button', { name: /I'm done/ })).toBeNull();
-  expect(screen.queryByRole('button', { name: /Send to/ })).toBeNull();
-});
-
-test('no voice mode: text only', async () => {
-  mockUser = { ...mockUser, voice_mode_enabled: false };
-  setMe(invitation());
-  await renderPage();
-  expect(screen.queryByRole('button', { name: 'Start by voice' })).toBeNull();
-  expect(screen.getByRole('button', { name: 'Start in text' })).toBeInTheDocument();
-});
-
-test('Start in text starts the interview and opens the thread page', async () => {
-  setMe(invitation());
-  routes.post['/cohort/interview/start'] = {
-    created: true, interview_node_id: 123, mode: 'text', opening_node_id: 124,
-    open: { text: '/node/124?awaitLlm=124', voice: '/voice?resume=124' },
-  };
-  await renderPage();
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Start in text' }));
-  });
-  expect(mockPost).toHaveBeenCalledWith('/cohort/interview/start', { mode: 'text' });
-  expect(screen.getByTestId('where')).toHaveTextContent('/node/124?awaitLlm=124');
-});
-
-test('No AI: the interview is refused with a sentence, and the report can be written by hand or skipped', async () => {
-  setMe(invitation());
-  routes.post['/cohort/interview/start'] = {
-    response: { status: 403, data: { error: "Your account is set to No AI, so Loore can't hold the interview.", code: 'ai_usage_none' } },
-  };
-  await renderPage();
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Start in text' }));
-  });
-  expect(screen.getByRole('alert')).toHaveTextContent('set to No AI');
-  expect(screen.getByRole('button', { name: 'Write the report myself' })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Send nothing to Peter' })).toBeInTheDocument();
-});
-
 test('interview begun: continue it where it is, or finish it', async () => {
   setMe(invitation({
     state: 'interview_started',
@@ -185,82 +138,6 @@ test('report being written: says so and nothing else', async () => {
   await renderPage();
   expect(screen.getByText(REPORT_TEXT.drafting)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /Send/ })).toBeNull();
-});
-
-test('report drafted: the editor, the one reader named, Send to Peter and Send nothing', async () => {
-  setMe(invitation({
-    state: 'report_drafted', interview: { node_id: 123, open: null },
-    report: { node_id: 140, task_status: 'done', sent_at: null, skipped_at: null, shared_with_founder: false },
-  }));
-  routes.get['/nodes/140'] = { id: 140, content: '## Who I am now\n\nDraft text' };
-  routes.put['/nodes/140'] = { id: 140 };
-  routes.post['/cohort/report/send'] = { report: {}, booking_url: 'https://cal.example' };
-  await renderPage();
-  const box = screen.getByLabelText('Report');
-  expect(box.value).toBe('## Who I am now\n\nDraft text');
-  expect(screen.getByText('Only Peter will be able to read this. You can take it back later.'))
-    .toBeInTheDocument();
-  fireEvent.change(box, { target: { value: '## Who I am now\n\nMy own words' } });
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
-  });
-  // The edit is saved first, on the text the editor loaded, then sent.
-  expect(mockPut).toHaveBeenCalledWith('/nodes/140', {
-    content: '## Who I am now\n\nMy own words',
-    base_content: '## Who I am now\n\nDraft text',
-  });
-  expect(mockPost).toHaveBeenCalledWith('/cohort/report/send');
-  expect(mockPut.mock.invocationCallOrder[0]).toBeLessThan(
-    mockPost.mock.invocationCallOrder[mockPost.mock.calls.findIndex(([u]) => u === '/cohort/report/send')]);
-});
-
-test('Send nothing shares nothing', async () => {
-  setMe(invitation({
-    state: 'report_drafted', interview: { node_id: 123, open: null },
-    report: { node_id: 140, task_status: 'done' },
-  }));
-  routes.get['/nodes/140'] = { id: 140, content: 'Draft' };
-  routes.post['/cohort/report/skip'] = { report: {}, booking_url: null };
-  await renderPage();
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Send nothing' }));
-  });
-  expect(mockPost).toHaveBeenCalledWith('/cohort/report/skip');
-  expect(mockPost).not.toHaveBeenCalledWith('/cohort/report/send');
-  expect(mockPut).not.toHaveBeenCalled();
-});
-
-test('a failed draft offers asking again, writing it oneself, or sending nothing', async () => {
-  setMe(invitation({
-    state: 'interview_started', interview: { node_id: 123, open: null },
-    report: { node_id: null, task_status: 'failed' },
-  }));
-  await renderPage();
-  expect(screen.getByText(REPORT_TEXT.failed)).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Ask again' })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Write it myself' })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Send nothing' })).toBeInTheDocument();
-});
-
-test('after Send: the calendar link, and the report can be taken back', async () => {
-  setMe(invitation({
-    state: 'report_sent', booking_url: 'https://cal.example/peter',
-    report: { node_id: 140, task_status: 'done', sent_at: '2026-11-27T11:00:00Z', shared_with_founder: true },
-  }));
-  routes.get['/nodes/140'] = { id: 140, content: 'Report' };
-  routes.put['/nodes/140'] = { id: 140 };
-  await renderPage();
-  expect(screen.getByRole('heading', { name: 'A call with Peter' })).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Choose a time' })).toHaveAttribute('href', 'https://cal.example/peter');
-  expect(screen.getByText('Only Peter can read your report.')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Take it back' }));
-  const dialog = screen.getByRole('dialog');
-  await act(async () => {
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Take it back' }));
-  });
-  expect(mockPut).toHaveBeenCalledWith('/nodes/140', {
-    content: 'Report', base_content: 'Report', privacy_level: 'private',
-  });
 });
 
 test('admitted: the group page with members, the question, the call and the entries', async () => {
@@ -331,19 +208,6 @@ test('the founder gets the group page, without the introduction step', async () 
   expect(screen.getByRole('heading', { name: 'First Eight' })).toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: 'Your introduction' })).toBeNull();
   expect(mockGet).not.toHaveBeenCalledWith('/cohort/intro');
-});
-
-test('a kept code is claimed, forgotten, and the next step shows', async () => {
-  rememberCohortCode(CODE);
-  setMe(null);
-  routes.post['/cohort/claim'] = { invitation: invitation() };
-  await renderPage();
-  expect(mockPost).toHaveBeenCalledWith('/cohort/claim', { code: CODE });
-  expect(pendingCohortCode()).toBeNull();
-  expect(screen.getByRole('button', { name: 'Start in text' })).toBeInTheDocument();
-  // The user is read again: the server now names the cohort.
-  expect(mockGet).toHaveBeenCalledWith('/dashboard', { params: { profile: 0 } });
-  expect(mockSetUser).toHaveBeenCalled();
 });
 
 test('a claim with the wrong X account drops the code and says how to fix it', async () => {
@@ -420,147 +284,6 @@ const drafted = (report = {}) => invitation({
   state: 'report_drafted',
   interview: { node_id: 123, open: { text: '/node/130', voice: '/voice?parent=130' } },
   report: { node_id: 140, task_status: 'done', sent_at: null, skipped_at: null, shared_with_founder: false, written_by_loore: true, ...report },
-});
-
-test('the call step never sends: "Read and send the report" opens the editor, and Send there sends', async () => {
-  // After Send nothing: the report exists and Peter can't read it.
-  setMe(invitation({
-    state: 'report_skipped', booking_url: 'https://cal.example/peter',
-    interview: { node_id: 123, open: null },
-    report: { node_id: 140, task_status: 'done', skipped_at: '2026-11-27T11:00:00Z', shared_with_founder: false, written_by_loore: true },
-  }));
-  routes.get['/nodes/140'] = { id: 140, content: 'The draft she never read' };
-  routes.post['/cohort/report/send'] = { report: {}, booking_url: null };
-  await renderPage();
-  expect(screen.getByText("Peter can't read your report.")).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Send to Peter' })).toBeNull();
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Read and send the report' }));
-  });
-  expect(mockPost).not.toHaveBeenCalled();
-  // The text is on screen, with its only reader named.
-  expect(screen.getByRole('textbox', { name: 'Report' }).value).toBe('The draft she never read');
-  expect(screen.getByText('Only Peter will be able to read this. You can take it back later.')).toBeInTheDocument();
-  // Back without sending.
-  fireEvent.click(screen.getByRole('button', { name: 'Back' }));
-  expect(screen.getByRole('heading', { name: 'A call with Peter' })).toBeInTheDocument();
-  expect(mockPost).not.toHaveBeenCalled();
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Read and send the report' }));
-  });
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
-  });
-  expect(mockPost).toHaveBeenCalledWith('/cohort/report/send');
-});
-
-test('a save refused because the text changed elsewhere stops Send', async () => {
-  setMe(drafted());
-  routes.get['/nodes/140'] = { id: 140, content: 'Draft' };
-  routes.put['/nodes/140'] = {
-    response: { status: 409, data: { error: "There's a newer version of this text, so this change wasn't saved. Reload the page before continuing.", code: 'content_changed' } },
-  };
-  routes.post['/cohort/report/send'] = { report: {} };
-  await renderPage();
-  fireEvent.change(screen.getByRole('textbox', { name: 'Report' }), { target: { value: 'Draft, edited' } });
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
-  });
-  expect(mockPut).toHaveBeenCalled();
-  expect(mockPost).not.toHaveBeenCalledWith('/cohort/report/send');
-  expect(screen.getByRole('alert')).toHaveTextContent("There's a newer version of this text");
-});
-
-test('"Loore wrote this draft" only over a draft a model wrote', async () => {
-  setMe(drafted({ written_by_loore: true }));
-  routes.get['/nodes/140'] = { id: 140, content: 'Draft' };
-  await renderPage();
-  expect(screen.getByText(REPORT_TEXT.intro)).toBeInTheDocument();
-});
-
-test('a report written by hand (or blank) does not say Loore wrote it', async () => {
-  setMe(invitation({
-    state: 'report_drafted', interview: { node_id: null, open: null },
-    report: { node_id: 140, task_status: 'done', written_by_loore: false },
-  }));
-  routes.get['/nodes/140'] = { id: 140, content: '# My report for Peter' };
-  await renderPage();
-  expect(screen.queryByText(REPORT_TEXT.intro)).toBeNull();
-  expect(screen.getByText(REPORT_TEXT.own('Peter'))).toBeInTheDocument();
-  // No interview: nothing to continue.
-  expect(screen.queryByRole('button', { name: /Continue the interview/ })).toBeNull();
-});
-
-test('the report step offers continuing the interview', async () => {
-  setMe(drafted());
-  routes.get['/nodes/140'] = { id: 140, content: 'Draft' };
-  await renderPage();
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Continue the interview in text' }));
-  });
-  expect(screen.getByTestId('where')).toHaveTextContent('/node/130');
-});
-
-test('nothing to draft: continue the interview, ask again, write it, or send nothing', async () => {
-  setMe(invitation({
-    state: 'interview_started', interview: { node_id: 123, open: { text: '/node/130', voice: '/voice?parent=130' } },
-    report: { node_id: null, task_status: 'nothing_to_draft', nothing_reason: 'empty' },
-  }));
-  await renderPage();
-  // She said nothing: No AI is not mentioned.
-  expect(screen.getByText(REPORT_TEXT.nothingSaid)).toBeInTheDocument();
-  expect(screen.queryByText(/No AI/)).toBeNull();
-  expect(screen.getByRole('button', { name: 'Continue the interview in text' })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Ask again' })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Write it myself' })).toBeInTheDocument();
-});
-
-test('the start step says how to come back, and opening the interview marks it for the link back', async () => {
-  setMe(invitation());
-  routes.post['/cohort/interview/start'] = {
-    created: true, interview_node_id: 123, opening_node_id: 124,
-    open: { text: '/node/124?awaitLlm=124', voice: '/voice?resume=124' },
-  };
-  await renderPage();
-  expect(screen.getByText(INTERVIEW_TEXT.comeBack('First Eight'), { exact: false })).toBeInTheDocument();
-  // One paragraph about the end, not two that begin alike.
-  expect(screen.getAllByText(/When you are done/)).toHaveLength(1);
-  expect(INTERVIEW_TEXT.comeBack('First Eight')).toBe(
-    'When you are done, come back to this page with the "First Eight" link at the top of the page, and press "I\'m done: write the report".');
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Start in text' }));
-  });
-  expect(window.sessionStorage.getItem('loore:cohortInterview')).toBe('First Eight');
-});
-
-test('why the opening failed stays on screen after the step changes, with the way to try again', async () => {
-  let calls = 0;
-  routes.get['/cohort/me'] = () => {
-    calls += 1;
-    return {
-      invitation: calls === 1 ? invitation() : invitation({
-        state: 'interview_started', interview: { node_id: 123, open: null },
-      }),
-      owner_of: [],
-    };
-  };
-  routes.post['/cohort/interview/start'] = {
-    created: true, interview_node_id: 123, opening_node_id: null, open: null,
-    llm_error: 'This thread is too long for a reply.',
-  };
-  await renderPage();
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Start in text' }));
-  });
-  // Now the interview step, and the reason is still there.
-  expect(screen.getByRole('button', { name: 'Continue in text' })).toBeInTheDocument();
-  expect(screen.getByRole('alert')).toHaveTextContent(
-    'This thread is too long for a reply. You can try again with the buttons above.');
-  // Continue tries again (no thread tip to open: the start route).
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Continue in text' }));
-  });
-  expect(mockPost.mock.calls.filter(([u]) => u === '/cohort/interview/start')).toHaveLength(2);
 });
 
 test('retrying "Write it myself" after a refused share makes no second entry', async () => {
@@ -720,4 +443,439 @@ test('nothing to draft because her answers are set to No AI: that is said', asyn
   }));
   await renderPage();
   expect(screen.getByText(REPORT_TEXT.nothing)).toBeInTheDocument();
+});
+
+// ── Round 3 (Peter's notes of 1 December) ───────────────────────────────
+
+const REDACTION = (overrides = {}) => ({
+  text: '# My report for Peter\n\n## How it is landing on me\n\nI fear X. I hope Y.\n',
+  ranges: [], free_text: '', version: '3.140:0.-', draft_node_id: 140,
+  written_by_loore: true, shared_with_founder: false, cleared: false,
+  ...overrides,
+});
+
+test('claimed: the two ways on, by voice or text, with the letter folded', async () => {
+  setMe(invitation());
+  await renderPage();
+  expect(screen.getByRole('heading', { name: 'First Eight' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Reflect in private' })).toBeInTheDocument();
+  expect(screen.getByText(`${CHOICE_TEXT.question} ${CHOICE_TEXT.onlyYou}`)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Reflect by voice' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Reflect in text' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Interview for First Eight' })).toBeInTheDocument();
+  expect(screen.getByText(CHOICE_TEXT.interviewText('Peter'))).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Start the interview by voice' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Start the interview in text' })).toBeInTheDocument();
+  expect(screen.getByText('Your letter from Peter')).toBeInTheDocument();
+  expect(screen.getByText('Only for you.')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Open the whole letter' }))
+    .toHaveAttribute('href', `/invitation/${CODE}`);
+  const steps = screen.getByRole('list', { name: 'Steps' });
+  expect(within(steps).getByText('The interview').closest('li')).toHaveAttribute('aria-current', 'step');
+  expect(screen.queryByRole('button', { name: /I'm done/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: /Send to/ })).toBeNull();
+});
+
+test('without a stored question the reflection is offered with its own sentence', async () => {
+  setMe(invitation({ has_question: false }));
+  await renderPage();
+  expect(screen.getByText(`${CHOICE_TEXT.noQuestion} ${CHOICE_TEXT.onlyYou}`)).toBeInTheDocument();
+});
+
+test('no voice mode: text only', async () => {
+  mockUser = { ...mockUser, voice_mode_enabled: false };
+  setMe(invitation());
+  await renderPage();
+  expect(screen.queryByRole('button', { name: /by voice/ })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Reflect in text' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Start the interview in text' })).toBeInTheDocument();
+});
+
+test('Start the interview in text starts it and opens the thread page', async () => {
+  setMe(invitation());
+  routes.post['/cohort/interview/start'] = {
+    created: true, interview_node_id: 123, mode: 'text', opening_node_id: 124,
+    open: { text: '/node/124?awaitLlm=124', voice: '/voice?resume=124' },
+  };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Start the interview in text' }));
+  });
+  expect(mockPost).toHaveBeenCalledWith('/cohort/interview/start', { mode: 'text' });
+  expect(screen.getByTestId('where')).toHaveTextContent('/node/124?awaitLlm=124');
+  expect(window.sessionStorage.getItem('loore:cohortInterview')).toBe('First Eight');
+});
+
+test('Reflect in text starts the private reflection and opens it', async () => {
+  setMe(invitation());
+  routes.post['/cohort/reflection/start'] = {
+    created: true, reflection_node_id: 223, mode: 'text', opening_node_id: 224,
+    open: { text: '/node/224?awaitLlm=224', voice: '/voice?resume=224' },
+  };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Reflect in text' }));
+  });
+  expect(mockPost).toHaveBeenCalledWith('/cohort/reflection/start', { mode: 'text' });
+  expect(screen.getByTestId('where')).toHaveTextContent('/node/224?awaitLlm=224');
+});
+
+test('a reflection begun is continued where it is', async () => {
+  setMe(invitation({
+    state: 'reflection_started',
+    reflection: { node_id: 223, tip_node_id: 230, tip_is_ai: false, open: { text: '/node/230', voice: '/voice?parent=230' } },
+  }));
+  await renderPage();
+  expect(screen.getByText(CHOICE_TEXT.reflectionBegun)).toBeInTheDocument();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Continue in text' }));
+  });
+  expect(mockPost).not.toHaveBeenCalled();
+  expect(screen.getByTestId('where')).toHaveTextContent('/node/230');
+});
+
+test('No AI: the interview is refused, and the person can write to Peter themselves', async () => {
+  setMe(invitation());
+  routes.post['/cohort/interview/start'] = {
+    response: { status: 403, data: { error: "Your account is set to No AI, so Loore can't hold the interview.", code: 'ai_usage_none' } },
+  };
+  routes.post['/cohort/report/draft'] = { report: { node_id: null, task_status: 'done' } };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Start the interview in text' }));
+  });
+  expect(screen.getByRole('alert')).toHaveTextContent('set to No AI');
+  expect(screen.queryByRole('button', { name: /Send nothing/ })).toBeNull();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Write to Peter yourself' }));
+  });
+  expect(mockPost).toHaveBeenCalledWith('/cohort/report/draft', { blank: true });
+});
+
+test('a cohort without a group: the reflection and the letter, no steps', async () => {
+  setMe(invitation({ cohort: { ...COHORT, offers_group: false } }));
+  await renderPage();
+  expect(screen.getByRole('button', { name: 'Reflect in text' })).toBeInTheDocument();
+  expect(screen.queryByRole('list', { name: 'Steps' })).toBeNull();
+  expect(screen.queryByText(/Interview for/)).toBeNull();
+  expect(screen.getByText('Your letter from Peter')).toBeInTheDocument();
+});
+
+test('report drafted: the draft to black out, the one reader named, Send to Peter and Delete', async () => {
+  setMe(drafted());
+  routes.get['/cohort/report/redaction'] = { redaction: REDACTION() };
+  routes.put['/cohort/report/redaction'] = (body) => ({
+    redaction: REDACTION({ free_text: body.free_text, version: '4.140:0.150:0' }),
+  });
+  routes.post['/cohort/report/send'] = { report: {}, booking_url: 'https://cal.example' };
+  await renderPage();
+  expect(screen.getByText(REPORT_TEXT.redact('Peter'))).toBeInTheDocument();
+  expect(screen.getByTestId('redaction-text')).toHaveTextContent('I fear X. I hope Y.');
+  // Read-only: no editor for the draft, no "Send nothing", no "Write it myself".
+  expect(screen.queryByRole('textbox', { name: 'Report' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Send nothing' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Write it myself' })).toBeNull();
+  expect(screen.getByText('Only Peter will be able to read this. You can take it back later.'))
+    .toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Delete my account and all my data' })).toBeInTheDocument();
+  expect(screen.getByText(REPORT_TEXT.closeLine)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Anything else Peter should know?'),
+    { target: { value: 'My own words.' } });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
+  });
+  // The free section is saved first, then Send names the state it left.
+  expect(mockPut).toHaveBeenCalledWith('/cohort/report/redaction',
+    { version: '3.140:0.-', free_text: 'My own words.' });
+  expect(mockPost).toHaveBeenCalledWith('/cohort/report/send', { version: '4.140:0.150:0' });
+});
+
+function selectIn(container, from, to) {
+  // The text nodes of the spans, in order; `from`/`to` are UTF-16 offsets.
+  const spans = Array.from(container.querySelectorAll('[data-s]'));
+  const at = (offset) => {
+    const span = spans.find((s) => offset >= Number(s.dataset.s) && offset <= Number(s.dataset.e));
+    return [span.firstChild, offset - Number(span.dataset.s)];
+  };
+  const range = document.createRange();
+  range.setStart(...at(from));
+  range.setEnd(...at(to));
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+  document.dispatchEvent(new Event('selectionchange'));
+}
+
+test('selecting text and pressing Redact, or the Delete key, blacks it out (code points)', async () => {
+  // An emoji before the selection: two UTF-16 units, one code point.
+  const text = '\u{1F600} I fear X. I hope Y.';
+  setMe(drafted());
+  routes.get['/cohort/report/redaction'] = { redaction: REDACTION({ text }) };
+  routes.put['/cohort/report/redaction'] = (body) => ({
+    redaction: REDACTION({ text, ranges: [body.add], version: '4.140:0.-' }),
+  });
+  await renderPage();
+  const box = screen.getByTestId('redaction-text');
+  const fear = text.indexOf('fear');
+  await act(async () => { selectIn(box, fear, fear + 4); });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Redact' }));
+  });
+  expect(mockPut).toHaveBeenCalledWith('/cohort/report/redaction',
+    { version: '3.140:0.-', add: [fear - 1, fear + 3] });
+  // The blacked-out part is a bar now.
+  expect(screen.getByRole('button', { name: 'Blacked out: fear. Press to restore.' })).toBeInTheDocument();
+  // The Delete key does the same for a selection.
+  const hope = text.indexOf('hope');
+  await act(async () => { selectIn(box, hope, hope + 4); });
+  await act(async () => {
+    fireEvent.keyDown(document.body, { key: 'Delete' });
+  });
+  expect(mockPut).toHaveBeenLastCalledWith('/cohort/report/redaction',
+    { version: '4.140:0.-', add: [hope - 1, hope + 3] });
+});
+
+test('a bar offers Restore', async () => {
+  setMe(drafted());
+  const text = REDACTION().text;
+  const at = text.indexOf('fear');
+  routes.get['/cohort/report/redaction'] = { redaction: REDACTION({ ranges: [[at, at + 4]] }) };
+  routes.put['/cohort/report/redaction'] = (body) => ({
+    redaction: REDACTION({ ranges: body.ranges, version: '4.140:0.-' }),
+  });
+  await renderPage();
+  fireEvent.click(screen.getByRole('button', { name: 'Blacked out: fear. Press to restore.' }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
+  });
+  expect(mockPut).toHaveBeenCalledWith('/cohort/report/redaction', { version: '3.140:0.-', ranges: [] });
+});
+
+test('Restore everything asks first', async () => {
+  setMe(drafted());
+  const text = REDACTION().text;
+  const at = text.indexOf('fear');
+  routes.get['/cohort/report/redaction'] = { redaction: REDACTION({ ranges: [[at, at + 4]] }) };
+  routes.put['/cohort/report/redaction'] = { redaction: REDACTION({ version: '4.140:0.-' }) };
+  await renderPage();
+  fireEvent.click(screen.getByRole('button', { name: 'Restore everything' }));
+  expect(mockPut).not.toHaveBeenCalled();
+  const dialog = screen.getByRole('dialog');
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Restore everything' }));
+  });
+  expect(mockPut).toHaveBeenCalledWith('/cohort/report/redaction', { version: '3.140:0.-', ranges: [] });
+});
+
+test('Delete my account opens the Account page\'s deletion, which says it can be undone for 30 days', async () => {
+  mockUser = { ...mockUser, email: null, account_deletion: { grace_days: 30, confirm_by_email: false } };
+  setMe(drafted());
+  routes.get['/cohort/report/redaction'] = { redaction: REDACTION() };
+  routes.post['/account/delete'] = { status: 'scheduled', delete_on: '2026-12-31T10:00:00Z', grace_days: 30 };
+  const assign = jest.fn();
+  const realLocation = window.location;
+  delete window.location;
+  window.location = { ...realLocation, assign };
+  try {
+    await renderPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete my account and all my data' }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: 'Delete your account?' })).toBeInTheDocument();
+    expect(dialog).toHaveTextContent('(30 days)');
+    fireEvent.change(within(dialog).getByLabelText(/To confirm, type your username/), { target: { value: 'mara' } });
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: /Delete my account/ }));
+    });
+    expect(mockPost).toHaveBeenCalledWith('/account/delete', { confirm: 'mara' });
+    expect(assign).toHaveBeenCalledWith(`/account-deleted?on=${encodeURIComponent('2026-12-31T10:00:00Z')}`);
+    expect(mockPost).not.toHaveBeenCalledWith('/cohort/report/send', expect.anything());
+  } finally {
+    window.location = realLocation;
+  }
+});
+
+test('Draft again asks first, and names the state on screen', async () => {
+  setMe(drafted());
+  routes.get['/cohort/report/redaction'] = { redaction: REDACTION() };
+  routes.post['/cohort/report/draft'] = { report: { node_id: 140, task_status: 'pending' } };
+  await renderPage();
+  fireEvent.click(screen.getByRole('button', { name: 'Draft again' }));
+  expect(mockPost).not.toHaveBeenCalled();
+  const dialog = screen.getByRole('dialog');
+  expect(dialog).toHaveTextContent(REPORT_TEXT.draftAgainBody);
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Draft again' }));
+  });
+  expect(mockPost).toHaveBeenCalledWith('/cohort/report/draft',
+    { regenerate: true, discard_redactions: true, version: '3.140:0.-' });
+});
+
+test('a send refused because the report changed elsewhere shows the state now', async () => {
+  setMe(drafted());
+  routes.get['/cohort/report/redaction'] = { redaction: REDACTION() };
+  routes.post['/cohort/report/send'] = {
+    response: { status: 409, data: {
+      error: 'Your report changed in another window. Check it again, then send.',
+      code: 'cohort_report_changed', redaction: REDACTION({ ranges: [[2, 4]], version: '5.140:0.-' }),
+    } },
+  };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
+  });
+  expect(screen.getByRole('alert')).toHaveTextContent('Your report changed in another window.');
+  expect(screen.getByRole('button', { name: /^Blacked out: / })).toBeInTheDocument();
+});
+
+test('"Loore wrote this draft" only over a draft a model wrote', async () => {
+  setMe(drafted());
+  routes.get['/cohort/report/redaction'] = { redaction: REDACTION({ written_by_loore: false }) };
+  await renderPage();
+  expect(screen.queryByText(REPORT_TEXT.redact('Peter'))).toBeNull();
+  expect(screen.getByText(REPORT_TEXT.own('Peter'))).toBeInTheDocument();
+});
+
+test('no draft (No AI): the free section is the report', async () => {
+  setMe(drafted({ node_id: null, written_by_loore: false }));
+  routes.get['/cohort/report/redaction'] = { redaction: REDACTION({ text: null, version: '1.-.-' }) };
+  await renderPage();
+  expect(screen.getByText(REPORT_TEXT.noDraft('Peter'))).toBeInTheDocument();
+  expect(screen.getByLabelText('What should Peter know?')).toBeInTheDocument();
+  expect(screen.queryByTestId('redaction-text')).toBeNull();
+});
+
+test('the report step offers continuing the interview', async () => {
+  setMe(drafted());
+  routes.get['/cohort/report/redaction'] = { redaction: REDACTION() };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Continue the interview in text' }));
+  });
+  expect(screen.getByTestId('where')).toHaveTextContent('/node/130');
+});
+
+test('nothing to draft: continue the interview, or ask again', async () => {
+  setMe(invitation({
+    state: 'interview_started', interview: { node_id: 123, open: { text: '/node/130', voice: '/voice?parent=130' } },
+    report: { node_id: null, task_status: 'nothing_to_draft', nothing_reason: 'empty' },
+  }));
+  await renderPage();
+  expect(screen.getByText(REPORT_TEXT.nothingSaid)).toBeInTheDocument();
+  expect(screen.queryByText(/No AI/)).toBeNull();
+  expect(screen.getByRole('button', { name: 'Continue the interview in text' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Ask again' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Write it myself' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Send nothing' })).toBeNull();
+});
+
+test('a failed draft offers asking again', async () => {
+  setMe(invitation({
+    state: 'interview_started', interview: { node_id: 123, open: null },
+    report: { node_id: null, task_status: 'failed' },
+  }));
+  await renderPage();
+  expect(screen.getByText(REPORT_TEXT.failed)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Ask again' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Send nothing' })).toBeNull();
+});
+
+test('after Send: the calendar link, the report as sent, and taking it back', async () => {
+  setMe(invitation({
+    state: 'report_sent', booking_url: 'https://cal.example/peter',
+    report: { node_id: 140, sent_node_id: 150, task_status: 'done', sent_at: '2026-11-27T11:00:00Z', shared_with_founder: true },
+  }));
+  routes.post['/cohort/report/take_back'] = { report: {} };
+  await renderPage();
+  expect(screen.getByRole('heading', { name: 'A call with Peter' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Choose a time' })).toHaveAttribute('href', 'https://cal.example/peter');
+  expect(screen.getByText('Only Peter can read your report.')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Open the report as sent' })).toHaveAttribute('href', '/node/150');
+  // The reflection, with where its question comes from.
+  expect(screen.getByText(`${CHOICE_TEXT.afterReport} ${CHOICE_TEXT.onlyYou}`)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Take it back' }));
+  const dialog = screen.getByRole('dialog');
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Take it back' }));
+  });
+  expect(mockPost).toHaveBeenCalledWith('/cohort/report/take_back');
+});
+
+test('taken back: the redaction page again, saying so', async () => {
+  setMe(drafted({ sent_at: '2026-11-27T11:00:00Z', sent_node_id: 150, shared_with_founder: false }));
+  routes.get['/cohort/report/redaction'] = { redaction: REDACTION({ ranges: [[2, 4]] }) };
+  await renderPage();
+  expect(screen.getByText(REPORT_TEXT.takenBack('Peter'))).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Send to Peter' })).toBeInTheDocument();
+});
+
+test('the call step never sends: "Read and send the report" opens the report page, and Send there sends', async () => {
+  // An earlier round's "Send nothing": the report exists and Peter can't read it.
+  setMe(invitation({
+    state: 'report_skipped', booking_url: 'https://cal.example/peter',
+    interview: { node_id: 123, open: null },
+    report: { node_id: 140, task_status: 'done', skipped_at: '2026-11-27T11:00:00Z', shared_with_founder: false, written_by_loore: true },
+  }));
+  routes.get['/cohort/report/redaction'] = { redaction: REDACTION() };
+  routes.post['/cohort/report/send'] = { report: {}, booking_url: null };
+  await renderPage();
+  expect(screen.getByText('You sent no report.')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Send to Peter' })).toBeNull();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Read and send the report' }));
+  });
+  expect(mockPost).not.toHaveBeenCalled();
+  expect(screen.getByTestId('redaction-text')).toHaveTextContent('I fear X.');
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+  expect(screen.getByRole('heading', { name: 'A call with Peter' })).toBeInTheDocument();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Read and send the report' }));
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
+  });
+  expect(mockPost).toHaveBeenCalledWith('/cohort/report/send', { version: '3.140:0.-' });
+});
+
+test('a kept code is claimed, forgotten, and the letter opens', async () => {
+  rememberCohortCode(CODE);
+  setMe(null);
+  routes.post['/cohort/claim'] = { invitation: invitation() };
+  await renderPage();
+  expect(mockPost).toHaveBeenCalledWith('/cohort/claim', { code: CODE });
+  expect(pendingCohortCode()).toBeNull();
+  // After sign-in the person lands on the letter (round 3).
+  expect(screen.getByTestId('where')).toHaveTextContent(`/invitation/${CODE}`);
+  expect(mockGet).toHaveBeenCalledWith('/dashboard', { params: { profile: 0 } });
+  expect(mockSetUser).toHaveBeenCalled();
+});
+
+test('the start step says how to come back from the interview', async () => {
+  setMe(invitation());
+  await renderPage();
+  expect(screen.getByText(INTERVIEW_TEXT.comeBack('First Eight'), { exact: false })).toBeInTheDocument();
+  expect(screen.getAllByText(/When you are done/)).toHaveLength(1);
+});
+
+test('why the opening failed stays on screen after the step changes, with the way to try again', async () => {
+  let calls = 0;
+  routes.get['/cohort/me'] = () => {
+    calls += 1;
+    return {
+      invitation: calls === 1 ? invitation() : invitation({
+        state: 'interview_started', interview: { node_id: 123, open: null },
+      }),
+      owner_of: [],
+    };
+  };
+  routes.post['/cohort/interview/start'] = {
+    created: true, interview_node_id: 123, opening_node_id: null, open: null,
+    llm_error: 'This thread is too long for a reply.',
+  };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Start the interview in text' }));
+  });
+  expect(screen.getByRole('button', { name: 'Continue in text' })).toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'This thread is too long for a reply. You can try again with the buttons above.');
 });

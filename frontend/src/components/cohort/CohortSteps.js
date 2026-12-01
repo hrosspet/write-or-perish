@@ -1,27 +1,35 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FaSpinner } from 'react-icons/fa';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import api from '../../api';
 import { CircleConfirmDialog } from '../CircleDialogs';
-import MarkdownEditor from './MarkdownEditor';
-import useNodeText from './useNodeText';
+import DeleteAccountDialog from '../DeleteAccountDialog';
+import RedactionView from './RedactionView';
+import { CohortChoice, ReflectionOption, WriteYourselfChoice } from './CohortChoice';
 import {
-  Section, FoldedLetter, accentButton, plainButton, quietButton,
+  INTERVIEW_TEXT, ModeButtons, OpenError, interviewReplyFailed, useOpenSession,
+} from './sessions';
+import {
+  Section, FoldedLetter, accentButton, quietButton,
   textStyle, smallStyle, errorStyle, readersStyle, rowStyle, accentLinkStyle,
   linkStyle,
 } from './cohortUi';
-import {
-  DRAFTING, errorSentence, markInterviewOpen, onDayText,
-} from '../../utils/cohort';
+import { DRAFTING, errorSentence, onDayText } from '../../utils/cohort';
 
 // The invited person's steps before the group (docs/experiments/
-// FIRST-COHORT.md, "Mara's side"): start the interview, continue it or
-// finish it, the report, and the call with the founder. Each shows only
-// its own action. `inv` is the invitation from GET /api/cohort/me;
-// `onChanged` reads it again after anything the server records.
+// FIRST-COHORT.md and FIRST-COHORT-ROUND3.md): the two ways on from the
+// letter, the interview, the report (redacted, not rewritten), and the
+// call with the founder. The private reflection stays open beside them.
+// `inv` is the invitation from GET /api/cohort/me; `onChanged` reads it
+// again after anything the server records.
+
+export { INTERVIEW_TEXT, interviewReplyFailed };
 
 // How often a draft being written is asked about (heuristic).
 export const DRAFT_POLL_MS = 3000;
+// How long the free section waits after the last keystroke before it is
+// saved (heuristic, round 3). Send saves it first in any case.
+export const FREE_SAVE_MS = 1000;
 
 function useDraftPoll(active, path, pick, onDone) {
   useEffect(() => {
@@ -39,144 +47,35 @@ function useDraftPoll(active, path, pick, onDone) {
 
 const pickReportStatus = (data) => data && data.report && data.report.task_status;
 
-// ── Start, continue ─────────────────────────────────────────────────────
+function letterOf(inv) {
+  return (
+    <FoldedLetter founder={inv.cohort.founder} letter={inv.letter}
+      letterPrivate={inv.letter_private} code={inv.code} />
+  );
+}
 
-function NoAiChoices({ founder, onChanged }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const act = async (path, body) => {
-    setBusy(true);
-    setError('');
-    try {
-      await api.post(path, body);
-      await onChanged();
-    } catch (err) {
-      setError(errorSentence(err));
-      setBusy(false);
-    }
-  };
+// ── The two ways on, and the interview ──────────────────────────────────
+
+export function StartStep({ inv, user, onChanged, onOpenFailed, openError }) {
   return (
     <>
-      <div style={rowStyle}>
-        <button type="button" style={plainButton} disabled={busy}
-          onClick={() => act('/cohort/report/draft', { blank: true })}>
-          Write the report myself
-        </button>
-        <button type="button" style={quietButton} disabled={busy}
-          onClick={() => act('/cohort/report/skip')}>
-          Send nothing to {founder}
-        </button>
-      </div>
-      {error && <p role="alert" style={errorStyle}>{error}</p>}
+      <CohortChoice inv={inv} user={user} onChanged={onChanged} onOpenFailed={onOpenFailed} />
+      <OpenError text={openError} />
+      <p style={smallStyle}>
+        The interview: {INTERVIEW_TEXT.comeBack(inv.cohort.name)} Nothing is sent
+        to {inv.cohort.founder} until you choose to send it.
+      </p>
+      {letterOf(inv)}
     </>
   );
 }
 
-export const INTERVIEW_TEXT = {
-  openFailed: 'Loore could not start the interview. Try again in a moment.',
-  // After the reason: the buttons above are the way to try again.
-  tryAgain: 'You can try again with the buttons above.',
-  comeBack: (name) => `When you are done, come back to this page with the "${name}" link at the top of the page, and press "I'm done: write the report".`,
-  // The thread ends in an AI reply that will not come (interview.tip_status).
-  openingFailed: 'Loore could not write its first message.',
-  replyFailed: 'Loore\'s last reply did not come through.',
-};
-
-// The thread's last AI reply failed (the opening, or a later one): /cohort
-// says so and asks for it again, so nobody has to find a retry inside the
-// thread page.
-export function interviewReplyFailed(interview) {
-  return !!interview && !!interview.tip_is_ai
-    && ['failed', 'cancelled'].includes(interview.tip_status);
-}
-
-// Start (or continue) the interview in the existing Voice or Text page,
-// which then shows a link back here (InterviewBackLink). Why an opening
-// failed is handed to the page (`onFailed`), because the step changes
-// once the thread exists, and it must stay on screen.
-function useOpenInterview(onChanged, cohortName, onFailed) {
-  const navigate = useNavigate();
-  const [busy, setBusy] = useState(null);
-  const [error, setError] = useState('');
-  const [noAi, setNoAi] = useState(false);
-  const go = (path) => {
-    markInterviewOpen(cohortName);
-    navigate(path);
-  };
-  const open = async (mode, knownPath) => {
-    setError('');
-    if (onFailed) onFailed('');
-    if (knownPath) {
-      go(knownPath);
-      return;
-    }
-    setBusy(mode);
-    try {
-      const res = await api.post('/cohort/interview/start', { mode });
-      const paths = res.data && res.data.open;
-      if (paths && paths[mode]) {
-        go(paths[mode]);
-        return;
-      }
-      const reason = (res.data && res.data.llm_error) || INTERVIEW_TEXT.openFailed;
-      setError(reason);
-      if (onFailed) onFailed(reason);
-      await onChanged();
-    } catch (err) {
-      const data = err.response && err.response.data;
-      if (data && data.code === 'ai_usage_none') setNoAi(true);
-      setError(errorSentence(err));
-    }
-    setBusy(null);
-  };
-  return { open, busy, error, noAi };
-}
-
-function OpenError({ text }) {
-  if (!text) return null;
-  return <p role="alert" style={errorStyle}>{text} {INTERVIEW_TEXT.tryAgain}</p>;
-}
-
-function ModeButtons({ verb, voice, busy, onOpen, primary }) {
-  return (
-    <div style={rowStyle}>
-      {voice && (
-        <button type="button" style={primary ? accentButton : plainButton}
-          disabled={!!busy} onClick={() => onOpen('voice')}>
-          {busy === 'voice' ? 'Opening…' : `${verb} by voice`}
-        </button>
-      )}
-      <button type="button" style={primary && !voice ? accentButton : plainButton}
-        disabled={!!busy} onClick={() => onOpen('text')}>
-        {busy === 'text' ? 'Opening…' : `${verb} in text`}
-      </button>
-    </div>
-  );
-}
-
-export function StartStep({ inv, user, onChanged, openError, onOpenFailed }) {
-  const founder = inv.cohort.founder;
-  const { open, busy, error, noAi } = useOpenInterview(onChanged, inv.cohort.name, onOpenFailed);
+// A cohort that offers no group: the private reflection and the letter.
+export function ReflectStep({ inv, user, onChanged }) {
   return (
     <>
-      <Section title="The interview" labelledBy="cohort-start">
-        <p style={textStyle}>
-          Loore asks you questions, one at a time, and follows what you say.
-          It takes about twenty minutes, and you can stop and come back later.
-          The conversation stays yours: nobody else reads it, {founder} included.
-        </p>
-        <p style={textStyle}>
-          {INTERVIEW_TEXT.comeBack(inv.cohort.name)} Loore then drafts a report
-          for {founder}. You can change it or empty it, and nothing is sent
-          until you choose to send it.
-        </p>
-        <ModeButtons verb="Start" voice={!!user?.voice_mode_enabled} busy={busy}
-          primary onOpen={(mode) => open(mode)} />
-        {noAi ? <p role="alert" style={errorStyle}>{error}</p>
-          : <OpenError text={error || openError} />}
-        {noAi && <NoAiChoices founder={founder} onChanged={onChanged} />}
-      </Section>
-      <FoldedLetter founder={founder} letter={inv.letter} />
+      <ReflectionOption inv={inv} user={user} onChanged={onChanged} />
+      {letterOf(inv)}
     </>
   );
 }
@@ -184,7 +83,7 @@ export function StartStep({ inv, user, onChanged, openError, onOpenFailed }) {
 export function InterviewStep({ inv, user, onChanged, openError, onOpenFailed }) {
   const founder = inv.cohort.founder;
   const interview = inv.interview || {};
-  const { open, busy, error, noAi } = useOpenInterview(onChanged, inv.cohort.name, onOpenFailed);
+  const { open, busy, error, noAi } = useOpenSession(onChanged, inv.cohort.name, onOpenFailed);
   const [drafting, setDrafting] = useState(false);
   const [draftError, setDraftError] = useState('');
   const paths = interview.open;
@@ -225,7 +124,7 @@ export function InterviewStep({ inv, user, onChanged, openError, onOpenFailed })
           onOpen={(mode) => open(mode, failed ? null : paths && paths[mode])} />
         {noAi ? <p role="alert" style={errorStyle}>{error}</p>
           : <OpenError text={error || openError} />}
-        {noAi && <NoAiChoices founder={founder} onChanged={onChanged} />}
+        {noAi && <WriteYourselfChoice founder={founder} onChanged={onChanged} />}
       </Section>
       <Section labelledBy="cohort-done">
         <div style={rowStyle}>
@@ -234,16 +133,18 @@ export function InterviewStep({ inv, user, onChanged, openError, onOpenFailed })
           </button>
         </div>
         <p style={smallStyle}>
-          The report is a draft for you to read and change. Nothing is sent to {founder} until you choose to.
+          You read the report first, and black out anything you want to keep to
+          yourself. Nothing is sent to {founder} until you choose to.
         </p>
         {draftError && <p role="alert" style={errorStyle}>{draftError}</p>}
       </Section>
-      <FoldedLetter founder={founder} letter={inv.letter} />
+      <ReflectionOption inv={inv} user={user} onChanged={onChanged} />
+      {letterOf(inv)}
     </>
   );
 }
 
-// ── The report ──────────────────────────────────────────────────────────
+// ── The report: redacted, not rewritten ─────────────────────────────────
 
 export const REPORT_TEXT = {
   drafting: 'Loore is writing your report from the interview. It appears here when it is ready, usually within a minute or two.',
@@ -251,53 +152,153 @@ export const REPORT_TEXT = {
   failedAgain: 'Loore could not write a new draft. This is your earlier one.',
   // report.nothing_reason "no_ai": the person's messages are all set to
   // No AI; "empty" (or none): they said nothing in the interview yet.
-  nothing: 'Loore found nothing in the interview it may use (parts set to No AI are left out). You can write the report yourself, or send nothing.',
-  nothingSaid: 'There is nothing of yours in the interview yet, so Loore has nothing to draft from. You can continue the interview, write the report yourself, or send nothing.',
-  // Only over a draft a model wrote (report.written_by_loore).
-  intro: 'Loore wrote this draft from your interview. It is your document: change anything, empty a section, or empty all of it.',
-  own: (founder) => `This is your report. Write what you want ${founder} to know; leave any part empty.`,
-  more: 'More to say? Continue the interview, then ask Loore for a new draft.',
+  nothing: 'Loore found nothing in the interview it may use (parts set to No AI are left out). You can write to Peter yourself.',
+  nothingSaid: 'There is nothing of yours in the interview yet, so Loore has nothing to draft from. You can continue the interview, then ask again.',
+  // Peter, 2026-12-01: the draft is read and blacked out, not rewritten.
+  redact: (founder) => `Loore wrote this draft from your interview. Select anything you don't want ${founder} to read and press Redact, or the Delete key: it becomes a black bar. Press a bar to restore it.`,
+  own: (founder) => `This is your report. Select anything you don't want ${founder} to read and press Redact, or the Delete key: it becomes a black bar.`,
+  noDraft: (founder) => `Write what you want ${founder} to know.`,
+  freeLabel: (founder) => `Anything else ${founder} should know?`,
+  freeLabelAlone: (founder) => `What should ${founder} know?`,
+  freeHint: 'Optional. Sent as you write it.',
+  restoreAll: 'Restore everything',
   readers: (founder) => `Only ${founder} will be able to read this. You can take it back later.`,
+  send: (founder) => `Send to ${founder}`,
+  deleteAccount: 'Delete my account and all my data',
+  closeLine: 'You can also close this page. Everything is kept, and you can come back.',
+  takenBack: (founder) => `You took the report back, so ${founder} can't read it now. Change what you want, and send it again.`,
+  cleared: 'Your draft was changed elsewhere, so the parts you had blacked out show again. Check it before you send.',
+  linkSent: (email) => `Check your email: Loore sent a confirmation link to ${email}. Nothing changes until you open it and confirm there.`,
+  more: 'More to say? Continue the interview, then ask Loore to draft again.',
+  draftAgain: 'Draft again',
+  draftAgainTitle: 'Draft again?',
+  draftAgainBody: 'Loore writes a new draft from the interview as it is now. The parts you blacked out are not kept; what you wrote under "Anything else" stays. This draft stays among your entries.',
 };
 
 // The interview can go on from the report step: more said, then a new
-// draft asked for.
-function MoreToSay({ inv, user, onChanged, openError, onOpenFailed }) {
-  const { open, busy, error } = useOpenInterview(onChanged, inv.cohort.name, onOpenFailed);
+// draft asked for (behind a dialog: the redactions are not kept).
+function MoreToSay({ inv, user, onChanged, openError, onOpenFailed, onDraftAgain, busy }) {
+  const { open, busy: opening, error } = useOpenSession(onChanged, inv.cohort.name, onOpenFailed);
   const paths = inv.interview && inv.interview.open;
   if (!inv.interview || !inv.interview.node_id) return null;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', borderTop: '1px solid var(--border)', paddingTop: '16px' }}>
       <p style={smallStyle}>{REPORT_TEXT.more}</p>
-      <ModeButtons verb="Continue the interview" voice={!!user?.voice_mode_enabled} busy={busy}
+      <ModeButtons verb="Continue the interview" voice={!!user?.voice_mode_enabled} busy={opening}
         onOpen={(mode) => open(mode, paths && paths[mode])} />
+      {onDraftAgain && (
+        <button type="button" disabled={busy}
+          style={{ ...quietButton, alignSelf: 'flex-start' }} onClick={onDraftAgain}>
+          {REPORT_TEXT.draftAgain}
+        </button>
+      )}
       <OpenError text={error || openError} />
     </div>
   );
 }
 
 /**
- * The report: being written, failed, or in the editor with Send and Send
- * nothing. Sending happens only here, with the text on screen. `onSent`
- * runs after Send or Send nothing; `onBack` (when the call step opened
- * this editor to send a report after all) goes back without doing either.
+ * The draft with its redactions and the free section, then the two
+ * choices: Send to the founder, or delete the account (the Account page's
+ * own deletion, behind its own dialog). Every change is kept on the
+ * server at once; Send names the state on screen, and the server builds
+ * the text it shares from it.
  */
-export function ReportStep({ inv, user, onChanged, onSent, onBack, openError, onOpenFailed }) {
+function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
   const founder = inv.cohort.founder;
   const report = inv.report || {};
-  const status = report.task_status;
-  const nodeText = useNodeText(report.node_id);
+  const [state, setState] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const [free, setFree] = useState('');
   const [busy, setBusy] = useState(false);
+  const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
-  const [askNew, setAskNew] = useState(false);
+  const [cleared, setCleared] = useState(false);
+  const [askRestoreAll, setAskRestoreAll] = useState(false);
+  const [askDraftAgain, setAskDraftAgain] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [linkSent, setLinkSent] = useState(false);
+  const version = useRef(null);
+  const queue = useRef(Promise.resolve(true));
 
-  useDraftPoll(DRAFTING.has(status), '/cohort/report', pickReportStatus, onChanged);
+  const apply = useCallback((redaction) => {
+    version.current = redaction.version;
+    setState(redaction);
+  }, []);
 
-  const run = async (fn) => {
+  useEffect(() => {
+    let alive = true;
+    api.get('/cohort/report/redaction')
+      .then((res) => {
+        if (!alive) return;
+        const redaction = res.data.redaction;
+        apply(redaction);
+        setFree(redaction.free_text || '');
+        setCleared(!!redaction.cleared);
+      })
+      .catch((err) => { if (alive) setLoadError(errorSentence(err, 'Your report could not be loaded. Reload the page to try again.')); });
+    return () => { alive = false; };
+  }, [apply, report.node_id]);
+
+  // One change at a time, each on the state the last one answered.
+  const put = useCallback((body) => {
+    queue.current = queue.current.then(async () => {
+      setBusy(true);
+      try {
+        const res = await api.put('/cohort/report/redaction', { version: version.current, ...body });
+        apply(res.data.redaction);
+        setError('');
+        return true;
+      } catch (err) {
+        const data = err.response && err.response.data;
+        if (data && data.redaction) apply(data.redaction);
+        setError(errorSentence(err));
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    });
+    return queue.current;
+  }, [apply]);
+
+  const savedFree = state ? (state.free_text || '') : '';
+  const freeDirty = !!state && free !== savedFree;
+  useEffect(() => {
+    if (!freeDirty) return undefined;
+    const timer = setTimeout(() => { put({ free_text: free }); }, FREE_SAVE_MS);
+    return () => clearTimeout(timer);
+  }, [free, freeDirty, put]);
+
+  const send = async () => {
+    setSending(true);
+    setError('');
+    if (freeDirty && !(await put({ free_text: free }))) {
+      setSending(false);
+      return;
+    }
+    await queue.current;
+    try {
+      await api.post('/cohort/report/send', { version: version.current });
+      if (onSent) onSent();
+      await onChanged();
+    } catch (err) {
+      const data = err.response && err.response.data;
+      if (data && data.redaction) apply(data.redaction);
+      setError(errorSentence(err));
+      setSending(false);
+    }
+  };
+
+  const draftAgain = async () => {
+    setAskDraftAgain(false);
     setBusy(true);
     setError('');
     try {
-      await fn();
+      if (freeDirty) await put({ free_text: free });
+      await queue.current;
+      await api.post('/cohort/report/draft', {
+        regenerate: true, discard_redactions: true, version: version.current,
+      });
       await onChanged();
     } catch (err) {
       setError(errorSentence(err));
@@ -305,29 +306,145 @@ export function ReportStep({ inv, user, onChanged, onSent, onBack, openError, on
     setBusy(false);
   };
 
-  const draft = (body) => run(() => api.post('/cohort/report/draft', body));
-  // Changes made in the editor stay the person's own, also when they send
-  // nothing.
-  const skip = () => run(async () => {
-    if (nodeText.dirty) await nodeText.save();
-    await api.post('/cohort/report/skip');
-    if (onSent) onSent();
-  });
-  // A save the server refuses (a newer text elsewhere) stops the send:
-  // nothing leaves that this editor did not show.
-  const send = () => run(async () => {
-    await nodeText.save();
-    await api.post('/cohort/report/send');
-    if (onSent) onSent();
-  });
-  const save = () => run(() => nodeText.save());
-  const regenerate = () => {
-    setAskNew(false);
-    run(async () => {
-      await nodeText.save();
-      await api.post('/cohort/report/draft', { regenerate: true });
-    });
+  // The Account page's deletion, as the subscribe page calls it.
+  const requestDeletion = async (typed) => {
+    const res = await api.post('/account/delete', { confirm: typed });
+    setDeleteOpen(false);
+    if (res.data.status === 'scheduled') {
+      window.location.assign(`/account-deleted?on=${encodeURIComponent(res.data.delete_on || '')}`);
+      return;
+    }
+    setLinkSent(true);
   };
+
+  if (loadError) return <p role="alert" style={errorStyle}>{loadError}</p>;
+  if (!state) return <p style={smallStyle}>Loading…</p>;
+
+  const hasDraft = state.text !== null && state.text !== undefined;
+  let lead;
+  if (!hasDraft) lead = REPORT_TEXT.noDraft(founder);
+  else lead = state.written_by_loore ? REPORT_TEXT.redact(founder) : REPORT_TEXT.own(founder);
+  const working = busy || sending;
+
+  return (
+    <>
+      {report.sent_at && !report.shared_with_founder && (
+        <p role="status" style={{ ...textStyle, color: 'var(--text-primary)' }}>{REPORT_TEXT.takenBack(founder)}</p>
+      )}
+      <p style={textStyle}>{lead}</p>
+      {report.task_status === 'failed' && <p style={smallStyle}>{REPORT_TEXT.failedAgain}</p>}
+      {cleared && <p role="status" style={smallStyle}>{REPORT_TEXT.cleared}</p>}
+      {hasDraft && (
+        <RedactionView text={state.text} ranges={state.ranges} disabled={working}
+          onRedact={(start, end) => put({ add: [start, end] })}
+          onRestore={(index) => put({ ranges: state.ranges.filter((_, i) => i !== index) })} />
+      )}
+      {hasDraft && state.ranges.length > 0 && (
+        <button type="button" disabled={working}
+          style={{ ...quietButton, alignSelf: 'flex-start' }}
+          onClick={() => setAskRestoreAll(true)}>
+          {REPORT_TEXT.restoreAll}
+        </button>
+      )}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+        <label htmlFor="cohort-free-text" style={{ ...textStyle, color: 'var(--text-primary)' }}>
+          {hasDraft ? REPORT_TEXT.freeLabel(founder) : REPORT_TEXT.freeLabelAlone(founder)}
+        </label>
+        <textarea id="cohort-free-text" value={free} disabled={sending}
+          onChange={(e) => setFree(e.target.value)}
+          style={{
+            width: '100%', boxSizing: 'border-box', minHeight: hasDraft ? '110px' : '220px',
+            background: 'var(--bg-input)', border: '1px solid var(--border)', borderRadius: '8px',
+            color: 'var(--text-primary)', fontFamily: 'var(--sans)', fontSize: '0.95rem',
+            fontWeight: 300, padding: '12px 14px', lineHeight: 1.6, resize: 'vertical',
+          }} />
+        <span aria-live="polite" style={smallStyle}>
+          {REPORT_TEXT.freeHint}{freeDirty ? ' Not saved yet.' : ''}
+        </span>
+      </div>
+      <p style={readersStyle}>{REPORT_TEXT.readers(founder)}</p>
+      <div style={rowStyle}>
+        <button type="button" style={accentButton} disabled={working} onClick={send}>
+          {sending ? 'Sending…' : REPORT_TEXT.send(founder)}
+        </button>
+        <button type="button" disabled={working}
+          style={{ ...quietButton, color: 'var(--error)' }}
+          onClick={() => setDeleteOpen(true)}>
+          {REPORT_TEXT.deleteAccount}
+        </button>
+      </div>
+      <p style={smallStyle}>{REPORT_TEXT.closeLine}</p>
+      {linkSent && <p role="status" style={smallStyle}>{REPORT_TEXT.linkSent(user && user.email)}</p>}
+      {error && <p role="alert" style={errorStyle}>{error}</p>}
+      {onBack && (
+        <button type="button" style={{ ...quietButton, alignSelf: 'flex-start' }}
+          disabled={working} onClick={onBack}>
+          Back
+        </button>
+      )}
+      {more(hasDraft ? () => setAskDraftAgain(true) : null, working)}
+      <CircleConfirmDialog
+        open={askRestoreAll}
+        title="Restore everything?"
+        body="Every black bar shows its text again. You can black parts out again afterwards."
+        confirmLabel={REPORT_TEXT.restoreAll}
+        busy={working}
+        onClose={() => setAskRestoreAll(false)}
+        onConfirm={() => { setAskRestoreAll(false); put({ ranges: [] }); }}
+      />
+      <CircleConfirmDialog
+        open={askDraftAgain}
+        title={REPORT_TEXT.draftAgainTitle}
+        body={REPORT_TEXT.draftAgainBody}
+        confirmLabel={REPORT_TEXT.draftAgain}
+        busy={working}
+        onClose={() => setAskDraftAgain(false)}
+        onConfirm={draftAgain}
+      />
+      <DeleteAccountDialog
+        open={deleteOpen}
+        username={user && user.username}
+        email={user && user.email}
+        info={user && user.account_deletion}
+        xConnected={!!(user && user.data_deletion && user.data_deletion.x_connected)}
+        onConfirm={requestDeletion}
+        onClose={() => setDeleteOpen(false)}
+      />
+    </>
+  );
+}
+
+/**
+ * The report: being written, failed, or the redaction page. `onSent` runs
+ * after Send; `onBack` (when the call step opened this page to send a
+ * report after all) goes back without sending.
+ */
+export function ReportStep({ inv, user, onChanged, onSent, onBack, openError, onOpenFailed }) {
+  const founder = inv.cohort.founder;
+  const report = inv.report || {};
+  const status = report.task_status;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useDraftPoll(DRAFTING.has(status), '/cohort/report', pickReportStatus, onChanged);
+
+  const draft = async (body) => {
+    setBusy(true);
+    setError('');
+    try {
+      await api.post('/cohort/report/draft', body);
+      await onChanged();
+    } catch (err) {
+      setError(errorSentence(err));
+    }
+    setBusy(false);
+  };
+
+  const more = (onDraftAgain, working) => (
+    <MoreToSay inv={inv} user={user} onChanged={onChanged}
+      openError={openError} onOpenFailed={onOpenFailed}
+      onDraftAgain={onDraftAgain} busy={working} />
+  );
 
   if (DRAFTING.has(status)) {
     return (
@@ -340,141 +457,72 @@ export function ReportStep({ inv, user, onChanged, onSent, onBack, openError, on
     );
   }
 
-  const more = (
-    <MoreToSay inv={inv} user={user} onChanged={onChanged}
-      openError={openError} onOpenFailed={onOpenFailed} />
-  );
-  const back = onBack && (
-    <button type="button" style={{ ...quietButton, alignSelf: 'flex-start' }}
-      disabled={busy} onClick={onBack}>
-      Back
-    </button>
-  );
-
-  if (!report.node_id) {
+  if (!report.node_id && status !== 'done') {
     const nothing = status === 'nothing_to_draft';
+    const noAi = nothing && report.nothing_reason === 'no_ai';
     return (
       <Section title="Your report" labelledBy="cohort-report">
         <p style={textStyle}>
-          {!nothing ? REPORT_TEXT.failed
-            : report.nothing_reason === 'no_ai' ? REPORT_TEXT.nothing : REPORT_TEXT.nothingSaid}
+          {!nothing ? REPORT_TEXT.failed : noAi ? REPORT_TEXT.nothing : REPORT_TEXT.nothingSaid}
         </p>
         <div style={rowStyle}>
-          {inv.interview && inv.interview.node_id && (
+          {inv.interview && inv.interview.node_id && !noAi && (
             <button type="button" style={accentButton} disabled={busy} onClick={() => draft({})}>
               Ask again
             </button>
           )}
-          <button type="button" style={plainButton} disabled={busy}
-            onClick={() => draft({ blank: true })}>
-            Write it myself
-          </button>
-          <button type="button" style={quietButton} disabled={busy} onClick={skip}>
-            Send nothing
-          </button>
         </div>
+        {noAi && <WriteYourselfChoice founder={founder} onChanged={onChanged} />}
         {error && <p role="alert" style={errorStyle}>{error}</p>}
-        {back}
-        {more}
+        {onBack && (
+          <button type="button" style={{ ...quietButton, alignSelf: 'flex-start' }}
+            disabled={busy} onClick={onBack}>
+            Back
+          </button>
+        )}
+        {more(null, busy)}
       </Section>
     );
   }
 
   return (
     <Section title="Your report" labelledBy="cohort-report">
-      <p style={textStyle}>
-        {report.written_by_loore ? REPORT_TEXT.intro : REPORT_TEXT.own(founder)}
-      </p>
-      {status === 'failed' && <p style={smallStyle}>{REPORT_TEXT.failedAgain}</p>}
-      {nodeText.loadError && <p role="alert" style={errorStyle}>{nodeText.loadError}</p>}
-      {nodeText.loaded && (
-        <MarkdownEditor id="cohort-report-text" label="Report"
-          value={nodeText.text} onChange={nodeText.setText}
-          onSubmit={save} submitEnabled={nodeText.dirty && !busy}
-          shortcutHint="saves" disabled={busy} />
-      )}
-      {nodeText.loaded && (
-        <div style={{ ...rowStyle, justifyContent: 'space-between' }}>
-          <button type="button" style={plainButton}
-            disabled={busy || !nodeText.dirty} onClick={save}>
-            {nodeText.saving ? 'Saving…' : 'Save'}
-          </button>
-          <span aria-live="polite" style={smallStyle}>
-            {nodeText.saved ? 'Saved.' : nodeText.dirty ? 'Not saved yet.' : ''}
-          </span>
-        </div>
-      )}
-      <p style={readersStyle}>{REPORT_TEXT.readers(founder)}</p>
-      <div style={rowStyle}>
-        <button type="button" style={accentButton} disabled={busy || !nodeText.loaded} onClick={send}>
-          Send to {founder}
-        </button>
-        <button type="button" style={quietButton} disabled={busy} onClick={skip}>
-          Send nothing
-        </button>
-      </div>
-      {error && <p role="alert" style={errorStyle}>{error}</p>}
-      {inv.interview && inv.interview.node_id && (
-        <button type="button" disabled={busy}
-          style={{ ...quietButton, alignSelf: 'flex-start', border: 0, padding: 0 }}
-          onClick={() => setAskNew(true)}>
-          Ask Loore for a new draft
-        </button>
-      )}
-      <CircleConfirmDialog
-        open={askNew}
-        title="Ask Loore for a new draft?"
-        body="Loore writes a new draft from the interview as it is now. This draft stays among your entries in the Log, with your changes."
-        confirmLabel="Write a new draft"
-        busy={busy}
-        onClose={() => setAskNew(false)}
-        onConfirm={regenerate}
-      />
-      {back}
-      {more}
+      <Redactor inv={inv} user={user} onChanged={onChanged} onSent={onSent}
+        onBack={onBack} more={more} />
     </Section>
   );
 }
 
 // ── The call ────────────────────────────────────────────────────────────
 
-export function CallStep({ inv, onChanged, onReview }) {
+export function CallStep({ inv, user, onChanged, onReview }) {
   const founder = inv.cohort.founder;
   const report = inv.report || {};
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [askTakeBack, setAskTakeBack] = useState(false);
 
-  const run = async (fn) => {
+  // Taking the report back: the report as sent goes back to Only me (the
+  // same steps as the author's own edit to Only me).
+  const takeBack = async () => {
+    setAskTakeBack(false);
     setBusy(true);
     setError('');
     try {
-      await fn();
+      await api.post('/cohort/report/take_back');
       await onChanged();
     } catch (err) {
       setError(errorSentence(err));
     }
     setBusy(false);
   };
-
-  // Taking the report back is the normal edit to Only me.
-  const takeBack = () => {
-    setAskTakeBack(false);
-    run(async () => {
-      const res = await api.get(`/nodes/${report.node_id}`);
-      const content = (res.data && res.data.content) || '';
-      await api.put(`/nodes/${report.node_id}`, {
-        content, base_content: content, privacy_level: 'private',
-      });
-    });
-  };
   let reportLine;
   if (report.shared_with_founder) {
     reportLine = `Only ${founder} can read your report.`;
-  } else if (report.node_id) {
+  } else if (report.sent_at) {
     reportLine = `${founder} can't read your report.`;
   } else {
-    reportLine = `You sent no report.`;
+    reportLine = 'You sent no report.';
   }
 
   return (
@@ -511,28 +559,30 @@ export function CallStep({ inv, onChanged, onReview }) {
       </Section>
       <Section labelledBy="cohort-report-line">
         <p style={smallStyle}>{reportLine}</p>
-        {report.node_id && (
-          <div style={rowStyle}>
-            <Link to={`/node/${report.node_id}`} style={linkStyle}>Open your report</Link>
-            {report.shared_with_founder ? (
+        <div style={rowStyle}>
+          {report.shared_with_founder && report.sent_node_id && (
+            <>
+              <Link to={`/node/${report.sent_node_id}`} style={linkStyle}>Open the report as sent</Link>
               <button type="button" style={quietButton} disabled={busy}
                 onClick={() => setAskTakeBack(true)}>
                 Take it back
               </button>
-            ) : (
-              // Sent only from the report's editor, with the text on screen.
-              <button type="button" style={quietButton} disabled={busy} onClick={onReview}>
-                Read and send the report
-              </button>
-            )}
-          </div>
-        )}
+            </>
+          )}
+          {!report.shared_with_founder && (
+            // Sent only from the report's page, with the text on screen.
+            <button type="button" style={quietButton} disabled={busy} onClick={onReview}>
+              Read and send the report
+            </button>
+          )}
+        </div>
         {error && <p role="alert" style={errorStyle}>{error}</p>}
       </Section>
+      <ReflectionOption inv={inv} user={user} onChanged={onChanged} afterReport />
       <CircleConfirmDialog
         open={askTakeBack}
         title="Take your report back?"
-        body={`${founder} can no longer open it, and it leaves ${founder}'s Shared with you. It stays among your entries, readable only by you.`}
+        body={`${founder} can no longer open it, and it leaves ${founder}'s Shared with you. Your draft and the parts you blacked out stay here: you can change them and send it again.`}
         confirmLabel="Take it back"
         busy={busy}
         onClose={() => setAskTakeBack(false)}
@@ -541,3 +591,4 @@ export function CallStep({ inv, onChanged, onReview }) {
     </>
   );
 }
+

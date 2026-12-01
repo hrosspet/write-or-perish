@@ -51,6 +51,7 @@ import InvitationPage from "./pages/InvitationPage";
 import CohortPage from "./pages/CohortPage";
 import CohortArrival from "./components/cohort/CohortArrival";
 import InterviewBackLink from "./components/cohort/InterviewBackLink";
+import CohortProfileBanner from "./components/cohort/CohortProfileBanner";
 import BothProvidersDialog from "./components/BothProvidersDialog";
 import PromptsPage from "./pages/PromptsPage";
 import PromptDetailPage from "./pages/PromptDetailPage";
@@ -256,6 +257,8 @@ function App() {
         <SubscriptionBanner />
         <div style={{ paddingTop: "60px" }}>
         <DataDeletionBanner />
+        {/* The first cohort (round 3): the prepared profile, asked about once. */}
+        <CohortProfileBanner />
         {showNewEntry && (
           <NodeFormModal
             title="Write New Entry"

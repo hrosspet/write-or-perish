@@ -4,6 +4,8 @@ import CopyButton from './CopyButton';
 import XLookupConfirmDialog from './XLookupConfirmDialog';
 import { CircleConfirmDialog, accentButton, plainButton, quietButton } from './CircleDialogs';
 import MarkdownEditor from './cohort/MarkdownEditor';
+import { LetterCover, RevealMarkdown } from './cohort/LetterView';
+import { coverLine } from '../pages/InvitationPage';
 import useSubmitShortcut from '../hooks/useSubmitShortcut';
 import { formatDateTime } from '../utils/date';
 import { useIsMobile } from '../hooks/useIsMobile';
@@ -64,6 +66,7 @@ export const STATE_LABELS = {
   invited: 'Invited',
   opened: 'Opened',
   claimed: 'Signed in',
+  reflection_started: 'Reflection begun',
   interview_started: 'Interview begun',
   report_drafted: 'Report drafted',
   report_sent: 'Report sent',
@@ -78,6 +81,7 @@ const TIMES = [
   ['created_at', 'Invited'],
   ['first_opened_at', 'Opened'],
   ['claimed_at', 'Signed in'],
+  ['reflection_started_at', 'Reflection begun'],
   ['interview_started_at', 'Interview begun'],
   ['report_drafted_at', 'Report drafted'],
   ['report_sent_at', 'Report sent'],
@@ -90,7 +94,8 @@ const TIMES = [
 
 const EMPTY_FORM = {
   name: '', founder_name: '', about: '', booking_url: '', call_url: '',
-  next_call_at: '', question: '', free_until: '',
+  next_call_at: '', question: '', free_until: '', group_about: '',
+  offers_group: true,
 };
 
 // The free period by default: the trial's length (the server's
@@ -114,6 +119,8 @@ export function formFromCohort(c, freeDays = 0) {
     next_call_at: toLocalInput(c.next_call_at),
     question: c.question || '',
     free_until: c.free_until || '',
+    group_about: c.group_about || '',
+    offers_group: c.offers_group !== false,
   };
 }
 
@@ -129,6 +136,8 @@ export function cohortBody(form) {
     next_call_at: fromLocalInput(form.next_call_at),
     question: form.question,
     free_until: form.free_until || null,
+    group_about: form.group_about,
+    offers_group: form.offers_group !== false,
   };
 }
 
@@ -230,9 +239,33 @@ function CohortForm({ cohort, onSaved, freeDays }) {
           maxLength={64} onChange={set('founder_name')} style={inputStyle} />
         <p style={hintStyle}>For example on the button "Send to …". Empty: your username.</p>
       </div>
-      <MarkdownEditor id="cohort-about" label="What the group is"
+      <MarkdownEditor id="cohort-about" label="The part of the letter everyone reads"
         value={form.about} onChange={set('about')} minHeight="160px" />
-      <p style={{ ...hintStyle, marginTop: '-8px' }}>Shown on every invitation page under "What this is", and on the group page.</p>
+      <p style={{ ...hintStyle, marginTop: '-8px' }}>
+        Who you are, what Loore is, what people who use it say, and what you are
+        inviting to. It opens every letter of this cohort, before the part you
+        write for each person.
+      </p>
+      <div>
+        <label style={{ ...labelStyle, display: 'flex', gap: '8px', alignItems: 'center', cursor: 'pointer' }}>
+          <input type="checkbox" checked={form.offers_group !== false}
+            onChange={(e) => setForm((f) => ({ ...f, offers_group: e.target.checked }))} />
+          Offers the group
+        </label>
+        <p style={hintStyle}>
+          On: the letter offers a private reflection and the interview for the
+          group (a report they redact and send, a call with you, the group's
+          calls). Off: a batch of invitations with the letter and a private
+          reflection only.
+        </p>
+      </div>
+      <div>
+        <label htmlFor="cohort-group-about" style={labelStyle}>What the group is, in a sentence or two</label>
+        <textarea id="cohort-group-about" value={form.group_about} onChange={set('group_about')}
+          maxLength={2000}
+          style={{ ...inputStyle, minHeight: '70px', padding: '10px 12px', lineHeight: 1.5, resize: 'vertical' }} />
+        <p style={hintStyle}>Shown with the choice "Interview for {form.name || 'the group'}" and on the group page.</p>
+      </div>
       <div>
         <label htmlFor="cohort-booking" style={labelStyle}>Link to your calendar</label>
         <input id="cohort-booking" type="url" value={form.booking_url}
@@ -280,6 +313,85 @@ function CohortForm({ cohort, onSaved, freeDays }) {
   );
 }
 
+// The empty-question line of the form: what Loore asks then (Peter's
+// default, round 3).
+export const DEFAULT_QUESTION_HINT = 'Loore asks it word for word, after one or two sentences saying the conversation is private. Empty: Loore asks them to reflect on what brought them into this moment in time, and what they expect from, or hope for, Loore.';
+
+/**
+ * The letter page as the invited person sees it (round 3): signed out,
+ * with the private part covered by the same placeholder every invitation
+ * has; or signed in, with the private part in place. "Play" writes the
+ * text out as the first opening does.
+ */
+export function LetterPreview({ cohort, handle, letter, letterPrivate }) {
+  const [signedIn, setSignedIn] = useState(false);
+  const [play, setPlay] = useState(0);
+  const founder = cohort.founder || 'you';
+  const parts = [
+    { key: 'shared', text: cohort.about, style: { marginBottom: '1.2em' } },
+    { key: 'personal', text: letter },
+    ...(signedIn && letterPrivate ? [{ key: 'private', text: letterPrivate, style: { marginTop: '1.2em' } }] : []),
+  ];
+  const tab = (active) => ({
+    ...smallButton, borderColor: active ? 'var(--accent)' : 'var(--border-hover)',
+    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+  });
+  return (
+    <div data-testid="letter-preview" style={{
+      border: '1px solid var(--border)', borderRadius: '8px', padding: '16px 18px',
+      background: 'var(--bg-surface)', display: 'flex', flexDirection: 'column', gap: '12px',
+    }}>
+      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+        <button type="button" aria-pressed={!signedIn} style={tab(!signedIn)} onClick={() => setSignedIn(false)}>
+          Signed out
+        </button>
+        <button type="button" aria-pressed={signedIn} style={tab(signedIn)} onClick={() => setSignedIn(true)}>
+          Signed in as {handle ? `@${handle}` : 'them'}
+        </button>
+        <button type="button" style={smallButton} onClick={() => setPlay((n) => n + 1)}>
+          Play
+        </button>
+      </div>
+      <div style={{ fontFamily: 'var(--reading-serif)', fontSize: '1.05rem', lineHeight: 1.65, color: 'var(--text-primary)' }}>
+        <h3 style={{ ...h2Style, fontSize: '1.4rem', margin: '0 0 0.8em' }}>A letter from {founder}</h3>
+        <RevealMarkdown key={`${play}-${signedIn}`} parts={parts} animate={play > 0}
+          part={signedIn ? 'private' : 'public'} />
+        {!signedIn && letterPrivate && (
+          <>
+            <LetterCover />
+            <p style={{ ...hintStyle, fontSize: '0.9rem' }}>{coverLine(handle)}</p>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function LetterFields({ idPrefix, letter, setLetter, letterPrivate, setLetterPrivate,
+  question, setQuestion, onSubmit, submitEnabled, shortcutHint }) {
+  return (
+    <>
+      <MarkdownEditor id={`${idPrefix}-letter`} label="The part written for this person"
+        value={letter} onChange={setLetter} minHeight="200px"
+        onSubmit={onSubmit} submitEnabled={submitEnabled} shortcutHint={shortcutHint} />
+      <p style={{ ...hintStyle, marginTop: '-8px' }}>Anyone with the link reads it, after the part everyone reads.</p>
+      <MarkdownEditor id={`${idPrefix}-private`} label="The private part"
+        value={letterPrivate} onChange={setLetterPrivate} minHeight="140px" />
+      <p style={{ ...hintStyle, marginTop: '-8px' }}>
+        Only they read it, after they sign in with X. Everyone else sees the
+        same placeholder, whatever its length.
+      </p>
+      <div>
+        <label htmlFor={`${idPrefix}-question`} style={labelStyle}>A question for their private reflection (optional)</label>
+        <textarea id={`${idPrefix}-question`} value={question} maxLength={2000}
+          onChange={(e) => setQuestion(e.target.value)}
+          style={{ ...inputStyle, minHeight: '70px', padding: '10px 12px', lineHeight: 1.5, resize: 'vertical' }} />
+        <p style={hintStyle}>{DEFAULT_QUESTION_HINT}</p>
+      </div>
+    </>
+  );
+}
+
 function NewInvitation({ cohort, onAdded, fill }) {
   const [handle, setHandle] = useState('');
   const handleRef = useRef(null);
@@ -293,6 +405,9 @@ function NewInvitation({ cohort, onAdded, fill }) {
     }
   }, [fill]);
   const [letter, setLetter] = useState('');
+  const [letterPrivate, setLetterPrivate] = useState('');
+  const [question, setQuestion] = useState('');
+  const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [added, setAdded] = useState(null);
@@ -312,11 +427,15 @@ function NewInvitation({ cohort, onAdded, fill }) {
       const res = await api.post(`/admin/cohorts/${cohort.id}/invitations`, {
         ...(cleanHandle ? { x_handle: cleanHandle } : {}),
         letter,
+        letter_private: letterPrivate,
+        first_question: question,
         x_lookup: xLookup,
       });
       setAdded({ handle: cleanHandle, link: `${window.location.origin}${res.data.link}` });
       setHandle('');
       setLetter('');
+      setLetterPrivate('');
+      setQuestion('');
       onAdded();
     } catch (err) {
       const data = (err.response && err.response.data) || {};
@@ -329,7 +448,7 @@ function NewInvitation({ cohort, onAdded, fill }) {
       }
     }
     setBusy(false);
-  }, [busy, cohort.id, handle, letter, onAdded]);
+  }, [busy, cohort.id, handle, letter, letterPrivate, question, onAdded]);
 
   return (
     <div style={boxStyle}>
@@ -344,14 +463,22 @@ function NewInvitation({ cohort, onAdded, fill }) {
           the invitation.
         </p>
       </div>
-      <MarkdownEditor id="invitation-letter" label="Letter"
-        value={letter} onChange={setLetter} minHeight="260px"
+      <LetterFields idPrefix="invitation" letter={letter} setLetter={setLetter}
+        letterPrivate={letterPrivate} setLetterPrivate={setLetterPrivate}
+        question={question} setQuestion={setQuestion}
         onSubmit={() => submit(false)} submitEnabled={!busy && !!letter.trim()}
         shortcutHint="adds the invitation" />
+      {preview && (
+        <LetterPreview cohort={cohort} handle={handle.trim().replace(/^@/, '')}
+          letter={letter} letterPrivate={letterPrivate} />
+      )}
       <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
         <button type="button" style={accentButton} disabled={busy || !letter.trim()}
           onClick={() => submit(false)}>
           {busy ? 'Adding…' : 'Add invitation'}
+        </button>
+        <button type="button" style={plainButton} onClick={() => setPreview((p) => !p)}>
+          {preview ? 'Hide the letter page' : 'Preview the letter page'}
         </button>
         {error && <p role="alert" style={errorStyle}>{error}</p>}
       </div>
@@ -381,15 +508,20 @@ function NewInvitation({ cohort, onAdded, fill }) {
   );
 }
 
-function LetterEditor({ cohortId, invitation, onDone, onCancel }) {
+function LetterEditor({ cohort, invitation, onDone, onCancel }) {
   const [letter, setLetter] = useState(invitation.letter || '');
+  const [letterPrivate, setLetterPrivate] = useState(invitation.letter_private || '');
+  const [question, setQuestion] = useState(invitation.first_question || '');
+  const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const save = async () => {
     setBusy(true);
     setError('');
     try {
-      await api.put(`/admin/cohorts/${cohortId}/invitations/${invitation.id}`, { letter });
+      await api.put(`/admin/cohorts/${cohort.id}/invitations/${invitation.id}`, {
+        letter, letter_private: letterPrivate, first_question: question,
+      });
       onDone();
     } catch (err) {
       setError(errorSentence(err));
@@ -398,12 +530,21 @@ function LetterEditor({ cohortId, invitation, onDone, onCancel }) {
   };
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', padding: '12px 0' }}>
-      <MarkdownEditor id={`invitation-letter-${invitation.id}`} label={`Letter to ${personOf(invitation)}`}
-        value={letter} onChange={setLetter} minHeight="220px"
+      <p style={{ ...labelStyle, margin: 0 }}>Letter to {personOf(invitation)}</p>
+      <LetterFields idPrefix={`invitation-${invitation.id}`} letter={letter} setLetter={setLetter}
+        letterPrivate={letterPrivate} setLetterPrivate={setLetterPrivate}
+        question={question} setQuestion={setQuestion}
         onSubmit={save} submitEnabled={!busy && !!letter.trim()} shortcutHint="saves" />
+      {preview && (
+        <LetterPreview cohort={cohort} handle={invitation.x_handle}
+          letter={letter} letterPrivate={letterPrivate} />
+      )}
       <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
         <button type="button" style={plainButton} disabled={busy || !letter.trim()} onClick={save}>
           Save letter
+        </button>
+        <button type="button" style={quietButton} onClick={() => setPreview((p) => !p)}>
+          {preview ? 'Hide the letter page' : 'Preview the letter page'}
         </button>
         <button type="button" style={quietButton} disabled={busy} onClick={onCancel}>
           Cancel
@@ -491,7 +632,7 @@ function InvitationTable({ cohort, invitations, onChanged }) {
     <div key={key}>{label} {formatDateTime(inv[key])}</div>
   ));
   const letterEditorOf = (inv) => (
-    <LetterEditor cohortId={cohort.id} invitation={inv}
+    <LetterEditor cohort={cohort} invitation={inv}
       onCancel={() => setEditing(null)}
       onDone={async () => { setEditing(null); await onChanged(); }} />
   );

@@ -104,6 +104,9 @@ export const STEP = {
   LOADING: 'loading',
   CLAIM: 'claim',
   NONE: 'none',
+  // A cohort that offers no group (round 3): the letter and the private
+  // reflection only.
+  REFLECT: 'reflect',
   START: 'start',
   INTERVIEW: 'interview',
   REPORT: 'report',
@@ -127,11 +130,13 @@ export function isLiveInvitation(inv) {
  * - no invitation: the group page for a founder, else "none";
  * - declined / closed: one sentence (a founder still gets the group);
  * - admitted: the group page;
- * - report sent or "Send nothing" pressed: the call with the founder;
- * - a report (or a draft being written, failed, or with nothing to
- *   draft): the report;
+ * - a cohort that offers no group: the reflection;
+ * - the founder can read the report (or, an earlier round's, "Send
+ *   nothing" was pressed), or the call is done: the call with the founder;
+ * - a report (a draft being written, failed, with nothing to draft, or
+ *   taken back after it was sent): the report;
  * - an interview started: continue it, or "I'm done";
- * - else: the letter and starting the interview.
+ * - else: the two ways on from the letter.
  */
 export function cohortStep(me, pendingCode = null) {
   if (!me) return STEP.LOADING;
@@ -144,11 +149,17 @@ export function cohortStep(me, pendingCode = null) {
     return inv.state === 'declined' ? STEP.DECLINED : STEP.CLOSED;
   }
   if (inv.admitted_at) return STEP.GROUP;
+  if (inv.cohort && inv.cohort.offers_group === false) return STEP.REFLECT;
   const report = inv.report || {};
-  if (report.sent_at || report.skipped_at) return STEP.CALL;
-  if (report.node_id || report.task_status) return STEP.REPORT;
+  if (report.shared_with_founder || report.skipped_at || inv.call_done_at) return STEP.CALL;
+  if (report.node_id || report.task_status || report.sent_at) return STEP.REPORT;
   if (inv.interview && inv.interview.node_id) return STEP.INTERVIEW;
   return STEP.START;
+}
+
+// The letter page of an invitation (the person's own, for its code).
+export function letterPath(code) {
+  return `/invitation/${encodeURIComponent(code)}`;
 }
 
 // The steps in the order the person goes through them, for the short
@@ -294,4 +305,86 @@ export function errorSentence(err, fallback = 'That did not work. Try again.') {
   }
   if (data && typeof data.message === 'string' && data.message) return data.message;
   return fallback;
+}
+
+// ── The letter, written out the first time (round 3) ────────────────────
+
+// Peter, 2026-12-01: the first time the letter is opened on a device, its
+// text appears as a model's reply does, word by word; opened again on the
+// same device, it is there in full. Nothing skips it (Peter's correction):
+// it runs to its end, and only then is it marked as shown. Heuristics:
+// about a fast model's pace, the whole public letter in 10 to 20 seconds
+// whatever its length; the private part at the same pace, at least 3 s.
+export const LETTER_MS_PER_WORD = 60;
+export const LETTER_MIN_MS = 10000;
+export const LETTER_MAX_MS = 20000;
+export const PRIVATE_MIN_MS = 3000;
+
+export function revealDuration(words, part = 'public') {
+  const min = part === 'private' ? PRIVATE_MIN_MS : LETTER_MIN_MS;
+  return Math.min(LETTER_MAX_MS, Math.max(min, words * LETTER_MS_PER_WORD));
+}
+
+export function wordCount(text) {
+  return (text || '').split(/\s+/).filter(Boolean).length;
+}
+
+const SHOWN_KEY = 'loore:letterShown';
+
+/**
+ * The letter's part ("public" or "private") was written out in full on
+ * this device for this invitation code. Without storage: true (shown in
+ * full at once).
+ */
+export function letterShown(code, part) {
+  try {
+    return window.localStorage.getItem(`${SHOWN_KEY}:${code}:${part}`) === '1';
+  } catch (e) {
+    return true;
+  }
+}
+
+export function markLetterShown(code, part) {
+  try {
+    window.localStorage.setItem(`${SHOWN_KEY}:${code}:${part}`, '1');
+  } catch (e) {
+    // Ignore — storage unavailable: the letter shows in full anyway.
+  }
+}
+
+export function prefersReducedMotion() {
+  try {
+    return !!(window.matchMedia
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  } catch (e) {
+    return false;
+  }
+}
+
+// ── Redaction offsets ───────────────────────────────────────────────────
+
+/**
+ * The server counts the draft's characters as code points; the browser's
+ * selections count UTF-16 units. `toCp[i]` is the code point offset of
+ * UTF-16 offset `i` (inside a surrogate pair: the character's end), and
+ * `toU16[k]` the UTF-16 offset of code point `k`.
+ */
+export function offsetMaps(text) {
+  const toCp = new Array(text.length + 1);
+  const toU16 = [];
+  let cp = 0;
+  let i = 0;
+  while (i < text.length) {
+    const code = text.charCodeAt(i);
+    const pair = code >= 0xd800 && code <= 0xdbff && i + 1 < text.length
+      && text.charCodeAt(i + 1) >= 0xdc00 && text.charCodeAt(i + 1) <= 0xdfff;
+    toU16.push(i);
+    toCp[i] = cp;
+    if (pair) toCp[i + 1] = cp + 1;
+    i += pair ? 2 : 1;
+    cp += 1;
+  }
+  toCp[text.length] = cp;
+  toU16.push(text.length);
+  return { toCp, toU16 };
 }

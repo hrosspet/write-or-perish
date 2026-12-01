@@ -5,15 +5,15 @@ import { useUser } from '../contexts/UserContext';
 import SubscribePage from './SubscribePage';
 import CohortGroup from '../components/cohort/CohortGroup';
 import {
-  StartStep, InterviewStep, ReportStep, CallStep,
+  StartStep, InterviewStep, ReportStep, CallStep, ReflectStep,
 } from '../components/cohort/CohortSteps';
 import {
   StepList, pageStyle, h1Style, textStyle, smallStyle, errorStyle, linkStyle,
 } from '../components/cohort/cohortUi';
 import {
   STEP, cohortStep, claimRefusalIsFinal, dayText, errorSentence,
-  forgetCohortCode, forgetCohortOnSignOut, isLiveInvitation, markCohortShown,
-  pendingCohortCode, rememberCohortCode,
+  forgetCohortCode, forgetCohortOnSignOut, isLiveInvitation, letterPath,
+  markCohortShown, pendingCohortCode, rememberCohortCode,
 } from '../utils/cohort';
 import { rememberSubscription } from '../utils/subscription';
 
@@ -116,13 +116,20 @@ export default function CohortPage({ bare = false }) {
   useEffect(() => {
     if (step !== STEP.CLAIM || claimedCode.current === pendingCode) return;
     claimedCode.current = pendingCode;
-    api.post('/cohort/claim', { code: pendingCode })
+    const claiming = pendingCode;
+    api.post('/cohort/claim', { code: claiming })
       .then(async (res) => {
         forgetCohortCode();
         // The user first ("Opening your invitation…" stays meanwhile): an
         // account let in by the claim leaves the subscribe page behind.
         await refreshUser();
         setPendingCode(null);
+        // Round 3: after sign-in the person lands on their letter, where
+        // the private part shows in place and the two ways on follow.
+        if (!bare) {
+          navigate(letterPath(claiming), { replace: true });
+          return;
+        }
         if (urlCode) navigate('/cohort', { replace: true });
         setMe((current) => ({
           owner_of: [], ...(current || {}), invitation: res.data.invitation,
@@ -139,7 +146,7 @@ export default function CohortPage({ bare = false }) {
           signInAgain: SIGN_IN_AGAIN.has(code),
         });
       });
-  }, [step, pendingCode, urlCode, navigate, refreshUser]);
+  }, [step, pendingCode, urlCode, navigate, refreshUser, bare]);
 
   const inv = me && me.invitation;
   useEffect(() => {
@@ -189,7 +196,7 @@ export default function CohortPage({ bare = false }) {
   } else if (step === STEP.CLAIM) {
     body = <p role="status" style={textStyle}>{COHORT_TEXT.claiming}</p>;
   } else if (step === STEP.GROUP) {
-    body = <CohortGroup user={user} />;
+    body = <CohortGroup user={user} letterCode={inv && isLiveInvitation(inv) ? inv.code : null} />;
   } else if (step === STEP.NONE) {
     body = claimErrorBlock || <p style={textStyle}>{COHORT_TEXT.none}</p>;
   } else if (step === STEP.DECLINED || step === STEP.CLOSED) {
@@ -203,6 +210,7 @@ export default function CohortPage({ bare = false }) {
     const shown = reviewing && step === STEP.CALL ? STEP.REPORT : step;
     const Step = {
       [STEP.START]: StartStep,
+      [STEP.REFLECT]: ReflectStep,
       [STEP.INTERVIEW]: InterviewStep,
       [STEP.REPORT]: ReportStep,
       [STEP.CALL]: CallStep,

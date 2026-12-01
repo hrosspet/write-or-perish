@@ -1,28 +1,44 @@
-import React, { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
 import api from '../api';
 import { useUser } from '../contexts/UserContext';
-import MarkdownBody from '../components/MarkdownBody';
+import TermsModal from '../components/TermsModal';
+import { LetterCover, RevealMarkdown } from '../components/cohort/LetterView';
+import { CohortChoice } from '../components/cohort/CohortChoice';
 import { signInPath } from '../utils/destination';
-import { errorSentence, forgetCohortCode, rememberCohortCode } from '../utils/cohort';
+import { rememberSubscription } from '../utils/subscription';
+import {
+  errorSentence, forgetCohortCode, forgetCohortOnSignOut, letterPath, letterShown,
+  markLetterShown, pendingCohortCode, prefersReducedMotion, rememberCohortCode,
+} from '../utils/cohort';
 
 // /invitation/<code>: the founder's letter to one invited person (the
-// first cohort, docs/experiments/FIRST-COHORT.md). Public, no navigation
-// bar, readable signed out; the server records the first opening as a
-// time and nothing else. Two buttons: "Start the interview" keeps the code
-// and goes through Sign in with X to /cohort, which claims it; "Not for
-// me" declines and asks nothing more. Once the invitation was accepted,
-// declined or closed, the page says so in one sentence instead of the
-// letter (the server no longer sends it).
+// first cohort; round 3, docs/experiments/FIRST-COHORT-ROUND3.md). Public,
+// no navigation bar, readable signed out; the server records the first
+// opening as a time and nothing else.
+//
+// The letter has three parts: the part everyone invited reads, the part
+// written for this person, and a private part. Signed out (and for anyone
+// but the invited account once it accepted), the private part is a fixed
+// placeholder and one sentence that explains it as privacy: only the
+// person it was written for can read it, once they sign in with X. The
+// private text never reaches this page for anyone else (the server sends
+// it only to the account that accepted the invitation, from GET
+// /api/cohort/me). Signing in with X from here comes back here: the page
+// accepts the invitation (after the terms), and the private part appears
+// in place, followed by the two ways on (CohortChoice).
+//
+// The first time a part is opened on a device it is written out word by
+// word, as a model's reply is; opened again, it is there in full
+// (utils/cohort.letterShown). Nothing skips it. With reduced motion, or
+// without storage, it is in full at once.
 //
 // Someone else at the link (Peter, 2026-11-30): signed out, nobody can be
 // told apart, so everyone sees the same page, plus one quiet line that
 // names whom the invitation is for and offers the waiting list for the
-// Beta (Sign in with X). Signed in with an account that is not the invited
-// one, the account is on the waiting list at once (the page tells the
-// server when it loads, and the founder is told once): the letter
-// stays readable and one sentence says so in place of the buttons. "Not
-// for me" is refused to such an account.
+// Beta. Signed in with an account that is not the invited one, the account
+// is on the waiting list at once (the page tells the server when it
+// loads), and one sentence says so in place of the buttons.
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL || '';
 
@@ -34,11 +50,30 @@ export const INVITATION_TEXT = {
   declined: 'This invitation was declined.',
   closed: 'This invitation is closed.',
   justDeclined: 'You declined the invitation. Nothing more is needed from you.',
-  startNote: 'Next you sign in with your X account and choose whether to talk or type.',
   othersJoin: 'Join the waiting list for the Beta',
   forOnePerson: 'This invitation is for one person.',
   continueLink: 'Continue',
+  signIn: 'Sign in with X to read the rest',
+  signInNoPrivate: 'Sign in with X to continue',
+  readRest: 'Read the rest',
+  continueSignedIn: 'Continue',
+  opening: 'Opening the rest of your letter…',
+  notForMe: 'Not for me',
 };
+
+// The cover, explained as privacy (Peter, 2026-12-01), never as a payment.
+export function coverLine(handle) {
+  const who = handle ? `@${handle}` : 'the person it was written for';
+  return `The rest of this letter is for ${who} alone. Sign in with X, so that only you can read it. No card is asked for.`;
+}
+
+export function coverLineSignedIn() {
+  return 'The rest of this letter is for you alone.';
+}
+
+export function noPrivateLine() {
+  return 'Sign in with X to answer. No card is asked for.';
+}
 
 // For an account on the waiting list after coming through this link.
 export function onWaitlistLine(founder) {
@@ -107,21 +142,24 @@ const styles = `
     line-height: 1.7;
     color: var(--text-primary);
   }
-  .loore-invitation-about {
-    border-top: 1px solid var(--border);
-    margin-top: 2.75rem;
-    padding-top: 2rem;
-    font-family: var(--sans);
-    font-weight: 300;
-    font-size: 0.98rem;
-    line-height: 1.65;
-    color: var(--text-secondary);
+  .loore-invitation-part + .loore-invitation-part {
+    margin-top: 1.6rem;
+  }
+  .loore-invitation-after {
+    animation: looreInvitationIn 0.6s ease both;
+  }
+  @keyframes looreInvitationIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .loore-invitation-after { animation: none; }
   }
   .loore-invitation-actions {
     display: flex;
     flex-wrap: wrap;
     gap: 12px;
-    margin-top: 2.75rem;
+    margin-top: 2rem;
   }
   .loore-invitation-btn {
     min-height: 48px;
@@ -167,6 +205,14 @@ const styles = `
     color: var(--text-muted);
     margin: 0.9rem 0 0;
   }
+  .loore-invitation-explain {
+    font-family: var(--sans);
+    font-weight: 300;
+    font-size: 0.98rem;
+    line-height: 1.6;
+    color: var(--text-secondary);
+    margin: 1.6rem 0 0;
+  }
   .loore-invitation-sentence {
     font-family: var(--reading-serif);
     font-size: 1.2rem;
@@ -202,6 +248,12 @@ const styles = `
     color: var(--error);
     margin: 1rem 0 0;
   }
+  .loore-invitation-choice {
+    margin-top: 2.75rem;
+    padding-top: 2rem;
+    border-top: 1px solid var(--border);
+    font-family: var(--sans);
+  }
 `;
 
 // <meta name="robots" content="noindex, nofollow"> while the page is open:
@@ -233,17 +285,40 @@ function Frame({ children }) {
   );
 }
 
+// Whether a part is written out word by word now: the first time on this
+// device, and not with reduced motion. Decided once per page and code.
+function useFirstTime(code, part) {
+  return useMemo(() => !prefersReducedMotion() && !letterShown(code, part), [code, part]);
+}
+
 export default function InvitationPage() {
   const { code } = useParams();
-  const { user, loading } = useUser();
-  const navigate = useNavigate();
-  // { state, cohort, founder, letter } | { missing: true } | { failed: true }
+  const { user, loading, setUser } = useUser();
+  // { state, cohort, founder, letter, has_private, for, viewer } |
+  // { missing: true } | { failed: true }
   const [invitation, setInvitation] = useState(null);
+  // The invited account's own invitation (GET /api/cohort/me), once it
+  // accepted: the private part comes from here, and the two ways on.
+  const [mine, setMine] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [declined, setDeclined] = useState(false);
+  const [claiming, setClaiming] = useState(false);
+  const claimTried = useRef(false);
+
+  const animatePublic = useFirstTime(code, 'public');
+  const animatePrivate = useFirstTime(code, 'private');
+  const [publicDone, setPublicDone] = useState(!animatePublic);
+  const [privateDone, setPrivateDone] = useState(!animatePrivate);
 
   useNoIndex();
+
+  const loadMine = useCallback(() => api.get('/cohort/me')
+    .then((res) => {
+      const inv = res.data && res.data.invitation;
+      setMine(inv && inv.code === code ? inv : null);
+    })
+    .catch(() => {}), [code]);
 
   useEffect(() => {
     let alive = true;
@@ -258,13 +333,20 @@ export default function InvitationPage() {
     return () => { alive = false; };
   }, [code]);
 
+  const viewer = invitation && invitation.viewer;
+  const acceptedByMe = !!(invitation && invitation.state === 'claimed' && viewer && viewer.invited);
+
+  const haveMine = !!mine;
+  useEffect(() => {
+    if (acceptedByMe && user && !haveMine) loadMine();
+  }, [acceptedByMe, user, haveMine, loadMine]);
+
   // Signed in with an account that is not the invited one and not let in:
   // the page tells the server once, and the account is on the waiting list
   // at once (Peter, 2026-11-30). A POST of the page's own, never the GET
   // (which another site could make a browser send).
-  const viewerOfPage = invitation && invitation.viewer;
-  const shouldJoin = !!(viewerOfPage && !viewerOfPage.invited && !viewerOfPage.founder
-    && !viewerOfPage.let_in && !viewerOfPage.on_waitlist);
+  const shouldJoin = !!(viewer && !viewer.invited && !viewer.founder
+    && !viewer.let_in && !viewer.on_waitlist);
   useEffect(() => {
     if (!shouldJoin) return undefined;
     let alive = true;
@@ -283,39 +365,81 @@ export default function InvitationPage() {
       ? `${invitation.cohort.name} · Loore` : 'An invitation · Loore';
   }, [invitation]);
 
-  const start = () => {
+  const refreshUser = useCallback(() => api.get('/dashboard', { params: { profile: 0 } })
+    .then((res) => {
+      if (res.data && res.data.user && setUser) {
+        rememberSubscription(res.data.user);
+        setUser(res.data.user);
+      }
+    })
+    .catch(() => {}), [setUser]);
+
+  // Accepting the invitation: the invited account, signed in, after the
+  // terms. The private part then comes from /api/cohort/me.
+  const claim = useCallback(async () => {
+    setClaiming(true);
     setError('');
-    const kept = rememberCohortCode(code);
-    // Without storage (some private windows) the code rides in the address.
-    const next = kept ? '/cohort' : `/cohort?code=${encodeURIComponent(code)}`;
-    if (user) {
-      navigate(next);
-      return;
+    try {
+      const res = await api.post('/cohort/claim', { code });
+      forgetCohortCode();
+      setMine(res.data.invitation);
+      setInvitation((inv) => ({ ...inv, state: 'claimed' }));
+      await refreshUser();
+    } catch (err) {
+      const status = err.response && err.response.status;
+      if (status && status >= 400 && status < 500) forgetCohortCode();
+      setError(errorSentence(err));
     }
-    window.location.href = xSignInUrl(next, code);
+    setClaiming(false);
+  }, [code, refreshUser]);
+
+  const termsDue = !!(user && !user.terms_up_to_date && !user.account_blocked);
+  const invitedOpen = !!(invitation && invitation.state === 'open' && viewer && viewer.invited);
+  // Back from Sign in with X (the code was kept when it started): accept
+  // at once, once the terms are accepted.
+  useEffect(() => {
+    if (!invitedOpen || termsDue || claimTried.current) return;
+    if (pendingCohortCode() !== code) return;
+    claimTried.current = true;
+    claim();
+  }, [invitedOpen, termsDue, code, claim]);
+
+  const signIn = () => {
+    setError('');
+    rememberCohortCode(code);
+    window.location.href = xSignInUrl(letterPath(code), code);
   };
 
   const joinSignedOut = () => {
     window.location.href = xSignInUrl('/alpha-thank-you', code);
   };
 
-
-
   const decline = async () => {
     setBusy(true);
     setError('');
     try {
       await api.post(`/invitation/${encodeURIComponent(code)}/decline`);
-      // A code kept by an earlier "Start the interview" has nothing left
-      // to do: no sign-in on this browser is sent to /cohort for it.
+      // A code kept by an earlier sign-in has nothing left to do.
       forgetCohortCode();
       setDeclined(true);
     } catch (err) {
       setError(errorSentence(err));
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
+
+  const onPublicDone = useCallback(() => {
+    markLetterShown(code, 'public');
+    setPublicDone(true);
+  }, [code]);
+  const onPrivateDone = useCallback(() => {
+    markLetterShown(code, 'private');
+    setPrivateDone(true);
+  }, [code]);
+
+  const terms = termsDue && (
+    <TermsModal onAccepted={() => { if (setUser) setUser({ ...user, terms_up_to_date: true }); }} />
+  );
 
   if (!invitation) return <Frame />;
 
@@ -340,23 +464,22 @@ export default function InvitationPage() {
   // Someone else, signed in, at an invitation accepted already: they are
   // on the waiting list as on an open one, and the page says so (no way
   // into the group).
-  const otherViewer = invitation.viewer && !invitation.viewer.invited
-    && !invitation.viewer.founder;
+  const otherViewer = viewer && !viewer.invited && !viewer.founder;
   if (invitation.state === 'claimed' && otherViewer) {
     return (
       <Frame>
         <p className="loore-invitation-sentence">
           {INVITATION_TEXT.claimed}
-          {invitation.viewer.on_waitlist ? ` ${onWaitlistLine(invitation.founder)}` : ''}
+          {viewer.on_waitlist ? ` ${onWaitlistLine(invitation.founder)}` : ''}
         </p>
-        {invitation.viewer.on_waitlist && (
+        {viewer.on_waitlist && (
           <Link className="loore-invitation-link" to="/">{INVITATION_TEXT.continueLink}</Link>
         )}
       </Frame>
     );
   }
 
-  if (invitation.state === 'claimed') {
+  if (invitation.state === 'claimed' && !acceptedByMe) {
     return (
       <Frame>
         <p className="loore-invitation-sentence">{INVITATION_TEXT.claimed}</p>
@@ -383,49 +506,111 @@ export default function InvitationPage() {
     );
   }
 
-  const { cohort, founder, letter, viewer } = invitation;
+  const { cohort, founder } = invitation;
   const handle = invitation.for || null;
-  // The server says who is looking (null: nobody signed in).
-  const isFounder = !!(viewer && viewer.founder);
-  const someoneElse = !!(viewer && !viewer.invited && !viewer.founder);
-  let actions;
-  if (isFounder) {
-    actions = (
-      <p className="loore-invitation-note">
-        You sent this invitation. {handle ? `@${handle}` : 'The person it is for'} sees
-        the buttons Start the interview and Not for me here.
-      </p>
-    );
-  } else if (someoneElse) {
-    const hint = signOutHint(handle);
-    actions = (
-      <div className="loore-invitation-others" style={{ marginTop: '2.75rem' }}>
-        <p className="loore-invitation-sentence">
-          {INVITATION_TEXT.forOnePerson}
-          {viewer.on_waitlist ? ` ${onWaitlistLine(founder)}` : ''}
-        </p>
-        {viewer.on_waitlist && (
-          <Link className="loore-invitation-link" to="/">{INVITATION_TEXT.continueLink}</Link>
+  const shared = cohort ? cohort.about : null;
+  // The invited account that accepted: the letter as it reads now.
+  const letter = mine ? mine.letter : invitation.letter;
+  const privateText = mine ? mine.letter_private : null;
+  const hasPrivate = mine ? !!mine.letter_private : !!invitation.has_private;
+
+  const publicParts = [
+    { key: 'shared', text: shared, className: 'loore-invitation-part' },
+    { key: 'personal', text: letter, className: 'loore-invitation-part' },
+  ];
+
+  let after = null;
+  if (acceptedByMe && !mine) {
+    after = <p className="loore-invitation-note">{INVITATION_TEXT.opening}</p>;
+  } else if (mine) {
+    after = (
+      <>
+        {privateText && (
+          <div className="loore-invitation-letter loore-invitation-part" style={{ marginTop: '1.6rem' }}>
+            <RevealMarkdown testId="letter-private" part="private" animate={animatePrivate}
+              onDone={onPrivateDone}
+              parts={[{ key: 'private', text: privateText, className: 'loore-invitation-part' }]} />
+          </div>
         )}
-        {hint && <p className="loore-invitation-note">{hint}</p>}
+        {(privateDone || !privateText) && (
+          <div className="loore-invitation-choice loore-invitation-after">
+            <CohortChoice inv={mine} user={user} onChanged={loadMine} />
+            <div className="loore-invitation-actions">
+              <button type="button" className="loore-invitation-btn loore-invitation-decline"
+                onClick={decline} disabled={busy}>
+                {INVITATION_TEXT.notForMe}
+              </button>
+            </div>
+          </div>
+        )}
+      </>
+    );
+  } else if (viewer && viewer.founder) {
+    after = (
+      <div className="loore-invitation-after">
+        {hasPrivate && <LetterCover />}
+        <p className="loore-invitation-note">
+          You sent this invitation. {handle ? `@${handle}` : 'The person it is for'} reads
+          the rest after signing in with X, and then chooses between a private
+          reflection and the interview, or Not for me.
+        </p>
+      </div>
+    );
+  } else if (viewer && !viewer.invited) {
+    const hint = signOutHint(handle);
+    after = (
+      <div className="loore-invitation-after">
+        {hasPrivate && <LetterCover />}
+        <div style={{ marginTop: '2rem' }}>
+          <p className="loore-invitation-sentence">
+            {INVITATION_TEXT.forOnePerson}
+            {viewer.on_waitlist ? ` ${onWaitlistLine(founder)}` : ''}
+          </p>
+          {viewer.on_waitlist && (
+            <Link className="loore-invitation-link" to="/">{INVITATION_TEXT.continueLink}</Link>
+          )}
+          {hint && (
+            <p className="loore-invitation-note">
+              {hint}{' '}
+              <a className="loore-invitation-link" href={`${backendUrl}/auth/logout`}
+                onClick={forgetCohortOnSignOut}>Sign out</a>
+            </p>
+          )}
+        </div>
       </div>
     );
   } else {
-    actions = (
-      <>
+    // Signed out, or the invited account before it accepted.
+    const signedIn = !!(viewer && viewer.invited);
+    after = (
+      <div className="loore-invitation-after">
+        {hasPrivate && <LetterCover />}
+        {(hasPrivate || !signedIn) && (
+          <p className="loore-invitation-explain">
+            {!hasPrivate ? noPrivateLine()
+              : signedIn ? coverLineSignedIn() : coverLine(handle)}
+          </p>
+        )}
         <div className="loore-invitation-actions">
-          {/* Not while the session loads: a signed-in person goes straight
-              to /cohort, without a second sign-in. */}
-          <button type="button" className="loore-invitation-btn loore-invitation-start"
-            onClick={start} disabled={busy || loading}>
-            Start the interview
-          </button>
+          {signedIn ? (
+            <button type="button" className="loore-invitation-btn loore-invitation-start"
+              onClick={claim} disabled={claiming || termsDue}>
+              {claiming ? INVITATION_TEXT.opening
+                : hasPrivate ? INVITATION_TEXT.readRest : INVITATION_TEXT.continueSignedIn}
+            </button>
+          ) : (
+            // Not while the session loads: a signed-in person needs no
+            // second sign-in.
+            <button type="button" className="loore-invitation-btn loore-invitation-start"
+              onClick={signIn} disabled={busy || loading}>
+              {hasPrivate ? INVITATION_TEXT.signIn : INVITATION_TEXT.signInNoPrivate}
+            </button>
+          )}
           <button type="button" className="loore-invitation-btn loore-invitation-decline"
             onClick={decline} disabled={busy}>
-            Not for me
+            {INVITATION_TEXT.notForMe}
           </button>
         </div>
-        {!user && !loading && <p className="loore-invitation-note">{INVITATION_TEXT.startNote}</p>}
         {!viewer && !user && !loading && (
           <p className="loore-invitation-note">
             {notYouLine(handle)}{' '}
@@ -434,22 +619,19 @@ export default function InvitationPage() {
             </button>.
           </p>
         )}
-      </>
+      </div>
     );
   }
+
   return (
     <Frame>
+      {terms}
       <h1>A letter from {founder}</h1>
       <div className="loore-invitation-letter">
-        <MarkdownBody paragraphMargin="0.9em 0">{letter || ''}</MarkdownBody>
+        <RevealMarkdown testId="letter-public" parts={publicParts}
+          animate={animatePublic} onDone={onPublicDone} />
       </div>
-      {cohort && cohort.about && (
-        <section className="loore-invitation-about" aria-labelledby="invitation-about">
-          <h2 id="invitation-about">What this is</h2>
-          <MarkdownBody paragraphMargin="0.8em 0">{cohort.about}</MarkdownBody>
-        </section>
-      )}
-      {actions}
+      {publicDone && after}
       {error && <p role="alert" className="loore-invitation-error">{error}</p>}
     </Frame>
   );

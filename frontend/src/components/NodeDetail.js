@@ -51,9 +51,10 @@ import {
 import NotSharedNotice from "./NotSharedNotice";
 
 
-// The first cohort's interview prompt (backend utils/cohort.INTERVIEW_KEY):
-// a failed opening under it sends the person back to /cohort.
-const COHORT_INTERVIEW_KEY = 'cohort_interview';
+// The first cohort's interview and private reflection prompts (backend
+// utils/cohort.INTERVIEW_KEY, REFLECTION_KEY): a failed opening under one
+// sends the person back to /cohort, which says so and offers Try again.
+const COHORT_SESSION_KEYS = new Set(['cohort_interview', 'cohort_first_reflection']);
 
 // Glean (#435) is the Community Archive read under its user-facing name.
 // The Glean button's tooltip before the thread's first gleaning, and
@@ -633,7 +634,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         // The first cohort's interview: its opening failed. Its parent is
         // the interview prompt, shown whole; /cohort says what happened
         // and offers Try again, so the person goes back there.
-        if (parent && !parent.deleted && parent.prompt_key === COHORT_INTERVIEW_KEY) {
+        if (parent && !parent.deleted && COHORT_SESSION_KEYS.has(parent.prompt_key)) {
           navigate('/cohort', { replace: true });
         } else if (parent && !parent.deleted) {
           if (location.state?.fromParent) {

@@ -13,7 +13,7 @@ import {
   errorStyle, readersStyle, rowStyle, accentLinkStyle, linkStyle,
 } from './cohortUi';
 import {
-  DRAFTING, callTimeText, errorSentence, onDayText,
+  DRAFTING, callTimeText, errorSentence, letterPath, onDayText,
 } from '../../utils/cohort';
 import { sharedDate } from '../../pages/SharedWithYouPage';
 import { atName } from '../../utils/circles';
@@ -223,7 +223,7 @@ const entryMeta = (entry) => {
   return parts.join('. ');
 };
 
-export default function CohortGroup({ user, slug = null }) {
+export default function CohortGroup({ user, slug = null, letterCode = null }) {
   const [page, setPage] = useState(null);
   const [error, setError] = useState('');
   // The new-entry form, opened by "Write to the group".
@@ -268,15 +268,20 @@ export default function CohortGroup({ user, slug = null }) {
     <>
       <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
         <h1 style={h1Style}>{cohort.name}</h1>
-        {cohort.about && (
+        {/* Round 3: what the group is, in the founder's short words
+            (cohort.about is now the part of the letter everyone reads). */}
+        {(cohort.group_about || cohort.about) && (
           <details>
             <summary style={{ cursor: 'pointer', fontSize: '0.94rem', color: 'var(--text-secondary)', minHeight: '32px' }}>
               What this group is
             </summary>
             <div style={{ ...textStyle, marginTop: '10px', maxWidth: 'none' }}>
-              <MarkdownBody paragraphMargin="0 0 0.8em">{cohort.about}</MarkdownBody>
+              <MarkdownBody paragraphMargin="0 0 0.8em">{cohort.group_about || cohort.about}</MarkdownBody>
             </div>
           </details>
+        )}
+        {letterCode && (
+          <Link to={letterPath(letterCode)} style={linkStyle}>Your letter</Link>
         )}
       </div>
 

@@ -1,6 +1,7 @@
 import React from 'react';
+import { Link } from 'react-router-dom';
 import MarkdownBody from '../MarkdownBody';
-import { STEP_ORDER, stepIndex } from '../../utils/cohort';
+import { STEP_ORDER, letterPath, stepIndex } from '../../utils/cohort';
 
 // Shared look of /cohort: the Circles pages' type and buttons
 // (CircleDialogs), one column, left-aligned.
@@ -111,8 +112,10 @@ export function StepList({ step }) {
 }
 
 // The founder's letter, folded: the person read it on the invitation page.
-export function FoldedLetter({ founder, letter }) {
-  if (!letter) return null;
+// The parts written for them (the public one and, round 3, the private
+// one), and the way back to the whole letter's page.
+export function FoldedLetter({ founder, letter, letterPrivate = null, code = null }) {
+  if (!letter && !letterPrivate) return null;
   return (
     <details style={{
       borderTop: '1px solid var(--border)', paddingTop: '14px',
@@ -127,8 +130,14 @@ export function FoldedLetter({ founder, letter }) {
         marginTop: '14px', fontFamily: 'var(--reading-serif)',
         fontSize: '1.08rem', lineHeight: 1.7, color: 'var(--text-primary)',
       }}>
-        <MarkdownBody paragraphMargin="0 0 1em">{letter}</MarkdownBody>
+        {letter && <MarkdownBody paragraphMargin="0 0 1em">{letter}</MarkdownBody>}
+        {letterPrivate && <MarkdownBody paragraphMargin="0 0 1em">{letterPrivate}</MarkdownBody>}
       </div>
+      {code && (
+        <Link to={letterPath(code)} style={{ ...linkStyle, display: 'inline-block', marginTop: '6px' }}>
+          Open the whole letter
+        </Link>
+      )}
     </details>
   );
 }

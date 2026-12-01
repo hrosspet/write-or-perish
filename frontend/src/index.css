@@ -257,6 +257,28 @@ code {
    flush within its container (the bubble/card already provides the padding).
    Without this a leading "# Heading" pushes down by its large top margin. The
    !important overrides the inline element margins MarkdownBody sets. */
+/* A redaction in a report of the first cohort (round 3): each █ one
+   monospace cell, so a run is one bar about as wide as the text it
+   replaced (N characters, N ch), and long runs wrap. */
+.loore-md .loore-redacted {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82em;
+  letter-spacing: 0;
+  word-break: break-all;
+  color: var(--text-primary);
+}
+
+/* The first cohort's letter, written out word by word the first time it
+   is opened (round 3): every word is laid out from the start (no layout
+   jump, and screen readers read it all), and shown in turn. */
+.loore-reveal .loore-w {
+  opacity: 0;
+  transition: opacity 0.35s ease;
+}
+.loore-reveal .loore-w.loore-w-on {
+  opacity: 1;
+}
+
 .loore-md > *:first-child {
   margin-top: 0 !important;
 }

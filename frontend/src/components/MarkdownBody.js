@@ -459,7 +459,39 @@ export const CodeBlock = ({ node, children, ...props }) => {
   );
 };
 
-const REMARK_PLUGINS = [remarkGfm, remarkHtmlAsCode];
+/**
+ * A run of █ (U+2588) is a redaction: the first cohort's report is sent
+ * with every blacked-out character replaced by one (round 3). The run is
+ * drawn as one bar about as wide as the text it replaced (each █ one
+ * monospace cell, `.loore-redacted` in index.css), not as wide block
+ * glyphs of whatever font the text is in. Text without █ is untouched.
+ */
+export function remarkRedactedBars() {
+  return function transform(node) {
+    if (!node.children) return;
+    node.children = node.children.flatMap((child) => {
+      if (child.type !== 'text') {
+        transform(child);
+        return [child];
+      }
+      if (!child.value.includes('\u2588')) return [child];
+      return child.value.split(/(\u2588+)/).filter(Boolean).map((piece) => (
+        piece[0] === '\u2588'
+          ? {
+            type: 'redacted',
+            data: {
+              hName: 'span',
+              hProperties: { className: ['loore-redacted'], title: 'Blacked out' },
+            },
+            children: [{ type: 'text', value: piece }],
+          }
+          : { type: 'text', value: piece }
+      ));
+    });
+  };
+}
+
+const REMARK_PLUGINS = [remarkGfm, remarkHtmlAsCode, remarkRedactedBars];
 
 /**
  * MarkdownBody — shared ReactMarkdown wrapper with consistent styling.
@@ -489,7 +521,9 @@ const REMARK_PLUGINS = [remarkGfm, remarkHtmlAsCode];
 // inline: render a single line of markdown as phrasing content (a <span>
 // wrapper, paragraphs as <span>s) so it can sit inside an existing label —
 // e.g. a Todo item's text — instead of forcing block layout.
-const MarkdownBody = ({ children, style, paragraphMargin = '0.5em 0', flowText = false, inline = false, onCheckboxToggle, onAddTask, onInternalLinkClick, guestLinks = false }) => {
+// rehypePlugins: extra rehype plugins (the first cohort's letter wraps its
+// words to write them out one by one).
+const MarkdownBody = ({ children, style, paragraphMargin = '0.5em 0', flowText = false, inline = false, onCheckboxToggle, onAddTask, onInternalLinkClick, guestLinks = false, rehypePlugins }) => {
   const [addingAfter, setAddingAfter] = React.useState(null);
   // MarkdownBody renders inside the app's BrowserRouter, but unit tests and
   // any future router-less host must not crash on useNavigate.
@@ -596,7 +630,7 @@ const MarkdownBody = ({ children, style, paragraphMargin = '0.5em 0', flowText =
   return (
     <MarkdownContext.Provider value={context}>
       <Wrapper className="loore-md" style={style}>
-        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
+        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={rehypePlugins} components={components}>
           {source}
         </ReactMarkdown>
       </Wrapper>
