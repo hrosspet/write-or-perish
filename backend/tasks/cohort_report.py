@@ -188,11 +188,11 @@ def run_report_draft(invitation_id, stamp=None):
             db.session.commit()
             return None
         node = _save_node(user, draft, sources)
-        inv.report_node_id = node.id
         # The redactions were made on the draft this one replaces: they
         # go now, not when the new draft was asked for (a failed draft
-        # leaves the old one and its redactions as they were).
-        ch.clear_redactions(inv)
+        # leaves the old one and its redactions as they were), and the
+        # counter moves, so a Send on the earlier draft is refused.
+        ch.replace_draft(inv, node.id)
         inv.report_written_by_model = True
         inv.report_drafted_at = datetime.utcnow()
         inv.report_task_status = ch.DONE

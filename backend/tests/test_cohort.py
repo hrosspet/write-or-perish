@@ -3107,3 +3107,85 @@ def test_r3_two_redaction_changes_at_the_same_moment(app, monkeypatch):
     monkeypatch.setattr(routes.ch, "claim_redaction_rev", real)
     _redact(app, {"add": [at, at + len(SECRET)]})
     assert _redaction(app)["ranges"] == [[at, at + len(SECRET)]]
+
+
+def test_r3_a_draft_replaced_since_the_page_loaded_is_never_sent(app,
+                                                                  monkeypatch):
+    """A new draft saved between the page's load and Send (with no
+    redactions on the old one, the counter moves anyway), and a draft
+    swapped between Send's first check and its claim: refused both
+    times, nothing shared."""
+    _code, _root, _nodes = _interviewed(app)
+    _own_draft(app, _code, REDACTION_DRAFT)
+    seen = _redaction(app)["version"]
+    # The draft task saves a new draft meanwhile.
+    inv = _inv(_code)
+    node = Node(user_id=_user("mara").id, human_owner_id=_user("mara").id,
+                node_type="user", privacy_level="private", ai_usage="chat")
+    node.set_content("# A new draft she has not read\n\nNEW-UNSEEN")
+    _db.session.add(node)
+    _db.session.flush()
+    ch.replace_draft(inv, node.id)
+    _db.session.commit()
+    r = _client(app, "mara").post("/api/cohort/report/send",
+                                  json={"version": seen})
+    assert r.status_code == 409, r.get_json()
+    assert r.get_json()["code"] == "cohort_report_changed"
+    assert _shared_ids(app, "peter") == []
+    # Swapped between the check and the claim, without the counter.
+    seen = _redaction(app)["version"]
+    other = _own_draft(app, _code, "# Another\n\nSWAPPED-IN")
+    _inv(_code).report_node_id = node.id
+    _db.session.commit()
+    from backend.routes import cohort as routes
+    real = routes.ch.claim_redaction_rev
+
+    def swap_first(inv, seen_rev):
+        CohortInvitation.query.filter_by(id=inv.id).update(
+            {CohortInvitation.report_node_id: other})
+        _db.session.commit()
+        return real(inv, seen_rev)
+    monkeypatch.setattr(routes.ch, "claim_redaction_rev", swap_first)
+    r = _client(app, "mara").post("/api/cohort/report/send",
+                                  json={"version": seen})
+    monkeypatch.setattr(routes.ch, "claim_redaction_rev", real)
+    assert r.status_code == 409, r.get_json()
+    assert _shared_ids(app, "peter") == []
+    assert _inv(_code).report_sent_node_id is None
+
+
+def test_r3_send_reads_redactions_strictly_or_refuses(app):
+    """The send never falls back to "no redactions": a stored value that
+    does not parse, that is empty, that no longer matches the draft, or
+    that names another version of it stops Send."""
+    _code, _root, _nodes = _interviewed(app)
+    rid = _own_draft(app, _code, REDACTION_DRAFT)
+    at = REDACTION_DRAFT.index(SECRET)
+    _redact(app, {"add": [at, at + len(SECRET)]})
+    good = _inv(_code).report_redactions
+    draft = _db.session.get(Node, rid)
+    base = ch.draft_base(draft)
+    for stored, stored_base in (("not json", base), ("[]", base),
+                                ("[[0, 3, 4]]", base),
+                                ('[["a", "b"]]', base),
+                                # Over a line's markers: not as stored.
+                                ("[[0, 3]]", base),
+                                (good, f"{rid}:7"),
+                                (None, f"{rid}:7")):
+        inv = _inv(_code)
+        inv.report_redactions = stored
+        inv.report_redaction_base = stored_base
+        _db.session.commit()
+        version = ch.redaction_version(inv, draft, None)
+        r = _client(app, "mara").post("/api/cohort/report/send",
+                                      json={"version": version})
+        assert r.status_code == 409, (stored, stored_base, r.get_json())
+        assert r.get_json()["code"] == "cohort_report_changed"
+        assert _shared_ids(app, "peter") == []
+    # The strict reading itself.
+    inv = _inv(_code)
+    inv.report_redactions, inv.report_redaction_base = good, base
+    _db.session.commit()
+    ranges, locked = ch.redactions_for_send(inv, draft)
+    assert ranges == [(at, at + len(SECRET))] and locked.id == rid
+    assert _send(app).status_code == 200

@@ -1335,12 +1335,63 @@ def set_redactions(inv, draft, ranges):
 
 
 def clear_redactions(inv):
-    """A new draft replaced the old one: its redactions go (the caller
-    commits)."""
+    """Redactions that no longer fit the draft go, and the counter moves
+    (the caller commits)."""
     if inv.report_redactions or inv.report_redaction_base:
         inv.report_redactions = None
         inv.report_redaction_base = None
         inv.report_redaction_rev = (inv.report_redaction_rev or 0) + 1
+
+
+def replace_draft(inv, node_id):
+    """The invitation's draft becomes *node_id* (a new draft, or none):
+    its redactions go, and the counter moves whatever was there, so a
+    Send or a change made on the earlier draft is refused (the caller
+    holds the row and commits)."""
+    inv.report_node_id = node_id
+    inv.report_redactions = None
+    inv.report_redaction_base = None
+    inv.report_redaction_rev = (inv.report_redaction_rev or 0) + 1
+
+
+def version_after_claim(version, seen_rev):
+    """The token *version* (as the page sent it) once the request's own
+    claim moved the counter from *seen_rev*: the draft and free-section
+    parts unchanged, the counter one on."""
+    if not isinstance(version, str) or "." not in version:
+        return None
+    return f"{(seen_rev or 0) + 1}.{version.split('.', 1)[1]}"
+
+
+def redactions_for_send(inv, draft):
+    """The redactions to apply to *draft* for anyone but its author,
+    strictly: the draft's row is held and read again, and the ranges are
+    returned only when they verifiably belong to exactly this version of
+    it (its id and edits), parse, and are as stored when they were set.
+    Anything else (another version, a stored value that does not parse
+    or does not fit, ranges kept but none left) raises CohortError: the
+    text is never read unredacted for lack of them. [] only when none
+    were ever set on this draft. Returns (ranges, locked draft)."""
+    import json
+    refused = CohortError(DRAFT_CHANGED, 409, code="cohort_report_changed")
+    if draft is not None:
+        draft = (Node.query.filter_by(id=draft.id)
+                 .populate_existing().with_for_update().one())
+    if not inv.report_redactions:
+        if inv.report_redaction_base and (
+                draft is None or inv.report_redaction_base != draft_base(draft)):
+            raise refused
+        return [], draft
+    if draft is None or inv.report_redaction_base != draft_base(draft):
+        raise refused
+    try:
+        stored = json.loads(inv.report_redactions)
+        ranges = normalize_redactions(draft.get_content() or "", stored)
+    except (TypeError, ValueError, CohortError):
+        raise refused
+    if not ranges or [list(r) for r in ranges] != stored:
+        raise refused
+    return ranges, draft
 
 
 def shared_with_founder(inv, node):
