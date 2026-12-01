@@ -87,11 +87,22 @@ VOICE_REPLY_SKIPPED_AI_USAGE = (
 )
 
 
+# The same for a first-cohort free period's ceiling (COHORT_V1), which no
+# payment lifts.
+VOICE_REPLY_SKIPPED_SPEND_CAP_FREE_PERIOD = (
+    "Your recording is saved. Loore didn't reply because you've reached "
+    "the usage limit of your free period."
+)
+
+
 def voice_reply_skipped_spend_cap(user_id):
     """The capped recording's text for *user_id*'s kind of ceiling."""
-    from backend.utils.spend import cap_lifts_with_payment
+    from backend.utils.spend import (
+        cap_lifts_with_founder, cap_lifts_with_payment)
     if cap_lifts_with_payment(user_id):
         return VOICE_REPLY_SKIPPED_SPEND_CAP_UNTIL_PAYMENT
+    if cap_lifts_with_founder(user_id):
+        return VOICE_REPLY_SKIPPED_SPEND_CAP_FREE_PERIOD
     return VOICE_REPLY_SKIPPED_SPEND_CAP
 
 

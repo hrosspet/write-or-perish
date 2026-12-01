@@ -41,6 +41,9 @@ api.interceptors.response.use(
             liftsOn: data.lifts_on,
             // Payments on (#438): a cap only the first payment lifts.
             liftsWithPayment: !!data.lifts_with_payment,
+            // The first cohort: a free period's ceiling (write to the
+            // founder; no payment lifts it).
+            freePeriodMessage: data.lifts_with_founder ? data.message : null,
           },
         }));
       } catch (e) {
