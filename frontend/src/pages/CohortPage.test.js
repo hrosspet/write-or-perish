@@ -976,3 +976,53 @@ test('typing while Send waits for its saves: the field is closed, and a text not
   expect(screen.getByRole('alert')).toHaveTextContent('The report changed. Look at it again before sending.');
   expect(mockPost).not.toHaveBeenCalledWith('/cohort/report/send', expect.anything());
 });
+
+test('bars dropped because the draft changed: said at once, and kept on screen until she redacts or dismisses', async () => {
+  setMe(drafted());
+  const text = REDACTION().text;
+  const at = text.indexOf('fear');
+  routes.get['/cohort/report/redaction'] = { redaction: REDACTION({ ranges: [[at, at + 4]] }) };
+  routes.post['/cohort/report/send'] = {
+    response: { status: 409, data: {
+      error: 'Your draft changed since you blacked parts of it out, so those parts are no longer marked. Check it again, then send.',
+      code: 'cohort_report_changed',
+      redaction: REDACTION({ ranges: [], cleared: true, version: '5.140:1.-' }),
+    } },
+  };
+  routes.put['/cohort/report/redaction'] = (body) => ({
+    redaction: REDACTION({ ranges: body.add ? [body.add] : [], free_text: body.free_text || '', version: '6.140:1.-' }),
+  });
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
+  });
+  expect(within(screen.getByRole('dialog')).getByText(/^1 part is blacked out\./)).toBeInTheDocument();
+  await act(async () => {
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Send to Peter' }));
+  });
+  const notice = REPORT_TEXT.cleared('Peter');
+  expect(screen.getByText(notice)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /^Blacked out: / })).toBeNull();
+  // Another change (her free section) does not take the notice away.
+  fireEvent.change(screen.getByLabelText('Anything else Peter should know?'), { target: { value: 'More.' } });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
+  });
+  expect(screen.getByText(notice)).toBeInTheDocument();
+  // The dialog says the facts of what would be sent now.
+  expect(within(screen.getByRole('dialog')).getByText(/^Nothing is blacked out\./)).toBeInTheDocument();
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+  expect(screen.queryByText(notice)).toBeNull();
+});
+
+test('the Send dialog counts the parts blacked out', async () => {
+  setMe(drafted());
+  routes.get['/cohort/report/redaction'] = { redaction: REDACTION({ ranges: [[2, 4], [10, 12]] }) };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
+  });
+  expect(screen.getByRole('dialog')).toHaveTextContent(
+    "2 parts are blacked out. Once sent, Peter can read it, and it can't be taken back. Nothing of the report changes afterwards.");
+});

@@ -164,11 +164,18 @@ export const REPORT_TEXT = {
   // Peter, 2026-12-01: sending is one-off.
   readers: (founder) => `Only ${founder} will be able to read this. Once you send it, ${founder} can read it, and it can't be taken back.`,
   sendTitle: (founder) => `Send the report to ${founder}?`,
-  sendBody: (founder) => `Once sent, ${founder} can read it, and it can't be taken back. What you blacked out stays blacked out, and nothing of the report changes afterwards.`,
+  sendBody: (founder) => `Once sent, ${founder} can read it, and it can't be taken back. Nothing of the report changes afterwards.`,
+  // The facts of what is about to be sent, from the state the dialog
+  // shows (review of round 3).
+  sendCount: (n) => (n === 0 ? 'Nothing is blacked out.'
+    : n === 1 ? '1 part is blacked out.' : `${n} parts are blacked out.`),
   send: (founder) => `Send to ${founder}`,
   deleteAccount: 'Delete my account and all my data',
   closeLine: 'You can also close this page. Everything is kept, and you can come back.',
-  cleared: 'Your draft was changed elsewhere, so the parts you had blacked out show again. Check it before you send.',
+  // Kept on screen until the person blacks something out again or
+  // dismisses it.
+  cleared: (founder) => `The draft changed, so your black bars were removed. Black out again anything you don't want ${founder} to read before you send.`,
+  dismiss: 'Dismiss',
   changed: 'The report changed. Look at it again before sending.',
   linkSent: (email) => `Check your email: Loore sent a confirmation link to ${email}. Nothing changes until you open it and confirm there.`,
   more: 'More to say? Continue the interview, then ask Loore to draft again.',
@@ -221,9 +228,12 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
   // The version on screen when Send's dialog opened (null: closed). Send
   // sends exactly that state, or nothing.
   const [confirmVersion, setConfirmVersion] = useState(null);
+  // How many parts were blacked out in the state the dialog shows.
+  const [confirmCount, setConfirmCount] = useState(0);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [linkSent, setLinkSent] = useState(false);
   const version = useRef(null);
+  const stateRef = useRef(null);
   const queue = useRef(Promise.resolve(true));
   // A change of this page's was refused since the dialog opened.
   const refused = useRef(false);
@@ -234,9 +244,14 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
   const freeTyped = useRef('');
   const freeSaved = useRef('');
 
+  // Every state applied (a load, a change, a refusal) that says the
+  // redactions were dropped shows the notice; it stays until the person
+  // blacks something out again or dismisses it.
   const apply = useCallback((redaction) => {
     version.current = redaction.version;
     freeSaved.current = redaction.free_text || '';
+    if (redaction.cleared) setCleared(true);
+    stateRef.current = redaction;
     setState(redaction);
   }, []);
   useEffect(() => { freeTyped.current = free; }, [free]);
@@ -249,7 +264,6 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
         const redaction = res.data.redaction;
         apply(redaction);
         setFree(redaction.free_text || '');
-        setCleared(!!redaction.cleared);
       })
       .catch((err) => { if (alive) setLoadError(errorSentence(err, 'Your report could not be loaded. Reload the page to try again.')); });
     return () => { alive = false; };
@@ -299,6 +313,7 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
         setError(REPORT_TEXT.changed);
         return;
       }
+      setConfirmCount(stateRef.current ? stateRef.current.ranges.length : 0);
       setConfirmVersion(version.current);
     } finally {
       setAsking(false);
@@ -372,10 +387,21 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
     <>
       <p style={textStyle}>{lead}</p>
       {report.task_status === 'failed' && <p style={smallStyle}>{REPORT_TEXT.failedAgain}</p>}
-      {cleared && <p role="status" style={smallStyle}>{REPORT_TEXT.cleared}</p>}
+      {cleared && (
+        <div role="alert" style={{ ...rowStyle, alignItems: 'baseline' }}>
+          <p style={{ ...textStyle, color: 'var(--text-primary)', flex: '1 1 260px' }}>
+            {REPORT_TEXT.cleared(founder)}
+          </p>
+          <button type="button" style={quietButton} onClick={() => setCleared(false)}>
+            {REPORT_TEXT.dismiss}
+          </button>
+        </div>
+      )}
       {hasDraft && (
         <RedactionView text={state.text} ranges={state.ranges} disabled={working}
-          onRedact={(start, end) => put({ add: [start, end] })}
+          onRedact={async (start, end) => {
+            if (await put({ add: [start, end] })) setCleared(false);
+          }}
           onRestore={(index) => put({ ranges: state.ranges.filter((_, i) => i !== index) })} />
       )}
       {hasDraft && state.ranges.length > 0 && (
@@ -425,7 +451,7 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
       <CircleConfirmDialog
         open={confirming}
         title={REPORT_TEXT.sendTitle(founder)}
-        body={REPORT_TEXT.sendBody(founder)}
+        body={`${REPORT_TEXT.sendCount(confirmCount)} ${REPORT_TEXT.sendBody(founder)}`}
         confirmLabel={REPORT_TEXT.send(founder)}
         busy={busy || sending}
         onClose={() => setConfirmVersion(null)}
