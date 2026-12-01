@@ -2712,7 +2712,8 @@ def test_r3_redaction_route_keeps_ranges_until_the_draft_changes(app):
     assert _redaction(app)["ranges"] == [[at, at + 5]]
     # ...and with it, the new draft comes without them.
     r = c.post("/api/cohort/report/draft",
-               json={"regenerate": True, "discard_redactions": True})
+               json={"regenerate": True, "discard_redactions": True,
+                     "version": _redaction(app)["version"]})
     assert r.status_code == 202, r.get_json()
     state = _redaction(app)
     assert state["draft_node_id"] != rid and state["ranges"] == []
@@ -3051,11 +3052,11 @@ def test_r3_a_redaction_and_a_send_at_the_same_moment(app, monkeypatch):
     version = _redaction(app)["version"]
     at = REDACTION_DRAFT.index(SECRET)
     from backend.routes import cohort as routes
-    real = routes.ch.redaction_version
+    real = routes.ch.redaction_token
     fired = []
 
-    def other_window_first(inv, draft, free):
-        value = real(inv, draft, free)
+    def other_window_first(rev, draft_version, free_version):
+        value = real(rev, draft_version, free_version)
         if not fired:
             fired.append(True)
             r = _client(app, "mara").put("/api/cohort/report/redaction",
@@ -3063,10 +3064,10 @@ def test_r3_a_redaction_and_a_send_at_the_same_moment(app, monkeypatch):
                                                "add": [at, at + len(SECRET)]})
             assert r.status_code == 200, r.get_json()
         return value
-    monkeypatch.setattr(routes.ch, "redaction_version", other_window_first)
+    monkeypatch.setattr(routes.ch, "redaction_token", other_window_first)
     r = _client(app, "mara").post("/api/cohort/report/send",
                                   json={"version": version})
-    monkeypatch.setattr(routes.ch, "redaction_version", real)
+    monkeypatch.setattr(routes.ch, "redaction_token", real)
     assert r.status_code == 409, r.get_json()
     assert r.get_json()["code"] == "cohort_report_changed"
     assert r.get_json()["redaction"]["ranges"] == [[at, at + len(SECRET)]]
@@ -3186,6 +3187,121 @@ def test_r3_send_reads_redactions_strictly_or_refuses(app):
     inv = _inv(_code)
     inv.report_redactions, inv.report_redaction_base = good, base
     _db.session.commit()
-    ranges, locked = ch.redactions_for_send(inv, draft)
-    assert ranges == [(at, at + len(SECRET))] and locked.id == rid
+    ranges = ch.redactions_for_send(inv, draft, ch.draft_base(draft))
+    assert ranges == [(at, at + len(SECRET))]
+    # Ranges kept without the version they belong to, or a version kept
+    # for another draft: refused even with nothing stored.
+    for stored, stored_base in ((good, None), (None, f"{rid}:9")):
+        inv.report_redactions, inv.report_redaction_base = stored, stored_base
+        try:
+            ch.redactions_for_send(inv, draft, ch.draft_base(draft))
+        except ch.CohortError as e:
+            assert e.code == "cohort_report_changed"
+        else:
+            raise AssertionError((stored, stored_base))
+    inv.report_redactions, inv.report_redaction_base = good, base
     assert _send(app).status_code == 200
+
+
+def test_r3_a_draft_or_free_section_deleted_since_the_page_loaded(app):
+    """Deleted between the page's load and Send: refused, nothing shared;
+    the page's state is put right (the deleted node forgotten)."""
+    _code, _root, _nodes = _interviewed(app)
+    rid = _own_draft(app, _code, REDACTION_DRAFT)
+    _redact(app, {"free_text": "FREE-WORDS"})
+    seen = _redaction(app)["version"]
+    free_id = _inv(_code).report_free_node_id
+    _db.session.get(Node, free_id).deleted_at = datetime.utcnow()
+    _db.session.commit()
+    r = _client(app, "mara").post("/api/cohort/report/send",
+                                  json={"version": seen})
+    assert r.status_code == 409, r.get_json()
+    assert r.get_json()["code"] == "cohort_report_changed"
+    assert r.get_json()["redaction"]["free_text"] == ""
+    assert _shared_ids(app, "peter") == []
+    assert _inv(_code).report_free_node_id is None
+    # The draft deleted: the same.
+    seen = _redaction(app)["version"]
+    _db.session.get(Node, rid).deleted_at = datetime.utcnow()
+    _db.session.commit()
+    r = _client(app, "mara").post("/api/cohort/report/send",
+                                  json={"version": seen})
+    assert r.status_code == 409, r.get_json()
+    assert r.get_json()["redaction"]["text"] is None
+    assert _shared_ids(app, "peter") == []
+    assert _inv(_code).report_sent_node_id is None
+    # Another account's node named as the draft is never read either.
+    ben_node = _answer(app, "ben", None, "BEN-OWN-WORDS")
+    inv = _inv(_code)
+    inv.report_node_id = ben_node
+    _db.session.commit()
+    r = _client(app, "mara").post("/api/cohort/report/send",
+                                  json={"version": _redaction(app)["version"]})
+    assert "BEN-OWN-WORDS" not in r.get_data(as_text=True)
+    assert _shared_ids(app, "peter") == []
+
+
+def test_r3_a_redaction_racing_a_new_draft_is_refused(app, monkeypatch):
+    """The draft task saves a new draft while a redaction is on its way:
+    after the page loaded (the counter moved), or between the request's
+    check and its claim. Refused both times, nothing kept on the wrong
+    draft."""
+    _code, _root, _nodes = _interviewed(app)
+    _own_draft(app, _code, REDACTION_DRAFT)
+    seen = _redaction(app)["version"]
+    at = REDACTION_DRAFT.index(SECRET)
+    inv = _inv(_code)
+    newer = _own_draft(app, _code, "# Newer draft\n\nNEWER-TEXT")
+    inv = _inv(_code)
+    ch.replace_draft(inv, newer)
+    _db.session.commit()
+    r = _client(app, "mara").put("/api/cohort/report/redaction", json={
+        "version": seen, "add": [at, at + len(SECRET)]})
+    assert r.status_code == 409, r.get_json()
+    assert _inv(_code).report_redactions is None
+    # Between the check and the claim.
+    seen = _redaction(app)["version"]
+    newest = _own_draft(app, _code, "# Newest draft\n\nNEWEST-TEXT")
+    inv = _inv(_code)
+    inv.report_node_id = newer
+    _db.session.commit()
+    from backend.routes import cohort as routes
+    real = routes.ch.claim_redaction_rev
+
+    def the_task_first(inv, seen_rev):
+        CohortInvitation.query.filter_by(id=inv.id).update(
+            {CohortInvitation.report_node_id: newest})
+        _db.session.commit()
+        return real(inv, seen_rev)
+    monkeypatch.setattr(routes.ch, "claim_redaction_rev", the_task_first)
+    r = _client(app, "mara").put("/api/cohort/report/redaction", json={
+        "version": seen, "add": [0, 5]})
+    monkeypatch.setattr(routes.ch, "claim_redaction_rev", real)
+    assert r.status_code == 409, r.get_json()
+    assert _inv(_code).report_redactions is None
+
+
+def test_r3_take_back_and_draft_again_go_through_the_locked_state(app):
+    _code, _root, _nodes = _interviewed(app)
+    _own_draft(app, _code, REDACTION_DRAFT)
+    at = REDACTION_DRAFT.index(SECRET)
+    _redact(app, {"add": [at, at + len(SECRET)]})
+    sid = _send(app).get_json()["report"]["sent_node_id"]
+    mara = _client(app, "mara")
+    r = mara.post("/api/cohort/report/take_back")
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["report"]["shared_with_founder"] is False
+    assert not _can_read(app, "peter", sid)
+    assert _shared_ids(app, "peter") == []
+    assert _db.session.get(Node, sid).privacy_level == "private"
+    assert mara.post("/api/cohort/report/take_back").status_code == 200
+    # Drafting again over redactions needs the page's state too.
+    r = mara.post("/api/cohort/report/draft", json={
+        "regenerate": True, "discard_redactions": True, "version": "0.x.-"})
+    assert r.status_code == 409 and r.get_json()["code"] == "cohort_report_changed"
+    assert _redaction(app)["ranges"] == [[at, at + len(SECRET)]]
+    r = mara.post("/api/cohort/report/draft", json={
+        "regenerate": True, "discard_redactions": True,
+        "version": _redaction(app)["version"]})
+    assert r.status_code == 202, r.get_json()
+    assert _redaction(app)["ranges"] == []

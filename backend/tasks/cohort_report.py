@@ -215,7 +215,12 @@ def run_intro_draft(invitation_id, stamp=None):
     try:
         # The report as it was sent (round 3), never the draft: nothing
         # the person blacked out is in it, whatever the draft is now.
+        # Read under the invitation's and its own row locks.
+        inv = ch.lock_invitation(inv)
         report = ch.sent_report(inv, user.id)
+        report = ch.lock_node(report.id) if report is not None else None
+        if report is not None and not ch.own_node(report, user.id):
+            report = None
         if (not _may_call(user) or not inv.admitted_at
                 or report is None
                 or report.ai_usage not in AI_ALLOWED):

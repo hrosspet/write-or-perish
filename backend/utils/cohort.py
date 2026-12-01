@@ -1323,14 +1323,15 @@ def stored_redactions(inv, draft):
         return []
 
 
-def set_redactions(inv, draft, ranges):
-    """Keep *ranges* (normalized) for *draft* and count the change. The
+def set_redactions(inv, ranges, base):
+    """Keep *ranges* (normalized) for the draft version *base* (its
+    draft_base, read from the locked row) and count the change. The
     caller commits."""
     import json
     inv.report_redactions = (json.dumps([list(r) for r in ranges],
                                         separators=(",", ":"))
                              if ranges else None)
-    inv.report_redaction_base = draft_base(draft) if draft else None
+    inv.report_redaction_base = base
     inv.report_redaction_rev = (inv.report_redaction_rev or 0) + 1
 
 
@@ -1354,35 +1355,26 @@ def replace_draft(inv, node_id):
     inv.report_redaction_rev = (inv.report_redaction_rev or 0) + 1
 
 
-def version_after_claim(version, seen_rev):
-    """The token *version* (as the page sent it) once the request's own
-    claim moved the counter from *seen_rev*: the draft and free-section
-    parts unchanged, the counter one on."""
-    if not isinstance(version, str) or "." not in version:
-        return None
-    return f"{(seen_rev or 0) + 1}.{version.split('.', 1)[1]}"
-
-
-def redactions_for_send(inv, draft):
+def redactions_for_send(inv, draft, base):
     """The redactions to apply to *draft* for anyone but its author,
-    strictly: the draft's row is held and read again, and the ranges are
-    returned only when they verifiably belong to exactly this version of
-    it (its id and edits), parse, and are as stored when they were set.
-    Anything else (another version, a stored value that does not parse
-    or does not fit, ranges kept but none left) raises CohortError: the
-    text is never read unredacted for lack of them. [] only when none
-    were ever set on this draft. Returns (ranges, locked draft)."""
+    strictly, from rows the caller holds (the request's locked state:
+    *draft* read under its row lock, *base* its draft_base computed from
+    it); nothing here reads the database again. The ranges come back
+    only when they verifiably belong to exactly this version of the
+    draft, parse, fit it and are as stored when they were set. Anything
+    else (another version, a stored value that does not parse or does
+    not fit, ranges kept but none left, ranges without the version they
+    belong to) raises CohortError: the text is never read unredacted for
+    lack of them. [] only when none are kept and the version check
+    passes."""
     import json
     refused = CohortError(DRAFT_CHANGED, 409, code="cohort_report_changed")
-    if draft is not None:
-        draft = (Node.query.filter_by(id=draft.id)
-                 .populate_existing().with_for_update().one())
+    stored_base = inv.report_redaction_base
+    if stored_base is not None and stored_base != base:
+        raise refused
     if not inv.report_redactions:
-        if inv.report_redaction_base and (
-                draft is None or inv.report_redaction_base != draft_base(draft)):
-            raise refused
-        return [], draft
-    if draft is None or inv.report_redaction_base != draft_base(draft):
+        return []
+    if draft is None or stored_base is None:
         raise refused
     try:
         stored = json.loads(inv.report_redactions)
@@ -1391,7 +1383,49 @@ def redactions_for_send(inv, draft):
         raise refused
     if not ranges or [list(r) for r in ranges] != stored:
         raise refused
-    return ranges, draft
+    return ranges
+
+
+def lock_node(node_id):
+    """The node *node_id* read again under its row lock (held until the
+    caller commits), or None. PostgreSQL only, as lock_invitation."""
+    if not node_id:
+        return None
+    return (Node.query.filter_by(id=node_id)
+            .populate_existing().with_for_update().first())
+
+
+def redaction_token(rev, draft_version, free_version):
+    """The version token of a report's redaction state: the counter, and
+    the draft's and the free section's draft_base ("-" for none)."""
+    return f"{rev or 0}.{draft_version or '-'}.{free_version or '-'}"
+
+
+def repair_report(inv, user_id):
+    """The redaction page's state put right after a refusal or on load:
+    a draft or free section the invitation names that is gone or no
+    longer the person's is forgotten, and redactions that no longer fit
+    the draft go; the counter moves for each. Returns True when
+    redactions went (the page says so once). The caller commits."""
+    draft = (db.session.get(Node, inv.report_node_id)
+             if inv.report_node_id else None)
+    if inv.report_node_id and not own_node(draft, user_id):
+        replace_draft(inv, None)
+        draft = None
+    free = (db.session.get(Node, inv.report_free_node_id)
+            if inv.report_free_node_id else None)
+    if inv.report_free_node_id and not own_node(free, user_id):
+        inv.report_free_node_id = None
+        inv.report_redaction_rev = (inv.report_redaction_rev or 0) + 1
+    base = draft_base(draft) if draft is not None else None
+    stale = (inv.report_redaction_base is not None
+             and inv.report_redaction_base != base) or (
+        bool(inv.report_redactions) and inv.report_redaction_base is None)
+    if stale:
+        had = bool(inv.report_redactions)
+        clear_redactions(inv)
+        return had
+    return False
 
 
 def shared_with_founder(inv, node):
@@ -1461,10 +1495,10 @@ def redaction_version(inv, draft, free):
     redaction changes, and which draft and free-section nodes at which
     edit. A send or a change made on another state is refused. Ids and
     counts only."""
-    def part(node):
-        return draft_base(node) if node is not None else "-"
-    return (f"{inv.report_redaction_rev or 0}.{part(draft)}."
-            f"{part(free)}")
+    return redaction_token(
+        inv.report_redaction_rev,
+        draft_base(draft) if draft is not None else None,
+        draft_base(free) if free is not None else None)
 
 
 _BARS = re.compile(f"{REDACTION_CHAR}+")

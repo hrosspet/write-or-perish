@@ -690,9 +690,21 @@ def draft_report():
             and data.get("discard_redactions") is not True):
         raise ch.CohortError(ch.REDACTIONS_EXIST, 409,
                              code="cohort_redactions_exist")
+    if report is not None or blank:
+        # A new draft over the old one (or none): taken through the
+        # report's locked state; with redactions kept, on the state the
+        # page showed (``version``), so none made after the confirm opened
+        # is discarded unseen.
+        state = _locked_state(inv, user.id, data.get("version"),
+                              check="redactions")
+        inv = state.inv
+        # Read again under the lock: redactions made meanwhile need the
+        # confirm as well.
+        if inv.report_redactions and data.get("discard_redactions") is not True:
+            raise ch.CohortError(ch.REDACTIONS_EXIST, 409,
+                                 code="cohort_redactions_exist")
     if blank:
         # No AI, or by choice: no draft; the free section is the report.
-        inv = ch.lock_invitation(inv)
         ch.replace_draft(inv, None)
         inv.report_written_by_model = False
         inv.report_drafted_at = _now()
@@ -748,25 +760,14 @@ def _redaction_state(inv, user_id, cleared=False):
     }
 
 
-def _drop_stale_redactions(inv, draft):
-    """Redactions set on another version of the draft go, once. Returns
-    True when they went (the caller commits)."""
-    if inv.report_redactions and not ch.stored_redactions(inv, draft):
-        ch.clear_redactions(inv)
-        return True
-    return False
-
-
 @cohort_bp.route("/report/redaction", methods=["GET"])
 @_error_answers
 def get_redaction():
     """The draft with its redactions and the free section, for the person
     to read and black out (round 3). The person's own invitation only."""
     inv = _my_live_invitation(group=True)
-    draft = _own_alive(inv.report_node_id, current_user.id)
-    cleared = _drop_stale_redactions(inv, draft)
-    if cleared:
-        db.session.commit()
+    cleared = ch.repair_report(inv, current_user.id)
+    db.session.commit()
     return jsonify({"redaction": _redaction_state(
         inv, current_user.id, cleared)}), 200
 
@@ -786,73 +787,101 @@ def put_redaction():
     inv = _my_live_invitation(group=True)
     user = current_user
     data = request.get_json(silent=True) or {}
-    draft = _own_alive(inv.report_node_id, user.id)
-    free = _own_alive(inv.report_free_node_id, user.id)
+    state = _locked_state(inv, user.id, data.get("version"))
+    inv, draft, free = state.inv, state.draft, state.free
     sent = _sent_node(inv, user.id)
     if sent is not None and _shared_with_founder(inv, sent):
         raise ch.CohortError(ch.REPORT_SENT_TAKE_BACK, 409,
                              code="cohort_report_sent")
-    inv, draft, free = _locked_state(inv, user.id, data.get("version"))
-    sent = _sent_node(inv, user.id)
-    if sent is not None and _shared_with_founder(inv, sent):
-        raise ch.CohortError(ch.REPORT_SENT_TAKE_BACK, 409,
-                             code="cohort_report_sent")
-    _drop_stale_redactions(inv, draft)
     if "add" in data or "ranges" in data:
         if draft is None:
             raise ch.CohortError(ch.NO_DRAFT, 409, code="cohort_no_draft")
         text = draft.get_content() or ""
+        current = ch.redactions_for_send(inv, draft, state.draft_base)
         if "ranges" in data:
             ranges = ch.normalize_redactions(text, data.get("ranges"))
         else:
-            add = data.get("add")
             ranges = ch.normalize_redactions(
-                text, [list(r) for r in ch.stored_redactions(inv, draft)]
-                + [add])
-        if ranges != ch.stored_redactions(inv, draft):
-            ch.set_redactions(inv, draft, ranges)
+                text, [list(r) for r in current] + [data.get("add")])
+        if ranges != current:
+            ch.set_redactions(inv, ranges, state.draft_base)
     if "free_text" in data:
-        _save_free_text(inv, user, data.get("free_text"))
+        _save_free_text(inv, user, data.get("free_text"), free)
     db.session.commit()
     return jsonify({"redaction": _redaction_state(inv, user.id)}), 200
 
 
-def _locked_state(inv, user_id, version):
-    """The request acts on the state the page showed (*version*), and on
-    nothing else. The invitation's row is held until the request commits
-    and read again; the token is checked against it; the redaction
-    counter is claimed in one conditional update (of a redaction and a
-    Send at the same moment, only the first goes on); and the draft and
-    free section are read again and checked against the token once more.
-    Any difference: refused with the state now (CohortError). Returns
-    (invitation, draft, free section) as they are now."""
+class _Locked:
+    """A report's state as one request holds it: the invitation, the
+    draft and the free section, each read under its row lock, and the
+    two draft_base values computed once from those rows."""
+
+    def __init__(self, inv, draft, free, draft_base, free_base):
+        self.inv, self.draft, self.free = inv, draft, free
+        self.draft_base, self.free_base = draft_base, free_base
+
+
+def _locked_state(inv, user_id, version, check=True):
+    """The one place a report's state is taken for a change, a Send, a
+    take-back or a new draft. In this order: (1) the invitation's row is
+    held until the request commits, and read again; (2) the draft and the
+    free section it names are read again under their row locks; (3) each
+    must still be the person's own and alive; (4) the version token and
+    the draft's version are computed from those rows and must be the
+    page's (*version*), and the redactions kept must belong to that
+    version of the draft (a kept version with no draft, or redactions
+    without a version, refuse too). Then the redaction counter is claimed
+    in one conditional update, and the invitation must still name the
+    same draft and free section. *check* False (a take-back), or
+    "redactions" with none kept (a new draft over none): no token is
+    asked for, the rest holds. Any
+    difference refuses with the state now (CohortError), after putting
+    the page's state right (ch.repair_report). Returns _Locked."""
     def refuse():
         db.session.rollback()
         db.session.refresh(inv)
+        # The page's state put right (what was forgotten is flushed
+        # already by the reads that follow it): committed either way.
+        ch.repair_report(inv, user_id)
+        db.session.commit()
         raise ch.CohortError(ch.REPORT_CHANGED, 409,
                              code="cohort_report_changed",
                              redaction=_redaction_state(inv, user_id))
 
     inv = ch.lock_invitation(inv)
-    draft = _own_alive(inv.report_node_id, user_id)
-    free = _own_alive(inv.report_free_node_id, user_id)
-    seen = inv.report_redaction_rev
-    if version != ch.redaction_version(inv, draft, free):
+    draft_id, free_id = inv.report_node_id, inv.report_free_node_id
+    draft, free = ch.lock_node(draft_id), ch.lock_node(free_id)
+    if draft_id and not ch.own_node(draft, user_id):
         refuse()
+    if free_id and not ch.own_node(free, user_id):
+        refuse()
+    draft_base = ch.draft_base(draft) if draft is not None else None
+    free_base = ch.draft_base(free) if free is not None else None
+    seen = inv.report_redaction_rev
+    if check == "redactions":
+        # A new draft: the page's state is needed only when it discards
+        # redactions (as they are now, under the lock).
+        check = bool(inv.report_redactions or inv.report_redaction_base)
+    if check:
+        if version != ch.redaction_token(seen, draft_base, free_base):
+            refuse()
+        stored = inv.report_redaction_base
+        if (stored is not None and stored != draft_base) or (
+                inv.report_redactions and stored is None):
+            refuse()
     if not ch.claim_redaction_rev(inv, seen):
         refuse()
-    draft = _own_alive(inv.report_node_id, user_id)
-    free = _own_alive(inv.report_free_node_id, user_id)
-    if (ch.redaction_version(inv, draft, free)
-            != ch.version_after_claim(version, seen)):
+    if (inv.report_node_id != draft_id
+            or inv.report_free_node_id != free_id):
         refuse()
-    return inv, draft, free
+    return _Locked(inv, draft, free, draft_base, free_base)
 
 
-def _save_free_text(inv, user, value):
+def _save_free_text(inv, user, value, node):
     """The free section, the person's own words: a private node of
-    theirs, made when it first holds text, written as typed. Emptied, it
-    goes. Raises CohortError for a value that is not text or too long."""
+    theirs (*node*, the locked row, or None), made when it first holds
+    text, written as typed. Emptied, it goes. Raises CohortError for a
+    value that is not text or too long."""
     if value is None:
         value = ""
     if not isinstance(value, str) or len(value) > ch.MAX_FREE_CHARS:
@@ -860,7 +889,6 @@ def _save_free_text(inv, user, value):
             f"Anything else can have up to {ch.MAX_FREE_CHARS:,} "
             "characters.", 400, code="cohort_free_text")
     from backend.utils.tokens import approximate_token_count
-    node = _own_alive(inv.report_free_node_id, user.id)
     if not value.strip():
         if node is not None:
             node.set_content("")
@@ -937,17 +965,12 @@ def send_report():
     inv = _my_live_invitation(group=True)
     user = current_user
     data = request.get_json(silent=True) or {}
-    draft = _own_alive(inv.report_node_id, user.id)
-    free = _own_alive(inv.report_free_node_id, user.id)
-    sent = _sent_node(inv, user.id)
-    if sent is not None and _shared_with_founder(inv, sent):
-        raise ch.CohortError(ch.REPORT_SENT_TAKE_BACK, 409,
-                             code="cohort_report_sent")
-    # One transaction: the invitation's row held, the token checked,
-    # the draft's row held, the text built from exactly that draft and
-    # its redactions, the founder's copy written and shared. Any doubt:
-    # refused, and the person looks again.
-    inv, draft, free = _locked_state(inv, user.id, data.get("version"))
+    # One transaction: the invitation's, the draft's and the free
+    # section's rows held, the token checked against them, the text built
+    # from exactly that draft and its redactions, the founder's copy
+    # written and shared. Any doubt: refused, and the person looks again.
+    state = _locked_state(inv, user.id, data.get("version"))
+    inv, draft, free = state.inv, state.draft, state.free
     sent = _sent_node(inv, user.id)
     if sent is not None and _shared_with_founder(inv, sent):
         raise ch.CohortError(ch.REPORT_SENT_TAKE_BACK, 409,
@@ -957,7 +980,7 @@ def send_report():
     if draft is None and free is None and not inv.report_task_status:
         raise ch.CohortError(ch.NO_REPORT, 409, code="cohort_no_report")
     try:
-        ranges, draft = ch.redactions_for_send(inv, draft)
+        ranges = ch.redactions_for_send(inv, draft, state.draft_base)
     except ch.CohortError as e:
         e.extra["redaction"] = _redaction_state(inv, user.id)
         raise
@@ -1004,6 +1027,30 @@ def skip_report():
                     "booking_url": cohort.booking_url}), 200
 
 
+@cohort_bp.route("/report/take_back", methods=["POST"])
+@_error_answers
+def take_back_report():
+    """"Take it back": the report as sent goes back to Only me, so the
+    founder can no longer open it, with the same steps as the author's
+    own edit to Only me (utils/cohort._release_entries does the same).
+    Taken through the report's locked state, without a token: a take-back
+    only ever narrows who reads it, so a page that is out of date never
+    stops it. The draft and its redactions stay."""
+    from backend.utils import circles as cz
+    from backend.utils.privacy import PrivacyLevel
+    inv = _my_live_invitation(group=True)
+    state = _locked_state(inv, current_user.id, None, check=False)
+    inv = state.inv
+    sent = _sent_node(inv, current_user.id)
+    if sent is not None:
+        sent = ch.lock_node(sent.id)
+    if sent is not None and sent.privacy_level != PrivacyLevel.PRIVATE.value:
+        sent.set_privacy_level(PrivacyLevel.PRIVATE.value)
+        cz.leave_audience(sent)
+    db.session.commit()
+    return jsonify({"report": _report_json(inv, current_user.id)}), 200
+
+
 @cohort_bp.route("/profile-seen", methods=["POST"])
 @_error_answers
 def profile_seen():
@@ -1043,9 +1090,13 @@ def draft_intro():
                              "group.", 409, code="cohort_intro_shared")
     if inv.intro_task_status in ch.RUNNING:
         return jsonify({"intro": _intro_json(inv, user.id)}), 202
-    # The report as it was sent, never the draft (round 3).
+    # The report as it was sent, never the draft (round 3), read under
+    # the invitation's and its own row locks.
+    inv = ch.lock_invitation(inv)
     report = _sent_node(inv, user.id)
-    if report is None or not ch.intro_source_text(report):
+    report = ch.lock_node(report.id) if report is not None else None
+    if report is None or not ch.own_node(report, user.id) \
+            or not ch.intro_source_text(report):
         raise ch.CohortError(ch.NO_REPORT_FOR_INTRO, 409,
                              code="cohort_no_report")
     if report.ai_usage not in AI_ALLOWED:
