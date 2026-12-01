@@ -69,6 +69,7 @@ def make_inert(text):
     as written, and nothing in it is expanded."""
     return _PROMPT_TOKEN_START.sub("{" + WORD_JOINER, text or "")
 
+
 _default_logger = logging.getLogger(__name__)
 
 
