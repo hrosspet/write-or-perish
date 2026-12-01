@@ -1323,6 +1323,18 @@ def stored_redactions(inv, draft):
         return []
 
 
+def bump_redaction_rev(inv):
+    """The redaction counter moves one on, in the database (an UPDATE
+    with the column's own value, so it only ever grows, whatever this
+    request read); *inv*'s value is read again when next used."""
+    db.session.flush()
+    CohortInvitation.query.filter_by(id=inv.id).update(
+        {CohortInvitation.report_redaction_rev:
+         func.coalesce(CohortInvitation.report_redaction_rev, 0) + 1},
+        synchronize_session=False)
+    db.session.expire(inv, ["report_redaction_rev"])
+
+
 def set_redactions(inv, ranges, base):
     """Keep *ranges* (normalized) for the draft version *base* (its
     draft_base, read from the locked row) and count the change. The
@@ -1332,7 +1344,7 @@ def set_redactions(inv, ranges, base):
                                         separators=(",", ":"))
                              if ranges else None)
     inv.report_redaction_base = base
-    inv.report_redaction_rev = (inv.report_redaction_rev or 0) + 1
+    bump_redaction_rev(inv)
 
 
 def clear_redactions(inv):
@@ -1341,7 +1353,7 @@ def clear_redactions(inv):
     if inv.report_redactions or inv.report_redaction_base:
         inv.report_redactions = None
         inv.report_redaction_base = None
-        inv.report_redaction_rev = (inv.report_redaction_rev or 0) + 1
+        bump_redaction_rev(inv)
 
 
 def replace_draft(inv, node_id):
@@ -1352,7 +1364,7 @@ def replace_draft(inv, node_id):
     inv.report_node_id = node_id
     inv.report_redactions = None
     inv.report_redaction_base = None
-    inv.report_redaction_rev = (inv.report_redaction_rev or 0) + 1
+    bump_redaction_rev(inv)
 
 
 def redactions_for_send(inv, draft, base):
@@ -1402,11 +1414,13 @@ def redaction_token(rev, draft_version, free_version):
 
 
 def repair_report(inv, user_id):
-    """The redaction page's state put right after a refusal or on load:
-    a draft or free section the invitation names that is gone or no
-    longer the person's is forgotten, and redactions that no longer fit
-    the draft go; the counter moves for each. Returns True when
-    redactions went (the page says so once). The caller commits."""
+    """The redaction page's state put right after a refusal or on load,
+    under the invitation's row lock (taken here): a draft or free section
+    the invitation names that is gone or no longer the person's is
+    forgotten, and redactions that no longer fit the draft go; the
+    counter moves for each. Returns True when redactions went (the page
+    says so once). The caller commits."""
+    inv = lock_invitation(inv)
     draft = (db.session.get(Node, inv.report_node_id)
              if inv.report_node_id else None)
     if inv.report_node_id and not own_node(draft, user_id):
@@ -1416,7 +1430,7 @@ def repair_report(inv, user_id):
             if inv.report_free_node_id else None)
     if inv.report_free_node_id and not own_node(free, user_id):
         inv.report_free_node_id = None
-        inv.report_redaction_rev = (inv.report_redaction_rev or 0) + 1
+        bump_redaction_rev(inv)
     base = draft_base(draft) if draft is not None else None
     stale = (inv.report_redaction_base is not None
              and inv.report_redaction_base != base) or (

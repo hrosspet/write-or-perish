@@ -3305,3 +3305,74 @@ def test_r3_take_back_and_draft_again_go_through_the_locked_state(app):
         "version": _redaction(app)["version"]})
     assert r.status_code == 202, r.get_json()
     assert _redaction(app)["ranges"] == []
+
+
+def test_r3_take_back_always_succeeds(app):
+    """Narrowing access is never refused: with the draft and the free
+    section deleted and stale redactions kept, the take-back still takes
+    the founder's access away."""
+    _code, _root, _nodes = _interviewed(app)
+    rid = _own_draft(app, _code, REDACTION_DRAFT)
+    at = REDACTION_DRAFT.index(SECRET)
+    _redact(app, {"add": [at, at + len(SECRET)], "free_text": "FREE"})
+    sid = _send(app).get_json()["report"]["sent_node_id"]
+    assert _can_read(app, "peter", sid)
+    inv = _inv(_code)
+    _db.session.get(Node, rid).deleted_at = datetime.utcnow()
+    _db.session.get(Node, inv.report_free_node_id).deleted_at = (
+        datetime.utcnow())
+    inv.report_redaction_base = "999:9"
+    _db.session.commit()
+    r = _client(app, "mara").post("/api/cohort/report/take_back")
+    assert r.status_code == 200, r.get_json()
+    assert not _can_read(app, "peter", sid)
+    assert _shared_ids(app, "peter") == []
+
+
+def test_r3_the_introduction_is_dropped_when_the_report_is_taken_back_meanwhile(
+        app, monkeypatch):
+    """The model is called with no lock held; the person takes the report
+    back while it writes: the result is not saved."""
+    cid, codes = _admitted_group(app)
+    _own_draft(app, codes["mara"], "# My report\n\nMY-REPORT-TEXT")
+    assert _send(app).status_code == 200
+
+    def take_back_meanwhile(model_id, system, text, max_tokens, user_id):
+        r = _client(app, "mara").post("/api/cohort/report/take_back")
+        assert r.status_code == 200
+        return {"content": "I am Mara.", "input_tokens": 1,
+                "output_tokens": 1}
+    monkeypatch.setattr(cohort_tasks, "_call", take_back_meanwhile)
+    nodes_before = Node.query.count()
+    assert _client(app, "mara").post("/api/cohort/intro/draft"
+                                     ).status_code == 202
+    intro = _client(app, "mara").get("/api/cohort/intro").get_json()["intro"]
+    assert intro["node_id"] is None and intro["task_status"] == "failed"
+    assert Node.query.count() == nodes_before
+    # Taken back, the introduction is not drafted from it at all.
+    r = _client(app, "mara").post("/api/cohort/intro/draft")
+    assert r.status_code == 409 and r.get_json()["code"] == "cohort_no_report"
+
+
+def test_r3_the_redaction_counter_only_grows(app):
+    _code, _root, _nodes = _interviewed(app)
+    _own_draft(app, _code, REDACTION_DRAFT)
+    inv = _inv(_code)
+    inv.report_redaction_rev = 3
+    _db.session.commit()
+    # Another request moved it to 7; this one read 3.
+    CohortInvitation.query.filter_by(id=inv.id).update(
+        {CohortInvitation.report_redaction_rev: 7})
+    _db.session.commit()
+    from sqlalchemy.orm.attributes import set_committed_value
+    set_committed_value(inv, "report_redaction_rev", 3)
+    ch.bump_redaction_rev(inv)
+    _db.session.commit()
+    assert inv.report_redaction_rev == 8
+    # The page's repair on load takes the lock and moves it on, never back.
+    inv.report_redactions = "[[0,1]]"
+    inv.report_redaction_base = "999:0"
+    _db.session.commit()
+    state = _redaction(app)
+    assert state["cleared"] is True and state["ranges"] == []
+    assert _inv(_code).report_redaction_rev == 9

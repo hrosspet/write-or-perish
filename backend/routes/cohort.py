@@ -906,7 +906,7 @@ def _save_free_text(inv, user, value, node):
     else:
         node.set_content(value)
         node.token_count = approximate_token_count(value)
-    inv.report_redaction_rev = (inv.report_redaction_rev or 0) + 1
+    ch.bump_redaction_rev(inv)
 
 
 def _strictest_ai_usage(nodes):
@@ -1033,14 +1033,17 @@ def take_back_report():
     """"Take it back": the report as sent goes back to Only me, so the
     founder can no longer open it, with the same steps as the author's
     own edit to Only me (utils/cohort._release_entries does the same).
-    Taken through the report's locked state, without a token: a take-back
-    only ever narrows who reads it, so a page that is out of date never
-    stops it. The draft and its redactions stay."""
+    A take-back only ever narrows who reads it, so nothing stops it: no
+    token, and nothing about the draft or the free section is checked
+    (only the invitation's and the sent node's rows are held). The draft
+    and its redactions stay."""
     from backend.utils import circles as cz
     from backend.utils.privacy import PrivacyLevel
     inv = _my_live_invitation(group=True)
-    state = _locked_state(inv, current_user.id, None, check=False)
-    inv = state.inv
+    # Narrowing access is never refused: only the invitation's row and the
+    # sent node's are held, whatever became of the draft or the free
+    # section (deleted, edited, stale redactions).
+    inv = ch.lock_invitation(inv)
     sent = _sent_node(inv, current_user.id)
     if sent is not None:
         sent = ch.lock_node(sent.id)
@@ -1096,6 +1099,7 @@ def draft_intro():
     report = _sent_node(inv, user.id)
     report = ch.lock_node(report.id) if report is not None else None
     if report is None or not ch.own_node(report, user.id) \
+            or not _shared_with_founder(inv, report) \
             or not ch.intro_source_text(report):
         raise ch.CohortError(ch.NO_REPORT_FOR_INTRO, 409,
                              code="cohort_no_report")

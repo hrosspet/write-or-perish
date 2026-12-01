@@ -205,25 +205,39 @@ def run_report_draft(invitation_id, stamp=None):
         return None
 
 
-def run_intro_draft(invitation_id, stamp=None):
-    """Core of draft_cohort_intro (a plain function the tests call)."""
-    from backend.utils.llm_nodes import pick_model_for_generation
+def _sent_for_intro(inv, user):
+    """The report as sent, under the invitation's and its own row locks,
+    when it may be read for the introduction: the person's own, alive,
+    shared with the founder now, and AI-readable. Returns (invitation,
+    report or None)."""
     from backend.utils.privacy import AI_ALLOWED
+    inv = ch.lock_invitation(inv)
+    report = ch.sent_report(inv, user.id)
+    report = ch.lock_node(report.id) if report is not None else None
+    if (report is None or not ch.own_node(report, user.id)
+            or report.ai_usage not in AI_ALLOWED
+            or not ch.shared_with_founder(inv, report)):
+        return inv, None
+    return inv, report
+
+
+def run_intro_draft(invitation_id, stamp=None):
+    """Core of draft_cohort_intro (a plain function the tests call).
+
+    The report as it was sent (round 3), never the draft: nothing the
+    person blacked out is in it, whatever the draft is now. It is read
+    under the invitation's and its own row locks, which are released
+    before the model is called (a take-back or a redaction never waits
+    for a model); after the call they are taken again, and the result is
+    kept only when the report is still the same one, still sent, at the
+    same version, and the draft is still the one asked for."""
+    from backend.utils.llm_nodes import pick_model_for_generation
     inv, user = _start(invitation_id, "intro_task_status", stamp)
     if inv is None:
         return None
     try:
-        # The report as it was sent (round 3), never the draft: nothing
-        # the person blacked out is in it, whatever the draft is now.
-        # Read under the invitation's and its own row locks.
-        inv = ch.lock_invitation(inv)
-        report = ch.sent_report(inv, user.id)
-        report = ch.lock_node(report.id) if report is not None else None
-        if report is not None and not ch.own_node(report, user.id):
-            report = None
-        if (not _may_call(user) or not inv.admitted_at
-                or report is None
-                or report.ai_usage not in AI_ALLOWED):
+        inv, report = _sent_for_intro(inv, user)
+        if not _may_call(user) or not inv.admitted_at or report is None:
             inv.intro_task_status = ch.FAILED
             db.session.commit()
             return None
@@ -232,12 +246,25 @@ def run_intro_draft(invitation_id, stamp=None):
             inv.intro_task_status = ch.NOTHING
             db.session.commit()
             return None
+        seen = (report.id, ch.draft_base(report))
+        sources = [report]
+        db.session.commit()   # the locks go before the model call
         model_id = pick_model_for_generation(None, user)
         response = _call(model_id, ch.intro_prompt(), text,
                          ch.draft_output_cap(model_id), user.id)
         _log_cost(user.id, model_id, response, "cohort_intro", inv.id)
         db.session.commit()
         if not _still_ours(inv, "intro_task_status", stamp):
+            return None
+        inv, report = _sent_for_intro(inv, user)
+        if (report is None or (report.id, ch.draft_base(report)) != seen
+                or not _ours(inv, "intro_task_status", stamp)):
+            logger.warning("Cohort introduction for invitation %s not "
+                           "saved: the report changed or was taken back "
+                           "while it was written", inv.id)
+            if inv.intro_task_status in ch.RUNNING:
+                inv.intro_task_status = ch.FAILED
+            db.session.commit()
             return None
         draft = _usable_text(response)
         if draft is None:
@@ -247,7 +274,7 @@ def run_intro_draft(invitation_id, stamp=None):
             inv.intro_task_status = ch.FAILED
             db.session.commit()
             return None
-        node = _save_node(user, draft, [report])
+        node = _save_node(user, draft, sources)
         inv.intro_node_id = node.id
         inv.intro_task_status = ch.DONE
         db.session.commit()
