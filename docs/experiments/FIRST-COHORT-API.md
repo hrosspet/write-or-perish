@@ -2,6 +2,8 @@
 
 For the web frontend of the experiment (`docs/experiments/FIRST-COHORT.md`, `FIRST-COHORT-SPEC.md`). Everything here is dark behind `COHORT_V1` (default off). With it off, every route below answers `404 {"error": "Not found"}` and no field marked "COHORT_V1 only" appears.
 
+**Round 3 (1 December):** section 7 at the end changes the page at the link, the invitation object, the report's routes (redaction, one-off Send; the take-back by an edit to Only me and "Send nothing" are no longer the page's) and adds the private reflection, cohorts without a group and the profile banner. Where it differs from the sections above, section 7 wins.
+
 Conventions:
 
 - Bodies are JSON. Times are ISO 8601 UTC with a `Z` (`"2026-12-03T18:00:00Z"`), or `null`. Days are `"YYYY-MM-DD"`.
@@ -490,3 +492,65 @@ The interview is an ordinary agentic thread (prompt key `cohort_interview`, trea
 - The page at the link answers `for` and `viewer` (the GET reads only); `POST .../waitlist`, sent by the page on load, puts a signed-in account that is not the invited one on the waiting list. X sign-in from it carries `cohort=<code>`; either way only for a live invitation. `POST .../decline` refuses a signed-in account the invitation is not for.
 - Admin: `came_through` beside the invitations, `POST .../came_through/<user_id>/activate`, `free_days` on the cohort list.
 - The free period's ceiling: `lifts_with_founder`, `spend_cap_lifts_with_founder`, `spend_cap_message`; `user.cohort_waitlist`.
+
+## 7. Round 3 (Peter's notes of 1 December)
+
+### The page at the link
+
+`GET /api/invitation/<code>` while `state` is `"open"` also answers `"has_private": bool`: the letter has a private part. Never its text or its length. `cohort.about` is now the part of the letter everyone invited reads; `letter` the part written for the person. The private part comes only from `GET /api/cohort/me`, to the account that accepted the invitation. Sign in with X from the page with `GET /auth/login?next=/invitation/<code>&cohort=<code>`; back on the page, the invited account (after the terms) accepts with `POST /api/cohort/claim`.
+
+### The invitation object (`GET /api/cohort/me`, `/claim`)
+
+New fields:
+
+```json
+{
+  "code": "Q2x…",
+  "letter_private": "markdown or null",
+  "has_question": true,
+  "cohort": {"…": "…", "group_about": "text or null", "offers_group": true},
+  "reflection": {"node_id": null, "started_at": null, "tip_node_id": null, "tip_is_ai": null,
+                 "tip_status": null, "tip_error": null, "tip_is_opening": null, "open": null},
+  "report": {"…": "…", "sent_node_id": 150, "redactions": 2}
+}
+```
+
+- `code`: the person's own link's code (their letter page).
+- `has_question`: a question was prepared for the private reflection. The question itself is never answered by any route; it is in the reflection thread's prompt only.
+- `reflection`: as `interview`, for the private reflection's thread.
+- `report.node_id`: the draft, private, never shared. `report.sent_node_id`: the node the founder reads (made by Send), or `null`. `report.shared_with_founder`: about `sent_node_id`. `report.redactions`: how many parts are blacked out now.
+- `booking_url` is `null` where the cohort offers no group.
+
+### POST /api/cohort/reflection/start
+
+Body `{"mode": "text" | "voice"}`. As `POST /api/cohort/interview/start` (the same answers, with `reflection_node_id` in place of `interview_node_id`), under the prompt key `cohort_first_reflection`; open also where the cohort offers no group. Its first message asks the stored question word for word, or Peter's default. 403 `ai_usage_none`: "Your account is set to No AI, so Loore can't hold this conversation."
+
+### Cohorts without a group
+
+`Cohort.offers_group` false: `POST /interview/start`, `/report/*`, `/intro/*` and `GET /page` answer `409 {"error": "This invitation has no group to join.", "code": "cohort_no_group"}`, and so do the founder's `call_done` and `admit`. `user.cohort.report_step_done` is `true` for such an invitation.
+
+### The report by redaction
+
+- `GET /api/cohort/report/redaction` → `{"redaction": Redaction}`:
+
+  ```json
+  {"text": "the draft, or null", "ranges": [[12, 20]], "free_text": "",
+   "version": "3.140:0.-", "draft_node_id": 140, "written_by_loore": true,
+   "shared_with_founder": false, "cleared": false}
+  ```
+
+  `ranges` are `[start, end)` in code points of `text` (the web converts from UTF-16). `version` is the token a change or a Send must name. `cleared`: redactions made on an earlier version of the draft (edited elsewhere) were dropped now; say so once. A draft or free section that was deleted is forgotten here.
+- `PUT /api/cohort/report/redaction` with `{"version"}` and any of `{"add": [start, end]}` (black out), `{"ranges": [[…]]}` (the whole list: Restore, Restore everything) and `{"free_text": "…"}` (at most 10,000 characters; empty removes it). Ranges are cut to what may be blacked out (never a line break or the markdown markers that open a line) and merged where they overlap or touch. → `{"redaction": Redaction}`. Errors: 409 `cohort_report_changed` ("Your report changed in another window. Check it again, then send.", with `redaction`: the state now), 400 `cohort_redaction_invalid` ("That part of the report is no longer there. Reload the page."), 409 `cohort_no_draft`, 400 `cohort_free_text`, 409 `cohort_report_sent` (sent already).
+- `POST /api/cohort/report/send` with `{"version"}`: the server builds the text (every redacted character `█`, U+2588, line breaks kept; the free section word for word under `## Anything else`), writes it into a new node of the person's own and shares only that node with the founder. One-off: afterwards 409 `cohort_report_sent` ("The report has been sent. It can't be changed or sent again.") from Send, the redaction route, the draft route and `/skip`. Other errors: 409 `cohort_report_changed` (with `redaction`; also when the redactions no longer fit the draft), 409 `cohort_drafting` ("Loore is writing a new draft. Send it when it is ready."), 400 `cohort_report_empty` ("There is nothing to send yet. …"), 409 `cohort_no_report`, 409 `cohort_no_founder`, and the Circles share step's own answers.
+- `POST /api/cohort/report/draft`: `{"regenerate": true}` over a draft with redactions needs `"discard_redactions": true` and the page's `"version"` (else 409 `cohort_redactions_exist` / `cohort_report_changed`); the redactions go when the new draft is saved. `{"blank": true}` makes no node: the free section is the report.
+- There is no take-back route. The person's own entry menu (Edit → Only me) on the sent node still works and takes the founder's access away; the page then says so and offers nothing to send again.
+- `POST /api/cohort/intro/draft` drafts from the report as sent (bars marked `[redacted]`, the free section left out), only while the founder reads it.
+
+### The profile banner
+
+`user.cohort` gains `profile_seen` (false while the profile page visit still counts) and `profile_banner` (show it now: after the first reflection or interview, for an account that accepted an invitation and has a prepared profile). `POST /api/cohort/profile-seen` ends it for good: `{"profile_seen": true, "profile_banner": false}`. `user.cohort.offers_group` says whether the group is offered.
+
+### The founder's routes
+
+`Cohort` gains `group_about` and `offers_group` (both settable by `POST`/`PUT`; `offers_group` must be `true` or `false`). `AdminInvitation` gains `letter_private`, `first_question` (his own words; these routes are his alone) and `reflection_started_at`; the state `reflection_started` ("Reflection begun"). `POST /invitations` and `PUT /invitations/<iid>` take `letter_private` (up to 20,000 characters) and `first_question` (up to 2,000); `PUT` changes only the fields present, and only before the invitation is accepted.
+

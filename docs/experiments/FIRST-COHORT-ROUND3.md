@@ -51,3 +51,12 @@ Ground, replacing the old six items:
 Opener: the three sentences about privacy and the report stay. The first question is about item 1, made specific from what they wrote in public about AI when the profile or letter gives something; otherwise plain. It is NOT the question stored for private reflection, and the interview must not ask that question at all. The rules for asking stay (one at a time, follow the answer, no interpretation, no praise, no selling, nothing promised). Add: do not steer toward catastrophe or toward optimism; take both seriously when the person brings them.
 
 Report sections follow the new ground: How it is landing on me / What I hope and what I fear / What I want kept, and what I want less of / What I can or want to do / What I want from the group and what I would bring / My questions / What to be careful with. The intro draft for the group follows from the report as before, built only from unredacted text.
+
+## Decided since, 1 December (Peter)
+
+- **The letter is written out the first time.** "The first time the letter is opened on a device, the text appearing on the screen should be animated in the similar way a LLM response would be generated on the fly. If they refresh or come back later to it from the same device, it should be already displayed in full." The public parts are written out word by word (the whole public letter in 10 to 20 seconds); the cover, the explanation and the buttons appear when it ends. After sign-in the private part is written out the same way, once. Nothing skips it ("NO skip"); it is marked as shown on the device only when it ends. Reduced motion shows everything at once, and screen readers get the whole text from the start.
+- **Sending the report is one-off.** It is sent once and can't be taken back. After Send the redactions and the free section are frozen; no new report is drafted or sent; the interview stays a private conversation. Before Send the page says so beside the button, and Send asks once more. The page after Send shows the report as the founder reads it, read-only.
+- **The full draft exists only as the person's own private, encrypted entry**; what is shared is a separate entry whose stored text already has the bars, and nothing is redacted when it is read.
+
+What was built, and what is still open, is in `FIRST-COHORT-PR.md`, "Changes after Peter's notes, 1 December".
+

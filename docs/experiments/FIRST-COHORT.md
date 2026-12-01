@@ -103,3 +103,19 @@ You set the question and the call time. You read what is shared, as a member. Af
 - **Joining the group puts a person into the group's circle without a separate question to each member.** The letter says the group will see what members share with it; accepting the invitation is the consent.
 - **Web only.** The iPhone app gets nothing new in this experiment; members can still write and share from it once Circles is on for them.
 - **Everything is behind one switch,** off by default, and Circles is turned on only for cohort members.
+
+## Round 3 (1 December): the first experience, in order
+
+Your notes changed the story; the design is `FIRST-COHORT-ROUND3.md`.
+
+1. You reply on X under one of her tweets, with the link.
+2. Signed out, the letter has three parts: yours for everyone (who you are, what Loore is, what people who use it say, what you invite to), the part you wrote for her from her public tweets, and a private part covered by grey bars, the same for everyone: "The rest of this letter is for @mara alone. Sign in with X, so that only you can read it. No card is asked for." The first time she opens it on a device, the text is written out as a model's reply is.
+3. She signs in with X and is back on her letter; the private part appears in place. Then two ways on: "Reflect in private" (Loore has a question prepared for her) and, where the cohort offers the group, "Interview for First Eight". "Not for me" stays.
+4. The private reflection is an ordinary Loore conversation that opens with her question, word for word. You never read it.
+5. The interview asks how the arrival of AI is landing on her, what she hopes and fears, what she wants kept and less of, what she can do, what she wants from the group, her questions, and how she feels about all of it.
+6. The report is hers to black out, not to rewrite; one free section; then "Send to Peter" (once: it can't be taken back) or "Delete my account and all my data". Closing the page keeps everything.
+7. The call with you, admission and the group, as before.
+8. After her first conversation, a banner asks whether she has seen the private profile Loore prepared for her.
+
+A cohort can also be a plain batch of invitations without the group: the letter and the reflection only.
+

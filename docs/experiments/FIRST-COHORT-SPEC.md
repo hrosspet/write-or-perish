@@ -109,3 +109,18 @@ At least: flag off → 404s and no behaviour change; unknown invitation code →
 2. **Someone else at the link goes to the waiting list for the Beta**, through the Alpha's own waiting mechanism, and the founder is told (handle, invitation, Community Archive yes/no/unknown, profile prepared). Admin → Cohorts lists them.
 3. **The free period is the trial**: two weeks by default (Loore, the screening call, two group calls), with the trial's model-cost ceiling counted from acceptance.
 4. **The interview's first question**, when a profile was prepared, is one short specific guess built on something the person wrote in public; the line forbidding memory writes is gone.
+
+## Changes after Peter's notes, 1 December (round 3)
+
+The design is `FIRST-COHORT-ROUND3.md`; the build and its reasons are in `FIRST-COHORT-PR.md`, the routes in `FIRST-COHORT-API.md` (section 7). In short, where this spec said otherwise above, this wins:
+
+1. **Data.** `Cohort.offers_group` (NULL reads as true), `Cohort.group_about`; `about` is the part of the letter everyone reads. `CohortInvitation.letter_private`, `first_question` (both encrypted), `reflection_node_id`, `reflection_started_at`, `report_redactions` (JSON code-point ranges), `report_redaction_base` (the draft's id and edit count they belong to), `report_redaction_rev`, `report_free_node_id`, `report_sent_node_id`, `profile_banner_done_at`. State `reflection_started` sits between `interview_started` and `claimed`.
+2. **The page at the link** answers `has_private` and never the private part; `GET /api/cohort/me` gives the private part and `has_question` (never the question) to the account that accepted the invitation. X sign-in from the page comes back to it; the page accepts the invitation after the terms.
+3. **The private reflection**: `POST /api/cohort/reflection/start`, prompt key `cohort_first_reflection` (agentic, read-only on the Prompts page for cohort people), open with or without a group.
+4. **The interview** only where the cohort offers the group; new ground and opener; its prompt never holds the reflection's question.
+5. **The report**: the draft is private and never shared; redactions and the free section through `GET`/`PUT /api/cohort/report/redaction`; `POST /api/cohort/report/send {version}` builds the redacted text on the server into a new node of the person's own and shares only that, once. "Send nothing" and "Write it myself" are gone from the page (`/report/skip` still answers for rows of earlier rounds); `blank` gives the free section alone. Every change to the report's state goes through one locked, version-checked step.
+6. **The introduction** is drafted from the report as sent.
+7. **Delete my account** on the report page is the Account page's own deletion.
+8. **The profile banner**: `user.cohort.profile_seen` / `profile_banner`, `POST /api/cohort/profile-seen`.
+9. **Tests**, in addition to the list above: the private part and the question absent from every answer but the claimed account's; the placeholder independent of the length; the reflection's first-message instruction with the question word for word, and the default; the interview's prompt without the question; redaction ranges validated, merged, kept off markers and cleared; the sent text barred and the founder unable to reach the original by any route, version rows included; stored rows redacted and encrypted; one-off sending; the introduction from unredacted text only; the deletion; a cohort without a group; the banner; the flag off.
+
