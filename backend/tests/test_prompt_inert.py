@@ -1,16 +1,15 @@
 """make_inert (utils/placeholders): text written by someone other than a
 prompt's owner (the first cohort's letters and question) is put into the
 owner's prompt with every token the prompt layer acts on made inert,
-nested and unbalanced forms included, and every character kept."""
+nested and unbalanced forms included, and every character kept.
+
+The quote and guidance tokens are read from their modules' sources, not
+imported: importing them would load Celery before other test modules
+put their stand-ins in place."""
 import os
 import re
 
-from backend.utils import placeholders as ph
-from backend.utils.external_guidance import EXTERNAL_GUIDANCE_PLACEHOLDER
-from backend.utils.quotes import (
-    EXT_QUOTE_PLACEHOLDER_PATTERN, QUOTE_PLACEHOLDER_PATTERN)
-from backend.utils.share_guidance import SHARE_GUIDANCE_PLACEHOLDER
-
+HERE = os.path.dirname(os.path.abspath(__file__))
 NESTED = [
     "{user_export?max_export_tokens=1&{}",
     "{user_export?max_export_tokens=1&{user_x}}",
@@ -19,33 +18,55 @@ NESTED = [
 ]
 
 
+def _source(*parts):
+    return open(os.path.join(HERE, "..", *parts)).read()
+
+
+def _quote_patterns():
+    src = _source("utils", "quotes.py")
+    return [re.search(r"^QUOTE_PLACEHOLDER_PATTERN = r'([^']+)'", src, re.M).group(1),
+            re.search(r"^EXT_QUOTE_PLACEHOLDER_PATTERN = r'([^']+)'", src, re.M).group(1)]
+
+
+def _guidance_tokens():
+    out = []
+    for name in ("share_guidance.py", "external_guidance.py"):
+        out += re.findall(r'^[A-Z_]+_PLACEHOLDER\s*=\s*"(\{[^"]+\})"',
+                          _source("utils", name), re.M)
+    return out
+
+
 def _expanded(text):
-    """What the prompt layer's own patterns and plain placeholders make
-    of *text*: secrets where anything was expanded."""
+    """What the prompt layer's patterns and plain placeholders make of
+    *text*: secrets where anything was expanded."""
+    from backend.utils import placeholders as ph
     values = {p: "SECRET-" + p for p in (
-        "{user_profile}", "{user_todo}", "{user_memory}", "{user_recent}",
-        SHARE_GUIDANCE_PLACEHOLDER, EXTERNAL_GUIDANCE_PLACEHOLDER)}
+        ["{user_profile}", "{user_todo}", "{user_memory}", "{user_recent}"]
+        + _guidance_tokens())}
     return ph.fill_placeholders(text, values, patterns=(
         (ph.USER_EXPORT_PATTERN, lambda _m: "SECRET-EXPORT"),
         (ph.CA_TWEETS_PATTERN, lambda _m: "SECRET-TWEETS"),
-    ))
+    ) + tuple((re.compile(p), lambda _m: "SECRET-QUOTE")
+              for p in _quote_patterns()))
 
 
 def test_nested_and_unbalanced_tokens_find_nothing_after_make_inert():
+    from backend.utils import placeholders as ph
     for raw in NESTED:
         inert = ph.make_inert(raw)
         assert not ph.USER_EXPORT_PATTERN.search(inert), raw
         assert not ph.CA_TWEETS_PATTERN.search(inert), raw
-        assert not re.search(QUOTE_PLACEHOLDER_PATTERN, inert), raw
-        assert not re.search(EXT_QUOTE_PLACEHOLDER_PATTERN, inert), raw
+        for pattern in _quote_patterns():
+            assert not re.search(pattern, inert), raw
         assert "SECRET" not in _expanded(inert), raw
         # Every character as written; only invisible joiners added.
         assert inert.replace(ph.WORD_JOINER, "") == raw
-    # Before, the same text would have been expanded.
-    assert "SECRET-EXPORT" in _expanded(NESTED[1].replace("&{user_x}", ""))
+    # Without it, the same kind of text would have been expanded.
+    assert "SECRET-EXPORT" in _expanded("{user_export?max_export_tokens=1}")
 
 
 def test_other_braces_stay_as_written():
+    from backend.utils import placeholders as ph
     assert ph.make_inert("What does {home} mean to you now?") == (
         "What does {home} mean to you now?")
     assert ph.make_inert("") == "" and ph.make_inert(None) == ""
@@ -56,14 +77,13 @@ def test_every_token_the_prompt_layer_defines_starts_with_a_listed_name():
     constant of the reply task, the patterns and the quote and guidance
     tokens start with one of PROMPT_TOKEN_NAMES (read from the sources, so
     a new token that is not listed fails here)."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    src = open(os.path.join(here, "..", "tasks", "llm_completion.py")).read()
-    tokens = re.findall(r'^[A-Z_]+_PLACEHOLDER\s*=\s*"\{([^"]+)\}"', src,
-                        re.MULTILINE)
+    from backend.utils import placeholders as ph
+    tokens = re.findall(r'^[A-Z_]+_PLACEHOLDER\s*=\s*"\{([^"]+)\}"',
+                        _source("tasks", "llm_completion.py"), re.M)
     assert len(tokens) >= 9
-    tokens += [ph.USER_EXPORT_PATTERN.pattern, ph.CA_TWEETS_PATTERN.pattern,
-               QUOTE_PLACEHOLDER_PATTERN, EXT_QUOTE_PLACEHOLDER_PATTERN,
-               SHARE_GUIDANCE_PLACEHOLDER, EXTERNAL_GUIDANCE_PLACEHOLDER]
+    tokens += [ph.USER_EXPORT_PATTERN.pattern, ph.CA_TWEETS_PATTERN.pattern]
+    tokens += _quote_patterns() + _guidance_tokens()
+    assert len(_guidance_tokens()) == 2
     for token in tokens:
         name = token.lstrip("\\{")
         assert name.startswith(ph.PROMPT_TOKEN_NAMES), token
