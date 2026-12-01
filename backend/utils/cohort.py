@@ -987,19 +987,13 @@ GROUP_ABOUT_DEFAULT = ("A small group that meets on calls about how the "
                        "and what they can do about it.")
 
 
-# What the prompt layer acts on when it reads a prompt for a reply: a
-# personal placeholder ({user_profile}, {user_export?days=7}, …), the
-# Community Archive's ({ca_tweets…}) and a quote ({quote:…},
-# {quote_ext:…}). Only these are neutralized in the stored question;
-# every other brace stays as written, so the question is asked word for
-# word ("What does {home} mean to you now?").
-_PROMPT_TOKEN = re.compile(r"\{((?:user_|ca_tweets|quote)[^{}]*)\}")
-
-
 def _inert(text):
-    """*text* with every token the prompt layer would act on turned into
-    plain text (its braces become parentheses); other braces kept."""
-    return _PROMPT_TOKEN.sub(lambda m: f"({m.group(1)})", text or "")
+    """The stored question as the model is told to ask it: every
+    character as written, every token the prompt layer would act on made
+    inert (utils/placeholders.make_inert), so "What does {home} mean to
+    you now?" is asked word for word and nothing in it is expanded."""
+    from backend.utils.placeholders import make_inert
+    return make_inert(text)
 
 
 def reflection_opening_instruction(cohort, inv):

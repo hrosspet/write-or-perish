@@ -3568,9 +3568,24 @@ def test_r3_a_question_with_braces_is_asked_word_for_word(app):
         "/api/cohort/reflection/start", json={"mode": "text"}).get_json()
     text = _db.session.get(Node, started["reflection_node_id"]).get_content()
     assert "What does {home} mean to you now?" in text
-    # A token the prompt layer would act on stays inert.
-    assert ch._inert("Tell me {user_profile} and {quote:12} and {home}") == (
-        "Tell me (user_profile) and (quote:12) and {home}")
+    # A token the prompt layer would act on stays inert, nested and
+    # unbalanced forms included, and the reply's filling expands nothing.
+    from backend.utils import placeholders as ph
+    for raw in ("{user_export?max_export_tokens=1&{}",
+                "{user_export?max_export_tokens=1&{user_x}}"):
+        code2 = _invite_r3(app, cid, handle="ben" if "{}" in raw else "chidi",
+                           question=raw)
+        who = "ben" if "{}" in raw else "chidi"
+        _claim(app, who, code2)
+        started = _client(app, who).post(
+            "/api/cohort/reflection/start", json={"mode": "text"}).get_json()
+        prompt = _db.session.get(Node, started["reflection_node_id"]).get_content()
+        assert not ph.USER_EXPORT_PATTERN.search(prompt), raw
+        filled = ph.fill_placeholders(prompt, {"{user_profile}": "PROFILE"},
+                                      patterns=((ph.USER_EXPORT_PATTERN,
+                                                 lambda _m: "SECRET-EXPORT"),))
+        assert "SECRET-EXPORT" not in filled, raw
+        assert raw in prompt.replace(ph.WORD_JOINER, ""), raw
 
 
 def test_r3_a_number_opening_a_line_may_be_blacked_out_unless_it_numbers_a_list():
