@@ -10,7 +10,10 @@ from backend.utils.llm_nodes import create_llm_placeholder
 # detaching the prompt reference. 'cohort_interview' (the first cohort's
 # interview, utils/cohort.py) is the person's own agentic prompt with the
 # interview section after it: a normal agentic session in Voice or Text.
-AGENTIC_PROMPT_KEYS = ('voice', 'textmode', 'cohort_interview')
+# 'cohort_first_reflection' (round 3) is the same for the private
+# reflection an invited person may start from their letter.
+AGENTIC_PROMPT_KEYS = ('voice', 'textmode', 'cohort_interview',
+                       'cohort_first_reflection')
 
 
 def chain_has_agentic_prompt(node_chain):

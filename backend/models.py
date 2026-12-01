@@ -1338,6 +1338,15 @@ class Cohort(db.Model):
     free_until = db.Column(db.Date, nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow,
                            nullable=False)
+    # Round 3 (2026-12-01). The cohort offers the group: the interview,
+    # the report, the call and the group page. Off: a plain batch of
+    # invitations (the letter and the private reflection only). NULL
+    # (a row from before the column) reads as on (utils/cohort.offers_group).
+    offers_group = db.Column(db.Boolean, nullable=True, default=True)
+    # What the group is, in a sentence or two, the founder's own words:
+    # shown with the choice "Interview for <name>" and on the group page.
+    # ``about`` is the part of the letter everyone invited reads.
+    group_about = db.Column(db.Text, nullable=True)
 
 
 class CohortInvitation(db.Model):
@@ -1387,6 +1396,37 @@ class CohortInvitation(db.Model):
     # or is the headings the person writes under themselves (False): the
     # page says "Loore wrote this draft" only for the first.
     report_written_by_model = db.Column(db.Boolean, nullable=True)
+    # Round 3 (2026-12-01). The letter's private part, written for this
+    # person and read only by the account that accepted the invitation
+    # (never at the link, never by anyone else; the founder wrote it and
+    # sees it in his own admin form). Encrypted like the letter.
+    letter_private = db.Column(db.Text, nullable=True)
+    # The question the private reflection opens with, word for word;
+    # NULL: the default (utils/cohort.REFLECTION_DEFAULT). Encrypted, and
+    # read only by the model in that person's reflection thread.
+    first_question = db.Column(db.Text, nullable=True)
+    # The private reflection: a thread of the person's own, never the
+    # founder's to read (as the interview).
+    reflection_node_id = db.Column(db.Integer, nullable=True)
+    reflection_started_at = db.Column(db.DateTime, nullable=True)
+    # The report by redaction. ``report_node_id`` is the person's draft
+    # (private, never shared); the redactions are ranges on it (JSON
+    # [[start, end], ...] in code points, merged, never over a line break
+    # or a line's markdown markers), valid for the draft as it was when
+    # they were set (``report_redaction_base``: "<node id>:<edits>").
+    # ``report_redaction_rev`` counts every change, so a send acts on the
+    # state the person saw. The free section is a private node of theirs;
+    # what is sent is a new node of theirs, built on the server from the
+    # draft, the ranges and the free section (utils/cohort.redacted_text),
+    # and shared with the founder alone.
+    report_redactions = db.Column(db.Text, nullable=True)
+    report_redaction_base = db.Column(db.String(64), nullable=True)
+    report_redaction_rev = db.Column(db.Integer, nullable=True, default=0)
+    report_free_node_id = db.Column(db.Integer, nullable=True)
+    report_sent_node_id = db.Column(db.Integer, nullable=True)
+    # The banner about the prepared profile is done with: the person
+    # opened their profile page or dismissed it.
+    profile_banner_done_at = db.Column(db.DateTime, nullable=True)
     __table_args__ = (
         db.UniqueConstraint("cohort_id", "x_handle",
                             name="uq_cohort_invitation_cohort_handle"),
@@ -1397,6 +1437,22 @@ class CohortInvitation(db.Model):
 
     def get_letter(self):
         return decrypt_content(self.letter) if self.letter else ""
+
+    def set_letter_private(self, plaintext):
+        self.letter_private = (encrypt_content(plaintext)
+                               if plaintext else None)
+
+    def get_letter_private(self):
+        return (decrypt_content(self.letter_private)
+                if self.letter_private else "")
+
+    def set_first_question(self, plaintext):
+        self.first_question = (encrypt_content(plaintext)
+                               if plaintext else None)
+
+    def get_first_question(self):
+        return (decrypt_content(self.first_question)
+                if self.first_question else "")
 
 
 class CircleMember(db.Model):

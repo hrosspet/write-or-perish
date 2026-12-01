@@ -761,7 +761,14 @@ def delete_identity(user_id, *, notify=True, reserve_handles=True):
         {CohortInvitation.user_id: None,
          CohortInvitation.interview_node_id: None,
          CohortInvitation.report_node_id: None,
-         CohortInvitation.intro_node_id: None},
+         CohortInvitation.intro_node_id: None,
+         # Round 3: the reflection, the free section, the report as
+         # sent, and where the person blacked out their draft.
+         CohortInvitation.reflection_node_id: None,
+         CohortInvitation.report_free_node_id: None,
+         CohortInvitation.report_sent_node_id: None,
+         CohortInvitation.report_redactions: None,
+         CohortInvitation.report_redaction_base: None},
         synchronize_session=False)
     counts["cohort.owner_user_id"] += Cohort.query.filter(
         Cohort.owner_user_id == U).update(

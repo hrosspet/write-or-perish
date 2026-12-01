@@ -32,6 +32,10 @@ cohort_admin_bp = Blueprint("cohort_admin_bp", __name__)
 # ── Heuristics (named in docs/experiments/FIRST-COHORT-PR.md) ───────────
 MAX_LETTER_CHARS = 20_000
 MAX_ABOUT_CHARS = 20_000
+# Round 3: what the group is (a sentence or two) and the question the
+# private reflection opens with.
+MAX_GROUP_ABOUT_CHARS = 2_000
+MAX_FIRST_QUESTION_CHARS = 2_000
 MAX_QUESTION_CHARS = 5_000
 MAX_NAME_CHARS = 60          # a circle's name holds at most 60
 MAX_FOUNDER_NAME_CHARS = 64
@@ -90,6 +94,20 @@ def _own_alive(node_id, user_id):
     return node if ch.own_node(node, user_id) else None
 
 
+def _sent_node(inv, user_id):
+    """The report as the founder reads it: the node of the person's own
+    that Send made (round 3), or, for a report sent in an earlier round,
+    the draft itself when it is still shared with the founder."""
+    node = _own_alive(inv.report_sent_node_id, user_id)
+    if node is not None:
+        return node
+    if inv.report_sent_node_id is None and inv.report_sent_at:
+        draft = _own_alive(inv.report_node_id, user_id)
+        if draft is not None and _shared_with_founder(inv, draft):
+            return draft
+    return None
+
+
 def _shared_with_founder(inv, node):
     """*node* is a shared entry the cohort's founder reads now."""
     from backend.utils.circles import is_shared_entry, reader_ids
@@ -145,10 +163,14 @@ def _reply_failure_reason(tip):
     return text
 
 
-def _interview_json(inv, user_id):
-    root = ch.interview_root(inv, user_id)
+def _interview_json(inv, user_id, kind="interview"):
+    """The interview's (or, *kind* "reflection", the private
+    reflection's) thread: its root, its tip and where to open it."""
+    session = SESSIONS[kind]
+    root = session["root"](inv, user_id)
+    started_at = getattr(inv, session["started_at"])
     if root is None:
-        return {"node_id": None, "started_at": iso_utc(inv.interview_started_at),
+        return {"node_id": None, "started_at": iso_utc(started_at),
                 "tip_node_id": None, "tip_is_ai": None, "tip_status": None,
                 "tip_error": None, "tip_is_opening": None, "open": None}
     tip_id, _path = ch.thread_path(root.id, user_id)
@@ -156,7 +178,7 @@ def _interview_json(inv, user_id):
     failed = _failed_reply(tip)
     return {
         "node_id": root.id,
-        "started_at": iso_utc(inv.interview_started_at),
+        "started_at": iso_utc(started_at),
         "tip_node_id": tip.id if tip else None,
         "tip_is_ai": (tip.node_type == "llm") if tip else None,
         "tip_status": tip.llm_task_status if tip else None,
@@ -171,17 +193,22 @@ def _interview_json(inv, user_id):
 
 def _report_json(inv, user_id):
     node = _own_alive(inv.report_node_id, user_id)
+    sent = _sent_node(inv, user_id)
     return {
+        # The person's draft: private, never shared (round 3).
         "node_id": node.id if node else None,
+        # The report as the founder reads it (made by Send).
+        "sent_node_id": sent.id if sent else None,
         "task_status": ch.task_status(inv, "report_task_status"),
         "drafted_at": iso_utc(inv.report_drafted_at),
         "sent_at": iso_utc(inv.report_sent_at),
         "skipped_at": iso_utc(inv.report_skipped_at),
-        "shared_with_founder": _shared_with_founder(inv, node),
-        # A model wrote the report now on the invitation (not the headings
-        # of "Write it myself").
+        "shared_with_founder": _shared_with_founder(inv, sent),
+        # A model wrote the draft now on the invitation.
         "written_by_loore": bool(node is not None
                                  and inv.report_written_by_model),
+        # How many parts of the draft are blacked out now.
+        "redactions": len(ch.stored_redactions(inv, node)),
         # Why there was nothing to draft: "no_ai" (the person's messages
         # are all set to No AI) or "empty" (they said nothing yet).
         "nothing_reason": (ch.nothing_reason(inv, user_id)
@@ -203,7 +230,10 @@ def _cohort_public_json(cohort):
     return {
         "name": cohort.name,
         "slug": cohort.slug,
+        # The part of the letter everyone invited reads (round 3).
         "about": cohort.about,
+        "group_about": cohort.group_about,
+        "offers_group": ch.offers_group(cohort),
         "founder": ch.founder_name(cohort),
         "founder_username": ch.founder_username(cohort),
         "free_until": cohort.free_until.isoformat() if cohort.free_until else None,
@@ -213,32 +243,48 @@ def _cohort_public_json(cohort):
 def _me_json(inv):
     uid = current_user.id
     cohort = db.session.get(Cohort, inv.cohort_id)
+    group = ch.offers_group(cohort)
     return {
         "id": inv.id,
+        # The person's own link: their letter page.
+        "code": inv.code,
         "state": ch.invitation_state(inv),
         "cohort": _cohort_public_json(cohort),
         "letter": inv.get_letter(),
+        # The private part, for the account that accepted the invitation
+        # only (this route answers the caller's own invitation).
+        "letter_private": inv.get_letter_private() or None,
+        # Whether a question was prepared for the private reflection; the
+        # question itself is only in the reflection's prompt.
+        "has_question": bool(inv.first_question),
         # The call is offered once the report step is done.
         "booking_url": (cohort.booking_url
-                        if ch.report_step_done(inv) else None),
+                        if group and (inv.report_sent_at
+                                      or inv.report_skipped_at)
+                        else None),
         "claimed_at": iso_utc(inv.claimed_at),
         "call_done_at": iso_utc(inv.call_done_at),
         "admitted_at": iso_utc(inv.admitted_at),
         "declined_at": iso_utc(inv.declined_at),
         "closed_at": iso_utc(inv.closed_at),
         "interview": _interview_json(inv, uid),
+        "reflection": _interview_json(inv, uid, "reflection"),
         "report": _report_json(inv, uid),
         "intro": _intro_json(inv, uid),
     }
 
 
-def _my_live_invitation():
-    """The caller's live invitation, or raises CohortError."""
+def _my_live_invitation(group=False):
+    """The caller's live invitation, or raises CohortError. *group*: a
+    step of the group's (the interview, the report, the introduction),
+    refused when the cohort offers no group (round 3)."""
     inv = ch.invitation_for_user(current_user.id)
     if inv is None:
         raise ch.CohortError(ch.NO_INVITATION, 404, code="cohort_none")
     if not ch.is_live(inv):
         raise ch.CohortError(ch.NOT_OPEN, 409, code="cohort_not_open")
+    if group and not ch.offers_group(db.session.get(Cohort, inv.cohort_id)):
+        raise ch.CohortError(ch.NO_GROUP, 409, code="cohort_no_group")
     return inv
 
 
@@ -290,6 +336,11 @@ def get_invitation(code):
         # offered the waiting list (Peter, 2026-11-30). Null for an
         # invitation made without a handle.
         body["for"] = inv.x_handle
+        # Round 3: the letter has a private part, for the invited account
+        # once it accepted the invitation. Only that it exists: never its
+        # text or its length (the page shows the same placeholder for
+        # every invitation). The text comes from GET /api/cohort/me.
+        body["has_private"] = bool(inv.letter_private)
     return _no_store(jsonify(body)), 200
 
 
@@ -424,6 +475,32 @@ def _reconcile_free_ceiling(user_ids):
     db.session.commit()
 
 
+# The two threads an invited person can start (round 3): the interview
+# (only where the cohort offers a group) and the private reflection. Each
+# is a private agentic thread of the person's own under a prompt node of
+# its key; the AI writes the first message on the person's own model.
+SESSIONS = {
+    "interview": {
+        "key": ch.INTERVIEW_KEY,
+        "root": ch.interview_root,
+        "compose": ch.compose_interview_prompt,
+        "node_id": "interview_node_id",
+        "started_at": "interview_started_at",
+        "ai_off": ch.AI_OFF_INTERVIEW,
+        "group": True,
+    },
+    "reflection": {
+        "key": ch.REFLECTION_KEY,
+        "root": ch.reflection_root,
+        "compose": ch.compose_reflection_prompt,
+        "node_id": "reflection_node_id",
+        "started_at": "reflection_started_at",
+        "ai_off": ch.AI_OFF_REFLECTION,
+        "group": False,
+    },
+}
+
+
 @cohort_bp.route("/interview/start", methods=["POST"])
 @_error_answers
 def start_interview():
@@ -433,7 +510,22 @@ def start_interview():
     the AI writes the first message, on the person's own model. A thread
     that ends in an AI reply that failed (its opening, or a later reply)
     gets that reply asked for again, under the same parent: the "Try
-    again" of /cohort."""
+    again" of /cohort. Refused where the cohort offers no group."""
+    return _start_session("interview")
+
+
+@cohort_bp.route("/reflection/start", methods=["POST"])
+@_error_answers
+def start_reflection():
+    """Start the private reflection (round 3), or answer the one already
+    started: as the interview, under the key cohort_first_reflection
+    (utils/cohort.compose_reflection_prompt), whose first message asks
+    the question stored on the invitation word for word, or the default.
+    Open whether or not the cohort offers a group."""
+    return _start_session("reflection")
+
+
+def _start_session(kind):
     from backend.utils.context_artifacts import attach_context_artifacts
     from backend.utils.llm_nodes import (
         AIUsageRefused, ReadOnlyModelRefused, TooManyReplies,
@@ -446,25 +538,27 @@ def start_interview():
         SubscriptionRequired, subscription_required_response)
     from backend.utils.thread_size import ThreadTooLong, reply_skipped_fields
 
-    inv = _my_live_invitation()
+    session = SESSIONS[kind]
+    inv = _my_live_invitation(group=session["group"])
     user = current_user
     data = request.get_json(silent=True) or {}
     mode = data.get("mode") or "text"
     if mode not in ("text", "voice"):
         return jsonify({"error": "mode must be text or voice"}), 400
     if not account_allows_ai(user):
-        return jsonify({"error": ch.AI_OFF_INTERVIEW,
+        return jsonify({"error": session["ai_off"],
                         "code": "ai_usage_none"}), 403
     if mode == "voice" and not user.has_voice_mode:
         return jsonify({"error": "Voice mode is not available on this "
                                  "account. Choose text.",
                         "code": "voice_unavailable"}), 403
 
-    root = ch.interview_root(inv, user.id)
+    root = session["root"](inv, user.id)
     # The reply to ask for again: when the thread ends in an AI reply that
     # failed (the opening, or a later one), a new one is written under the
     # same parent, as the thread page's Try again does.
     retry_parent = None
+    tip = None
     if root is not None:
         tip_id, _ = ch.thread_path(root.id, user.id)
         tip = db.session.get(Node, tip_id) if tip_id else None
@@ -480,7 +574,7 @@ def start_interview():
                for n in alive):
             return jsonify({
                 "created": False,
-                "interview_node_id": root.id,
+                f"{kind}_node_id": root.id,
                 "opening_node_id": None,
                 "task_id": None,
                 "mode": mode,
@@ -491,19 +585,20 @@ def start_interview():
     ai_usage = user.default_ai_usage
     created = root is None
     if created:
-        text = ch.compose_interview_prompt(user.id, cohort, inv, mode)
-        version = ch.interview_prompt_version(user.id, text)
+        text = session["compose"](user.id, cohort, inv, mode)
+        version = ch.interview_prompt_version(user.id, text,
+                                              key=session["key"])
         root = Node(user_id=user.id, human_owner_id=user.id, parent_id=None,
                     node_type="user", privacy_level="private",
                     ai_usage=ai_usage)
         db.session.add(root)
         db.session.flush()
         attach_context_artifacts(root.id, user.id, prompt_record=version)
-        inv.interview_node_id = root.id
-        if inv.interview_started_at is None:
-            inv.interview_started_at = _now()
+        setattr(inv, session["node_id"], root.id)
+        if getattr(inv, session["started_at"]) is None:
+            setattr(inv, session["started_at"], _now())
     model_id = pick_model_for_generation(None if created else root, user)
-    body = {"created": created, "interview_node_id": root.id, "mode": mode}
+    body = {"created": created, f"{kind}_node_id": root.id, "mode": mode}
     try:
         llm_node, task_id = create_llm_placeholder(
             (retry_parent or root).id, model_id, user.id, ai_usage=ai_usage,
@@ -582,11 +677,14 @@ def draft_report():
     """Draft the report from the person's own interview thread, into a new
     private node of theirs. Re-running replaces nothing: with a report
     already there it answers that one, unless ``regenerate`` asks for a
-    new draft (only while the current one is unsent; the old one stays
-    among their entries). ``blank``: no model call, a node with the
-    report's headings for the person to write themselves."""
+    new draft (only while nothing is shared with the founder; the old one
+    stays among their entries). A new draft discards the redactions made
+    on the old one, so with redactions there ``regenerate`` also needs
+    ``discard_redactions`` (the page's confirm); they go when the new
+    draft is saved. ``blank``: no model call and no draft; the person
+    writes what they want the founder to know in the free section."""
     from backend.tasks.cohort_report import draft_cohort_report
-    inv = _my_live_invitation()
+    inv = _my_live_invitation(group=True)
     user = current_user
     data = request.get_json(silent=True) or {}
     regenerate = data.get("regenerate") is True
@@ -595,21 +693,23 @@ def draft_report():
     if ch.expire_stale_task(inv, "report_task_status"):
         db.session.commit()
     report = _own_alive(inv.report_node_id, user.id)
-    if report is not None and _shared_with_founder(inv, report):
+    sent = _sent_node(inv, user.id)
+    if sent is not None and _shared_with_founder(inv, sent):
         raise ch.CohortError(ch.REPORT_SENT, 409, code="cohort_report_sent")
     if inv.report_task_status in ch.RUNNING:
         return jsonify({"report": _report_json(inv, user.id)}), 202
     if report is not None and not regenerate:
         return jsonify({"report": _report_json(inv, user.id)}), 200
-    cohort = db.session.get(Cohort, inv.cohort_id)
+    if blank and report is None and inv.report_task_status == ch.DONE:
+        return jsonify({"report": _report_json(inv, user.id)}), 200
+    if (report is not None and ch.stored_redactions(inv, report)
+            and data.get("discard_redactions") is not True):
+        raise ch.CohortError(ch.REDACTIONS_EXIST, 409,
+                             code="cohort_redactions_exist")
     if blank:
-        node = Node(user_id=user.id, human_owner_id=user.id, parent_id=None,
-                    node_type="user", privacy_level="private",
-                    ai_usage=user.default_ai_usage or "chat")
-        node.set_content(ch.report_template(cohort))
-        db.session.add(node)
-        db.session.flush()
-        inv.report_node_id = node.id
+        # No AI, or by choice: no draft; the free section is the report.
+        inv.report_node_id = None
+        ch.clear_redactions(inv)
         inv.report_written_by_model = False
         inv.report_drafted_at = _now()
         inv.report_task_status = ch.DONE
@@ -630,8 +730,8 @@ def draft_report():
 @cohort_bp.route("/report", methods=["GET"])
 @_error_answers
 def get_report():
-    """The draft's status and node id; its text is read and saved through
-    the normal node routes (GET / PUT /api/nodes/<id>)."""
+    """The draft's status and node ids; the draft's text and its
+    redactions come from GET /report/redaction."""
     inv = ch.invitation_for_user(current_user.id)
     if inv is None:
         raise ch.CohortError(ch.NO_INVITATION, 404, code="cohort_none")
@@ -641,33 +741,216 @@ def get_report():
                     "founder_username": ch.founder_username(cohort)}), 200
 
 
+def _redaction_state(inv, user_id, cleared=False):
+    """The redaction page's state, for the person only: their draft's
+    text, the ranges blacked out on it, the free section, and the
+    version token a change or a send must name. Reads their own draft and
+    free section (this route answers only the caller's own invitation)."""
+    draft = _own_alive(inv.report_node_id, user_id)
+    free = _own_alive(inv.report_free_node_id, user_id)
+    sent = _sent_node(inv, user_id)
+    return {
+        "text": draft.get_content() if draft is not None else None,
+        "ranges": [list(r) for r in ch.stored_redactions(inv, draft)],
+        "free_text": free.get_content() if free is not None else "",
+        "version": ch.redaction_version(inv, draft, free),
+        "draft_node_id": draft.id if draft else None,
+        "written_by_loore": bool(draft is not None
+                                 and inv.report_written_by_model),
+        "shared_with_founder": _shared_with_founder(inv, sent),
+        # The draft was edited elsewhere since the redactions were set:
+        # they no longer fit it and were dropped (the page says so once).
+        "cleared": cleared,
+    }
+
+
+def _drop_stale_redactions(inv, draft):
+    """Redactions set on another version of the draft go, once. Returns
+    True when they went (the caller commits)."""
+    if inv.report_redactions and not ch.stored_redactions(inv, draft):
+        ch.clear_redactions(inv)
+        return True
+    return False
+
+
+@cohort_bp.route("/report/redaction", methods=["GET"])
+@_error_answers
+def get_redaction():
+    """The draft with its redactions and the free section, for the person
+    to read and black out (round 3). The person's own invitation only."""
+    inv = _my_live_invitation(group=True)
+    draft = _own_alive(inv.report_node_id, current_user.id)
+    cleared = _drop_stale_redactions(inv, draft)
+    if cleared:
+        db.session.commit()
+    return jsonify({"redaction": _redaction_state(
+        inv, current_user.id, cleared)}), 200
+
+
+@cohort_bp.route("/report/redaction", methods=["PUT"])
+@_error_answers
+def put_redaction():
+    """Change the redactions or the free section. Body: ``version`` (the
+    token of the state the page shows; another one answers 409 with the
+    current state), and any of ``add`` ([start, end]: black out that
+    part), ``ranges`` (the whole list: Restore and Restore everything)
+    and ``free_text``. Offsets are code points of the draft's text; a
+    range that does not fit it is refused. Ranges are cut to what may be
+    blacked out (never a line break or a line's markdown markers) and
+    merged where they overlap or touch. Refused while the founder can
+    read the report: take it back first."""
+    inv = _my_live_invitation(group=True)
+    user = current_user
+    data = request.get_json(silent=True) or {}
+    draft = _own_alive(inv.report_node_id, user.id)
+    free = _own_alive(inv.report_free_node_id, user.id)
+    sent = _sent_node(inv, user.id)
+    if sent is not None and _shared_with_founder(inv, sent):
+        raise ch.CohortError(ch.REPORT_SENT_TAKE_BACK, 409,
+                             code="cohort_report_sent")
+    if data.get("version") != ch.redaction_version(inv, draft, free):
+        raise ch.CohortError(ch.REPORT_CHANGED, 409,
+                             code="cohort_report_changed",
+                             redaction=_redaction_state(inv, user.id))
+    _drop_stale_redactions(inv, draft)
+    if "add" in data or "ranges" in data:
+        if draft is None:
+            raise ch.CohortError(ch.NO_DRAFT, 409, code="cohort_no_draft")
+        text = draft.get_content() or ""
+        if "ranges" in data:
+            ranges = ch.normalize_redactions(text, data.get("ranges"))
+        else:
+            add = data.get("add")
+            ranges = ch.normalize_redactions(
+                text, [list(r) for r in ch.stored_redactions(inv, draft)]
+                + [add])
+        if ranges != ch.stored_redactions(inv, draft):
+            ch.set_redactions(inv, draft, ranges)
+    if "free_text" in data:
+        _save_free_text(inv, user, data.get("free_text"))
+    db.session.commit()
+    return jsonify({"redaction": _redaction_state(inv, user.id)}), 200
+
+
+def _save_free_text(inv, user, value):
+    """The free section, the person's own words: a private node of
+    theirs, made when it first holds text, written as typed. Emptied, it
+    goes. Raises CohortError for a value that is not text or too long."""
+    if value is None:
+        value = ""
+    if not isinstance(value, str) or len(value) > ch.MAX_FREE_CHARS:
+        raise ch.CohortError(
+            f"Anything else can have up to {ch.MAX_FREE_CHARS:,} "
+            "characters.", 400, code="cohort_free_text")
+    from backend.utils.tokens import approximate_token_count
+    node = _own_alive(inv.report_free_node_id, user.id)
+    if not value.strip():
+        if node is not None:
+            node.set_content("")
+            node.deleted_at = _now()
+        inv.report_free_node_id = None
+    elif node is None:
+        node = Node(user_id=user.id, human_owner_id=user.id, parent_id=None,
+                    node_type="user", privacy_level="private",
+                    ai_usage=user.default_ai_usage or "chat",
+                    token_count=approximate_token_count(value))
+        node.set_content(value)
+        db.session.add(node)
+        db.session.flush()
+        inv.report_free_node_id = node.id
+    else:
+        node.set_content(value)
+        node.token_count = approximate_token_count(value)
+    inv.report_redaction_rev = (inv.report_redaction_rev or 0) + 1
+
+
+def _strictest_ai_usage(nodes):
+    """What a model may do with a text built from *nodes*: nothing when
+    any of them is set to No AI, else Chat at most."""
+    from backend.utils.privacy import AI_ALLOWED
+    if any(n.ai_usage not in AI_ALLOWED for n in nodes):
+        return "none"
+    return "chat"
+
+
+def _write_sent_node(inv, user, text, sources):
+    """The node the founder will read: the one an earlier Send made, when
+    it is the person's own, alive, not shared now and never edited by
+    hand (its text is replaced, and no version keeps the old one);
+    otherwise a new private node of theirs. Flushes."""
+    from backend.models import NodeVersion
+    from backend.utils.privacy import strongest_input
+    from backend.utils.tokens import approximate_token_count
+    node = _own_alive(inv.report_sent_node_id, user.id)
+    if node is not None and (
+            node.privacy_level != "private"
+            or NodeVersion.query.filter_by(node_id=node.id).first()
+            is not None):
+        node = None
+    if node is None:
+        node = Node(user_id=user.id, human_owner_id=user.id, parent_id=None,
+                    node_type="user", privacy_level="private")
+        db.session.add(node)
+    node.ai_usage = _strictest_ai_usage(sources)
+    node.unlicensed_input = strongest_input(
+        s.unlicensed_input for s in sources)
+    node.token_count = approximate_token_count(text)
+    node.set_content(text)
+    db.session.flush()
+    return node
+
+
 @cohort_bp.route("/report/send", methods=["POST"])
 @_error_answers
 def send_report():
-    """"Send to <founder>": the report node is shared with exactly one
-    named reader, the cohort's founder, through the Circles audience step
-    every share takes (routes/nodes.share_entry). He finds it under
-    Shared with you, with the usual note. The person takes it back as
-    any share: by setting the entry to Only me."""
+    """"Send to <founder>" (round 3): the server builds the report from
+    the person's draft, the redactions kept for it and the free section
+    (every redacted character a bar, line breaks kept; the free section
+    word for word under its heading), writes it into a node of the
+    person's own, and shares that node with exactly one named reader,
+    the cohort's founder, through the Circles audience step every share
+    takes (routes/nodes.share_entry). The draft itself is never shared,
+    so the text under a redaction never reaches him. Body: ``version``,
+    the token of the state the page showed (another one answers 409).
+    The person takes it back as any share: by setting it to Only me."""
     from backend.routes.nodes import share_entry
-    inv = _my_live_invitation()
+    inv = _my_live_invitation(group=True)
     user = current_user
-    report = _own_alive(inv.report_node_id, user.id)
-    if report is None:
+    data = request.get_json(silent=True) or {}
+    draft = _own_alive(inv.report_node_id, user.id)
+    free = _own_alive(inv.report_free_node_id, user.id)
+    sent = _sent_node(inv, user.id)
+    if sent is not None and _shared_with_founder(inv, sent):
+        raise ch.CohortError(ch.REPORT_SENT_TAKE_BACK, 409,
+                             code="cohort_report_sent")
+    if data.get("version") != ch.redaction_version(inv, draft, free):
+        raise ch.CohortError(ch.REPORT_CHANGED, 409,
+                             code="cohort_report_changed",
+                             redaction=_redaction_state(inv, user.id))
+    if draft is None and free is None and not inv.report_task_status:
         raise ch.CohortError(ch.NO_REPORT, 409, code="cohort_no_report")
-    if not (report.get_content() or "").strip():
-        raise ch.CohortError(ch.REPORT_EMPTY, 400, code="cohort_report_empty")
+    ranges = ch.stored_redactions(inv, draft)
+    text = ch.report_text_to_send(
+        draft.get_content() if draft is not None else "", ranges,
+        free.get_content() if free is not None else "")
+    if not text.strip():
+        raise ch.CohortError(ch.REPORT_NOTHING_TO_SEND, 400,
+                             code="cohort_report_empty")
     cohort = db.session.get(Cohort, inv.cohort_id)
     founder = (db.session.get(User, cohort.owner_user_id)
                if cohort.owner_user_id else None)
     if founder is None or founder.deleted_at is not None:
         raise ch.CohortError("This group has no founder to send it to.",
                              409, code="cohort_no_founder")
-    answer, status = share_entry(report, user, {
+    node = _write_sent_node(inv, user, text,
+                            [n for n in (draft, free) if n is not None])
+    inv.report_sent_node_id = node.id
+    inv.report_sent_at = _now()
+    answer, status = share_entry(node, user, {
         "circle_ids": [], "circle_usernames": [founder.username]})
     if status != 200:
+        db.session.rollback()
         return answer, status
-    inv.report_sent_at = _now()
     db.session.commit()
     return jsonify({"report": _report_json(inv, user.id),
                     "booking_url": cohort.booking_url}), 200
@@ -676,10 +959,11 @@ def send_report():
 @cohort_bp.route("/report/skip", methods=["POST"])
 @_error_answers
 def skip_report():
-    """"Send nothing": nothing is shared, and nothing more is asked."""
-    inv = _my_live_invitation()
-    report = _own_alive(inv.report_node_id, current_user.id)
-    if report is not None and _shared_with_founder(inv, report):
+    """"Send nothing" (an earlier round's; the page no longer offers it):
+    nothing is shared, and nothing more is asked."""
+    inv = _my_live_invitation(group=True)
+    sent = _sent_node(inv, current_user.id)
+    if sent is not None and _shared_with_founder(inv, sent):
         raise ch.CohortError(ch.REPORT_SENT_SKIP, 409,
                              code="cohort_report_sent")
     inv.report_skipped_at = _now()
@@ -689,8 +973,22 @@ def skip_report():
                     "booking_url": cohort.booking_url}), 200
 
 
+@cohort_bp.route("/profile-seen", methods=["POST"])
+@_error_answers
+def profile_seen():
+    """The banner about the prepared profile is done with (round 3): the
+    person opened their profile page or dismissed it. Once, for good."""
+    inv = ch.invitation_for_user(current_user.id)
+    if inv is None:
+        raise ch.CohortError(ch.NO_INVITATION, 404, code="cohort_none")
+    if inv.profile_banner_done_at is None:
+        inv.profile_banner_done_at = _now()
+        db.session.commit()
+    return jsonify(ch.profile_banner_fields(inv, current_user)), 200
+
+
 def _admitted_invitation():
-    inv = _my_live_invitation()
+    inv = _my_live_invitation(group=True)
     if not inv.admitted_at:
         raise ch.CohortError(ch.MEMBERS_ONLY, 403, code="cohort_members_only")
     return inv
@@ -715,7 +1013,7 @@ def draft_intro():
     if inv.intro_task_status in ch.RUNNING:
         return jsonify({"intro": _intro_json(inv, user.id)}), 202
     report = _own_alive(inv.report_node_id, user.id)
-    if report is None or not (report.get_content() or "").strip():
+    if report is None or not ch.intro_source_text(inv, report):
         raise ch.CohortError(ch.NO_REPORT_FOR_INTRO, 409,
                              code="cohort_no_report")
     if report.ai_usage not in AI_ALLOWED:
@@ -732,7 +1030,7 @@ def draft_intro():
 @cohort_bp.route("/intro", methods=["GET"])
 @_error_answers
 def get_intro():
-    inv = _my_live_invitation()
+    inv = _my_live_invitation(group=True)
     return jsonify({"intro": _intro_json(inv, current_user.id)}), 200
 
 
@@ -809,6 +1107,8 @@ def group_page():
             cohort = owned[0] if owned else None
     if cohort is None or not ch.is_member(cohort, uid):
         raise ch.CohortError(ch.MEMBERS_ONLY, 403, code="cohort_members_only")
+    if not ch.offers_group(cohort):
+        raise ch.CohortError(ch.NO_GROUP, 409, code="cohort_no_group")
 
     members = ch.member_ids(cohort)
     users = {u.id: u for u in User.query.filter(User.id.in_(members))}
@@ -851,6 +1151,7 @@ def group_page():
         "cohort": {
             "id": cohort.id, "slug": cohort.slug, "name": cohort.name,
             "about": cohort.about,
+            "group_about": cohort.group_about,
             "founder": ch.founder_name(cohort),
             "founder_username": ch.founder_username(cohort),
             "question": cohort.question,
@@ -896,19 +1197,23 @@ def _admin_cohort_json(cohort):
         "free_until": (cohort.free_until.isoformat()
                        if cohort.free_until else None),
         "created_at": iso_utc(cohort.created_at),
+        "group_about": cohort.group_about,
+        "offers_group": ch.offers_group(cohort),
         "state_counts": counts,
     }
 
 
 _TIMESTAMPS = ("created_at", "first_opened_at", "claimed_at",
-               "interview_started_at", "report_drafted_at", "report_sent_at",
+               "reflection_started_at", "interview_started_at",
+               "report_drafted_at", "report_sent_at",
                "report_skipped_at", "call_done_at", "admitted_at",
                "declined_at", "closed_at")
 
 
 def _admin_invitation_json(inv):
-    """States, timestamps and the founder's own letter. No node id, no
-    node text."""
+    """States, timestamps and the founder's own letter, with its private
+    part and the reflection's question (he wrote them; these routes are
+    his alone). No node id, no node text, nothing the person wrote."""
     user = db.session.get(User, inv.user_id) if inv.user_id else None
     out = {
         "id": inv.id,
@@ -917,6 +1222,8 @@ def _admin_invitation_json(inv):
         "state": ch.invitation_state(inv),
         "link": f"/invitation/{inv.code}",
         "letter": inv.get_letter(),
+        "letter_private": inv.get_letter_private() or None,
+        "first_question": inv.get_first_question() or None,
     }
     for name in _TIMESTAMPS:
         out[name] = iso_utc(getattr(inv, name))
@@ -974,7 +1281,8 @@ def _day(data, key):
 
 
 _COHORT_FIELDS = ("name", "about", "founder_name", "booking_url", "call_url",
-                  "next_call_at", "question", "free_until")
+                  "next_call_at", "question", "free_until", "group_about",
+                  "offers_group")
 
 
 def _apply_cohort_fields(cohort, data, creating=False):
@@ -1002,6 +1310,15 @@ def _apply_cohort_fields(cohort, data, creating=False):
                 cohort.question_set_at = _now() if question else None
         elif key == "free_until":
             cohort.free_until = _day(data, key)
+        elif key == "group_about":
+            cohort.group_about = _text(data, key, MAX_GROUP_ABOUT_CHARS)
+        elif key == "offers_group":
+            value = data.get(key, True)
+            if value is None:
+                value = True
+            if not isinstance(value, bool):
+                raise _BadField("offers_group must be true or false.")
+            cohort.offers_group = value
 
 
 @cohort_admin_bp.route("", methods=["GET"])
@@ -1095,6 +1412,8 @@ def admin_create_invitation(cohort_id):
     data = request.get_json(silent=True) or {}
     try:
         letter = _text(data, "letter", MAX_LETTER_CHARS, required=True)
+        private = _text(data, "letter_private", MAX_LETTER_CHARS)
+        question = _text(data, "first_question", MAX_FIRST_QUESTION_CHARS)
     except _BadField as e:
         return jsonify({"error": str(e)}), 400
     handle = ch.clean_handle(data.get("x_handle")
@@ -1117,6 +1436,8 @@ def admin_create_invitation(cohort_id):
     inv = CohortInvitation(cohort_id=cohort.id, code=ch.new_code(),
                            x_handle=handle or None, x_id=x_id)
     inv.set_letter(letter)
+    inv.set_letter_private(private)
+    inv.set_first_question(question)
     db.session.add(inv)
     db.session.commit()
     body = _admin_invitation_json(inv)
@@ -1162,10 +1483,18 @@ def admin_update_invitation(cohort_id, invitation_id):
                         "code": "cohort_claimed"}), 409
     data = request.get_json(silent=True) or {}
     try:
-        letter = _text(data, "letter", MAX_LETTER_CHARS, required=True)
+        if "letter" in data or not data:
+            inv.set_letter(_text(data, "letter", MAX_LETTER_CHARS,
+                                 required=True))
+        if "letter_private" in data:
+            inv.set_letter_private(_text(data, "letter_private",
+                                         MAX_LETTER_CHARS))
+        if "first_question" in data:
+            inv.set_first_question(_text(data, "first_question",
+                                         MAX_FIRST_QUESTION_CHARS))
     except _BadField as e:
+        db.session.rollback()
         return jsonify({"error": str(e)}), 400
-    inv.set_letter(letter)
     db.session.commit()
     return jsonify({"invitation": _admin_invitation_json(inv)}), 200
 
@@ -1173,6 +1502,9 @@ def admin_update_invitation(cohort_id, invitation_id):
 def _needs_claimed_live(inv):
     if not ch.is_live(inv):
         return jsonify({"error": ch.NOT_OPEN, "code": "cohort_not_open"}), 409
+    # Round 3: a cohort without a group has no call and no admission.
+    if not ch.offers_group(db.session.get(Cohort, inv.cohort_id)):
+        return jsonify({"error": ch.NO_GROUP, "code": "cohort_no_group"}), 409
     if inv.user_id is None:
         return jsonify({"error": "Nobody has accepted this invitation yet.",
                         "code": "cohort_not_claimed"}), 409

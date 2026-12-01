@@ -69,6 +69,19 @@ ELSEWHERE_WORDS = "MARA-OTHER-THREAD"
 LETTER = "Dear Mara, I read your thread on {user_profile} and on tools."
 ABOUT = "Eight people who differ, and one call a week."
 X_IDS = {"mara": "900", "ben": "901", "chidi": "902", "dana": "903"}
+# Round 3: the letter's private part, the reflection's question, a draft
+# with words to black out.
+PRIVATE_WORDS = "MARA-PRIVATE-PART"
+PRIVATE_LETTER = f"You keep coming back to boats. {PRIVATE_WORDS}."
+QUESTION_WORDS = "MARA-QUESTION"
+QUESTION = f"What would you build if nobody watched? {QUESTION_WORDS}"
+SECRET = "MARA-SECRET-WORD"
+REFLECTION_WORDS = "MARA-REFLECTION-WORDS"
+OTHER = "OTHER-WORD-HOPE"
+REDACTION_DRAFT = (
+    "# My report for Peter\n\n## How it is landing on me\n\n"
+    f"I sleep less since {SECRET} came up at work.\n\n"
+    f"## What I hope and what I fear\n\nI hope for {OTHER}.\n")
 
 
 def _make_app():
@@ -120,6 +133,8 @@ def _make_app():
     from backend.routes.search import search_bp
     from backend.routes.textmode import textmode_bp
     from backend.routes.updates import updates_bp
+    from backend.routes.account_deletion import account_deletion_bp
+    app.register_blueprint(account_deletion_bp, url_prefix="/api/account")
     app.register_blueprint(circles_bp, url_prefix="/api/circles")
     app.register_blueprint(invitation_bp, url_prefix="/api/invitation")
     app.register_blueprint(cohort_bp, url_prefix="/api/cohort")
@@ -269,6 +284,19 @@ def _invite(app, cohort_id, handle="mara", letter=LETTER):
     return r.get_json()["link"].rsplit("/", 1)[1]
 
 
+def _invite_r3(app, cohort_id, handle="mara", private=PRIVATE_LETTER,
+               question=QUESTION):
+    body = {"letter": LETTER, "x_handle": handle}
+    if private is not None:
+        body["letter_private"] = private
+    if question is not None:
+        body["first_question"] = question
+    r = _client(app, "peter").post(
+        f"/api/admin/cohorts/{cohort_id}/invitations", json=body)
+    assert r.status_code == 201, r.get_json()
+    return r.get_json()["link"].rsplit("/", 1)[1]
+
+
 def _claim(app, who, code):
     return _client(app, who).post("/api/cohort/claim", json={"code": code})
 
@@ -332,6 +360,42 @@ def _report(app):
     r = _client(app, "mara").post("/api/cohort/report/draft", json={})
     assert r.status_code in (200, 202), r.get_json()
     return _client(app, "mara").get("/api/cohort/report").get_json()["report"]
+
+
+def _own_draft(app, code, text, who="mara"):
+    """A report draft of *who*'s, as the draft task saves one (a private
+    node of theirs, written by a model). Returns its id."""
+    inv = _inv(code)
+    user = _user(who)
+    node = Node(user_id=user.id, human_owner_id=user.id, node_type="user",
+                privacy_level="private", ai_usage="chat")
+    node.set_content(text)
+    _db.session.add(node)
+    _db.session.flush()
+    inv.report_node_id = node.id
+    inv.report_written_by_model = True
+    inv.report_task_status = ch.DONE
+    inv.report_drafted_at = datetime.utcnow()
+    _db.session.commit()
+    return node.id
+
+
+def _redaction(app, who="mara"):
+    r = _client(app, who).get("/api/cohort/report/redaction")
+    assert r.status_code == 200, r.get_json()
+    return r.get_json()["redaction"]
+
+
+def _redact(app, body, who="mara", status=200):
+    body = {"version": _redaction(app, who)["version"], **body}
+    r = _client(app, who).put("/api/cohort/report/redaction", json=body)
+    assert r.status_code == status, r.get_json()
+    return r.get_json()
+
+
+def _send(app, who="mara"):
+    return _client(app, who).post("/api/cohort/report/send", json={
+        "version": _redaction(app, who)["version"]})
 
 
 # ── The flag ────────────────────────────────────────────────────────────
@@ -495,6 +559,12 @@ def _founder_cannot_read(app, node_ids, secret):
             403, 404), nid
         assert p.post(f"/api/nodes/{nid}/llm", json={}).status_code in (
             403, 404), nid
+        # The live stream of a reply being written (round 3 asks for it).
+        r = p.get(f"/api/nodes/{nid}/llm-status")
+        assert r.status_code in (403, 404), nid
+        assert secret not in r.get_data(as_text=True)
+    # Notifications.
+    assert secret not in p.get("/api/updates").get_data(as_text=True)
     # Keyword search (an admin's tool) is his own archive only.
     r = p.get(f"/api/search?q={secret}")
     assert r.status_code == 200 and secret not in r.get_data(as_text=True)
@@ -523,40 +593,49 @@ def test_the_founder_never_reads_the_interview_or_an_unsent_report(app):
 
 
 def test_send_shares_exactly_the_report_and_take_back_closes_it(app):
+    """Round 3: Send shares a new node of hers, built on the server from
+    her draft; the draft itself stays hers alone."""
     _code, root, nodes = _interviewed(app)
     rid = _report(app)["node_id"]
     mara = _client(app, "mara")
-    r = mara.post("/api/cohort/report/send")
+    r = _send(app)
     assert r.status_code == 200, r.get_json()
     assert r.get_json()["booking_url"] == "https://cal.example/peter"
-    assert r.get_json()["report"]["shared_with_founder"] is True
-    report = _db.session.get(Node, rid)
-    assert report.privacy_level == "circles"
+    report = r.get_json()["report"]
+    assert report["shared_with_founder"] is True
+    sid = report["sent_node_id"]
+    assert sid and sid != rid
+    sent = _db.session.get(Node, sid)
+    assert sent.privacy_level == "circles"
+    assert (sent.user_id, sent.human_owner_id) == (_user("mara").id,) * 2
+    assert _db.session.get(Node, rid).privacy_level == "private"
     from backend.utils.circles import reader_ids
-    assert reader_ids(rid) == {_user("peter").id}
+    assert reader_ids(sid) == {_user("peter").id}
     # He reads exactly that node, finds it under Shared with you, and gets
-    # the usual note; nothing else of hers.
-    assert _can_read(app, "peter", rid)
-    assert _shared_ids(app, "peter") == [rid]
+    # the usual note; nothing else of hers, not the draft.
+    assert _can_read(app, "peter", sid)
+    assert not _can_read(app, "peter", rid)
+    assert _shared_ids(app, "peter") == [sid]
     assert UserNotification.query.filter_by(
-        user_id=_user("peter").id, node_id=rid).count() == 1
+        user_id=_user("peter").id, node_id=sid).count() == 1
     for nid in [root] + nodes:
         assert not _can_read(app, "peter", nid), nid
     for who in ("ben", "chidi", "eve"):
-        assert not _can_read(app, who, rid), who
+        assert not _can_read(app, who, sid), who
     me = mara.get("/api/cohort/me").get_json()["invitation"]
     assert me["state"] == "report_sent"
     assert me["booking_url"] == "https://cal.example/peter"
-    # No new draft over a sent report, and no "send nothing" either.
+    # No new draft over a sent report, no second send, no "send nothing".
     assert mara.post("/api/cohort/report/draft",
                      json={"regenerate": True}).status_code == 409
+    assert _send(app).status_code == 409
     assert mara.post("/api/cohort/report/skip").status_code == 409
 
     # Take-back: the normal edit of the entry's level.
-    r = mara.put(f"/api/nodes/{rid}", json={
-        "content": report.get_content(), "privacy_level": "private"})
+    r = mara.put(f"/api/nodes/{sid}", json={
+        "content": sent.get_content(), "privacy_level": "private"})
     assert r.status_code == 200, r.get_json()
-    assert not _can_read(app, "peter", rid)
+    assert not _can_read(app, "peter", sid)
     assert _shared_ids(app, "peter") == []
     me = mara.get("/api/cohort/me").get_json()["invitation"]
     assert me["report"]["shared_with_founder"] is False
@@ -565,13 +644,15 @@ def test_send_shares_exactly_the_report_and_take_back_closes_it(app):
 def test_send_refuses_an_empty_report_and_send_nothing_shares_nothing(app):
     _interviewed(app)
     rid = _report(app)["node_id"]
-    mara = _client(app, "mara")
     node = _db.session.get(Node, rid)
     node.set_content("   \n  ")
     _db.session.commit()
-    r = mara.post("/api/cohort/report/send")
+    r = _send(app)
     assert r.status_code == 400 and r.get_json()["code"] == "cohort_report_empty"
-    r = mara.post("/api/cohort/report/skip")
+    assert _shared_ids(app, "peter") == []
+    # The earlier round's "Send nothing" still answers (the page no longer
+    # offers it) and shares nothing.
+    r = _client(app, "mara").post("/api/cohort/report/skip")
     assert r.status_code == 200
     assert r.get_json()["booking_url"] == "https://cal.example/peter"
     node = _db.session.get(Node, rid)
@@ -582,6 +663,8 @@ def test_send_refuses_an_empty_report_and_send_nothing_shares_nothing(app):
 
 
 def test_a_report_written_by_hand_needs_no_model(app, _stubs):
+    """An account set to No AI: no interview, no draft; the free section
+    is the report, and Send works."""
     cid = _cohort(app)
     code = _invite(app, cid)
     _claim(app, "mara", code)
@@ -589,18 +672,26 @@ def test_a_report_written_by_hand_needs_no_model(app, _stubs):
     mara.default_ai_usage = "none"
     _db.session.commit()
     c = _client(app, "mara")
-    # No AI means no AI: no interview, no draft...
+    # No AI means no AI: no interview, no draft, no reflection...
     r = c.post("/api/cohort/interview/start", json={"mode": "text"})
     assert r.status_code == 403 and r.get_json()["code"] == "ai_usage_none"
-    # ...but the headings to write it herself, and Send.
+    r = c.post("/api/cohort/reflection/start", json={"mode": "text"})
+    assert r.status_code == 403 and r.get_json()["code"] == "ai_usage_none"
+    # ...but her own words in the free section, and Send.
     r = c.post("/api/cohort/report/draft", json={"blank": True})
     assert r.status_code == 201
-    # Her own writing: the page must not say Loore wrote it.
-    assert r.get_json()["report"]["written_by_loore"] is False
-    node = _db.session.get(Node, r.get_json()["report"]["node_id"])
-    assert node.get_content().startswith("# My report for Peter")
-    assert "## My questions for Peter" in node.get_content()
-    assert c.post("/api/cohort/report/send").status_code == 200
+    report = r.get_json()["report"]
+    assert report["written_by_loore"] is False and report["node_id"] is None
+    assert report["task_status"] == "done"
+    # Nothing written yet: nothing to send.
+    assert _send(app).status_code == 400
+    _redact(app, {"free_text": "MARA-OWN-WORDS for Peter."})
+    r = _send(app)
+    assert r.status_code == 200, r.get_json()
+    sent = _db.session.get(Node, r.get_json()["report"]["sent_node_id"])
+    assert sent.get_content() == "## Anything else\n\nMARA-OWN-WORDS for Peter."
+    # Built from a No AI text: No AI too.
+    assert sent.ai_usage == "none"
     assert _stubs == []
 
 
@@ -990,15 +1081,11 @@ def test_an_introduction_from_the_report_shared_with_the_group(app, _stubs):
     # Before admission there is nothing to introduce from: no report yet.
     r = mara.post("/api/cohort/intro/draft")
     assert r.status_code == 409
-    r = mara.post("/api/cohort/report/draft", json={"blank": True})
-    rid = r.get_json()["report"]["node_id"]
-    node = _db.session.get(Node, rid)
-    node.set_content("# My report\n\nMY-EDITED-REPORT-TEXT")
-    _db.session.commit()
+    _own_draft(app, codes["mara"], "# My report\n\nMY-REPORT-TEXT")
     r = mara.post("/api/cohort/intro/draft")
     assert r.status_code == 202, r.get_json()
     call = _stubs[-1]
-    assert call["text"] == "# My report\n\nMY-EDITED-REPORT-TEXT"
+    assert call["text"] == "# My report\n\nMY-REPORT-TEXT"
     assert "introduction" in call["system"]
     intro_id = mara.get("/api/cohort/intro").get_json()["intro"]["node_id"]
     assert _db.session.get(Node, intro_id).privacy_level == "private"
@@ -1355,7 +1442,7 @@ def test_a_draft_whose_worker_died_can_be_asked_for_again(app, _stubs):
         "task_status"] == "failed"
     r = c.post("/api/cohort/report/draft", json={"blank": True})
     assert r.status_code == 201, r.get_json()
-    assert r.get_json()["report"]["node_id"] is not None
+    assert r.get_json()["report"]["task_status"] == "done"
     # The same for a model draft.
     inv = CohortInvitation.query.one()
     inv.report_task_status = ch.PENDING
@@ -1548,10 +1635,8 @@ def test_a_closed_member_no_longer_opens_group_entries(app):
 def test_no_introduction_from_a_report_set_to_no_ai(app, _stubs):
     cid, codes = _admitted_group(app)
     mara = _client(app, "mara")
-    rid = mara.post("/api/cohort/report/draft",
-                    json={"blank": True}).get_json()["report"]["node_id"]
+    rid = _own_draft(app, codes["mara"], "# My report\n\nWords.")
     node = _db.session.get(Node, rid)
-    node.set_content("# My report\n\nWords.")
     node.ai_usage = "none"
     _db.session.commit()
     r = mara.post("/api/cohort/intro/draft")
@@ -1576,10 +1661,7 @@ def test_a_draft_cut_off_at_the_output_cap_is_failed_not_saved(app, _stubs,
     school in" (the reasoning used the cap): never saved as done."""
     cid, codes = _admitted_group(app)
     mara = _client(app, "mara")
-    rid = mara.post("/api/cohort/report/draft",
-                    json={"blank": True}).get_json()["report"]["node_id"]
-    _db.session.get(Node, rid).set_content("# My report\n\nI teach drawing.")
-    _db.session.commit()
+    _own_draft(app, codes["mara"], "# My report\n\nI teach drawing.")
     cut = []
 
     def truncated(model_id, system, text, max_tokens, user_id):
@@ -1703,12 +1785,13 @@ def test_the_interview_prompt_mentions_a_profile_only_when_there_is_one(app):
     text = _db.session.get(Node, started["interview_node_id"]).get_content()
     assert ch.PROFILE_NOTE_NO in text and ch.PROFILE_NOTE_YES not in text
     assert "{profile_note}" not in text
-    # Peter, 2026-11-30: with a profile the first question is a specific
-    # guess, not the general opener; saving is ordinary Loore behaviour
-    # in the interview too.
+    # Round 3: the first question is about how the arrival of AI lands on
+    # them, specific when they wrote about it in public, else plain.
     assert "### Your first question" in text
-    assert "a guess specific enough to be wrong" in text
-    assert "If no profile was prepared, ask what is taking most" in text
+    assert "how the arrival of transformative AI is landing on them" in text
+    assert "guess specific enough to be wrong" in text
+    assert "If nothing they wrote about AI is there" in text
+    assert "Do not steer toward catastrophe or toward optimism" in text
     assert "Do not save memories" not in text
     _db.session.add(UserProfile(user_id=_user("ben").id, content="Ben, a sailor.",
                                 generated_by="gpt-5", ai_usage="chat"))
@@ -2392,3 +2475,511 @@ def test_free_until_edited_later_reconciles_the_members_block(app):
     _db.session.expire_all()
     assert not _user("mara").subscription_trial_capped
     assert not spend.under_trial_ceiling(_user("mara"))
+
+
+# ── Round 3 (Peter's notes of 1 December) ───────────────────────────────
+
+
+def test_r3_the_private_part_and_the_question_reach_only_her_after_claim(app):
+    """Round 3: the private part of the letter and the stored question
+    go only to the invited account once it has accepted the invitation:
+    not at the link (signed out, as someone else, as the founder, as the
+    invited account before it accepts), not to another account's
+    routes, not to another admin. The founder wrote them, and his own
+    admin form shows them."""
+    cid = _cohort(app)
+    code = _invite_r3(app, cid)
+    anon = app.test_client()
+
+    def leaks(response):
+        text = response.get_data(as_text=True)
+        return PRIVATE_WORDS in text or QUESTION_WORDS in text
+
+    r = anon.get(f"/api/invitation/{code}")
+    assert r.get_json()["has_private"] is True and not leaks(r)
+    for who in ("ben", "peter", "mara", "eve"):
+        c = _client(app, who)
+        assert not leaks(c.get(f"/api/invitation/{code}")), who
+        assert not leaks(c.get("/api/cohort/me")), who
+        assert not leaks(c.get("/api/dashboard/")), who
+    # Mara before she accepts: no invitation of hers yet.
+    assert _client(app, "mara").get("/api/cohort/me").get_json()[
+        "invitation"] is None
+    # Another admin: the founder's routes are not hers.
+    eve = _user("eve")
+    eve.is_admin = True
+    _db.session.commit()
+    r = _client(app, "eve").get(f"/api/admin/cohorts/{cid}/invitations")
+    assert r.status_code == 404 and not leaks(r)
+    assert not leaks(_client(app, "eve").get("/api/admin/cohorts"))
+    # The founder's own form: he wrote them.
+    row = _client(app, "peter").get(
+        f"/api/admin/cohorts/{cid}/invitations").get_json()["invitations"][0]
+    assert row["letter_private"] == PRIVATE_LETTER
+    assert row["first_question"] == QUESTION
+
+    assert _claim(app, "mara", code).status_code == 200
+    me = _client(app, "mara").get("/api/cohort/me").get_json()["invitation"]
+    assert me["letter_private"] == PRIVATE_LETTER
+    assert me["code"] == code
+    # The question itself stays out of every page: only that there is one.
+    assert me["has_question"] is True
+    assert QUESTION_WORDS not in json.dumps(me)
+    # After the claim, still nobody else.
+    for who in ("ben", "peter", "eve"):
+        c = _client(app, who)
+        assert not leaks(c.get(f"/api/invitation/{code}")), who
+        assert not leaks(c.get("/api/cohort/me")), who
+    assert not leaks(anon.get(f"/api/invitation/{code}"))
+    # The interview's prompt never holds the question; the reflection's
+    # does (her own thread).
+    started = _start(app)
+    text = _db.session.get(Node, started["interview_node_id"]).get_content()
+    assert QUESTION_WORDS not in text and PRIVATE_WORDS in text
+    # The founder never reads either thread.
+    started = _client(app, "mara").post(
+        "/api/cohort/reflection/start", json={"mode": "text"}).get_json()
+    root = started["reflection_node_id"]
+    assert QUESTION_WORDS in _db.session.get(Node, root).get_content()
+    opening = _db.session.get(Node, started["opening_node_id"])
+    opening.set_content(f"This is private. {QUESTION}")
+    opening.llm_task_status = "completed"
+    _db.session.commit()
+    answer = _answer(app, "mara", opening.id, REFLECTION_WORDS)
+    _founder_cannot_read(app, [root, opening.id, answer], REFLECTION_WORDS)
+
+
+def test_r3_the_placeholder_says_nothing_about_the_private_parts_length(app):
+    cid = _cohort(app)
+    short = _invite_r3(app, cid, handle="mara", private="Short.")
+    long_ = _invite_r3(app, cid, handle="ben", private="Long. " * 2000)
+    anon = app.test_client()
+    a = anon.get(f"/api/invitation/{short}").get_json()
+    b = anon.get(f"/api/invitation/{long_}").get_json()
+    for body in (a, b):
+        body.pop("for")
+    assert a == b
+    assert a["has_private"] is True
+    # Without a private part: only that there is none.
+    none = _invite_r3(app, cid, handle="chidi", private=None)
+    assert anon.get(f"/api/invitation/{none}").get_json()[
+        "has_private"] is False
+
+
+def test_r3_the_reflection_opens_with_her_question_word_for_word(app):
+    cid = _cohort(app)
+    code = _invite_r3(app, cid)
+    _claim(app, "mara", code)
+    c = _client(app, "mara")
+    r = c.post("/api/cohort/reflection/start", json={"mode": "text"})
+    assert r.status_code == 202, r.get_json()
+    started = r.get_json()
+    root = _db.session.get(Node, started["reflection_node_id"])
+    mara = _user("mara")
+    assert root.get_prompt_key() == "cohort_first_reflection"
+    assert root.privacy_level == "private" and root.parent_id is None
+    assert (root.user_id, root.human_owner_id) == (mara.id, mara.id)
+    text = root.get_content()
+    # Her own agentic prompt, then the reflection section, the question
+    # word for word in the first-message instruction.
+    assert "{user_profile}" in text
+    assert "## This session is a first reflection" in text
+    instruction = ch.reflection_opening_instruction(
+        _db.session.get(Cohort, cid), _inv(code))
+    assert QUESTION in instruction
+    assert "word for word" in instruction
+    assert "prepared for them from their public tweets" in instruction
+    assert instruction in text
+    assert "{first_message}" not in text and "{first_question}" not in text
+    assert PRIVATE_WORDS in text
+    opening = _db.session.get(Node, started["opening_node_id"])
+    assert opening.parent_id == root.id and opening.node_type == "llm"
+    assert started["open"]["text"] == (
+        f"/node/{opening.id}?awaitLlm={opening.id}")
+    inv = _inv(code)
+    assert inv.reflection_node_id == root.id
+    assert inv.reflection_started_at is not None
+    assert ch.invitation_state(inv) == "reflection_started"
+    # The interview begun shows over it.
+    _start(app)
+    assert ch.invitation_state(_inv(code)) == "interview_started"
+    # Idempotent.
+    again = c.post("/api/cohort/reflection/start", json={"mode": "text"})
+    assert again.status_code == 200
+    assert again.get_json()["created"] is False
+    assert Node.query.filter_by(parent_id=root.id).count() == 1
+    from backend.utils.session_helpers import chain_has_agentic_prompt
+    assert chain_has_agentic_prompt([root])
+    me = c.get("/api/cohort/me").get_json()["invitation"]
+    assert me["reflection"]["node_id"] == root.id
+    assert me["reflection"]["tip_node_id"] == opening.id
+    # The founder sees that it began, never what it holds.
+    row = _client(app, "peter").get(
+        f"/api/admin/cohorts/{cid}/invitations").get_json()["invitations"][0]
+    assert row["reflection_started_at"] is not None
+    assert not [k for k in row if "node" in k]
+    # The prompt is listed for her, read-only.
+    keys = {x["prompt_key"]: x for x in c.get(
+        "/api/prompts/").get_json()["prompts"]}
+    assert keys["cohort_first_reflection"]["editable"] is False
+
+
+def test_r3_without_a_question_the_reflection_asks_the_default(app):
+    cid = _cohort(app)
+    code = _invite_r3(app, cid, question=None)
+    _claim(app, "mara", code)
+    me = _client(app, "mara").get("/api/cohort/me").get_json()["invitation"]
+    assert me["has_question"] is False
+    started = _client(app, "mara").post(
+        "/api/cohort/reflection/start", json={"mode": "text"}).get_json()
+    text = _db.session.get(Node, started["reflection_node_id"]).get_content()
+    assert ("reflect on what brought them into this moment in time, and "
+            "what their expectations from, or hopes for, Loore are") in text
+    assert "prepared for them from their public tweets" not in text
+
+
+def test_r3_redactions_are_validated_merged_and_kept_off_markers():
+    text = "# My report for Peter\n\n## How it is\n\nI fear X. I hope Y.\n- a list item\n"
+    #       0         1         2           3         4         5
+    # Overlapping and touching ranges merge; a range never covers a line
+    # break, and a line's markers stay (the heading stays a heading).
+    body = text.index("I fear")
+    ranges = ch.normalize_redactions(text, [[body, body + 4],
+                                            [body + 2, body + 8],
+                                            [body + 8, body + 10]])
+    assert ranges == [(body, body + 10)]
+    whole = ch.normalize_redactions(text, [[0, len(text)]])
+    red = ch.redacted_text(text, whole)
+    assert red.split("\n")[0] == "# " + "█" * len("My report for Peter")
+    assert red.split("\n")[2] == "## " + "█" * len("How it is")
+    assert red.split("\n")[5] == "- " + "█" * len("a list item")
+    assert red.count("\n") == text.count("\n")
+    assert "fear" not in red and "█ " not in red   # spaces barred too
+    # Ranges that do not fit the draft are refused, not clipped.
+    for bad in ([[0, len(text) + 1]], [[5, 5]], [[-1, 3]], [[3, 1]],
+                [["0", "3"]], [[0, 1, 2]], [[True, 3]], "0-3",
+                [[0, 1]] * (ch.MAX_REDACTIONS + 1)):
+        try:
+            ch.normalize_redactions(text, bad)
+        except ch.CohortError as e:
+            assert e.code == "cohort_redaction_invalid"
+        else:
+            raise AssertionError(bad)
+    # Only markers or a line break: nothing to black out.
+    assert ch.normalize_redactions(text, [[0, 2]]) == []
+    assert ch.normalize_redactions(text, [[21, 23]]) == []
+    # What a model may read: never the blacked-out text.
+    model = ch.text_for_model(text, [(body, body + 10)])
+    assert "I fear X." not in model and "[redacted]I hope Y." in model
+
+
+def test_r3_redaction_route_keeps_ranges_until_the_draft_changes(app):
+    _code, _root, _nodes = _interviewed(app)
+    rid = _report(app)["node_id"]
+    text = _db.session.get(Node, rid).get_content()
+    state = _redaction(app)
+    assert state["text"] == text and state["ranges"] == []
+    at = text.index("said")
+    out = _redact(app, {"add": [at, at + 4]})["redaction"]
+    assert out["ranges"] == [[at, at + 4]]
+    assert out["version"] != state["version"]
+    # Touching ranges merge; the whole list can be set (Restore).
+    out = _redact(app, {"add": [at + 4, at + 5]})["redaction"]
+    assert out["ranges"] == [[at, at + 5]]
+    # A change made on another state is refused, with the state now.
+    r = _client(app, "mara").put("/api/cohort/report/redaction", json={
+        "version": state["version"], "add": [0, 2]})
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "cohort_report_changed"
+    assert r.get_json()["redaction"]["ranges"] == [[at, at + 5]]
+    # A range that does not fit is refused.
+    _redact(app, {"add": [0, len(text) + 5]}, status=400)
+    # Drafting again needs the confirm while redactions exist...
+    c = _client(app, "mara")
+    r = c.post("/api/cohort/report/draft", json={"regenerate": True})
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "cohort_redactions_exist"
+    assert _redaction(app)["ranges"] == [[at, at + 5]]
+    # ...and with it, the new draft comes without them.
+    r = c.post("/api/cohort/report/draft",
+               json={"regenerate": True, "discard_redactions": True})
+    assert r.status_code == 202, r.get_json()
+    state = _redaction(app)
+    assert state["draft_node_id"] != rid and state["ranges"] == []
+    # Redactions set, then the draft edited elsewhere: they no longer fit
+    # it and go, and the page is told once.
+    new_text = state["text"]
+    _redact(app, {"add": [0, 5]})
+    draft = _db.session.get(Node, state["draft_node_id"])
+    r = c.put(f"/api/nodes/{draft.id}", json={
+        "content": new_text + "\nMore.", "base_content": new_text})
+    assert r.status_code == 200, r.get_json()
+    state = _redaction(app)
+    assert state["ranges"] == [] and state["cleared"] is True
+    assert _redaction(app)["cleared"] is False
+    # Restore everything.
+    _redact(app, {"add": [2, 6]})
+    assert _redact(app, {"ranges": []})["redaction"]["ranges"] == []
+
+
+def test_r3_the_sent_report_is_barred_and_the_founder_never_gets_the_text(
+        app):
+    _code, _root, _nodes = _interviewed(app)
+    rid = _own_draft(app, _code, REDACTION_DRAFT)
+    at = REDACTION_DRAFT.index(SECRET)
+    _redact(app, {"add": [at, at + len(SECRET)]})
+    # The heading line blacked out whole: still a heading.
+    head = REDACTION_DRAFT.index("## How it is landing on me")
+    _redact(app, {"add": [head, head + len("## How it is landing on me")]})
+    _redact(app, {"free_text": "  FREE-WORDS, as I typed them.  "})
+    free_id = _inv(_code).report_free_node_id
+    r = _send(app)
+    assert r.status_code == 200, r.get_json()
+    sid = r.get_json()["report"]["sent_node_id"]
+    sent = _db.session.get(Node, sid).get_content()
+    bar = "█"
+    expected = (REDACTION_DRAFT.replace(SECRET, bar * len(SECRET))
+                .replace("## How it is landing on me",
+                         "## " + bar * len("How it is landing on me"))
+                .rstrip()
+                + "\n\n## Anything else\n\n  FREE-WORDS, as I typed them.  ")
+    assert sent == expected
+    assert SECRET not in sent
+    # The founder reads the sent node; the draft and the free section stay
+    # hers alone, by every route he could try.
+    assert _can_read(app, "peter", sid)
+    peter = _client(app, "peter")
+    assert SECRET not in peter.get(f"/api/nodes/{sid}").get_data(as_text=True)
+    _founder_cannot_read(app, [rid, free_id], SECRET)
+    for path in ("/api/circles/shared-with-me", "/api/updates",
+                 f"/api/search?q={SECRET}", f"/api/nodes/{sid}/audience"):
+        assert SECRET not in peter.get(path).get_data(as_text=True), path
+    from backend.models import NodeVersion
+    for v in NodeVersion.query.all():
+        assert SECRET not in v.get_content()
+    assert SECRET in _db.session.get(Node, rid).get_content()  # hers, kept
+    # Redacting everything is allowed: he gets only bars.
+    sent_node = _db.session.get(Node, sid)
+    _client(app, "mara").put(f"/api/nodes/{sid}", json={
+        "content": sent_node.get_content(), "privacy_level": "private"})
+    _redact(app, {"ranges": [[0, len(REDACTION_DRAFT)]],
+                  "free_text": ""})
+    assert _send(app).status_code == 200
+    sent = _db.session.get(Node, sid).get_content()
+    assert set(sent) <= {bar, "\n", "#", " ", "-"}
+
+
+def test_r3_taken_back_she_changes_her_redactions_and_sends_again(app):
+    _code, _root, _nodes = _interviewed(app)
+    _own_draft(app, _code, REDACTION_DRAFT)
+    at = REDACTION_DRAFT.index(SECRET)
+    _redact(app, {"add": [at, at + len(SECRET)]})
+    sid = _send(app).get_json()["report"]["sent_node_id"]
+    mara = _client(app, "mara")
+    # While he can read it, nothing of it changes.
+    r = mara.put("/api/cohort/report/redaction", json={
+        "version": _redaction(app)["version"], "ranges": []})
+    assert r.status_code == 409 and r.get_json()["code"] == "cohort_report_sent"
+    # Taken back: her own draft, redactions still marked.
+    sent = _db.session.get(Node, sid)
+    assert mara.put(f"/api/nodes/{sid}", json={
+        "content": sent.get_content(),
+        "privacy_level": "private"}).status_code == 200
+    assert not _can_read(app, "peter", sid)
+    me = mara.get("/api/cohort/me").get_json()["invitation"]
+    assert me["report"]["shared_with_founder"] is False
+    assert me["report"]["sent_at"] is not None
+    state = _redaction(app)
+    assert SECRET in state["text"]
+    assert state["ranges"] == [[at, at + len(SECRET)]]
+    # She restores it, blacks out another word, and sends again: the same
+    # node, its text replaced, no version keeping the earlier one.
+    other = REDACTION_DRAFT.index(OTHER)
+    _redact(app, {"ranges": [[other, other + len(OTHER)]]})
+    r = _send(app)
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["report"]["sent_node_id"] == sid
+    text = _db.session.get(Node, sid).get_content()
+    assert SECRET in text and OTHER not in text
+    assert _can_read(app, "peter", sid)
+    from backend.models import NodeVersion
+    assert NodeVersion.query.filter_by(node_id=sid).count() == 0
+
+
+def test_r3_the_introduction_reads_only_what_was_not_blacked_out(
+        app, _stubs):
+    cid, codes = _admitted_group(app)
+    _own_draft(app, codes["mara"], REDACTION_DRAFT)
+    at = REDACTION_DRAFT.index(SECRET)
+    _redact(app, {"add": [at, at + len(SECRET)],
+                  "free_text": "FREE-FOR-PETER-ONLY"})
+    r = _client(app, "mara").post("/api/cohort/intro/draft")
+    assert r.status_code == 202, r.get_json()
+    call = _stubs[-1]
+    assert SECRET not in call["text"] and "[redacted]" in call["text"]
+    assert "FREE-FOR-PETER-ONLY" not in call["text"]
+    assert OTHER in call["text"]
+    assert "[redacted]" in call["system"]
+
+
+def test_r3_delete_my_account_is_the_existing_scheduled_deletion(app):
+    """"Delete my account and all my data" on the report page is the
+    Account page's deletion: POST /api/account/delete, scheduled, with
+    the grace period after which it is gone; the founder can no longer
+    read what she sent."""
+    _code, _root, _nodes = _interviewed(app)
+    _own_draft(app, _code, REDACTION_DRAFT)
+    sid = _send(app).get_json()["report"]["sent_node_id"]
+    assert _can_read(app, "peter", sid)
+    mara_id = _user("mara").id
+    r = _client(app, "mara").post("/api/account/delete",
+                                  json={"confirm": "mara"})
+    assert r.status_code == 202, r.get_json()
+    from backend.utils.account_deletion import ACCOUNT_DELETION_GRACE_DAYS
+    assert r.get_json()["status"] == "scheduled"
+    assert r.get_json()["grace_days"] == ACCOUNT_DELETION_GRACE_DAYS == 30
+    assert _db.session.get(User, mara_id).deleted_at is not None
+    assert not _can_read(app, "peter", sid)
+
+
+def test_r3_a_cohort_without_a_group_has_only_the_letter_and_reflection(app):
+    cid = _cohort(app)
+    p = _client(app, "peter")
+    r = p.put(f"/api/admin/cohorts/{cid}", json={"offers_group": False})
+    assert r.status_code == 200 and r.get_json()["cohort"][
+        "offers_group"] is False
+    assert p.put(f"/api/admin/cohorts/{cid}", json={
+        "offers_group": "no"}).status_code == 400
+    code = _invite_r3(app, cid)
+    _claim(app, "mara", code)
+    c = _client(app, "mara")
+    me = c.get("/api/cohort/me").get_json()["invitation"]
+    assert me["cohort"]["offers_group"] is False and me["booking_url"] is None
+    user = c.get("/api/dashboard/").get_json()["user"]
+    assert user["cohort"]["offers_group"] is False
+    assert user["cohort"]["report_step_done"] is True
+    for method, path in (("post", "/api/cohort/interview/start"),
+                         ("post", "/api/cohort/report/draft"),
+                         ("get", "/api/cohort/report/redaction"),
+                         ("put", "/api/cohort/report/redaction"),
+                         ("post", "/api/cohort/report/send"),
+                         ("post", "/api/cohort/report/skip"),
+                         ("post", "/api/cohort/intro/draft"),
+                         ("get", "/api/cohort/intro")):
+        r = getattr(c, method)(path, json={})
+        assert r.status_code == 409, (path, r.get_json())
+        assert r.get_json()["code"] == "cohort_no_group", path
+    assert p.get("/api/cohort/page").get_json()["code"] == "cohort_no_group"
+    iid = _inv(code).id
+    for action in ("call_done", "admit"):
+        r = p.post(f"/api/admin/cohorts/{cid}/invitations/{iid}/{action}")
+        assert r.status_code == 409 and r.get_json()["code"] == "cohort_no_group"
+    # The reflection is there, as for everyone.
+    r = c.post("/api/cohort/reflection/start", json={"mode": "text"})
+    assert r.status_code == 202, r.get_json()
+
+
+def test_r3_the_profile_banner_shows_after_a_first_session_until_seen(app):
+    from backend.models import UserProfile
+    cid = _cohort(app)
+    code = _invite_r3(app, cid)
+    _claim(app, "mara", code)
+    c = _client(app, "mara")
+
+    def fields():
+        cohort = c.get("/api/dashboard/").get_json()["user"]["cohort"]
+        return cohort["profile_seen"], cohort["profile_banner"]
+    # No prepared profile: no banner, nothing to see.
+    assert fields() == (True, False)
+    _db.session.add(UserProfile(user_id=_user("mara").id,
+                                content="Mara, a boat builder.",
+                                generated_by="gpt-5", ai_usage="chat"))
+    _db.session.commit()
+    # Before her first reflection or interview: not yet.
+    assert fields() == (False, False)
+    c.post("/api/cohort/reflection/start", json={"mode": "text"})
+    assert fields() == (False, True)
+    # She opens her profile (or dismisses it): gone for good.
+    r = c.post("/api/cohort/profile-seen")
+    assert r.status_code == 200
+    assert r.get_json() == {"profile_seen": True, "profile_banner": False}
+    assert fields() == (True, False)
+    _start(app)
+    assert fields() == (True, False)
+    # Accounts outside a cohort: no field at all.
+    assert _client(app, "ben").get("/api/dashboard/").get_json()["user"][
+        "cohort"] is None
+    assert _client(app, "ben").post(
+        "/api/cohort/profile-seen").status_code == 404
+
+
+def test_r3_with_the_flag_off_the_new_routes_are_404(app):
+    cid = _cohort(app)
+    code = _invite_r3(app, cid)
+    _claim(app, "mara", code)
+    app.config["COHORT_V1"] = False
+    c = _client(app, "mara")
+    for method, path in (("post", "/api/cohort/reflection/start"),
+                         ("get", "/api/cohort/report/redaction"),
+                         ("put", "/api/cohort/report/redaction"),
+                         ("post", "/api/cohort/profile-seen")):
+        assert getattr(c, method)(path, json={}).status_code == 404, path
+    assert app.test_client().get(f"/api/invitation/{code}").status_code == 404
+    assert "cohort" not in c.get("/api/dashboard/").get_json()["user"]
+
+
+def test_r3_the_founders_form_holds_the_three_parts_until_accepted(app):
+    cid = _cohort(app)
+    p = _client(app, "peter")
+    r = p.put(f"/api/admin/cohorts/{cid}", json={
+        "group_about": "Eight people, two calls."})
+    assert r.get_json()["cohort"]["group_about"] == "Eight people, two calls."
+    code = _invite_r3(app, cid)
+    iid = _inv(code).id
+    r = p.put(f"/api/admin/cohorts/{cid}/invitations/{iid}", json={
+        "letter_private": "Changed private part.", "first_question": ""})
+    assert r.status_code == 200, r.get_json()
+    row = r.get_json()["invitation"]
+    assert row["letter"] == LETTER
+    assert row["letter_private"] == "Changed private part."
+    assert row["first_question"] is None
+    r = p.put(f"/api/admin/cohorts/{cid}/invitations/{iid}", json={
+        "first_question": "Q" * 2001})
+    assert r.status_code == 400
+    _claim(app, "mara", code)
+    r = p.put(f"/api/admin/cohorts/{cid}/invitations/{iid}", json={
+        "letter_private": "Too late."})
+    assert r.status_code == 409
+    me = _client(app, "mara").get("/api/cohort/me").get_json()["invitation"]
+    assert me["letter_private"] == "Changed private part."
+    assert me["cohort"]["group_about"] == "Eight people, two calls."
+    # The interview reads what the group is.
+    text = _db.session.get(Node, _start(app)["interview_node_id"]
+                           ).get_content()
+    assert "Eight people, two calls." in text and "{group_about}" not in text
+
+
+def test_r3_a_report_sent_in_an_earlier_round_still_reads_as_sent(app):
+    """A local row from round 2: the draft itself was shared with the
+    founder. It reads as sent; taking it back works as before, and the
+    redaction page then sends a new node."""
+    _code, _root, _nodes = _interviewed(app)
+    rid = _own_draft(app, _code, REDACTION_DRAFT)
+    from backend.routes.nodes import share_entry
+    with app.test_request_context():
+        share_entry(_db.session.get(Node, rid), _user("mara"), {
+            "circle_ids": [], "circle_usernames": ["peter"]})
+    inv = _inv(_code)
+    inv.report_sent_at = datetime.utcnow()
+    _db.session.commit()
+    report = _client(app, "mara").get("/api/cohort/report").get_json()[
+        "report"]
+    assert report["shared_with_founder"] is True
+    assert report["sent_node_id"] == rid
+    node = _db.session.get(Node, rid)
+    assert _client(app, "mara").put(f"/api/nodes/{rid}", json={
+        "content": node.get_content(),
+        "privacy_level": "private"}).status_code == 200
+    r = _send(app)
+    assert r.status_code == 200
+    assert r.get_json()["report"]["sent_node_id"] != rid

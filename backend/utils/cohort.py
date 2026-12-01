@@ -38,6 +38,7 @@ from backend.models import (
 logger = logging.getLogger(__name__)
 
 INTERVIEW_KEY = "cohort_interview"
+REFLECTION_KEY = "cohort_first_reflection"
 REPORT_KEY = "cohort_report"
 INTRO_KEY = "cohort_intro"
 
@@ -71,6 +72,20 @@ RUNNING = (PENDING, PROCESSING)
 STARTED_AT = {"report_task_status": "report_task_started_at",
               "intro_task_status": "intro_task_started_at"}
 
+# Round 3 (2026-12-01), heuristics named in FIRST-COHORT-PR.md.
+# Redactions one report may hold (a person blacks out phrases, not
+# thousands of single letters; a request beyond it is refused).
+MAX_REDACTIONS = 1000
+# The free section ("Anything else Peter should know?"), in characters.
+MAX_FREE_CHARS = 10_000
+# The heading the free section is sent under, after the redacted draft.
+FREE_HEADING = "Anything else"
+# What every redacted character becomes in the text the founder reads.
+REDACTION_CHAR = "█"
+# What a run of redacted characters becomes in the text the introduction
+# is drafted from (the model never reads what was blacked out).
+REDACTED_FOR_MODEL = "[redacted]"
+
 # ── Plain sentences the routes answer with ──────────────────────────────
 NOT_FOUND = "Not found"
 NO_INVITATION = "You have no invitation to a group."
@@ -103,6 +118,22 @@ DECLINE_NOT_YOURS = ("Only the person who accepted this invitation can "
                      "decline it.")
 DECLINE_NOT_FOR_YOU = ("This invitation is for someone else, so only they "
                        "can decline it.")
+# Round 3.
+NO_GROUP = "This invitation has no group to join."
+AI_OFF_REFLECTION = ("Your account is set to No AI, so Loore can't hold "
+                     "this conversation.")
+REPORT_NOTHING_TO_SEND = ("There is nothing to send yet. Write something "
+                          "under \"Anything else\", or ask Loore for a "
+                          "draft.")
+REPORT_SENT_TAKE_BACK = ("The report has been sent. Take it back first to "
+                         "change it.")
+REDACTIONS_EXIST = ("Drafting again discards your redactions. Confirm it "
+                    "to go on.")
+REPORT_CHANGED = ("Your report changed in another window. Check it again, "
+                  "then send.")
+REDACTION_INVALID = ("That part of the report is no longer there. Reload "
+                     "the page.")
+NO_DRAFT = "There is no draft to redact."
 
 
 def cohort_circle_text(cohort):
@@ -174,11 +205,19 @@ def is_live(inv):
     return inv is not None and inv.declined_at is None and inv.closed_at is None
 
 
+def offers_group(cohort):
+    """The cohort offers the group (the interview, the report, the call,
+    the group page). A row from before the column (NULL) does."""
+    return cohort is not None and cohort.offers_group is not False
+
+
 def invitation_state(inv):
     """The one state the founder's line shows, from the timestamps:
     declined > closed > admitted > call_done > report_sent |
     report_skipped (the later of the two) > report_drafted >
-    interview_started > claimed > opened > invited."""
+    interview_started > reflection_started > claimed > opened >
+    invited. The reflection runs beside the interview: an interview
+    begun shows over it."""
     if inv.declined_at:
         return "declined"
     if inv.closed_at:
@@ -196,6 +235,8 @@ def invitation_state(inv):
         return "report_drafted"
     if inv.interview_started_at:
         return "interview_started"
+    if inv.reflection_started_at:
+        return "reflection_started"
     if inv.claimed_at or inv.user_id:
         return "claimed"
     if inv.first_opened_at:
@@ -269,7 +310,13 @@ def stamp_of(when):
     return when.isoformat() if when is not None else None
 
 
-def report_step_done(inv):
+def report_step_done(inv, cohort=None):
+    """Nothing more to do in the report step: sent, or (an earlier
+    round's) "Send nothing", or a cohort that offers no group."""
+    if cohort is None:
+        cohort = db.session.get(Cohort, inv.cohort_id)
+    if not offers_group(cohort):
+        return True
     return bool(inv.report_sent_at or inv.report_skipped_at)
 
 
@@ -867,42 +914,118 @@ def _plain(text):
     return (text or "").replace("{", "(").replace("}", ")")
 
 
+def personal_letter(inv):
+    """The parts of the letter written for this person: the public one,
+    then the private one (each only when there). Reads the letter: for
+    the person's own prompts and their own page."""
+    parts = [p for p in (inv.get_letter().strip(),
+                         inv.get_letter_private().strip()) if p]
+    return "\n\n".join(parts)
+
+
+def _fill(section, values):
+    """*section* with each placeholder of *values* filled, in one pass:
+    text filled in for one placeholder is never searched for another."""
+    pattern = re.compile("|".join(re.escape(k) for k in values))
+    return pattern.sub(lambda m: values[m.group(0)], section)
+
+
+def _base_prompt(user_id, mode):
+    from backend.utils.prompts import get_user_prompt
+    return get_user_prompt(
+        user_id, "voice" if mode == "voice" else "textmode") or ""
+
+
 def compose_interview_prompt(user_id, cohort, inv, mode):
     """The interview thread's prompt text: the person's own agentic
     prompt for *mode* (their Voice or Text prompt, edited or Loore's),
-    then the interview section with the cohort's name and about, the
-    founder's name, the person's letter and whether a profile was
-    prepared for them filled in. Reads the letter."""
-    from backend.utils.prompts import get_user_prompt, load_default_prompt
-    base = get_user_prompt(
-        user_id, "voice" if mode == "voice" else "textmode") or ""
+    then the interview section with the cohort's name, the part of the
+    letter everyone reads, what the group is, the founder's name, the
+    letter written for the person (public and private parts) and whether
+    a profile was prepared for them filled in. Never the question stored
+    for the private reflection (round 3: the interview must not ask it).
+    Reads the letter."""
+    from backend.utils.prompts import load_default_prompt
     section = load_default_prompt(INTERVIEW_KEY) or ""
-    values = {
+    section = _fill(section, {
         "{founder_name}": _plain(founder_name(cohort)),
         # The name the web app's link back to /cohort carries (the NavBar).
         "{cohort_name}": _plain(cohort.name or ""),
         "{profile_note}": (PROFILE_NOTE_YES if has_profile(user_id)
                            else PROFILE_NOTE_NO),
         "{cohort_about}": _plain(cohort.about or ""),
-        "{invitation_letter}": _plain(inv.get_letter()),
-    }
-    # One pass: text filled in for one placeholder is never searched for
-    # another.
-    pattern = re.compile("|".join(re.escape(k) for k in values))
-    section = pattern.sub(lambda m: values[m.group(0)], section)
-    return base.rstrip() + "\n\n" + section
+        "{group_about}": _plain(cohort.group_about or GROUP_ABOUT_DEFAULT),
+        "{invitation_letter}": _plain(personal_letter(inv)),
+    })
+    return _base_prompt(user_id, mode).rstrip() + "\n\n" + section
 
 
-def interview_prompt_version(user_id, text):
+# The private reflection's first message (round 3; Peter, 2026-12-01).
+# With a question stored on the invitation: privacy, where the question
+# comes from, then the question word for word. Without one: Peter's
+# default.
+REFLECTION_WITH_QUESTION = (
+    "Your first message is one or two short sentences and then the "
+    "question, nothing else. The sentences say that this conversation is "
+    "private (nobody else can read it, {founder_name} included), and that "
+    "a question was prepared for them from their public tweets, one that "
+    "they might benefit from asking themselves. Then ask the question "
+    "below, word for word, without changing, shortening or explaining "
+    "it:\n\n{first_question}")
+REFLECTION_DEFAULT = (
+    "Your first message is one or two short sentences and then one "
+    "question, nothing else. The sentences say that this conversation is "
+    "private (nobody else can read it, {founder_name} included). Then ask "
+    "them to reflect on what brought them into this moment in time, and "
+    "what their expectations from, or hopes for, Loore are.")
+# What the group is, when the founder wrote nothing of his own.
+GROUP_ABOUT_DEFAULT = ("A small group that meets on calls about how the "
+                       "arrival of transformative AI lands on each of them, "
+                       "and what they can do about it.")
+
+
+def reflection_opening_instruction(cohort, inv):
+    """The first-message instruction of the private reflection: with the
+    stored question word for word, or Peter's default. Reads the
+    question."""
+    question = inv.get_first_question().strip()
+    if question:
+        return _fill(REFLECTION_WITH_QUESTION, {
+            "{founder_name}": founder_name(cohort),
+            "{first_question}": question,
+        })
+    return _fill(REFLECTION_DEFAULT,
+                 {"{founder_name}": founder_name(cohort)})
+
+
+def compose_reflection_prompt(user_id, cohort, inv, mode):
+    """The private reflection's prompt text: the person's own agentic
+    prompt for *mode*, then the reflection section with the founder's
+    name, the letter written for the person and the first-message
+    instruction (the stored question word for word, or the default)
+    filled in. Reads the letter and the question."""
+    from backend.utils.prompts import load_default_prompt
+    section = load_default_prompt(REFLECTION_KEY) or ""
+    section = _fill(section, {
+        "{founder_name}": _plain(founder_name(cohort)),
+        "{invitation_letter}": _plain(personal_letter(inv)),
+        "{first_message}": _plain(reflection_opening_instruction(cohort,
+                                                                 inv)),
+    })
+    return _base_prompt(user_id, mode).rstrip() + "\n\n" + section
+
+
+def interview_prompt_version(user_id, text, key=INTERVIEW_KEY):
     """A prompt version of the person's own holding *text*, for the
-    interview thread's prompt node to link (so the thread renders,
-    caches and pins its documents like any agentic thread). Flushes."""
+    interview's (or the reflection's, *key*) thread's prompt node to
+    link (so the thread renders, caches and pins its documents like any
+    agentic thread). Flushes."""
     from backend.utils.prompts import PROMPT_DEFAULTS, default_prompt_hash
     version = UserPrompt(
-        user_id=user_id, prompt_key=INTERVIEW_KEY,
-        title=PROMPT_DEFAULTS[INTERVIEW_KEY]["title"],
+        user_id=user_id, prompt_key=key,
+        title=PROMPT_DEFAULTS[key]["title"],
         generated_by="cohort",
-        based_on_default_hash=default_prompt_hash(INTERVIEW_KEY))
+        based_on_default_hash=default_prompt_hash(key))
     version.set_content(text)
     db.session.add(version)
     db.session.flush()
@@ -921,6 +1044,17 @@ def interview_root(inv, user_id):
         return None
     root = db.session.get(Node, inv.interview_node_id)
     if not own_node(root, user_id) or root.get_prompt_key() != INTERVIEW_KEY:
+        return None
+    return root
+
+
+def reflection_root(inv, user_id):
+    """The invitation's private reflection thread root, when it is the
+    person's own, alive, reflection prompt node; else None."""
+    if inv is None or not inv.reflection_node_id:
+        return None
+    root = db.session.get(Node, inv.reflection_node_id)
+    if not own_node(root, user_id) or root.get_prompt_key() != REFLECTION_KEY:
         return None
     return root
 
@@ -1050,18 +1184,6 @@ def has_profile(user_id):
     return bool(latest and latest[0] in AI_ALLOWED and (latest[1] or 0) > 0)
 
 
-def report_template(cohort):
-    """The report's headings, for a person who writes it themselves:
-    the form the report prompt asks the model for."""
-    from backend.utils.prompts import load_default_prompt
-    text = load_default_prompt(REPORT_KEY) or ""
-    marker = "in this form:"
-    form = text[text.index(marker) + len(marker):] if marker in text else ""
-    lines = [ln for ln in form.splitlines() if ln.startswith("#")]
-    name = founder_name(cohort)
-    return "\n\n".join(ln.replace("{founder_name}", name) for ln in lines) + "\n"
-
-
 def report_prompt(cohort):
     from backend.utils.prompts import load_default_prompt
     return (load_default_prompt(REPORT_KEY) or "").replace(
@@ -1071,6 +1193,199 @@ def report_prompt(cohort):
 def intro_prompt():
     from backend.utils.prompts import load_default_prompt
     return load_default_prompt(INTRO_KEY) or ""
+
+
+# ── The report by redaction (round 3) ───────────────────────────────────
+#
+# Peter, 2026-12-01: the person gets the report draft and can only select
+# parts of it and black them out ("the black box character, that would
+# replace each character that was selected"), and undo; then a free
+# section; then send it, or delete the account. The draft stays the
+# person's private node and is never shared. The redactions are ranges
+# on it, kept here. What the founder reads is a new node of the person's,
+# built on the server from the draft, the ranges and the free section:
+# the text under a redaction never leaves the person's own draft.
+#
+# Offsets are in code points (Python's str indexes; the web app converts
+# from the browser's UTF-16). A range never covers a line break or the
+# markdown markers that open a line (a heading's #s, a list's bullet or
+# number, a quote's >, the indentation): the characters are blacked out
+# and the structure stays, so a redacted heading is still a heading.
+
+_LINE_MARKERS = re.compile(
+    r"[ \t]*(?:>[ \t]?)*[ \t]*"
+    r"(?:#{1,6}(?=[ \t]|$)[ \t]*"
+    r"|[-*+](?=[ \t])[ \t]+(?:\[[ xX]\][ \t]+)?"
+    r"|\d{1,9}[.)](?=[ \t])[ \t]+)?")
+
+
+def _redactable_spans(text):
+    """[(start, end)] of each line's part that may be blacked out: after
+    its opening markers, before its line break (and a CR before it)."""
+    spans, start = [], 0
+    for line in text.split("\n"):
+        end = start + len(line)
+        body_end = end - 1 if line.endswith("\r") else end
+        body_start = start + _LINE_MARKERS.match(line).end()
+        if body_start < body_end:
+            spans.append((body_start, body_end))
+        start = end + 1
+    return spans
+
+
+def _merge(ranges):
+    """Overlapping or touching ranges become one; sorted."""
+    out = []
+    for s, e in sorted(ranges):
+        if out and s <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], e)
+        else:
+            out.append([s, e])
+    return [tuple(r) for r in out]
+
+
+def _valid_pairs(ranges, length):
+    """*ranges* as [(start, end)] ints within a text of *length*, or
+    raises CohortError: a range that does not fit the draft (another
+    version of it, or a made-up one) is refused, not clipped."""
+    if not isinstance(ranges, list) or len(ranges) > MAX_REDACTIONS:
+        raise CohortError(REDACTION_INVALID, 400,
+                          code="cohort_redaction_invalid")
+    pairs = []
+    for r in ranges:
+        if (not isinstance(r, (list, tuple)) or len(r) != 2
+                or not all(isinstance(x, int) and not isinstance(x, bool)
+                           for x in r)
+                or not 0 <= r[0] < r[1] <= length):
+            raise CohortError(REDACTION_INVALID, 400,
+                              code="cohort_redaction_invalid")
+        pairs.append((r[0], r[1]))
+    return pairs
+
+
+def normalize_redactions(text, ranges):
+    """The redactions *ranges* on *text*, as stored: validated (refused
+    when one does not fit), cut to the parts of each line that may be
+    blacked out (never a line break or a line's opening markers), and
+    merged where they overlap or touch. Raises CohortError."""
+    pairs = _valid_pairs(ranges, len(text))
+    spans = _redactable_spans(text)
+    pieces = []
+    for s, e in pairs:
+        for a, b in spans:
+            lo, hi = max(s, a), min(e, b)
+            if lo < hi:
+                pieces.append((lo, hi))
+    merged = _merge(pieces)
+    if len(merged) > MAX_REDACTIONS:
+        raise CohortError(REDACTION_INVALID, 400,
+                          code="cohort_redaction_invalid")
+    return merged
+
+
+def redacted_text(text, ranges):
+    """*text* with every character of *ranges* replaced by REDACTION_CHAR
+    (spaces too: one continuous bar), line breaks kept."""
+    chars = list(text)
+    for s, e in ranges:
+        for i in range(max(0, s), min(e, len(chars))):
+            if chars[i] not in "\r\n":
+                chars[i] = REDACTION_CHAR
+    return "".join(chars)
+
+
+def text_for_model(text, ranges):
+    """*text* with each redacted range replaced by REDACTED_FOR_MODEL:
+    what a model may read of a redacted report (the introduction's
+    draft). The blacked-out characters are not in it."""
+    out, at = [], 0
+    for s, e in sorted(ranges):
+        out.append(text[at:s])
+        out.append(REDACTED_FOR_MODEL)
+        at = e
+    out.append(text[at:])
+    return "".join(out)
+
+
+def draft_base(node):
+    """Which version of the draft *node* redactions belong to: its id and
+    how many times it was edited (every edit through the node route keeps
+    a NodeVersion). No text is read."""
+    from backend.models import NodeVersion
+    edits = db.session.query(func.count(NodeVersion.id)).filter(
+        NodeVersion.node_id == node.id).scalar() or 0
+    return f"{node.id}:{edits}"
+
+
+def stored_redactions(inv, draft):
+    """The redactions kept for *draft* (the person's report node), or []
+    when there are none or they were set on another draft or another
+    version of it (a new draft, or an edit made elsewhere)."""
+    if draft is None or not inv.report_redactions:
+        return []
+    if inv.report_redaction_base != draft_base(draft):
+        return []
+    import json
+    try:
+        return [tuple(r) for r in json.loads(inv.report_redactions)]
+    except (TypeError, ValueError):
+        return []
+
+
+def set_redactions(inv, draft, ranges):
+    """Keep *ranges* (normalized) for *draft* and count the change. The
+    caller commits."""
+    import json
+    inv.report_redactions = (json.dumps([list(r) for r in ranges],
+                                        separators=(",", ":"))
+                             if ranges else None)
+    inv.report_redaction_base = draft_base(draft) if draft else None
+    inv.report_redaction_rev = (inv.report_redaction_rev or 0) + 1
+
+
+def clear_redactions(inv):
+    """A new draft replaced the old one: its redactions go (the caller
+    commits)."""
+    if inv.report_redactions or inv.report_redaction_base:
+        inv.report_redactions = None
+        inv.report_redaction_base = None
+        inv.report_redaction_rev = (inv.report_redaction_rev or 0) + 1
+
+
+def redaction_version(inv, draft, free):
+    """An opaque token for the state the person sees: the count of
+    redaction changes, and which draft and free-section nodes at which
+    edit. A send or a change made on another state is refused. Ids and
+    counts only."""
+    def part(node):
+        return draft_base(node) if node is not None else "-"
+    return (f"{inv.report_redaction_rev or 0}.{part(draft)}."
+            f"{part(free)}")
+
+
+def intro_source_text(inv, draft):
+    """What the introduction is drafted from: the person's draft with
+    each redacted part replaced by REDACTED_FOR_MODEL (the free section
+    was for the founder only). "" when nothing unredacted is left. Reads
+    the draft."""
+    if draft is None:
+        return ""
+    text = text_for_model(draft.get_content() or "",
+                          stored_redactions(inv, draft)).strip()
+    if not text.replace(REDACTED_FOR_MODEL, "").strip():
+        return ""
+    return text
+
+
+def report_text_to_send(draft_text, ranges, free_text):
+    """What the founder reads: the draft with every redacted character
+    replaced (line breaks kept), then the free section, word for word,
+    under its heading when there is one."""
+    body = redacted_text(draft_text or "", ranges).rstrip()
+    parts = [body] if body.strip() else []
+    if (free_text or "").strip():
+        parts.append(f"## {FREE_HEADING}\n\n{free_text}")
+    return "\n\n".join(parts)
 
 
 # ── The group's circle ──────────────────────────────────────────────────
@@ -1315,6 +1630,24 @@ def user_fields(user):
             "cohort_waitlist": waitlist_fields(user)}
 
 
+def profile_banner_fields(inv, user):
+    """``profile_seen`` and ``profile_banner`` of the current user's
+    ``cohort`` (round 3; Peter, 2026-12-01): an account that accepted an
+    invitation and has a prepared profile is asked once, after its first
+    reflection or interview, whether it has seen it; the question goes
+    for good once the profile page is opened or it is dismissed.
+    ``profile_seen`` is False while the profile page visit still counts
+    (the page reports it); ``profile_banner`` says to show the banner
+    now. Reads no content (the profile's length)."""
+    if inv is None or not is_claimed(inv) or inv.user_id != user.id:
+        return {"profile_seen": True, "profile_banner": False}
+    if inv.profile_banner_done_at is not None or not profile_prepared(
+            user.id):
+        return {"profile_seen": True, "profile_banner": False}
+    begun = bool(inv.reflection_started_at or inv.interview_started_at)
+    return {"profile_seen": False, "profile_banner": begun}
+
+
 def _cohort_role_fields(user):
     inv = invitation_for_user(user.id)
     if is_live(inv):
@@ -1324,11 +1657,15 @@ def _cohort_role_fields(user):
             "slug": cohort.slug if cohort else None,
             "role": "member" if inv.admitted_at else "invited",
             "state": invitation_state(inv),
-            "report_step_done": report_step_done(inv),
+            "report_step_done": report_step_done(inv, cohort),
+            "offers_group": offers_group(cohort),
+            **profile_banner_fields(inv, user),
         }}
     owned = owned_cohorts(user.id)
     if owned:
         return {"cohort": {"name": owned[0].name, "slug": owned[0].slug,
                            "role": "founder", "state": None,
-                           "report_step_done": True}}
+                           "report_step_done": True,
+                           "offers_group": offers_group(owned[0]),
+                           "profile_seen": True, "profile_banner": False}}
     return {"cohort": None}

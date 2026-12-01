@@ -8,8 +8,9 @@ edit wins.
 
 * The report reads the person's own interview thread and nothing else
   (utils/cohort.interview_transcript: their nodes, AI-readable only).
-* The introduction reads the current text of the person's own report
-  node, their edited version, never the interview.
+* The introduction reads the person's own report draft with every part
+  they blacked out replaced by a marker (utils/cohort.intro_source_text),
+  never the interview, never the text under a redaction.
 
 The model is the person's own, chosen the way their replies are
 (llm_nodes.pick_model_for_generation): never another provider. The call
@@ -182,6 +183,10 @@ def run_report_draft(invitation_id, stamp=None):
             return None
         node = _save_node(user, draft, sources)
         inv.report_node_id = node.id
+        # The redactions were made on the draft this one replaces: they
+        # go now, not when the new draft was asked for (a failed draft
+        # leaves the old one and its redactions as they were).
+        ch.clear_redactions(inv)
         inv.report_written_by_model = True
         inv.report_drafted_at = datetime.utcnow()
         inv.report_task_status = ch.DONE
@@ -210,8 +215,9 @@ def run_intro_draft(invitation_id, stamp=None):
             inv.intro_task_status = ch.FAILED
             db.session.commit()
             return None
-        # The report as the person left it: their edit, not the draft.
-        text = (report.get_content() or "").strip()
+        # The report as the person sent it: the draft with what they
+        # blacked out left out (each part marked, never its text).
+        text = ch.intro_source_text(inv, report)
         if not text:
             inv.intro_task_status = ch.NOTHING
             db.session.commit()

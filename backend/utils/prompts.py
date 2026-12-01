@@ -55,12 +55,21 @@ PROMPT_DEFAULTS = {
     # and introduction drafts always run on these files. The interview
     # file is the section added after the person's own agentic prompt in
     # their interview thread, with {cohort_name}, {cohort_about},
-    # {founder_name}, {invitation_letter} and {profile_note} filled in when
-    # the thread starts; the thread's
-    # prompt node shows the whole text.
+    # {group_about}, {founder_name}, {invitation_letter} and
+    # {profile_note} filled in when the thread starts; the thread's
+    # prompt node shows the whole text. The first reflection's file
+    # (round 3) is the section added in the private reflection's thread,
+    # with {founder_name}, {invitation_letter} and {first_message} (the
+    # stored question word for word, or the default) filled in.
     'cohort_interview': {
         'title': 'Interview',
         'file': 'cohort_interview.txt',
+        'cohort': True,
+        'fixed': True,
+    },
+    'cohort_first_reflection': {
+        'title': 'First reflection',
+        'file': 'cohort_first_reflection.txt',
         'cohort': True,
         'fixed': True,
     },
