@@ -169,6 +169,7 @@ export const REPORT_TEXT = {
   deleteAccount: 'Delete my account and all my data',
   closeLine: 'You can also close this page. Everything is kept, and you can come back.',
   cleared: 'Your draft was changed elsewhere, so the parts you had blacked out show again. Check it before you send.',
+  changed: 'The report changed. Look at it again before sending.',
   linkSent: (email) => `Check your email: Loore sent a confirmation link to ${email}. Nothing changes until you open it and confirm there.`,
   more: 'More to say? Continue the interview, then ask Loore to draft again.',
   draftAgain: 'Draft again',
@@ -217,11 +218,15 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
   const [cleared, setCleared] = useState(false);
   const [askRestoreAll, setAskRestoreAll] = useState(false);
   const [askDraftAgain, setAskDraftAgain] = useState(false);
-  const [askSend, setAskSend] = useState(false);
+  // The version on screen when Send's dialog opened (null: closed). Send
+  // sends exactly that state, or nothing.
+  const [confirmVersion, setConfirmVersion] = useState(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [linkSent, setLinkSent] = useState(false);
   const version = useRef(null);
   const queue = useRef(Promise.resolve(true));
+  // A change of this page's was refused since the dialog opened.
+  const refused = useRef(false);
 
   const apply = useCallback((redaction) => {
     version.current = redaction.version;
@@ -255,6 +260,7 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
         const data = err.response && err.response.data;
         if (data && data.redaction) apply(data.redaction);
         setError(errorSentence(err));
+        refused.current = true;
         return false;
       } finally {
         setBusy(false);
@@ -271,17 +277,31 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
     return () => clearTimeout(timer);
   }, [free, freeDirty, put]);
 
-  const send = async () => {
-    setAskSend(false);
-    setSending(true);
+  // Send: first every change of this page's is saved; then the dialog
+  // opens on the state now on screen, with editing off while it is open.
+  const askToSend = async () => {
     setError('');
-    if (freeDirty && !(await put({ free_text: free }))) {
-      setSending(false);
+    refused.current = false;
+    if (freeDirty && !(await put({ free_text: free }))) return;
+    await queue.current;
+    if (refused.current) return;
+    setConfirmVersion(version.current);
+  };
+
+  const send = async () => {
+    const seen = confirmVersion;
+    setConfirmVersion(null);
+    await queue.current;
+    // The state changed since the dialog opened (a refused change, a new
+    // draft elsewhere): nothing is sent; the person looks again.
+    if (refused.current || version.current !== seen) {
+      setError(REPORT_TEXT.changed);
       return;
     }
-    await queue.current;
+    setSending(true);
+    setError('');
     try {
-      await api.post('/cohort/report/send', { version: version.current });
+      await api.post('/cohort/report/send', { version: seen });
       if (onSent) onSent();
       await onChanged();
     } catch (err) {
@@ -327,7 +347,8 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
   let lead;
   if (!hasDraft) lead = REPORT_TEXT.noDraft(founder);
   else lead = state.written_by_loore ? REPORT_TEXT.redact(founder) : REPORT_TEXT.own(founder);
-  const working = busy || sending;
+  const confirming = confirmVersion !== null;
+  const working = busy || sending || confirming;
 
   return (
     <>
@@ -350,7 +371,7 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
         <label htmlFor="cohort-free-text" style={{ ...textStyle, color: 'var(--text-primary)' }}>
           {hasDraft ? REPORT_TEXT.freeLabel(founder) : REPORT_TEXT.freeLabelAlone(founder)}
         </label>
-        <textarea id="cohort-free-text" value={free} disabled={sending}
+        <textarea id="cohort-free-text" value={free} disabled={sending || confirming}
           onChange={(e) => setFree(e.target.value)}
           style={{
             width: '100%', boxSizing: 'border-box', minHeight: hasDraft ? '110px' : '220px',
@@ -364,7 +385,7 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
       </div>
       <p style={readersStyle}>{REPORT_TEXT.readers(founder)}</p>
       <div style={rowStyle}>
-        <button type="button" style={accentButton} disabled={working} onClick={() => setAskSend(true)}>
+        <button type="button" style={accentButton} disabled={working} onClick={askToSend}>
           {sending ? 'Sending…' : REPORT_TEXT.send(founder)}
         </button>
         <button type="button" disabled={working}
@@ -384,12 +405,12 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
       )}
       {more(hasDraft ? () => setAskDraftAgain(true) : null, working)}
       <CircleConfirmDialog
-        open={askSend}
+        open={confirming}
         title={REPORT_TEXT.sendTitle(founder)}
         body={REPORT_TEXT.sendBody(founder)}
         confirmLabel={REPORT_TEXT.send(founder)}
-        busy={working}
-        onClose={() => setAskSend(false)}
+        busy={busy || sending}
+        onClose={() => setConfirmVersion(null)}
         onConfirm={send}
       />
       <CircleConfirmDialog

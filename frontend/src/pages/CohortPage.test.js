@@ -583,7 +583,9 @@ test('report drafted: the draft to black out, the one reader named, Send to Pete
   fireEvent.change(screen.getByLabelText('Anything else Peter should know?'),
     { target: { value: 'My own words.' } });
   // One confirmation that says it again.
-  fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
+  });
   expect(mockPost).not.toHaveBeenCalled();
   const dialog = screen.getByRole('dialog');
   expect(dialog).toHaveTextContent("Once sent, Peter can read it, and it can't be taken back.");
@@ -726,7 +728,9 @@ test('a send refused because the report changed elsewhere shows the state now', 
     } },
   };
   await renderPage();
-  fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
+  });
   await act(async () => {
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Send to Peter' }));
   });
@@ -854,7 +858,9 @@ test('the call step never sends: "Read and send the report" opens the report pag
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Read and send the report' }));
   });
-  fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
+  });
   await act(async () => {
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Send to Peter' }));
   });
@@ -903,4 +909,47 @@ test('why the opening failed stays on screen after the step changes, with the wa
   expect(screen.getByRole('button', { name: 'Continue in text' })).toBeInTheDocument();
   expect(screen.getByRole('alert')).toHaveTextContent(
     'This thread is too long for a reply. You can try again with the buttons above.');
+});
+
+test('a change refused while Send waits for its saves: no dialog, nothing sent, the state now on screen', async () => {
+  setMe(drafted());
+  routes.get['/cohort/report/redaction'] = { redaction: REDACTION() };
+  let refuse;
+  routes.put['/cohort/report/redaction'] = () => new Promise((resolve, reject) => { refuse = reject; });
+  mockPut.mockImplementation(() => routes.put['/cohort/report/redaction']());
+  await renderPage();
+  fireEvent.change(screen.getByLabelText('Anything else Peter should know?'), { target: { value: 'More.' } });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
+  });
+  // The save is on its way: no dialog yet.
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await act(async () => {
+    refuse({ response: { status: 409, data: {
+      error: 'Your report changed in another window. Check it again, then send.',
+      code: 'cohort_report_changed',
+      redaction: REDACTION({ text: '# A new draft\n\nNEW-DRAFT-TEXT\n', version: '9.160:0.-' }),
+    } } });
+  });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(mockPost).not.toHaveBeenCalledWith('/cohort/report/send', expect.anything());
+  expect(screen.getByTestId('redaction-text')).toHaveTextContent('NEW-DRAFT-TEXT');
+  expect(screen.getByRole('alert')).toHaveTextContent('Your report changed in another window.');
+});
+
+test('while Send asks, nothing can be changed, and it sends the state it showed', async () => {
+  setMe(drafted());
+  routes.get['/cohort/report/redaction'] = { redaction: REDACTION() };
+  routes.post['/cohort/report/send'] = { report: {} };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
+  });
+  const dialog = screen.getByRole('dialog');
+  expect(screen.getByLabelText('Anything else Peter should know?')).toBeDisabled();
+  expect(screen.queryByRole('button', { name: 'Redact' })).toBeNull();
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Send to Peter' }));
+  });
+  expect(mockPost).toHaveBeenCalledWith('/cohort/report/send', { version: '3.140:0.-' });
 });
