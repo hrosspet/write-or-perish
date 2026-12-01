@@ -1276,6 +1276,7 @@ def _admin_invitation_json(inv):
         "id": inv.id,
         "x_handle": inv.x_handle,
         "username": user.username if user else None,
+        "account_deleted": bool(user and user.deleted_at),
         "state": ch.invitation_state(inv),
         "link": f"/invitation/{inv.code}",
         "letter": inv.get_letter(),

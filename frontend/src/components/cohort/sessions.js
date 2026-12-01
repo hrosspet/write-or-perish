@@ -13,7 +13,6 @@ export const INTERVIEW_TEXT = {
   openFailed: 'Loore could not start the conversation. Try again in a moment.',
   // After the reason: the buttons above are the way to try again.
   tryAgain: 'You can try again with the buttons above.',
-  comeBack: (name) => `When you are done, come back to this page with the "${name}" link at the top of the page, and press "I'm done: write the report".`,
   // The thread ends in an AI reply that will not come (tip_status).
   openingFailed: 'Loore could not write its first message.',
   replyFailed: 'Loore\'s last reply did not come through.',

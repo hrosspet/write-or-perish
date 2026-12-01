@@ -169,6 +169,13 @@ export function admitBody(inv, cohortName) {
   return `${personOf(inv)} joins ${cohortName} and can at once read everything the group has shared so far, introductions included. They get a note in Loore about the newest entries.`;
 }
 
+// The state, and a plain note when the person has deleted their account
+// (it is hidden for 30 days before the purge).
+function stateOf(inv) {
+  const state = STATE_LABELS[inv.state] || inv.state;
+  return inv.account_deleted ? `${state} · account deleted` : state;
+}
+
 function personOf(inv) {
   if (inv.x_handle && inv.username && inv.username.toLowerCase() !== inv.x_handle) {
     return `@${inv.x_handle} (Loore: @${inv.username})`;
@@ -648,7 +655,7 @@ function InvitationTable({ cohort, invitations, onChanged }) {
             <span style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>{personOf(inv)}</span>
             <CopyButton text={`${window.location.origin}${inv.link}`} title="Copy link" />
           </div>
-          <div style={{ color: 'var(--text-primary)' }}>{STATE_LABELS[inv.state] || inv.state}</div>
+          <div style={{ color: 'var(--text-primary)' }}>{stateOf(inv)}</div>
           <div style={{ color: 'var(--text-secondary)', fontSize: '0.82rem' }}>{timesOf(inv)}</div>
           {actionsOf(inv)}
           {editing === inv.id && letterEditorOf(inv)}
@@ -671,7 +678,7 @@ function InvitationTable({ cohort, invitations, onChanged }) {
               <React.Fragment key={inv.id}>
                 <tr>
                   <td style={cell}>{personOf(inv)}</td>
-                  <td style={{ ...cell, color: 'var(--text-primary)' }}>{STATE_LABELS[inv.state] || inv.state}</td>
+                  <td style={{ ...cell, color: 'var(--text-primary)' }}>{stateOf(inv)}</td>
                   <td style={{ ...cell, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
                     {timesOf(inv)}
                   </td>

@@ -632,7 +632,7 @@ test('selecting text and pressing Redact, or the Delete key, blacks it out (code
   expect(mockPut).toHaveBeenCalledWith('/cohort/report/redaction',
     { version: '3.140:0.-', add: [fear - 1, fear + 3] });
   // The blacked-out part is a bar now.
-  expect(screen.getByRole('button', { name: 'Blacked out: fear. Press to restore.' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Covered: fear. Press to restore.' })).toBeInTheDocument();
   // The Delete key does the same for a selection.
   const hope = text.indexOf('hope');
   await act(async () => { selectIn(box, hope, hope + 4); });
@@ -652,7 +652,7 @@ test('a bar offers Restore', async () => {
     redaction: REDACTION({ ranges: body.ranges, version: '4.140:0.-' }),
   });
   await renderPage();
-  fireEvent.click(screen.getByRole('button', { name: 'Blacked out: fear. Press to restore.' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Covered: fear. Press to restore.' }));
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
   });
@@ -735,7 +735,7 @@ test('a send refused because the report changed elsewhere shows the state now', 
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Send to Peter' }));
   });
   expect(screen.getByRole('alert')).toHaveTextContent('Your report changed in another window.');
-  expect(screen.getByRole('button', { name: /^Blacked out: / })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /^Covered: / })).toBeInTheDocument();
 });
 
 test('"Loore wrote this draft" only over a draft a model wrote', async () => {
@@ -880,11 +880,12 @@ test('a kept code is claimed, forgotten, and the letter opens', async () => {
   expect(mockSetUser).toHaveBeenCalled();
 });
 
-test('the start step says how to come back from the interview', async () => {
+test('the start step says what the interview is, not how to finish it', async () => {
   setMe(invitation());
   await renderPage();
-  expect(screen.getByText(INTERVIEW_TEXT.comeBack('First Eight'), { exact: false })).toBeInTheDocument();
-  expect(screen.getAllByText(/When you are done/)).toHaveLength(1);
+  expect(screen.getByText(/^An interview with Loore about how the arrival of AI is landing on you/)).toBeInTheDocument();
+  expect(screen.queryByText(/When you are done/)).toBeNull();
+  expect(screen.queryByText(/I'm done/)).toBeNull();
 });
 
 test('why the opening failed stays on screen after the step changes, with the way to try again', async () => {
@@ -984,7 +985,7 @@ test('bars dropped because the draft changed: said at once, and kept on screen u
   routes.get['/cohort/report/redaction'] = { redaction: REDACTION({ ranges: [[at, at + 4]] }) };
   routes.post['/cohort/report/send'] = {
     response: { status: 409, data: {
-      error: 'Your draft changed since you blacked parts of it out, so those parts are no longer marked. Check it again, then send.',
+      error: 'Your draft changed since you covered parts of it, so those parts are no longer marked. Check it again, then send.',
       code: 'cohort_report_changed',
       redaction: REDACTION({ ranges: [], cleared: true, version: '5.140:1.-' }),
     } },
@@ -996,13 +997,13 @@ test('bars dropped because the draft changed: said at once, and kept on screen u
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
   });
-  expect(within(screen.getByRole('dialog')).getByText(/^1 part is blacked out\./)).toBeInTheDocument();
+  expect(within(screen.getByRole('dialog')).getByText(/^1 part is covered\./)).toBeInTheDocument();
   await act(async () => {
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Send to Peter' }));
   });
   const notice = REPORT_TEXT.cleared('Peter');
   expect(screen.getByText(notice)).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: /^Blacked out: / })).toBeNull();
+  expect(screen.queryByRole('button', { name: /^Covered: / })).toBeNull();
   // Another change (her free section) does not take the notice away.
   fireEvent.change(screen.getByLabelText('Anything else Peter should know?'), { target: { value: 'More.' } });
   await act(async () => {
@@ -1010,7 +1011,7 @@ test('bars dropped because the draft changed: said at once, and kept on screen u
   });
   expect(screen.getByText(notice)).toBeInTheDocument();
   // The dialog says the facts of what would be sent now.
-  expect(within(screen.getByRole('dialog')).getByText(/^Nothing is blacked out\./)).toBeInTheDocument();
+  expect(within(screen.getByRole('dialog')).getByText(/^Nothing is covered\./)).toBeInTheDocument();
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
   fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
   expect(screen.queryByText(notice)).toBeNull();
@@ -1024,5 +1025,5 @@ test('the Send dialog counts the parts blacked out', async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send to Peter' }));
   });
   expect(screen.getByRole('dialog')).toHaveTextContent(
-    "2 parts are blacked out. Once sent, Peter can read it, and it can't be taken back. Nothing of the report changes afterwards.");
+    "2 parts are covered. Once sent, Peter can read it, and it can't be taken back. Nothing of the report changes afterwards.");
 });

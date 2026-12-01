@@ -24,7 +24,7 @@ export const CHOICE_TEXT = {
   onlyYou: 'Only you can read this conversation.',
   reflectionBegun: 'Your private reflection. Only you can read it.',
   interviewTitle: (name) => `Interview for ${name}`,
-  interviewText: (founder) => `An interview with Loore about how the arrival of AI is landing on you, and a report from it that you can black out in parts before you decide whether to send it to ${founder}. Then one call with ${founder}, and the group's calls.`,
+  interviewText: (founder) => `An interview with Loore about how the arrival of AI is landing on you, and a report from it that you can cover in parts before you decide whether to send it to ${founder}. Then one call with ${founder}, and the group's calls.`,
   interviewBegun: (name) => `Continue on the ${name} page`,
 };
 

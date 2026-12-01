@@ -1275,6 +1275,21 @@ def test_founder_routes_are_his_own_and_states_follow_the_steps(app):
     assert body["state_counts"] == {"claimed": 1}
 
 
+def test_the_admin_row_says_when_the_account_is_scheduled_for_deletion(app):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _claim(app, "mara", code)
+    p = _client(app, "peter")
+    rows = p.get(f"/api/admin/cohorts/{cid}/invitations").get_json()[
+        "invitations"]
+    assert rows[0]["account_deleted"] is False
+    _user("mara").deleted_at = datetime.utcnow()
+    _db.session.commit()
+    rows = p.get(f"/api/admin/cohorts/{cid}/invitations").get_json()[
+        "invitations"]
+    assert rows[0]["account_deleted"] is True
+
+
 def test_invitation_state_order():
     inv = CohortInvitation(code="x", cohort_id=1)
     assert ch.invitation_state(inv) == "invited"

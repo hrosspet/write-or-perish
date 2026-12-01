@@ -11,7 +11,7 @@ import {
 } from './sessions';
 import {
   Section, FoldedLetter, accentButton, quietButton,
-  textStyle, smallStyle, errorStyle, readersStyle, rowStyle, accentLinkStyle,
+  textStyle, smallStyle, errorStyle, rowStyle, accentLinkStyle,
 } from './cohortUi';
 import { DRAFTING, errorSentence, onDayText } from '../../utils/cohort';
 
@@ -60,10 +60,6 @@ export function StartStep({ inv, user, onChanged, onOpenFailed, openError }) {
     <>
       <CohortChoice inv={inv} user={user} onChanged={onChanged} onOpenFailed={onOpenFailed} />
       <OpenError text={openError} />
-      <p style={smallStyle}>
-        The interview: {INTERVIEW_TEXT.comeBack(inv.cohort.name)} Nothing is sent
-        to {inv.cohort.founder} until you choose to send it.
-      </p>
       {letterOf(inv)}
     </>
   );
@@ -132,7 +128,7 @@ export function InterviewStep({ inv, user, onChanged, openError, onOpenFailed })
           </button>
         </div>
         <p style={smallStyle}>
-          You read the report first, and black out anything you want to keep to
+          You read the report first, and cover anything you want to keep to
           yourself. Nothing is sent to {founder} until you choose to.
         </p>
         {draftError && <p role="alert" style={errorStyle}>{draftError}</p>}
@@ -154,8 +150,8 @@ export const REPORT_TEXT = {
   nothing: 'Loore found nothing in the interview it may use (parts set to No AI are left out). You can write to Peter yourself.',
   nothingSaid: 'There is nothing of yours in the interview yet, so Loore has nothing to draft from. You can continue the interview, then ask again.',
   // Peter, 2026-12-01: the draft is read and blacked out, not rewritten.
-  redact: (founder) => `Loore wrote this draft from your interview. Select anything you don't want ${founder} to read and press Redact, or the Delete key: it becomes a black bar. Press a bar to restore it.`,
-  own: (founder) => `This is your report. Select anything you don't want ${founder} to read and press Redact, or the Delete key: it becomes a black bar.`,
+  redact: (founder) => `Loore wrote this draft from your interview. Select anything you don't want ${founder} to read and press Redact, or the Delete key: it is covered by a bar. Press a bar to restore it.`,
+  own: (founder) => `This is your report. Select anything you don't want ${founder} to read and press Redact, or the Delete key: it is covered by a bar.`,
   noDraft: (founder) => `Write what you want ${founder} to know.`,
   freeLabel: (founder) => `Anything else ${founder} should know?`,
   freeLabelAlone: (founder) => `What should ${founder} know?`,
@@ -167,21 +163,21 @@ export const REPORT_TEXT = {
   sendBody: (founder) => `Once sent, ${founder} can read it, and it can't be taken back. Nothing of the report changes afterwards.`,
   // The facts of what is about to be sent, from the state the dialog
   // shows (review of round 3).
-  sendCount: (n) => (n === 0 ? 'Nothing is blacked out.'
-    : n === 1 ? '1 part is blacked out.' : `${n} parts are blacked out.`),
+  sendCount: (n) => (n === 0 ? 'Nothing is covered.'
+    : n === 1 ? '1 part is covered.' : `${n} parts are covered.`),
   send: (founder) => `Send to ${founder}`,
   deleteAccount: 'Delete my account and all my data',
   closeLine: 'You can also close this page. Everything is kept, and you can come back.',
   // Kept on screen until the person blacks something out again or
   // dismisses it.
-  cleared: (founder) => `The draft changed, so your black bars were removed. Black out again anything you don't want ${founder} to read before you send.`,
+  cleared: (founder) => `The draft changed, so your bars were removed. Cover again anything you don't want ${founder} to read before you send.`,
   dismiss: 'Dismiss',
   changed: 'The report changed. Look at it again before sending.',
   linkSent: (email) => `Check your email: Loore sent a confirmation link to ${email}. Nothing changes until you open it and confirm there.`,
   more: 'More to say? Continue the interview, then ask Loore to draft again.',
   draftAgain: 'Draft again',
   draftAgainTitle: 'Draft again?',
-  draftAgainBody: 'Loore writes a new draft from the interview as it is now. The parts you blacked out are not kept; what you wrote under "Anything else" stays. This draft stays among your entries.',
+  draftAgainBody: 'Loore writes a new draft from the interview as it is now. The parts you covered are not kept; what you wrote under "Anything else" stays. This draft stays among your entries.',
 };
 
 // The interview can go on from the report step: more said, then a new
@@ -427,7 +423,7 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
           {REPORT_TEXT.freeHint}{freeDirty ? ' Not saved yet.' : ''}
         </span>
       </div>
-      <p style={readersStyle}>{REPORT_TEXT.readers(founder)}</p>
+      <p style={textStyle}>{REPORT_TEXT.readers(founder)}</p>
       <div style={rowStyle}>
         <button type="button" style={accentButton} disabled={working} onClick={askToSend}>
           {sending ? 'Sending…' : REPORT_TEXT.send(founder)}
@@ -460,7 +456,7 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
       <CircleConfirmDialog
         open={askRestoreAll}
         title="Restore everything?"
-        body="Every black bar shows its text again. You can black parts out again afterwards."
+        body="Every bar shows its text again. You can cover parts again afterwards."
         confirmLabel={REPORT_TEXT.restoreAll}
         busy={working}
         onClose={() => setAskRestoreAll(false)}

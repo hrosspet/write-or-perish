@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { offsetMaps } from '../../utils/cohort';
 
-// The report draft, read-only, to black out parts of (round 3; Peter,
+// The report draft, read-only, to cover parts of (round 3; Peter,
 // 2026-12-01: "highlight part of a text and ... press delete ... It
 // wouldn't be delete but blank"). Shown as plain text with its line breaks
 // (headings a little larger), not rendered markdown, so that a selection
 // maps to exact offsets in the draft. A selection gets a "Redact" button
-// beside it (also on a phone, where selecting by touch shows it), and
-// Delete or Backspace redacts it too. A black bar, clicked or chosen with
+// above it (below when there is no room; in a bar at the bottom on a
+// phone), and Delete or Backspace redacts it too. A bar, clicked or chosen with
 // the keyboard, offers "Restore".
 //
 // `text`: the draft; `ranges`: [[start, end]] in code points, as the
@@ -17,7 +17,7 @@ import { offsetMaps } from '../../utils/cohort';
 export const REDACTION_TEXT = {
   redact: 'Redact',
   restore: 'Restore',
-  bar: (text) => `Blacked out: ${text}. Press to restore.`,
+  bar: (text) => `Covered: ${text}. Press to restore.`,
 };
 
 const HEADING = /^(#{1,6})([ \t]+)/;
@@ -89,7 +89,12 @@ export function selectionOffsets(container, textLength) {
   if (start === null) start = container.contains(range.startContainer) ? null : 0;
   if (end === null) end = container.contains(range.endContainer) ? null : textLength;
   if (start === null || end === null || end <= start) return null;
-  return { start, end, rect: range.getBoundingClientRect ? range.getBoundingClientRect() : null };
+  const rects = range.getClientRects ? range.getClientRects() : [];
+  return {
+    start, end,
+    rect: range.getBoundingClientRect ? range.getBoundingClientRect() : null,
+    first: rects && rects.length ? rects[0] : null,
+  };
 }
 
 function typingIn(target) {
@@ -97,6 +102,16 @@ function typingIn(target) {
   const tag = target.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!target.isContentEditable;
 }
+
+// On a narrow screen the buttons sit in a bar at the bottom of the
+// viewport: the system's own selection menu is above the selection there.
+const NARROW_PX = 640;
+// Room needed above a line for the button, under the fixed bars at the top.
+const ROOM_ABOVE_PX = 110;
+const fixedBar = {
+  position: 'fixed', zIndex: 20, left: '50%', transform: 'translateX(-50%)',
+  bottom: 'max(14px, env(safe-area-inset-bottom))', minWidth: '140px',
+};
 
 const floating = {
   position: 'absolute', zIndex: 3, minHeight: '36px', padding: '0 14px',
@@ -119,12 +134,18 @@ export default function RedactionView({ text, ranges, onRedact, onRestore, disab
   // The bar whose "Restore" is open: {index, top, left}.
   const [active, setActive] = useState(null);
 
-  const place = (rect) => {
+  // Above the first line of the selection, so that the button covers no
+  // text being read; below it only when there is no room above. `rect`:
+  // the whole selection (or bar), `first`: its first line.
+  const place = (rect, first) => {
+    if (window.innerWidth < NARROW_PX) return { fixed: true };
     const box = ref.current.getBoundingClientRect();
-    return rect ? {
-      top: rect.bottom - box.top + 6,
-      left: Math.max(0, Math.min(rect.left - box.left, box.width - 120)),
-    } : { top: 0, left: 0 };
+    if (!rect) return { top: 0, left: 0 };
+    const line = first || rect;
+    return {
+      top: line.top >= ROOM_ABOVE_PX ? line.top - box.top - 42 : rect.bottom - box.top + 6,
+      left: Math.max(0, Math.min(line.left - box.left, box.width - 120)),
+    };
   };
 
   const readSelection = useCallback(() => {
@@ -135,7 +156,7 @@ export default function RedactionView({ text, ranges, onRedact, onRestore, disab
       return;
     }
     setActive(null);
-    setPending({ start: sel.start, end: sel.end, ...place(sel.rect) });
+    setPending({ start: sel.start, end: sel.end, ...place(sel.rect, sel.first) });
   }, [text]);
 
   useEffect(() => {
@@ -170,7 +191,8 @@ export default function RedactionView({ text, ranges, onRedact, onRestore, disab
 
   const openBar = (index, target) => {
     setPending(null);
-    setActive({ index, ...place(target.getBoundingClientRect()) });
+    const rects = target.getClientRects ? target.getClientRects() : [];
+    setActive({ index, ...place(target.getBoundingClientRect(), rects && rects[0]) });
   };
 
   return (
@@ -214,14 +236,14 @@ export default function RedactionView({ text, ranges, onRedact, onRestore, disab
         })}
       </div>
       {pending && !disabled && (
-        <button type="button" style={{ ...floating, top: pending.top, left: pending.left }}
+        <button type="button" style={{ ...floating, ...(pending.fixed ? fixedBar : { top: pending.top, left: pending.left }) }}
           onMouseDown={(e) => e.preventDefault()} onClick={redact}>
           {REDACTION_TEXT.redact}
         </button>
       )}
       {active && !disabled && (
         // eslint-disable-next-line jsx-a11y/no-autofocus
-        <button type="button" autoFocus style={{ ...floating, top: active.top, left: active.left }}
+        <button type="button" autoFocus style={{ ...floating, ...(active.fixed ? fixedBar : { top: active.top, left: active.left }) }}
           onClick={() => {
             const { index } = active;
             setActive(null);

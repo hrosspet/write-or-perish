@@ -481,7 +481,7 @@ export function remarkRedactedBars() {
             type: 'redacted',
             data: {
               hName: 'span',
-              hProperties: { className: ['loore-redacted'], title: 'Blacked out' },
+              hProperties: { className: ['loore-redacted'], title: 'Covered' },
             },
             children: [{ type: 'text', value: piece }],
           }

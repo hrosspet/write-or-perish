@@ -319,3 +319,14 @@ test('a blocked account in the list offers no action', async () => {
   expect(within(item).getByText(/@zed · Blocked/)).toBeInTheDocument();
   expect(within(item).queryByRole('button')).toBeNull();
 });
+
+test('an invitation whose account is scheduled for deletion says so', async () => {
+  const gone = row({ username: 'ben', x_handle: 'ben', claimed_at: '2026-11-27T10:00:00Z', state: 'report_sent', account_deleted: true });
+  mockGet.mockImplementation((url) => {
+    if (url === '/admin/cohorts') return Promise.resolve({ data: { cohorts: [COHORT] } });
+    if (url === '/admin/cohorts/1/invitations') return Promise.resolve({ data: { invitations: [gone] } });
+    return Promise.reject(new Error(url));
+  });
+  await act(async () => { render(<AdminCohorts />); });
+  expect(screen.getByText(/account deleted/, { selector: 'td' })).toBeInTheDocument();
+});

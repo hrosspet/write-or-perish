@@ -130,7 +130,7 @@ REDACTIONS_EXIST = ("Drafting again discards your redactions. Confirm it "
                     "to go on.")
 REPORT_CHANGED = ("Your report changed in another window. Check it again, "
                   "then send.")
-DRAFT_CHANGED = ("Your draft changed since you blacked parts of it out, so "
+DRAFT_CHANGED = ("Your draft changed since you covered parts of it, so "
                  "those parts are no longer marked. Check it again, then "
                  "send.")
 DRAFTING_NOW = "Loore is writing a new draft. Send it when it is ready."
@@ -971,8 +971,9 @@ REFLECTION_WITH_QUESTION = (
     "Your first message is one or two short sentences and then the "
     "question, nothing else. The sentences say that this conversation is "
     "private (nobody else can read it, {founder_name} included), and that "
-    "a question was prepared for them from their public tweets, one that "
-    "they might benefit from asking themselves. Then ask the question "
+    "a question was prepared for them from their public tweets (the word is "
+    "\"tweets\", not \"posts\"), one that they might benefit from asking "
+    "themselves. Then ask the question "
     "below, word for word, without changing, shortening or explaining "
     "it:\n\n{first_question}")
 REFLECTION_DEFAULT = (
