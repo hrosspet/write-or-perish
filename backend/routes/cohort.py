@@ -11,7 +11,8 @@ docs/experiments/FIRST-COHORT-API.md.
 Nobody but the author gets a path to the interview or to a report that
 was not sent. The report reaches the founder only through the Circles
 audience the person sets with "Send" (routes/nodes.share_entry, the same
-step as any share), and leaves him with the person's normal take-back.
+step as any share). Sending is one-off (round 3): the report is not
+changed or sent again afterwards.
 """
 from datetime import date, datetime, timezone
 
@@ -677,8 +678,8 @@ def draft_report():
     if ch.expire_stale_task(inv, "report_task_status"):
         db.session.commit()
     report = _own_alive(inv.report_node_id, user.id)
-    sent = _sent_node(inv, user.id)
-    if sent is not None and _shared_with_founder(inv, sent):
+    # One-off (Peter, 2026-12-01): once sent, no new draft.
+    if inv.report_sent_at is not None:
         raise ch.CohortError(ch.REPORT_SENT, 409, code="cohort_report_sent")
     if inv.report_task_status in ch.RUNNING:
         return jsonify({"report": _report_json(inv, user.id)}), 202
@@ -782,17 +783,18 @@ def put_redaction():
     and ``free_text``. Offsets are code points of the draft's text; a
     range that does not fit it is refused. Ranges are cut to what may be
     blacked out (never a line break or a line's markdown markers) and
-    merged where they overlap or touch. Refused while the founder can
-    read the report: take it back first."""
+    merged where they overlap or touch. Refused once the report was sent
+    (one-off: nothing of it changes afterwards)."""
     inv = _my_live_invitation(group=True)
     user = current_user
     data = request.get_json(silent=True) or {}
+    if inv.report_sent_at is not None:
+        raise ch.CohortError(ch.REPORT_SENT, 409, code="cohort_report_sent")
     state = _locked_state(inv, user.id, data.get("version"))
     inv, draft, free = state.inv, state.draft, state.free
-    sent = _sent_node(inv, user.id)
-    if sent is not None and _shared_with_founder(inv, sent):
-        raise ch.CohortError(ch.REPORT_SENT_TAKE_BACK, 409,
-                             code="cohort_report_sent")
+    # Read again under the lock: a Send at the same moment froze it.
+    if inv.report_sent_at is not None:
+        raise ch.CohortError(ch.REPORT_SENT, 409, code="cohort_report_sent")
     if "add" in data or "ranges" in data:
         if draft is None:
             raise ch.CohortError(ch.NO_DRAFT, 409, code="cohort_no_draft")
@@ -822,9 +824,9 @@ class _Locked:
 
 
 def _locked_state(inv, user_id, version, check=True):
-    """The one place a report's state is taken for a change, a Send, a
-    take-back or a new draft. In this order: (1) the invitation's row is
-    held until the request commits, and read again; (2) the draft and the
+    """The one place a report's state is taken for a change, a Send or a
+    new draft. In this order: (1) the invitation's row is held until the
+    request commits, and read again; (2) the draft and the
     free section it names are read again under their row locks; (3) each
     must still be the person's own and alive; (4) the version token and
     the draft's version are computed from those rows and must be the
@@ -832,9 +834,8 @@ def _locked_state(inv, user_id, version, check=True):
     version of the draft (a kept version with no draft, or redactions
     without a version, refuse too). Then the redaction counter is claimed
     in one conditional update, and the invitation must still name the
-    same draft and free section. *check* False (a take-back), or
-    "redactions" with none kept (a new draft over none): no token is
-    asked for, the rest holds. Any
+    same draft and free section. *check* "redactions" with none kept (a
+    new draft over none): no token is asked for, the rest holds. Any
     difference refuses with the state now (CohortError), after putting
     the page's state right (ch.repair_report). Returns _Locked."""
     def refuse():
@@ -920,22 +921,10 @@ def _strictest_ai_usage(nodes):
 
 def _write_sent_node(inv, user, text, sources):
     """A new private node of the person's own holding *text*, the report
-    to share: every Send makes a new one, so nothing made from an earlier
-    text (audio read aloud, versions, an embedding) is ever attached to
-    what the founder reads next. The copy an earlier Send made, taken
-    back since (shared with nobody, nothing under it), goes: the person's
-    report is their draft, and the copy was only what was sent. Flushes."""
-    from backend.models import NodeReader
-    from backend.utils.node_deletion import soft_delete_node
+    to share, written already redacted (nothing is redacted when it is
+    read). Flushes."""
     from backend.utils.privacy import strongest_input
     from backend.utils.tokens import approximate_token_count
-    old = _own_alive(inv.report_sent_node_id, user.id)
-    if (old is not None and old.id != inv.report_node_id
-            and old.privacy_level == "private"
-            and NodeReader.query.filter_by(node_id=old.id).first() is None
-            and NodeCircle.query.filter_by(node_id=old.id).first() is None
-            and Node.query.filter(Node.parent_id == old.id).first() is None):
-        soft_delete_node(old.id, user.id, with_descendants=False)
     node = Node(user_id=user.id, human_owner_id=user.id, parent_id=None,
                 node_type="user", privacy_level="private",
                 ai_usage=_strictest_ai_usage(sources),
@@ -960,7 +949,8 @@ def send_report():
     takes (routes/nodes.share_entry). The draft itself is never shared,
     so the text under a redaction never reaches him. Body: ``version``,
     the token of the state the page showed (another one answers 409).
-    The person takes it back as any share: by setting it to Only me."""
+    One-off (Peter, 2026-12-01): once sent, the report is not changed,
+    drafted again or sent again."""
     from backend.routes.nodes import share_entry
     inv = _my_live_invitation(group=True)
     user = current_user
@@ -969,12 +959,13 @@ def send_report():
     # section's rows held, the token checked against them, the text built
     # from exactly that draft and its redactions, the founder's copy
     # written and shared. Any doubt: refused, and the person looks again.
+    if inv.report_sent_at is not None:
+        raise ch.CohortError(ch.REPORT_SENT, 409, code="cohort_report_sent")
     state = _locked_state(inv, user.id, data.get("version"))
     inv, draft, free = state.inv, state.draft, state.free
-    sent = _sent_node(inv, user.id)
-    if sent is not None and _shared_with_founder(inv, sent):
-        raise ch.CohortError(ch.REPORT_SENT_TAKE_BACK, 409,
-                             code="cohort_report_sent")
+    # One-off, read again under the lock: two Sends at once send once.
+    if inv.report_sent_at is not None:
+        raise ch.CohortError(ch.REPORT_SENT, 409, code="cohort_report_sent")
     if ch.task_status(inv, "report_task_status") in ch.RUNNING:
         raise ch.CohortError(ch.DRAFTING_NOW, 409, code="cohort_drafting")
     if draft is None and free is None and not inv.report_task_status:
@@ -1016,8 +1007,7 @@ def skip_report():
     """"Send nothing" (an earlier round's; the page no longer offers it):
     nothing is shared, and nothing more is asked."""
     inv = _my_live_invitation(group=True)
-    sent = _sent_node(inv, current_user.id)
-    if sent is not None and _shared_with_founder(inv, sent):
+    if inv.report_sent_at is not None:
         raise ch.CohortError(ch.REPORT_SENT_SKIP, 409,
                              code="cohort_report_sent")
     inv.report_skipped_at = _now()
@@ -1025,33 +1015,6 @@ def skip_report():
     cohort = db.session.get(Cohort, inv.cohort_id)
     return jsonify({"report": _report_json(inv, current_user.id),
                     "booking_url": cohort.booking_url}), 200
-
-
-@cohort_bp.route("/report/take_back", methods=["POST"])
-@_error_answers
-def take_back_report():
-    """"Take it back": the report as sent goes back to Only me, so the
-    founder can no longer open it, with the same steps as the author's
-    own edit to Only me (utils/cohort._release_entries does the same).
-    A take-back only ever narrows who reads it, so nothing stops it: no
-    token, and nothing about the draft or the free section is checked
-    (only the invitation's and the sent node's rows are held). The draft
-    and its redactions stay."""
-    from backend.utils import circles as cz
-    from backend.utils.privacy import PrivacyLevel
-    inv = _my_live_invitation(group=True)
-    # Narrowing access is never refused: only the invitation's row and the
-    # sent node's are held, whatever became of the draft or the free
-    # section (deleted, edited, stale redactions).
-    inv = ch.lock_invitation(inv)
-    sent = _sent_node(inv, current_user.id)
-    if sent is not None:
-        sent = ch.lock_node(sent.id)
-    if sent is not None and sent.privacy_level != PrivacyLevel.PRIVATE.value:
-        sent.set_privacy_level(PrivacyLevel.PRIVATE.value)
-        cz.leave_audience(sent)
-    db.session.commit()
-    return jsonify({"report": _report_json(inv, current_user.id)}), 200
 
 
 @cohort_bp.route("/profile-seen", methods=["POST"])

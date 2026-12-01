@@ -227,7 +227,7 @@ def run_intro_draft(invitation_id, stamp=None):
     The report as it was sent (round 3), never the draft: nothing the
     person blacked out is in it, whatever the draft is now. It is read
     under the invitation's and its own row locks, which are released
-    before the model is called (a take-back or a redaction never waits
+    before the model is called (nothing the person does waits
     for a model); after the call they are taken again, and the result is
     kept only when the report is still the same one, still sent, at the
     same version, and the draft is still the one asked for."""
@@ -260,7 +260,7 @@ def run_intro_draft(invitation_id, stamp=None):
         if (report is None or (report.id, ch.draft_base(report)) != seen
                 or not _ours(inv, "intro_task_status", stamp)):
             logger.warning("Cohort introduction for invitation %s not "
-                           "saved: the report changed or was taken back "
+                           "saved: the report changed or was set to Only me "
                            "while it was written", inv.id)
             if inv.intro_task_status in ch.RUNNING:
                 inv.intro_task_status = ch.FAILED

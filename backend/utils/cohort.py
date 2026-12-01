@@ -94,10 +94,11 @@ TAKEN = "This invitation was accepted from another account."
 OTHER_INVITATION = "You have already accepted another invitation."
 OWNER_CLAIM = "You started this group. The invitation is for someone else."
 INTERVIEW_FIRST = "Start the interview first."
-REPORT_SENT = ("The report has been sent. Take it back first (set it to "
-               "Only me) to draft a new one.")
-REPORT_SENT_SKIP = ("The report has been sent. Take it back first (set it "
-                    "to Only me) if you want to send nothing.")
+# Peter, 2026-12-01: sending the report is one-off. Once it is sent,
+# nothing of it changes and it is not sent again.
+REPORT_SENT = ("The report has been sent. It can't be changed or sent "
+               "again.")
+REPORT_SENT_SKIP = "The report has been sent."
 REPORT_EMPTY = "The report is empty. To send nothing, choose Send nothing."
 NO_REPORT = "There is no report yet."
 MEMBERS_ONLY = "Only members of the group can do this."
@@ -125,8 +126,6 @@ AI_OFF_REFLECTION = ("Your account is set to No AI, so Loore can't hold "
 REPORT_NOTHING_TO_SEND = ("There is nothing to send yet. Write something "
                           "under \"Anything else\", or ask Loore for a "
                           "draft.")
-REPORT_SENT_TAKE_BACK = ("The report has been sent. Take it back first to "
-                         "change it.")
 REDACTIONS_EXIST = ("Drafting again discards your redactions. Confirm it "
                     "to go on.")
 REPORT_CHANGED = ("Your report changed in another window. Check it again, "

@@ -216,12 +216,13 @@ const inv = (o = {}) => ({
   state: 'claimed', cohort: { offers_group: true }, interview: {}, report: {}, ...o,
 });
 
-test('cohortStep: no group, sent, taken back, call done', () => {
+test('cohortStep: no group, sent (one-off), call done', () => {
   const me = (i) => ({ invitation: i, owner_of: [] });
   expect(cohortStep(me(inv({ cohort: { offers_group: false } })))).toBe(STEP.REFLECT);
   expect(cohortStep(me(inv({ report: { node_id: 1, sent_at: 'x', shared_with_founder: true } })))).toBe(STEP.CALL);
-  // Taken back: the report page again.
-  expect(cohortStep(me(inv({ report: { node_id: 1, sent_at: 'x', shared_with_founder: false } })))).toBe(STEP.REPORT);
+  // Sent and later set to Only me from the entry menu: still sent, once.
+  expect(cohortStep(me(inv({ report: { node_id: 1, sent_at: 'x', shared_with_founder: false } })))).toBe(STEP.CALL);
+  expect(cohortStep(me(inv({ report: { node_id: 1, task_status: 'done' } })))).toBe(STEP.REPORT);
   expect(cohortStep(me(inv({ call_done_at: 'x', report: { node_id: 1, sent_at: 'x' } })))).toBe(STEP.CALL);
   expect(cohortStep(me(inv({ report: { skipped_at: 'x' } })))).toBe(STEP.CALL);
   expect(cohortStep(me(inv()))).toBe(STEP.START);

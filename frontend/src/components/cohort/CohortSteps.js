@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FaSpinner } from 'react-icons/fa';
-import { Link } from 'react-router-dom';
 import api from '../../api';
 import { CircleConfirmDialog } from '../CircleDialogs';
+import MarkdownBody from '../MarkdownBody';
 import DeleteAccountDialog from '../DeleteAccountDialog';
 import RedactionView from './RedactionView';
 import { CohortChoice, ReflectionOption, WriteYourselfChoice } from './CohortChoice';
@@ -12,7 +12,6 @@ import {
 import {
   Section, FoldedLetter, accentButton, quietButton,
   textStyle, smallStyle, errorStyle, readersStyle, rowStyle, accentLinkStyle,
-  linkStyle,
 } from './cohortUi';
 import { DRAFTING, errorSentence, onDayText } from '../../utils/cohort';
 
@@ -162,11 +161,13 @@ export const REPORT_TEXT = {
   freeLabelAlone: (founder) => `What should ${founder} know?`,
   freeHint: 'Optional. Sent as you write it.',
   restoreAll: 'Restore everything',
-  readers: (founder) => `Only ${founder} will be able to read this. You can take it back later.`,
+  // Peter, 2026-12-01: sending is one-off.
+  readers: (founder) => `Only ${founder} will be able to read this. Once you send it, ${founder} can read it, and it can't be taken back.`,
+  sendTitle: (founder) => `Send the report to ${founder}?`,
+  sendBody: (founder) => `Once sent, ${founder} can read it, and it can't be taken back. What you blacked out stays blacked out, and nothing of the report changes afterwards.`,
   send: (founder) => `Send to ${founder}`,
   deleteAccount: 'Delete my account and all my data',
   closeLine: 'You can also close this page. Everything is kept, and you can come back.',
-  takenBack: (founder) => `You took the report back, so ${founder} can't read it now. Change what you want, and send it again.`,
   cleared: 'Your draft was changed elsewhere, so the parts you had blacked out show again. Check it before you send.',
   linkSent: (email) => `Check your email: Loore sent a confirmation link to ${email}. Nothing changes until you open it and confirm there.`,
   more: 'More to say? Continue the interview, then ask Loore to draft again.',
@@ -216,6 +217,7 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
   const [cleared, setCleared] = useState(false);
   const [askRestoreAll, setAskRestoreAll] = useState(false);
   const [askDraftAgain, setAskDraftAgain] = useState(false);
+  const [askSend, setAskSend] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [linkSent, setLinkSent] = useState(false);
   const version = useRef(null);
@@ -270,6 +272,7 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
   }, [free, freeDirty, put]);
 
   const send = async () => {
+    setAskSend(false);
     setSending(true);
     setError('');
     if (freeDirty && !(await put({ free_text: free }))) {
@@ -328,9 +331,6 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
 
   return (
     <>
-      {report.sent_at && !report.shared_with_founder && (
-        <p role="status" style={{ ...textStyle, color: 'var(--text-primary)' }}>{REPORT_TEXT.takenBack(founder)}</p>
-      )}
       <p style={textStyle}>{lead}</p>
       {report.task_status === 'failed' && <p style={smallStyle}>{REPORT_TEXT.failedAgain}</p>}
       {cleared && <p role="status" style={smallStyle}>{REPORT_TEXT.cleared}</p>}
@@ -364,7 +364,7 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
       </div>
       <p style={readersStyle}>{REPORT_TEXT.readers(founder)}</p>
       <div style={rowStyle}>
-        <button type="button" style={accentButton} disabled={working} onClick={send}>
+        <button type="button" style={accentButton} disabled={working} onClick={() => setAskSend(true)}>
           {sending ? 'Sending…' : REPORT_TEXT.send(founder)}
         </button>
         <button type="button" disabled={working}
@@ -383,6 +383,15 @@ function Redactor({ inv, user, onChanged, onSent, onBack, more }) {
         </button>
       )}
       {more(hasDraft ? () => setAskDraftAgain(true) : null, working)}
+      <CircleConfirmDialog
+        open={askSend}
+        title={REPORT_TEXT.sendTitle(founder)}
+        body={REPORT_TEXT.sendBody(founder)}
+        confirmLabel={REPORT_TEXT.send(founder)}
+        busy={working}
+        onClose={() => setAskSend(false)}
+        onConfirm={send}
+      />
       <CircleConfirmDialog
         open={askRestoreAll}
         title="Restore everything?"
@@ -495,34 +504,51 @@ export function ReportStep({ inv, user, onChanged, onSent, onBack, openError, on
 
 // ── The call ────────────────────────────────────────────────────────────
 
-export function CallStep({ inv, user, onChanged, onReview }) {
+export const CALL_TEXT = {
+  canRead: (founder) => `${founder} can read your report. It was sent once and can't be taken back.`,
+  setPrivate: (founder) => `${founder} can't read your report: it was set to Only me.`,
+  noReport: 'You sent no report.',
+  sentTitle: (founder) => `The report as ${founder} reads it`,
+  interviewStays: 'Your interview stays yours to go on with, as a private conversation. Nothing more is drafted or sent from it.',
+};
+
+// The report as sent, read-only (one-off: nothing of it changes).
+function SentReport({ nodeId, founder }) {
+  const [text, setText] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    api.get(`/nodes/${nodeId}`)
+      .then((res) => { if (alive) setText((res.data && res.data.content) || ''); })
+      .catch(() => { if (alive) setText(null); });
+    return () => { alive = false; };
+  }, [nodeId]);
+  if (text === null) return null;
+  return (
+    <details>
+      <summary style={{ cursor: 'pointer', fontSize: '0.94rem', color: 'var(--text-secondary)', minHeight: '32px' }}>
+        {CALL_TEXT.sentTitle(founder)}
+      </summary>
+      <div data-testid="sent-report" style={{
+        marginTop: '10px', padding: '14px 16px', border: '1px solid var(--border)',
+        borderRadius: '8px', fontFamily: 'var(--reading-serif)', fontSize: '1.02rem',
+        lineHeight: 1.65, color: 'var(--text-primary)',
+      }}>
+        <MarkdownBody paragraphMargin="0 0 0.9em">{text}</MarkdownBody>
+      </div>
+    </details>
+  );
+}
+
+export function CallStep({ inv, user, onChanged, onReview, openError, onOpenFailed }) {
   const founder = inv.cohort.founder;
   const report = inv.report || {};
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [askTakeBack, setAskTakeBack] = useState(false);
-
-  // Taking the report back: the report as sent goes back to Only me (the
-  // same steps as the author's own edit to Only me).
-  const takeBack = async () => {
-    setAskTakeBack(false);
-    setBusy(true);
-    setError('');
-    try {
-      await api.post('/cohort/report/take_back');
-      await onChanged();
-    } catch (err) {
-      setError(errorSentence(err));
-    }
-    setBusy(false);
-  };
+  const interview = inv.interview || {};
+  const { open, busy, error } = useOpenSession(onChanged, inv.cohort.name, onOpenFailed);
   let reportLine;
-  if (report.shared_with_founder) {
-    reportLine = `Only ${founder} can read your report.`;
-  } else if (report.sent_at) {
-    reportLine = `${founder} can't read your report.`;
+  if (report.sent_at) {
+    reportLine = report.shared_with_founder ? CALL_TEXT.canRead(founder) : CALL_TEXT.setPrivate(founder);
   } else {
-    reportLine = 'You sent no report.';
+    reportLine = CALL_TEXT.noReport;
   }
 
   return (
@@ -559,36 +585,29 @@ export function CallStep({ inv, user, onChanged, onReview }) {
       </Section>
       <Section labelledBy="cohort-report-line">
         <p style={smallStyle}>{reportLine}</p>
-        <div style={rowStyle}>
-          {report.shared_with_founder && report.sent_node_id && (
-            <>
-              <Link to={`/node/${report.sent_node_id}`} style={linkStyle}>Open the report as sent</Link>
-              <button type="button" style={quietButton} disabled={busy}
-                onClick={() => setAskTakeBack(true)}>
-                Take it back
-              </button>
-            </>
-          )}
-          {!report.shared_with_founder && (
-            // Sent only from the report's page, with the text on screen.
-            <button type="button" style={quietButton} disabled={busy} onClick={onReview}>
+        {report.sent_at && report.sent_node_id && (
+          <SentReport nodeId={report.sent_node_id} founder={founder} />
+        )}
+        {!report.sent_at && (
+          // An earlier round's "Send nothing": the report is sent only
+          // from its page, with the text on screen.
+          <div style={rowStyle}>
+            <button type="button" style={quietButton} onClick={onReview}>
               Read and send the report
             </button>
-          )}
-        </div>
-        {error && <p role="alert" style={errorStyle}>{error}</p>}
+          </div>
+        )}
       </Section>
+      {interview.node_id && (
+        <Section labelledBy="cohort-interview-after">
+          <p style={smallStyle}>{CALL_TEXT.interviewStays}</p>
+          <ModeButtons verb="Continue the interview" voice={!!user?.voice_mode_enabled} busy={busy}
+            onOpen={(mode) => open(mode, interview.open && !interviewReplyFailed(interview)
+              ? interview.open[mode] : null)} />
+          <OpenError text={error || openError} />
+        </Section>
+      )}
       <ReflectionOption inv={inv} user={user} onChanged={onChanged} afterReport />
-      <CircleConfirmDialog
-        open={askTakeBack}
-        title="Take your report back?"
-        body={`${founder} can no longer open it, and it leaves ${founder}'s Shared with you. Your draft and the parts you blacked out stay here: you can change them and send it again.`}
-        confirmLabel="Take it back"
-        busy={busy}
-        onClose={() => setAskTakeBack(false)}
-        onConfirm={takeBack}
-      />
     </>
   );
 }
-

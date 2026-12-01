@@ -592,9 +592,11 @@ def test_the_founder_never_reads_the_interview_or_an_unsent_report(app):
         assert _can_read(app, "mara", nid), nid
 
 
-def test_send_shares_exactly_the_report_and_take_back_closes_it(app):
+def test_send_shares_exactly_the_report_once(app):
     """Round 3: Send shares a new node of hers, built on the server from
-    her draft; the draft itself stays hers alone."""
+    her draft; the draft itself stays hers alone. Sending is one-off
+    (Peter, 2026-12-01): nothing of the report changes and nothing is
+    sent again afterwards."""
     _code, root, nodes = _interviewed(app)
     rid = _report(app)["node_id"]
     mara = _client(app, "mara")
@@ -611,8 +613,6 @@ def test_send_shares_exactly_the_report_and_take_back_closes_it(app):
     assert _db.session.get(Node, rid).privacy_level == "private"
     from backend.utils.circles import reader_ids
     assert reader_ids(sid) == {_user("peter").id}
-    # He reads exactly that node, finds it under Shared with you, and gets
-    # the usual note; nothing else of hers, not the draft.
     assert _can_read(app, "peter", sid)
     assert not _can_read(app, "peter", rid)
     assert _shared_ids(app, "peter") == [sid]
@@ -625,20 +625,31 @@ def test_send_shares_exactly_the_report_and_take_back_closes_it(app):
     me = mara.get("/api/cohort/me").get_json()["invitation"]
     assert me["state"] == "report_sent"
     assert me["booking_url"] == "https://cal.example/peter"
-    # No new draft over a sent report, no second send, no "send nothing".
-    assert mara.post("/api/cohort/report/draft",
-                     json={"regenerate": True}).status_code == 409
-    assert _send(app).status_code == 409
-    assert mara.post("/api/cohort/report/skip").status_code == 409
-
-    # Take-back: the normal edit of the entry's level.
+    # One-off: no new draft, no change, no second send, no "send nothing";
+    # there is no take-back route.
+    for r in (mara.post("/api/cohort/report/draft", json={"regenerate": True}),
+              mara.post("/api/cohort/report/draft", json={"blank": True}),
+              _redact(app, {"add": [0, 2]}, status=409) and mara.put(
+                  "/api/cohort/report/redaction",
+                  json={"version": _redaction(app)["version"],
+                        "free_text": "more"}),
+              _send(app),
+              mara.post("/api/cohort/report/skip")):
+        assert r.status_code == 409, r.get_json()
+        assert r.get_json()["code"] == "cohort_report_sent"
+    assert mara.post("/api/cohort/report/take_back").status_code in (404, 405)
+    assert Node.query.filter_by(id=sid).one().get_content() == sent.get_content()
+    # The interview stays a private conversation of hers.
+    assert _start(app)["created"] is False
+    # Her ordinary controls over her own entries still work (Needs Peter):
+    # the entry menu's Only me takes the founder's access away.
     r = mara.put(f"/api/nodes/{sid}", json={
         "content": sent.get_content(), "privacy_level": "private"})
     assert r.status_code == 200, r.get_json()
     assert not _can_read(app, "peter", sid)
-    assert _shared_ids(app, "peter") == []
     me = mara.get("/api/cohort/me").get_json()["invitation"]
     assert me["report"]["shared_with_founder"] is False
+    assert _send(app).status_code == 409
 
 
 def test_send_refuses_an_empty_report_and_send_nothing_shares_nothing(app):
@@ -2769,57 +2780,30 @@ def test_r3_the_sent_report_is_barred_and_the_founder_never_gets_the_text(
     for v in NodeVersion.query.all():
         assert SECRET not in v.get_content()
     assert SECRET in _db.session.get(Node, rid).get_content()  # hers, kept
-    # Redacting everything is allowed: he gets only bars.
-    sent_node = _db.session.get(Node, sid)
-    _client(app, "mara").put(f"/api/nodes/{sid}", json={
-        "content": sent_node.get_content(), "privacy_level": "private"})
-    _redact(app, {"ranges": [[0, len(REDACTION_DRAFT)]],
-                  "free_text": ""})
-    r = _send(app)
-    assert r.status_code == 200
-    sent = _db.session.get(Node, r.get_json()["report"]["sent_node_id"]
-                           ).get_content()
-    assert set(sent) <= {bar, "\n", "#", " "}
 
 
-def test_r3_taken_back_she_changes_her_redactions_and_sends_again(app):
+def test_r3_once_sent_the_redactions_and_free_section_are_frozen(app):
+    """One-off (Peter, 2026-12-01): sent, the redactions and the free
+    section are frozen, and the page has the sent text read-only."""
     _code, _root, _nodes = _interviewed(app)
     _own_draft(app, _code, REDACTION_DRAFT)
     at = REDACTION_DRAFT.index(SECRET)
-    _redact(app, {"add": [at, at + len(SECRET)]})
-    first = _send(app).get_json()["report"]["sent_node_id"]
+    _redact(app, {"add": [at, at + len(SECRET)], "free_text": "FREE"})
+    assert _send(app).status_code == 200
+    inv = _inv(_code)
+    frozen = (inv.report_redactions, inv.report_redaction_base,
+              inv.report_free_node_id, inv.report_node_id)
     mara = _client(app, "mara")
-    # While he can read it, nothing of it changes.
-    r = mara.put("/api/cohort/report/redaction", json={
-        "version": _redaction(app)["version"], "ranges": []})
-    assert r.status_code == 409 and r.get_json()["code"] == "cohort_report_sent"
-    # Taken back: her own draft, redactions still marked.
-    sent = _db.session.get(Node, first)
-    assert mara.put(f"/api/nodes/{first}", json={
-        "content": sent.get_content(),
-        "privacy_level": "private"}).status_code == 200
-    assert not _can_read(app, "peter", first)
-    me = mara.get("/api/cohort/me").get_json()["invitation"]
-    assert me["report"]["shared_with_founder"] is False
-    assert me["report"]["sent_at"] is not None
-    state = _redaction(app)
-    assert SECRET in state["text"]
-    assert state["ranges"] == [[at, at + len(SECRET)]]
-    # She restores it, blacks out another word, and sends again: a new
-    # node (nothing made from the earlier text, such as its audio, comes
-    # with it), and the copy she took back goes.
-    other = REDACTION_DRAFT.index(OTHER)
-    _redact(app, {"ranges": [[other, other + len(OTHER)]]})
-    r = _send(app)
-    assert r.status_code == 200, r.get_json()
-    second = r.get_json()["report"]["sent_node_id"]
-    assert second != first
-    text = _db.session.get(Node, second).get_content()
-    assert SECRET in text and OTHER not in text
-    assert _can_read(app, "peter", second)
-    assert not _can_read(app, "peter", first)
-    assert _db.session.get(Node, first).deleted_at is not None
-    assert _shared_ids(app, "peter") == [second]
+    version = _redaction(app)["version"]
+    for body in ({"version": version, "ranges": []},
+                 {"version": version, "add": [0, 3]},
+                 {"version": version, "free_text": "changed"}):
+        r = mara.put("/api/cohort/report/redaction", json=body)
+        assert r.status_code == 409 and r.get_json()["code"] == "cohort_report_sent"
+    inv = _inv(_code)
+    assert (inv.report_redactions, inv.report_redaction_base,
+            inv.report_free_node_id, inv.report_node_id) == frozen
+    assert _db.session.get(Node, inv.report_free_node_id).get_content() == "FREE"
 
 
 def test_r3_delete_my_account_is_the_existing_scheduled_deletion(app):
@@ -2961,8 +2945,7 @@ def test_r3_the_founders_form_holds_the_three_parts_until_accepted(app):
 
 def test_r3_a_report_sent_in_an_earlier_round_still_reads_as_sent(app):
     """A local row from round 2: the draft itself was shared with the
-    founder. It reads as sent; taking it back works as before, and the
-    redaction page then sends a new node."""
+    founder. It reads as sent, and nothing is sent again."""
     _code, _root, _nodes = _interviewed(app)
     rid = _own_draft(app, _code, REDACTION_DRAFT)
     from backend.routes.nodes import share_entry
@@ -2976,13 +2959,7 @@ def test_r3_a_report_sent_in_an_earlier_round_still_reads_as_sent(app):
         "report"]
     assert report["shared_with_founder"] is True
     assert report["sent_node_id"] == rid
-    node = _db.session.get(Node, rid)
-    assert _client(app, "mara").put(f"/api/nodes/{rid}", json={
-        "content": node.get_content(),
-        "privacy_level": "private"}).status_code == 200
-    r = _send(app)
-    assert r.status_code == 200
-    assert r.get_json()["report"]["sent_node_id"] != rid
+    assert _send(app).status_code == 409
 
 
 def test_r3_the_introduction_reads_only_what_was_sent(app, _stubs):
@@ -3110,8 +3087,8 @@ def test_r3_two_redaction_changes_at_the_same_moment(app, monkeypatch):
     assert _redaction(app)["ranges"] == [[at, at + len(SECRET)]]
 
 
-def test_r3_a_draft_replaced_since_the_page_loaded_is_never_sent(app,
-                                                                  monkeypatch):
+def test_r3_a_draft_replaced_since_the_page_loaded_is_never_sent(
+        app, monkeypatch):
     """A new draft saved between the page's load and Send (with no
     redactions on the old one, the counter moves anyway), and a draft
     swapped between Send's first check and its claim: refused both
@@ -3281,20 +3258,12 @@ def test_r3_a_redaction_racing_a_new_draft_is_refused(app, monkeypatch):
     assert _inv(_code).report_redactions is None
 
 
-def test_r3_take_back_and_draft_again_go_through_the_locked_state(app):
+def test_r3_draft_again_needs_the_pages_state(app):
     _code, _root, _nodes = _interviewed(app)
     _own_draft(app, _code, REDACTION_DRAFT)
     at = REDACTION_DRAFT.index(SECRET)
     _redact(app, {"add": [at, at + len(SECRET)]})
-    sid = _send(app).get_json()["report"]["sent_node_id"]
     mara = _client(app, "mara")
-    r = mara.post("/api/cohort/report/take_back")
-    assert r.status_code == 200, r.get_json()
-    assert r.get_json()["report"]["shared_with_founder"] is False
-    assert not _can_read(app, "peter", sid)
-    assert _shared_ids(app, "peter") == []
-    assert _db.session.get(Node, sid).privacy_level == "private"
-    assert mara.post("/api/cohort/report/take_back").status_code == 200
     # Drafting again over redactions needs the page's state too.
     r = mara.post("/api/cohort/report/draft", json={
         "regenerate": True, "discard_redactions": True, "version": "0.x.-"})
@@ -3307,49 +3276,50 @@ def test_r3_take_back_and_draft_again_go_through_the_locked_state(app):
     assert _redaction(app)["ranges"] == []
 
 
-def test_r3_take_back_always_succeeds(app):
-    """Narrowing access is never refused: with the draft and the free
-    section deleted and stale redactions kept, the take-back still takes
-    the founder's access away."""
+def test_r3_only_me_from_the_entry_menu_always_works(app):
+    """Narrowing access is never refused: there is no take-back of the
+    cohort's own, and the person's ordinary edit to Only me works whatever
+    became of the draft or the free section."""
     _code, _root, _nodes = _interviewed(app)
     rid = _own_draft(app, _code, REDACTION_DRAFT)
-    at = REDACTION_DRAFT.index(SECRET)
-    _redact(app, {"add": [at, at + len(SECRET)], "free_text": "FREE"})
+    _redact(app, {"free_text": "FREE"})
     sid = _send(app).get_json()["report"]["sent_node_id"]
-    assert _can_read(app, "peter", sid)
     inv = _inv(_code)
     _db.session.get(Node, rid).deleted_at = datetime.utcnow()
     _db.session.get(Node, inv.report_free_node_id).deleted_at = (
         datetime.utcnow())
     inv.report_redaction_base = "999:9"
     _db.session.commit()
-    r = _client(app, "mara").post("/api/cohort/report/take_back")
+    sent = _db.session.get(Node, sid)
+    r = _client(app, "mara").put(f"/api/nodes/{sid}", json={
+        "content": sent.get_content(), "privacy_level": "private"})
     assert r.status_code == 200, r.get_json()
     assert not _can_read(app, "peter", sid)
-    assert _shared_ids(app, "peter") == []
 
 
-def test_r3_the_introduction_is_dropped_when_the_report_is_taken_back_meanwhile(
+def test_r3_the_introduction_is_dropped_when_the_report_is_set_to_only_me_meanwhile(
         app, monkeypatch):
-    """The model is called with no lock held; the person takes the report
-    back while it writes: the result is not saved."""
+    """The model is called with no lock held; the person sets the sent
+    report to Only me (her entry menu) while it writes: the result is not
+    saved."""
     cid, codes = _admitted_group(app)
     _own_draft(app, codes["mara"], "# My report\n\nMY-REPORT-TEXT")
-    assert _send(app).status_code == 200
+    sid = _send(app).get_json()["report"]["sent_node_id"]
 
-    def take_back_meanwhile(model_id, system, text, max_tokens, user_id):
-        r = _client(app, "mara").post("/api/cohort/report/take_back")
+    def only_me_meanwhile(model_id, system, text, max_tokens, user_id):
+        sent = _db.session.get(Node, sid)
+        r = _client(app, "mara").put(f"/api/nodes/{sid}", json={
+            "content": sent.get_content(), "privacy_level": "private"})
         assert r.status_code == 200
         return {"content": "I am Mara.", "input_tokens": 1,
                 "output_tokens": 1}
-    monkeypatch.setattr(cohort_tasks, "_call", take_back_meanwhile)
+    monkeypatch.setattr(cohort_tasks, "_call", only_me_meanwhile)
     nodes_before = Node.query.count()
     assert _client(app, "mara").post("/api/cohort/intro/draft"
                                      ).status_code == 202
     intro = _client(app, "mara").get("/api/cohort/intro").get_json()["intro"]
     assert intro["node_id"] is None and intro["task_status"] == "failed"
     assert Node.query.count() == nodes_before
-    # Taken back, the introduction is not drafted from it at all.
     r = _client(app, "mara").post("/api/cohort/intro/draft")
     assert r.status_code == 409 and r.get_json()["code"] == "cohort_no_report"
 
@@ -3376,3 +3346,78 @@ def test_r3_the_redaction_counter_only_grows(app):
     state = _redaction(app)
     assert state["cleared"] is True and state["ranges"] == []
     assert _inv(_code).report_redaction_rev == 9
+
+
+def test_r3_what_is_stored_for_the_founder_is_redacted_already(app):
+    """Peter's requirement, checked on the stored rows themselves (no read
+    route in between): the entry the founder reads holds the bars in its
+    stored text and has no version rows; the draft keeps her words, hers
+    alone."""
+    from backend.models import NodeVersion
+    _code, _root, _nodes = _interviewed(app)
+    rid = _own_draft(app, _code, REDACTION_DRAFT)
+    for word in (SECRET, OTHER):
+        at = REDACTION_DRAFT.index(word)
+        _redact(app, {"add": [at, at + len(word)]})
+    sid = _send(app).get_json()["report"]["sent_node_id"]
+
+    def stored(node_id):
+        return _db.session.query(Node.content).filter(
+            Node.id == node_id).scalar()
+    text = stored(sid)
+    assert SECRET not in text and OTHER not in text and "█" in text
+    assert NodeVersion.query.filter_by(node_id=sid).count() == 0
+    assert _shared_ids(app, "peter") == [sid]
+    assert SECRET in stored(rid) and OTHER in stored(rid)
+    assert _db.session.get(Node, rid).privacy_level == "private"
+
+
+def test_r3_the_draft_the_free_section_and_the_sent_report_are_stored_encrypted(
+        app, monkeypatch):
+    """With encryption on (a stand-in key service), the draft, the free
+    section and the report as sent are stored as ciphertext: no plain
+    copy in their rows."""
+    import types
+    from backend.utils import encryption
+
+    class _Keys:
+        def encrypt(self, request):
+            return types.SimpleNamespace(ciphertext=b"w:" + request["plaintext"])
+
+        def decrypt(self, request):
+            return types.SimpleNamespace(plaintext=request["ciphertext"][2:])
+    keys = _Keys()
+    monkeypatch.setenv("ENCRYPTION_DISABLED", "false")
+    monkeypatch.setenv("GCP_KMS_KEY_NAME",
+                       "projects/t/locations/l/keyRings/r/cryptoKeys/k")
+    monkeypatch.setattr(encryption, "_kms_encrypt", keys.encrypt)
+    monkeypatch.setattr(encryption, "_kms_decrypt", keys.decrypt)
+    _code, _root, _nodes = _interviewed(app)
+    rid = _own_draft(app, _code, REDACTION_DRAFT)
+    at = REDACTION_DRAFT.index(SECRET)
+    _redact(app, {"add": [at, at + len(SECRET)],
+                  "free_text": "FREE-WORDS-STORED"})
+    sid = _send(app).get_json()["report"]["sent_node_id"]
+    free_id = _inv(_code).report_free_node_id
+
+    def raw(node_id):
+        return _db.session.query(Node.content).filter(
+            Node.id == node_id).scalar()
+    for node_id, plain in ((rid, SECRET), (rid, OTHER),
+                           (free_id, "FREE-WORDS-STORED"), (sid, OTHER)):
+        assert raw(node_id).startswith("ENC:"), node_id
+        assert plain not in raw(node_id), node_id
+    sent = _db.session.get(Node, sid).get_content()
+    assert SECRET not in sent and "█" * len(SECRET) in sent
+    assert "FREE-WORDS-STORED" in sent
+
+
+def test_r3_redacting_everything_sends_only_bars(app):
+    _code, _root, _nodes = _interviewed(app)
+    _own_draft(app, _code, REDACTION_DRAFT)
+    _redact(app, {"ranges": [[0, len(REDACTION_DRAFT)]]})
+    r = _send(app)
+    assert r.status_code == 200, r.get_json()
+    sent = _db.session.get(Node, r.get_json()["report"]["sent_node_id"]
+                           ).get_content()
+    assert set(sent) <= {"█", "\n", "#", " "}

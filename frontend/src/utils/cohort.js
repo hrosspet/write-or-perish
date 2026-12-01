@@ -131,10 +131,11 @@ export function isLiveInvitation(inv) {
  * - declined / closed: one sentence (a founder still gets the group);
  * - admitted: the group page;
  * - a cohort that offers no group: the reflection;
- * - the founder can read the report (or, an earlier round's, "Send
- *   nothing" was pressed), or the call is done: the call with the founder;
- * - a report (a draft being written, failed, with nothing to draft, or
- *   taken back after it was sent): the report;
+ * - the report was sent (one-off: Peter, 2026-12-01), or an earlier
+ *   round's "Send nothing" was pressed, or the call is done: the call
+ *   with the founder;
+ * - a report (a draft being written, failed, or with nothing to draft):
+ *   the report;
  * - an interview started: continue it, or "I'm done";
  * - else: the two ways on from the letter.
  */
@@ -151,8 +152,8 @@ export function cohortStep(me, pendingCode = null) {
   if (inv.admitted_at) return STEP.GROUP;
   if (inv.cohort && inv.cohort.offers_group === false) return STEP.REFLECT;
   const report = inv.report || {};
-  if (report.shared_with_founder || report.skipped_at || inv.call_done_at) return STEP.CALL;
-  if (report.node_id || report.task_status || report.sent_at) return STEP.REPORT;
+  if (report.sent_at || report.skipped_at || inv.call_done_at) return STEP.CALL;
+  if (report.node_id || report.task_status) return STEP.REPORT;
   if (inv.interview && inv.interview.node_id) return STEP.INTERVIEW;
   return STEP.START;
 }
