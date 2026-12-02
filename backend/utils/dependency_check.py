@@ -27,9 +27,16 @@ provider alerts) and to the terminal of whoever runs
   deployment: provider_alerts.environment_label). Local development, the
   tests and staging make no outside request. DEPENDENCY_CHECK_ENABLED=false
   turns it off on production too.
-- A failed lookup (network, timeout, an error answer) is logged as a
-  warning, which Sentry keeps as a breadcrumb, not an event; the state is
-  left as it was, so the next daily run tries again.
+- A failed run (the lookup failed: network, timeout, an error answer;
+  or the lock could not be read) is logged as a warning, which Sentry
+  keeps as a breadcrumb, not an event, and the next daily run tries
+  again. When the last successful lookup is more than STALE_AFTER_SECONDS
+  old (counted from the first run while none has succeeded), the admin
+  gets an email saying since when the check has not run and why, once a
+  week while it stays so.
+- A failed email is logged by the mail helper at ERROR with its traceback
+  (a Sentry event, with no package name); the state records an email only
+  after it was sent, so the next daily run sends it again.
 """
 import json
 import logging
@@ -63,8 +70,13 @@ MAX_EXTRA_PAGES = 10
 # under a second.
 TIMEOUT = (10, 30)
 
-# HEURISTIC: while findings remain unchanged, a reminder once a week.
+# HEURISTIC: while findings remain unchanged, a reminder once a week; the
+# same while the check cannot run.
 REMINDER_SECONDS = 7 * 24 * 3600
+# HEURISTIC: when the last successful lookup is older than this, the admin
+# is told that the check is not running (a day or two of a network problem
+# passes by itself; a week without a check is too long not to know).
+STALE_AFTER_SECONDS = 3 * 24 * 3600
 
 STATE_KEY = "loore:dependency-check:state"
 REFRESH_COMMAND = "scripts/refresh_dependency_lock.sh --now {name}"
@@ -484,7 +496,14 @@ def compose_email(findings, checked, previous_keys, reminder=False,
     return subject, heading, paragraphs
 
 
-# --- the state of the last email ---------------------------------------------
+# --- the state ----------------------------------------------------------------
+# One JSON value: the findings of the last email and its time, the time of
+# the first run, of the last successful lookup, and of the last email saying
+# the check cannot run.
+
+STATE_FIELDS = ("emailed_at", "first_run_at", "last_success_at",
+                "failure_emailed_at")
+
 
 def _redis(config):
     from backend.utils.provider_alerts import _redis as redis_client
@@ -503,25 +522,34 @@ def _read_state(config):
         return _local_state.get(STATE_KEY)
 
 
+def new_state(first_run_at):
+    state = {field: 0 for field in STATE_FIELDS}
+    state.update(findings=[], first_run_at=first_run_at)
+    return state
+
+
 def load_state(config):
-    """{"findings": [key, ...], "emailed_at": unix time} of the last email,
-    or None when none was recorded."""
+    """The stored state, every field present (a missing time is 0), or
+    None when nothing was stored."""
     raw = _read_state(config)
     if raw is None:
         return None
     try:
         if isinstance(raw, bytes):
             raw = raw.decode()
-        state = json.loads(raw)
-        return {"findings": list(state.get("findings") or []),
-                "emailed_at": float(state.get("emailed_at") or 0)}
+        stored = json.loads(raw)
+        state = {"findings": list(stored.get("findings") or [])}
+        for name in STATE_FIELDS:
+            state[name] = float(stored.get(name) or 0)
+        return state
     except (ValueError, TypeError, AttributeError):
         return None
 
 
-def save_state(config, keys, emailed_at):
-    raw = json.dumps({"findings": sorted(keys),
-                      "emailed_at": int(emailed_at)})
+def save_state(config, state):
+    raw = json.dumps({"findings": sorted(state.get("findings") or []),
+                      **{name: int(state.get(name) or 0)
+                         for name in STATE_FIELDS}})
     try:
         client = _redis(config)
         if client is not None:
@@ -559,64 +587,121 @@ def email_due(keys, state, now):
     return None
 
 
+def working_since(state):
+    """The time the check last worked: its last successful lookup, else
+    its first run (the clock starts there), else 0."""
+    return state["last_success_at"] or state["first_run_at"]
+
+
+def not_running_email_due(state, now):
+    """Whether the check has not worked for more than STALE_AFTER_SECONDS
+    and no email has said so in the last REMINDER_SECONDS."""
+    since = working_since(state)
+    if not since or now - since <= STALE_AFTER_SECONDS:
+        return False
+    sent = state["failure_emailed_at"]
+    return not sent or now - sent >= REMINDER_SECONDS
+
+
 def check_and_report(config, now=None, http=None, send_email=None,
                      lock_path=None, requirements_path=None):
     """The daily run: look the locked packages up and email the admin when
-    the findings changed or a reminder is due. Returns a summary with
-    counts only (no package names: it goes to the worker's log). *http*
-    (an object with requests' post and get) and *send_email* are
+    the findings changed or a reminder is due, or when the check has not
+    been able to run for more than STALE_AFTER_SECONDS. Returns a summary
+    with counts only (no package names: it goes to the worker's log).
+    *http* (an object with requests' post and get) and *send_email* are
     injectable for tests."""
     if not enabled(config):
         return {"status": "off"}
     if not runs_here(config):
         return {"status": "not_configured"}
     now = time.time() if now is None else now
+    state = load_state(config)
     try:
         entries, skipped = read_lock(lock_path)
     except OSError as exc:
-        logger.warning("Dependency check: the lock file could not be read "
-                       "(%s)", type(exc).__name__)
-        return {"status": "lock_unreadable"}
+        what = f"the lock file could not be read ({type(exc).__name__})"
+        logger.warning("Dependency check: %s", what)
+        return _failed_run(config, state, now, what, send_email,
+                           {"status": "lock_unreadable", "emailed": None})
     summary = {"status": "ok", "checked": len(entries),
                "skipped": len(skipped), "findings": 0, "emailed": None}
     try:
         hits = query_osv(entries, http)
     except LookupFailed as exc:
-        logger.warning("Dependency check: the OSV lookup failed (%s); the "
-                       "next daily run tries again", exc)
+        what = f"the OSV lookup failed ({exc})"
+        logger.warning("Dependency check: %s; the next daily run tries "
+                       "again", what)
         summary["status"] = "lookup_failed"
-        return summary
+        return _failed_run(config, state, now, what, send_email, summary)
     keys = finding_keys(hits)
     summary["findings"] = len(hits)
 
-    state = load_state(config)
-    if state is None and not keys:
-        save_state(config, keys, 0)  # the first run: nothing to say
-        return summary
+    updated = dict(state) if state else new_state(now)
+    updated.update(last_success_at=now, failure_emailed_at=0)
     kind = email_due(keys, state, now)
-    if kind is None:
-        return summary
-
-    if not _send_report(config, kind, hits, state, len(entries), http,
+    if kind is not None:
+        if _send_report(config, kind, hits, state, len(entries), http,
                         send_email, requirements_path):
-        summary["status"] = "email_failed"
-        return summary
-    save_state(config, keys, now)
-    summary["emailed"] = kind
+            updated.update(findings=sorted(keys), emailed_at=now)
+            summary["emailed"] = kind
+        else:
+            summary["status"] = "email_failed"
+    save_state(config, updated)
     return summary
 
 
-def _send_report(config, kind, hits, state, checked, http, send_email,
-                 requirements_path):
-    """Read the advisories' details, write the email and send it. False
-    when it could not be sent: the state then stays as it was, and the
-    next daily run sends it again."""
-    previous = set(state["findings"]) if state else set()
-    findings = build_findings(hits, http,
-                              requirements_path=requirements_path)
-    subject, heading, paragraphs = compose_email(
-        findings, checked, previous, reminder=kind == "reminder",
-        last_email_at=state["emailed_at"] if state else None)
+def _failed_run(config, state, now, what, send_email, summary):
+    """A run whose lookup did not complete (*what* says why, without a
+    package name). The first run ever starts the clock; once the check has
+    not worked for more than STALE_AFTER_SECONDS, the admin gets an email,
+    once a week while it stays so. The state records that email only after
+    it was sent."""
+    if state is None or not working_since(state):
+        # The first run (or a state stored before these times were kept):
+        # the clock starts now.
+        state = dict(state) if state else new_state(now)
+        state["first_run_at"] = now
+        save_state(config, state)
+        return summary
+    if not not_running_email_due(state, now):
+        return summary
+    subject, heading, paragraphs = compose_not_running_email(state, what, now)
+    if _send(config, subject, heading, paragraphs, send_email):
+        save_state(config, dict(state, failure_emailed_at=now))
+        summary["emailed"] = "not_running"
+    return summary
+
+
+def compose_not_running_email(state, what, now):
+    """(subject, heading, paragraphs) of the email saying the check has
+    not been able to run. No package is named."""
+    since = working_since(state)
+    day = time.strftime("%Y-%m-%d", time.gmtime(since))
+    days = int((now - since) // (24 * 3600))
+    if state["last_success_at"]:
+        when = f"since {day} ({days} days)"
+    else:
+        when = f"since it first ran, on {day} ({days} days)"
+    return (
+        f"The dependency check has not been able to run since {day}",
+        "The dependency check is not running",
+        [f"The daily check of the server's locked Python packages against "
+         f"the OSV advisory database has not completed a lookup {when}. "
+         f"The last attempt failed: {what}.",
+         "Until it runs again, a newly published advisory for one of these "
+         "packages is not reported. `flask dependency-check` on the server "
+         "runs the same lookup at once and prints the error. A network "
+         "failure usually passes by itself; a lock file that cannot be "
+         "read points at the deploy.",
+         "This email is sent once a week while the check cannot run."])
+
+
+def _send(config, subject, heading, paragraphs, send_email):
+    """Send one email to the alert address. False when it failed: the
+    mail helper has then logged the error at ERROR with its traceback (a
+    Sentry event, with no package name), and the caller leaves the state
+    as it was, so the next daily run sends it again."""
     if send_email is None:
         from backend.utils.email import send_dependency_advisory_email
         send_email = send_dependency_advisory_email
@@ -625,12 +710,24 @@ def _send_report(config, kind, hits, state, checked, http, send_email,
                    subject=subject, heading=heading, paragraphs=paragraphs,
                    environment=environment_label(config))
     except Exception as exc:
-        # The mail sender has already logged the error itself.
         logger.warning("Dependency check: the email could not be sent "
                        "(%s); the next daily run sends it again",
                        type(exc).__name__)
         return False
     return True
+
+
+def _send_report(config, kind, hits, state, checked, http, send_email,
+                 requirements_path):
+    """Read the advisories' details, write the email about the findings
+    and send it. False when it could not be sent."""
+    previous = set(state["findings"]) if state else set()
+    findings = build_findings(hits, http,
+                              requirements_path=requirements_path)
+    subject, heading, paragraphs = compose_email(
+        findings, checked, previous, reminder=kind == "reminder",
+        last_email_at=state["emailed_at"] if state else None)
+    return _send(config, subject, heading, paragraphs, send_email)
 
 
 def lookup_now(lock_path=None, http=None, requirements_path=None):

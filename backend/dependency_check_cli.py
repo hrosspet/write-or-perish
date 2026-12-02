@@ -37,9 +37,24 @@ def _relative(path):
         return str(path)
 
 
-def daily_check_line(config):
+def _when(timestamp):
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(timestamp))
+
+
+def _findings_text(state):
+    if not state["emailed_at"]:
+        return "it has found nothing so far"
+    when = _when(state["emailed_at"])
+    count = len(state["findings"])
+    if not count:
+        return f"its last email ({when}) said the earlier findings were gone"
+    return f"its last email ({when}) listed {count} advisory finding(s)"
+
+
+def daily_check_line(config, now=None):
     """One line on the daily check here: off, not run, or on with the
-    state of its last email."""
+    time of its last successful lookup and the state of its last
+    email."""
     if not dc.enabled(config):
         return "Daily check: off (DEPENDENCY_CHECK_ENABLED=false)."
     if not dc.runs_here(config):
@@ -49,16 +64,23 @@ def daily_check_line(config):
     if state is None:
         return ("Daily check: on; it has not run since Redis was last "
                 "emptied, or not yet.")
-    if not state["emailed_at"]:
-        return "Daily check: on; it has found nothing so far."
-    when = time.strftime("%Y-%m-%d %H:%M UTC",
-                         time.gmtime(state["emailed_at"]))
-    count = len(state["findings"])
-    if not count:
-        return (f"Daily check: on; its last email ({when}) said the "
-                f"earlier findings were gone.")
-    return (f"Daily check: on; its last email ({when}) listed {count} "
-            f"advisory finding(s).")
+    now = time.time() if now is None else now
+    if state["last_success_at"]:
+        line = (f"Daily check: on; last successful lookup "
+                f"{_when(state['last_success_at'])}")
+    elif state["first_run_at"]:
+        line = (f"Daily check: on; no successful lookup since its first run "
+                f"({_when(state['first_run_at'])})")
+    else:
+        line = "Daily check: on; no successful lookup recorded"
+    since = dc.working_since(state)
+    if since and now - since > dc.STALE_AFTER_SECONDS:
+        days = int(dc.STALE_AFTER_SECONDS // (24 * 3600))
+        line += (f", more than {days} days ago: the admin gets an email "
+                 f"once a week until it runs again")
+    if state["last_success_at"]:
+        line += f"; {_findings_text(state)}"
+    return line + "."
 
 
 def print_report(lock_path=None, http=None, echo=click.echo):
@@ -66,9 +88,11 @@ def print_report(lock_path=None, http=None, echo=click.echo):
     try:
         entries, skipped, findings = dc.lookup_now(path, http)
     except OSError as exc:
+        echo(daily_check_line(current_app.config))
         raise click.ClickException(
             f"{_relative(path)} could not be read ({type(exc).__name__}).")
     except dc.LookupFailed as exc:
+        echo(daily_check_line(current_app.config))
         raise click.ClickException(f"The OSV lookup failed ({exc}).")
     line = f"Checked {len(entries)} packages of {_relative(path)}"
     if skipped:

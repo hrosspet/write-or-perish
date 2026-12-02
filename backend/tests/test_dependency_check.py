@@ -331,7 +331,10 @@ def test_a_network_failure_is_quiet_and_tried_again_next_run(lock, caplog):
         result = run(lock, osv, send, 1000)
     assert result["status"] == "lookup_failed"
     send.assert_not_called()
-    assert dc.load_state(cfg()) is None
+    # The first run ever starts the clock; nothing else is recorded.
+    state = dc.load_state(cfg())
+    assert (state["first_run_at"], state["last_success_at"],
+            state["findings"], state["emailed_at"]) == (1000, 0, [], 0)
     records = [r for r in caplog.records if r.name == dc.logger.name]
     assert records and all(r.levelname == "WARNING" for r in records)
     assert all(r.exc_info is None for r in records)
@@ -365,8 +368,116 @@ def test_a_failed_email_is_sent_again_next_run(lock):
     osv = FakeOSV({("alpha-pkg", "1.0.0"): ["GHSA-test-0001"]})
     send = MagicMock(side_effect=[RuntimeError("smtp"), None])
     assert run(lock, osv, send, 1000)["status"] == "email_failed"
-    assert dc.load_state(cfg()) is None
+    # The lookup worked; the email is not recorded as sent.
+    state = dc.load_state(cfg())
+    assert (state["last_success_at"], state["findings"],
+            state["emailed_at"]) == (1000, [], 0)
     assert run(lock, osv, send, 1000 + DAY)["emailed"] == "findings"
+    assert send.call_count == 2
+
+
+# --- a check that cannot run -------------------------------------------------
+
+def _failing(osv=None):
+    import requests
+    osv = osv or FakeOSV()
+    osv.fail = requests.ConnectionError("no route")
+    return osv
+
+
+def test_a_check_that_keeps_failing_is_reported_once_a_week(lock):
+    osv, send = FakeOSV(), MagicMock()
+    assert run(lock, osv, send, 1000)["status"] == "ok"
+    _failing(osv)
+    for day in (1, 2, 3):
+        assert run(lock, osv, send, 1000 + day * DAY)["emailed"] is None
+    send.assert_not_called()
+    result = run(lock, osv, send, 1000 + 4 * DAY)
+    assert result["status"] == "lookup_failed"
+    assert result["emailed"] == "not_running"
+    send.assert_called_once()
+    kw = send.call_args.kwargs
+    assert kw["to_email"] == "ops@example.com"
+    assert kw["subject"] == ("The dependency check has not been able to "
+                             "run since 1970-01-01")
+    body = "\n\n".join(kw["paragraphs"])
+    assert "has not completed a lookup since 1970-01-01 (4 days)" in body
+    assert "The last attempt failed: the OSV lookup failed " \
+           "(ConnectionError)." in body
+    assert "once a week" in body
+    # No package name in it.
+    assert "pkg" not in kw["subject"] + body
+    # Not again the next day, nor before a week has passed.
+    for day in range(5, 11):
+        run(lock, osv, send, 1000 + day * DAY)
+    assert send.call_count == 1
+    assert run(lock, osv, send, 1000 + 11 * DAY)["emailed"] == "not_running"
+    assert send.call_count == 2
+
+
+def test_a_successful_lookup_starts_the_count_again(lock):
+    osv, send = FakeOSV(), MagicMock()
+    run(lock, osv, send, 1000)
+    _failing(osv)
+    run(lock, osv, send, 1000 + 4 * DAY)
+    assert send.call_count == 1
+    osv.fail = None
+    assert run(lock, osv, send, 1000 + 5 * DAY)["emailed"] is None
+    _failing(osv)
+    for day in (6, 7, 8):
+        run(lock, osv, send, 1000 + day * DAY)
+    assert send.call_count == 1
+    # More than 3 days after the success: a new email, not a week later.
+    assert run(lock, osv, send, 1000 + 9 * DAY)["emailed"] == "not_running"
+    assert send.call_count == 2
+
+
+def test_an_unreadable_lock_counts_as_a_failed_run(lock):
+    osv, send = FakeOSV(), MagicMock()
+    run(lock, osv, send, 1000)
+    lock["lock_path"].unlink()
+    for day in (1, 2, 3):
+        result = run(lock, osv, send, 1000 + day * DAY)
+        assert result == {"status": "lock_unreadable", "emailed": None}
+    result = run(lock, osv, send, 1000 + 4 * DAY)
+    assert result == {"status": "lock_unreadable", "emailed": "not_running"}
+    body = "\n\n".join(send.call_args.kwargs["paragraphs"])
+    assert "The last attempt failed: the lock file could not be read " \
+           "(FileNotFoundError)." in body
+    assert len(osv.posts) == 1
+
+
+def test_a_check_that_never_worked_counts_from_its_first_run(lock):
+    osv, send = _failing(), MagicMock()
+    run(lock, osv, send, 1000)
+    run(lock, osv, send, 1000 + 3 * DAY)
+    send.assert_not_called()
+    run(lock, osv, send, 1000 + 4 * DAY)
+    body = "\n\n".join(send.call_args.kwargs["paragraphs"])
+    assert "since it first ran, on 1970-01-01 (4 days)" in body
+
+
+def test_a_state_from_before_the_times_were_kept_starts_the_clock(lock):
+    import json
+    dc._local_state[dc.STATE_KEY] = json.dumps(
+        {"findings": ["alpha-pkg==1.0.0 GHSA-test-0001"], "emailed_at": 500})
+    osv, send = _failing(), MagicMock()
+    run(lock, osv, send, 1000)
+    state = dc.load_state(cfg())
+    assert state["first_run_at"] == 1000
+    assert state["findings"] == ["alpha-pkg==1.0.0 GHSA-test-0001"]
+    run(lock, osv, send, 1000 + 4 * DAY)
+    send.assert_called_once()
+
+
+def test_a_failed_not_running_email_is_sent_again_next_run(lock):
+    osv = FakeOSV()
+    send = MagicMock(side_effect=[RuntimeError("smtp"), None])
+    run(lock, osv, send, 1000)
+    _failing(osv)
+    assert run(lock, osv, send, 1000 + 4 * DAY)["emailed"] is None
+    assert dc.load_state(cfg())["failure_emailed_at"] == 0
+    assert run(lock, osv, send, 1000 + 5 * DAY)["emailed"] == "not_running"
     assert send.call_count == 2
 
 
@@ -463,7 +574,9 @@ def test_the_state_is_kept_in_redis_when_it_answers(lock, monkeypatch):
     run(lock, osv, send, 1000 + DAY)
     assert send.call_count == 1
     assert dc.load_state(cfg()) == {
-        "findings": ["alpha-pkg==1.0.0 GHSA-test-0001"], "emailed_at": 1000}
+        "findings": ["alpha-pkg==1.0.0 GHSA-test-0001"], "emailed_at": 1000,
+        "first_run_at": 1000, "last_success_at": 1000 + DAY,
+        "failure_emailed_at": 0}
 
 
 def test_more_pages_of_advisories_are_read():
@@ -561,10 +674,45 @@ def test_cli_daily_check_line_reads_the_state(lock):
     config = cfg()
     assert "has not run" in daily_check_line(config)
     run(lock, FakeOSV(), MagicMock(), 1000)
-    assert "found nothing so far" in daily_check_line(config)
+    assert daily_check_line(config, now=1000 + DAY) == (
+        "Daily check: on; last successful lookup 1970-01-01 00:16 UTC; it "
+        "has found nothing so far.")
     run(lock, FakeOSV({("alpha-pkg", "1.0.0"): ["GHSA-test-0001"]}),
         MagicMock(), 2000)
-    assert "listed 1 advisory finding(s)" in daily_check_line(config)
+    assert "listed 1 advisory finding(s)" in daily_check_line(
+        config, now=2000)
+    # Failed runs since: the time of the last success, and when it is
+    # more than 3 days old, that the admin is told.
+    run(lock, _failing(), MagicMock(), 2000 + DAY)
+    line = daily_check_line(config, now=2000 + DAY)
+    assert "last successful lookup 1970-01-01 00:33 UTC" in line
+    assert "more than 3 days ago" not in line
+    line = daily_check_line(config, now=2000 + 4 * DAY)
+    assert ("last successful lookup 1970-01-01 00:33 UTC, more than 3 days "
+            "ago: the admin gets an email once a week until it runs again; "
+            "its last email") in line
+
+
+def test_cli_daily_check_line_before_any_successful_lookup(lock):
+    from backend.dependency_check_cli import daily_check_line
+    run(lock, _failing(), MagicMock(), 1000)
+    assert daily_check_line(cfg(), now=1000 + DAY) == (
+        "Daily check: on; no successful lookup since its first run "
+        "(1970-01-01 00:16 UTC).")
+
+
+def test_cli_prints_the_daily_check_line_when_the_lookup_fails(
+        lock, monkeypatch):
+    osv = FakeOSV()
+    monkeypatch.setattr(dc, "_http_client", lambda http: osv)
+    run(lock, osv, MagicMock(), 1000)
+    _failing(osv)
+    result = _cli_app(cfg()).test_cli_runner().invoke(
+        args=["dependency-check", "--lock", str(lock["lock_path"])])
+    assert result.exit_code != 0
+    assert "Daily check: on; last successful lookup 1970-01-01 00:16 UTC" \
+        in result.output
+    assert "The OSV lookup failed (ConnectionError)" in result.output
 
 
 def test_cli_registered_on_the_app():
