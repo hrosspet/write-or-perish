@@ -266,3 +266,24 @@ test('quoted again after a verdict: the control is empty and the earlier verdict
   expect(screen.getByText(/You rated this good on/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Good quote' })).toHaveAttribute('aria-pressed', 'false');
 });
+
+test('a news glean pick names its outlet and its verdicts the article', () => {
+  render(
+    <ExternalQuoteBubble
+      nodeId={9}
+      showRecommendationFeedback
+      quote={quote({
+        source: 'news_pick', title: 'Battery chemistry', author_name: 'Nature',
+        author_handle: null, url: 'https://news.example/x',
+        recommendation_kind: 'news', intro_verdict: 'good',
+      })}
+    />,
+  );
+  expect(screen.getByText('Battery chemistry')).toBeInTheDocument();
+  expect(screen.getByText('Nature')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Open original ↗' })).toBeInTheDocument();
+  // The pick's own pair under the card, naming the article, not a tweet.
+  expect(screen.getByText('The article')).toBeInTheDocument();
+  expect(screen.getByRole('group', { name: 'The article' })).toBeInTheDocument();
+  expect(screen.queryByText('The tweet')).toBeNull();
+});

@@ -10,6 +10,11 @@ import PickVerdict from './PickVerdict';
 
 // Sources whose reference is a tweet: the card names its author.
 const TWEET_SOURCES = ['community_archive', 'read_pick', 'twitter_bookmark', 'twitter_like'];
+// An article a news glean picked (NEWS_GLEAN_V1): its byline is the
+// outlet (author_name), else the site.
+const NEWS_PICK_SOURCE = 'news_pick';
+// The recommendation kinds that are a gleaning's picks.
+const PICK_KINDS = ['read', 'news'];
 
 // The preview is cut here, with "…"; the reference page has the rest.
 export const QUOTE_PREVIEW_CHARS = 500;
@@ -98,9 +103,10 @@ const ExternalQuoteBubble = ({ quote, nodeId, onReadChange, onFeedbackChange, on
     ? formatDate(quote.posted_at, { relative: false })
     : null;
   const mine = !!currentUser && quote.user_id === currentUser.id;
-  // A gleaning's pick: the verdicts go under the card (#502).
+  // A gleaning's pick: the verdicts go under the card (#502). A news
+  // glean's pick ('news', NEWS_GLEAN_V1) too.
   const gleaningPick = mine && showRecommendationFeedback && !!nodeId
-    && quote.recommendation_kind === 'read';
+    && PICK_KINDS.includes(quote.recommendation_kind);
 
   const setRead = (want, via) => {
     setMarking(true);
@@ -157,6 +163,8 @@ const ExternalQuoteBubble = ({ quote, nodeId, onReadChange, onFeedbackChange, on
   };
 
   const host = hostOf(quote.url);
+  const outlet = quote.source === NEWS_PICK_SOURCE
+    ? (quote.author_name || host) : (quote.author_handle || host);
   const byline = isTweet ? (
     <>
       {quote.author_name && <span className="ext-quote-name">{quote.author_name}</span>}
@@ -165,8 +173,8 @@ const ExternalQuoteBubble = ({ quote, nodeId, onReadChange, onFeedbackChange, on
   ) : (
     <>
       {quote.title && <span className="ext-quote-name">{quote.title}</span>}
-      {(quote.author_handle || host) && (
-        <span className="ext-quote-handle">{quote.author_handle || host}</span>
+      {outlet && (
+        <span className="ext-quote-handle">{outlet}</span>
       )}
     </>
   );
@@ -248,6 +256,7 @@ const ExternalQuoteBubble = ({ quote, nodeId, onReadChange, onFeedbackChange, on
         tweet={quote.feedback}
         tweetShared={!!quote.feedback_shared}
         ratedBefore={quote.rated_before}
+        noun={quote.recommendation_kind === 'news' ? 'article' : 'tweet'}
         onChange={(data, sent) => {
           if ('tweet' in sent && onFeedbackChange) onFeedbackChange(quote.id, data.feedback || null);
           if ('intro' in sent && onIntroVerdictChange) {

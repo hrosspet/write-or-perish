@@ -35,6 +35,7 @@ import Bubble from "./Bubble";
 import BubbleKebabMenu from "./BubbleKebabMenu";
 import QuotedContent from "./QuotedContent";
 import FeedPicks from "./FeedPicks";
+import GleanNewsButton from "./GleanNewsButton";
 import ToolActionsTaken from "./ToolActionsTaken";
 import ToolApprovalDialog from "./ToolApprovalDialog";
 import { useToolApprovals } from "../hooks/useToolApprovals";
@@ -1647,6 +1648,17 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         </span>
       </button>
       {topGleanButton}
+      {/* The news glean (NEWS_GLEAN_V1, experimental): shown only while
+          the server says news_glean_available; it reads the thread up
+          to this node. */}
+      {nodeAllowsAi && !node.deleted && (
+        <GleanNewsButton
+          nodeId={node.id}
+          model={readModel}
+          disabled={topGleanBusy}
+          style={{ ...topRightButtonStyle, justifyContent: 'center' }}
+        />
+      )}
       {craftMode && nodeAllowsAi && (
         <button
           type="button"
