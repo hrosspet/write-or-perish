@@ -10,8 +10,8 @@ Tests require the full backend environment with all dependencies installed:
 # Activate your conda/virtual environment first
 conda activate write-or-perish
 
-# Install dependencies
-pip install -r backend/requirements.txt
+# Install the locked dependencies (the server's packages and the test tools)
+pip install --require-hashes -r backend/requirements-dev.lock.txt
 
 # Run all tests
 pytest backend/tests/ -v

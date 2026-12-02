@@ -1,13 +1,15 @@
-# Development
-flake8>=6.0.0
+# What the server runs: the ranges a refresh may choose from. Edit this file,
+# then run scripts/refresh_dependency_lock.sh, which writes the exact versions
+# with file hashes to requirements.lock.txt; the server, the Docker images and
+# CI install only from the lock. Test and check tools are in
+# requirements-dev.txt. How to add or bump a package: docs/LOCAL-DEV.md.
 
-# Runtime
-# >=2.3: see Werkzeug below. Python 3.9 resolves 3.1.x either way.
+# >=2.3: see Werkzeug below.
 Flask>=2.3
 Flask-SQLAlchemy>=3.0.0
 # <2.1: SQLAlchemy 2.1 (Python 3.11+) connects postgresql:// URLs with
 # psycopg 3 instead of psycopg2, so on Python 3.12 the app could not reach
-# the database. Python 3.9 resolves 2.0.x either way.
+# the database.
 # >=2.0.4: hybrid_property.inplace (models.Node.tool_calls_meta).
 SQLAlchemy>=2.0.4,<2.1
 Flask-Migrate>=3.0.0
@@ -21,20 +23,20 @@ openai>=2.44.0,<3
 tiktoken>=0.8
 # <1: anthropic 1.0 (Python 3.10+) sends through httpx2, whose errors are
 # not httpx's, so llm_providers' retry of a dropped stream would stop
-# catching them. The 0.x line is what Python 3.9 resolves to.
+# catching them.
 anthropic>=0.77.0,<1
 pydub>=0.25.1
 # >=2.3: from 2.3 Werkzeug holds a body sent without a Content-Length to
-# the route's limit (backend/utils/request_size.py). Python 3.9 resolves
-# 3.1.x either way. With the Flask floor above, an older install moves
-# both together (Flask 2.2 does not run on Werkzeug 3).
+# the route's limit (backend/utils/request_size.py). With the Flask floor
+# above, an older install moves both together (Flask 2.2 does not run on
+# Werkzeug 3).
 Werkzeug>=2.3
 gunicorn==23.0.0
 gevent>=24.0.0
 celery==5.3.4
 # <5.7: kombu 5.7 (Python 3.10+) needs redis-py 6.1 or later for its Redis
 # transport, so with redis 5.0.1 a Celery worker on Python 3.12 could not
-# start. Python 3.9 resolves 5.6.x either way.
+# start.
 kombu>=5.3.2,<5.7
 redis==5.0.1
 ffmpeg-python==0.2.0
@@ -54,7 +56,7 @@ markdownify==1.2.3
 # PDF import (backend/utils/pdf_extract_worker.py, run in a child process).
 # BSD, pure Python, no system packages. AES-encrypted PDFs use the
 # cryptography package above.
-pypdf==6.19.0
+pypdf==6.21.4
 # Per-article og:image social cards (backend/utils/og_image.py)
 Pillow>=10.0.0
 # Community Archive parquet snapshot reads (admin pre-fill of large accounts)
@@ -66,5 +68,4 @@ duckdb>=1.0
 stripe==17.0.0
 # Chunked cosine scan for semantic search (backend/utils/embeddings.py):
 # bounds a 62k-node archive to ~0.2 s / ~40 MB peak instead of ~8.6 s / 382 MB.
-# <3 keeps the Python 3.9 line (numpy 2.1+ needs 3.10).
 numpy>=1.26,<3

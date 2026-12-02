@@ -1,0 +1,52 @@
+name: Dependency audit
+
+# pip-audit checks every package in both lock files against the public
+# vulnerability databases. It runs on every push to a branch, as CI does, and
+# weekly on main, so that a problem published after a lock was made shows up
+# too. Any finding fails the run. To fix one, update the package it names at
+# once: scripts/refresh_dependency_lock.sh --now NAME (docs/LOCAL-DEV.md).
+
+on:
+  push:
+    branches:
+      - '**'
+      - '!main'
+      - '!staging'
+  schedule:
+    - cron: '23 5 * * 1'  # Mondays, 05:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pip-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: backend/requirements-dev.lock.txt
+
+      # pip-audit and its dependencies are pinned in the dev lock. pip cannot
+      # install a single package out of a hashed lock, so the whole lock is
+      # installed.
+      - name: Install pip-audit
+        run: |
+          python -m pip install --upgrade pip
+          pip install --require-hashes -r backend/requirements-dev.lock.txt
+
+      # --disable-pip: the versions are read from the files, not installed,
+      # so every entry is checked, also those for other platforms.
+      - name: Audit the lock files
+        run: |
+          pip-audit --disable-pip --progress-spinner off \
+            -r backend/requirements.lock.txt \
+            -r backend/requirements-dev.lock.txt
