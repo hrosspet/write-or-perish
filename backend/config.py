@@ -154,6 +154,18 @@ class Config:
         "DISK_ALERT_ENABLED", "false").lower() in ("1", "true", "yes")
     DISK_ALERT_PERCENT = float_from_env("DISK_ALERT_PERCENT", 90.0)
 
+    # The daily check of the server's locked Python packages against the
+    # OSV advisory database (backend/utils/dependency_check.py): emails
+    # SPEND_ALERT_EMAIL when the findings change, and once a week while
+    # any remain. On by default, but it works only on the production
+    # deployment (FRONTEND_URL), so local development, the tests and
+    # staging make no outside request. DEPENDENCY_CHECK_ENABLED=false
+    # turns it off. (`or "true"`: compose passes an unset variable as an
+    # empty string.)
+    DEPENDENCY_CHECK_ENABLED = (
+        os.environ.get("DEPENDENCY_CHECK_ENABLED") or "true"
+    ).lower() in ("1", "true", "yes")
+
     # Pre-filled accounts nobody claimed (#685, backend/utils/
     # unclaimed_accounts.py). Decided by Peter (2026-11-13: "90 days makes
     # sense to remove it from prod Loore"): an account Loore opened and
