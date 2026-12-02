@@ -1,9 +1,8 @@
 # Backend Dockerfile for Write or Perish
 # Supports both Flask API server and Celery worker
 
-# The image's Python. backend/requirements.txt also installs on 3.9, which
-# the server's environment runs until it is switched (deploy.sh
-# PYTHON_VERSION): `--build-arg PYTHON_VERSION=3.9` builds that.
+# The image's Python: the one the lock is made for
+# (scripts/refresh_dependency_lock.sh PYTHON_VERSION).
 ARG PYTHON_VERSION=3.12
 FROM python:${PYTHON_VERSION}-slim
 
@@ -18,12 +17,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Set working directory
 WORKDIR /app
 
-# Copy requirements first for better layer caching
-COPY requirements.txt .
+# Copy the lock first for better layer caching
+COPY requirements.lock.txt .
 
-# Install Python dependencies
+# Install exactly the locked packages: --require-hashes refuses a file whose
+# hash is not in the lock, and a dependency the lock does not list
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -r requirements.txt
+    pip install --no-cache-dir --require-hashes -r requirements.lock.txt
 
 # Copy application code into backend/ to match the project-root import layout
 # (from backend.X import Y requires backend/ to exist as a package)
