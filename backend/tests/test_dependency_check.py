@@ -429,6 +429,27 @@ def test_a_fix_osv_does_not_list(lock):
     assert "No fix yet. OSV lists no release after 2.1 that fixes it." in body
 
 
+def test_the_first_fix_after_the_installed_release():
+    record = {"affected": [
+        {"package": {"ecosystem": "PyPI", "name": "Alpha.Pkg"},
+         "ranges": [
+             # Commits, not releases.
+             {"type": "GIT", "events": [{"introduced": "0"},
+                                        {"fixed": "0123abcd"}]},
+             {"type": "ECOSYSTEM", "events": [
+                 {"introduced": "0"}, {"fixed": "0.9"},
+                 {"introduced": "1.0"}, {"fixed": "1.10.1"},
+                 {"fixed": "1.2.0"}, {"fixed": "not a version"}]}]},
+        {"package": {"ecosystem": "npm", "name": "alpha-pkg"},
+         "ranges": [{"type": "SEMVER", "events": [{"fixed": "1.0.1"}]}]},
+    ]}
+    # Compared as releases, not as text: 1.2.0 comes before 1.10.1.
+    assert dc._first_fix(record, "alpha-pkg", "1.0.0") == "1.2.0"
+    assert dc._first_fix(record, "alpha-pkg", "1.5") == "1.10.1"
+    assert dc._first_fix(record, "alpha-pkg", "2.0") == ""
+    assert dc._first_fix(record, "beta-pkg", "1.0.0") == ""
+
+
 def test_the_state_is_kept_in_redis_when_it_answers(lock, monkeypatch):
     redis = FakeRedis()
     monkeypatch.setattr(dc, "_redis", lambda config: redis)

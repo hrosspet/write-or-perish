@@ -259,28 +259,45 @@ def _newest(values):
     return _sorted_versions(values)[-1]
 
 
-def _first_fix(record, name, version):
-    """The first release after the installed *version* that OSV's
-    *record* says fixes it for *name*, or "". When releases cannot be
-    compared, the first fixed release OSV lists."""
-    fixed = []
+def _fixed_values(record, name):
+    """Every release OSV's *record* names as fixed for *name* on PyPI.
+    GIT ranges are left out: they name commits, not releases."""
+    fixed = set()
     for affected in record.get("affected") or []:
-        package = (affected or {}).get("package") or {}
+        if not isinstance(affected, dict):
+            continue
+        package = affected.get("package") or {}
         if package.get("ecosystem") != ECOSYSTEM or normalize(
                 package.get("name") or "") != name:
             continue
         for rng in affected.get("ranges") or []:
-            for event in (rng or {}).get("events") or []:
-                value = (event or {}).get("fixed")
-                if value and value not in fixed:
-                    fixed.append(value)
+            if not isinstance(rng, dict) or rng.get("type") == "GIT":
+                continue
+            for event in rng.get("events") or []:
+                value = event.get("fixed") if isinstance(event, dict) else None
+                if value:
+                    fixed.add(str(value))
+    return fixed
+
+
+def _first_fix(record, name, version):
+    """The first release after the installed *version* that OSV's
+    *record* says fixes it for *name*, or "" (none listed, or releases
+    that cannot be compared)."""
+    from packaging.version import InvalidVersion, Version
     try:
-        from packaging.version import Version
         installed = Version(version)
-        later = [v for v in fixed if Version(v) > installed]
-        return _sorted_versions(later)[0] if later else ""
-    except Exception:
-        return fixed[0] if fixed else ""
+    except InvalidVersion:
+        return ""
+    later = []
+    for value in _fixed_values(record, name):
+        try:
+            release = Version(value)
+        except InvalidVersion:
+            continue
+        if release > installed:
+            later.append((release, value))
+    return min(later)[1] if later else ""
 
 
 def _requirement_ranges(path=None):
@@ -351,8 +368,10 @@ def build_findings(hits, http=None, details=True, requirements_path=None):
             advisory.summary = " ".join(
                 str(record.get("summary") or "").split())[:200]
             advisory.fixed = _first_fix(record, finding.name, finding.version)
+            aliases = record.get("aliases")
             advisory.aliases = tuple(
-                a for a in record.get("aliases") or () if isinstance(a, str))
+                a for a in aliases if isinstance(a, str)
+            ) if isinstance(aliases, list) else ()
             advisory.withdrawn = bool(record.get("withdrawn"))
         finding.pinned_note = _pinned_note(finding, ranges)
     return findings
