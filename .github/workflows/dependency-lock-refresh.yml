@@ -29,6 +29,15 @@ concurrency:
   group: dependency-lock-refresh
   cancel-in-progress: false
 
+env:
+  # The files scripts/refresh_dependency_lock.sh writes: the only files the
+  # pull request may change. The exceptions file exists only while an
+  # exception is active.
+  LOCK_FILES: >-
+    backend/requirements.lock.txt
+    backend/requirements-dev.lock.txt
+    backend/requirements.cooldown-exceptions.txt
+
 jobs:
   refresh:
     runs-on: ubuntu-latest
@@ -52,7 +61,11 @@ jobs:
       - name: Collect the change
         id: diff
         run: |
-          git add -A backend
+          for f in $LOCK_FILES; do
+            if [ -e "$f" ] || git ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
+              git add -A -- "$f"
+            fi
+          done
           if git diff --cached --quiet; then
             echo "The locks are unchanged."
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -163,7 +176,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH"
-          git add -A backend
+          for f in $LOCK_FILES; do
+            if [ -e "$f" ] || git ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
+              git add -A -- "$f"
+            fi
+          done
           git commit -q -m "Dependency lock refresh: releases uploaded before $CUTOFF"
           git push -q origin "$BRANCH"
           echo "name=$BRANCH" >> "$GITHUB_OUTPUT"
