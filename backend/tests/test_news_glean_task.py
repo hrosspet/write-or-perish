@@ -24,7 +24,6 @@ from backend.tests.test_retrieval_loop import (  # noqa: F401 (fixture)
 from backend.extensions import db as _db
 from backend.models import (
     ExternalItem, FeedPick, NewsItem, NewsRender, Node, NodeContextArtifact,
-    UserPrompt,
 )
 from backend.utils import news_glean
 
