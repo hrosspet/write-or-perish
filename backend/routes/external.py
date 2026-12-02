@@ -28,8 +28,8 @@ from sqlalchemy.exc import IntegrityError
 from backend.extensions import db
 from backend.models import (
     ApiToken, ExternalAccount, ExternalItem, ExternalItemEmbedding,
-    FeedPick, READ_PICK_SOURCE, SOURCE_DOCUMENT, TTSChunk, TWEET_SOURCES,
-    UserNotification,
+    FeedPick, NEWS_PICK_SOURCE, READ_PICK_SOURCE, SOURCE_DOCUMENT, TTSChunk,
+    TWEET_SOURCES, UserNotification,
 )
 from backend.utils import document_reference, reference_log
 from backend.utils.reference_rows import save_pick_row
@@ -222,6 +222,19 @@ def delete_item(item_id):
             user_id=item.user_id, source=READ_PICK_SOURCE,
             external_id=item.external_id).first() is None:
         item.source = READ_PICK_SOURCE
+        db.session.commit()
+        return jsonify({"deleted": True, "id": item_id,
+                        "kept_as_pick": True}), 200
+    # The same for an article a news glean picked and the user clipped
+    # (NEWS_GLEAN_V1): it goes back to being the news pick.
+    news_picked = (item.is_saved and item.source == SOURCE_WEB_CLIP
+                   and db.session.query(FeedPick.id).filter_by(
+                       external_item_id=item.id,
+                       kind=reference_log.KIND_NEWS).first())
+    if news_picked and ExternalItem.query.filter_by(
+            user_id=item.user_id, source=NEWS_PICK_SOURCE,
+            external_id=item.external_id).first() is None:
+        item.source = NEWS_PICK_SOURCE
         db.session.commit()
         return jsonify({"deleted": True, "id": item_id,
                         "kept_as_pick": True}), 200
@@ -1013,6 +1026,23 @@ def clip():
             _upgrade_clip(pick_row, content, title, author, posted_at)
             if author_protected:
                 pick_row.public_source = False
+            db.session.commit()
+            return _clip_answer({
+                "created": True, "id": pick_row.id, "source": source,
+                "title": pick_row.title, "truncated": truncated,
+            }, 201)
+    elif source == SOURCE_WEB_CLIP:
+        # An article a news glean picked (NEWS_GLEAN_V1) becomes the saved
+        # clip in place, keyed alike (the canonical URL's hash), so its
+        # read mark and verdicts stay with it. A clip is whatever the tab
+        # showed: assessed, not vouched public, like any other clip.
+        pick_row = ExternalItem.query.filter_by(
+            user_id=user.id, source=NEWS_PICK_SOURCE,
+            external_id=external_id).first()
+        if pick_row is not None:
+            save_pick_row(pick_row, source)
+            _upgrade_clip(pick_row, content, title, author, posted_at)
+            pick_row.public_source = False
             db.session.commit()
             return _clip_answer({
                 "created": True, "id": pick_row.id, "source": source,

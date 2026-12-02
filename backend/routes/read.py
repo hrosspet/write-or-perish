@@ -289,6 +289,72 @@ def _glean_again(node, model_id):
     return jsonify({"llm_node_id": llm_node.id, "task_id": task_id}), 202
 
 
+@read_bp.route("/news/from-node/<int:node_id>", methods=["POST"])
+@login_required
+def start_news_from_node(node_id):
+    """Glean news (NEWS_GLEAN_V1, experimental; utils/news_glean.py): the
+    'read_news' prompt under *node_id* and the reply under it, so the last
+    day of news articles is read against the conversation above, the
+    profile and the intentions. Inside a thread that already has the
+    user's news prompt it gleans again instead: a read turn under the node
+    (NEWS_FURTHER_MARKER), no second prompt. Live, on the model a Glean
+    would use (the request's, for a user who may choose one; else the
+    glean model set for the user's provider). 404 while the switch is
+    off; admins only while the experiment runs."""
+    from backend.utils import news_glean
+    if not news_glean.news_glean_on():
+        return jsonify({"error": "Not found"}), 404
+    held = _on_hold_response()
+    if held is not None:
+        return held
+    if not news_glean.news_glean_available(current_user):
+        return jsonify({"error": news_glean.NEWS_DENIED_MESSAGE}), 403
+    node = Node.query.get(node_id)
+    if node is None or node.deleted_at is not None:
+        return jsonify({"error": "Node not found"}), 404
+    if node.human_owner_id != current_user.id:
+        return jsonify({"error": "Unauthorized"}), 403
+    # A failed reply is never read: one asked for under a failed reply
+    # starts from its parent, as Glean does.
+    parent = node.parent
+    if ((node.node_type == "llm" or node.llm_model)
+            and node.llm_task_status == "failed" and parent is not None
+            and parent.deleted_at is None
+            and parent.human_owner_id == current_user.id):
+        node = parent
+    refused = reply_refusal(node, current_user.id)
+    if refused is not None:
+        return ai_usage_refused_response(refused)
+    model_id, err = _resolve_model(node)
+    if err:
+        return err
+    if news_glean.own_news_prompt_above(node, current_user):
+        return _glean_news_again(node, model_id)
+    return _start(news_glean.NEWS_PROMPT_KEY, node, model_id)
+
+
+def _glean_news_again(node, model_id):
+    """Glean news again: a read turn under *node* in a thread that has the
+    user's news prompt, marked so the task lists the articles the earlier
+    news gleans in the thread did not."""
+    from backend.utils.glean import GleanModelUnavailable
+    from backend.utils.news_glean import NEWS_FURTHER_MARKER
+    try:
+        llm_node, task_id = create_llm_placeholder(
+            node.id, model_id, current_user.id,
+            ai_usage=FEED_AI_USAGE,
+            meta=[{"name": NEWS_FURTHER_MARKER}],
+        )
+    except (UserExportValidationError, GleanModelUnavailable) as e:
+        db.session.rollback()
+        return jsonify({"error": str(e)}), 400
+    except AIUsageRefused as e:
+        db.session.rollback()
+        return ai_usage_refused_response(e)
+    db.session.commit()
+    return jsonify({"llm_node_id": llm_node.id, "task_id": task_id}), 202
+
+
 def _batch_entries(node):
     try:
         meta = json.loads(node.tool_calls_meta or "[]") or []

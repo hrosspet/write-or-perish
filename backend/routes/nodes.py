@@ -1303,7 +1303,7 @@ def _recommendation_fields(rec, item, counted):
     Loore's intro to the tweet (`intro_verdict`, #502), and
     `recommendation_kind` tells the card it is one: the card then shows
     the pick's own pair under it instead of the tweet's in its footer."""
-    from backend.utils.reference_log import KIND_READ, rated_before
+    from backend.utils.reference_log import PICK_KINDS, rated_before
     out = counted.get(rec.id)
     before = rated_before(rec, item)
     return {
@@ -1313,7 +1313,8 @@ def _recommendation_fields(rec, item, counted):
                           "at": iso_utc(before["at"])} if before else None),
         "recommendation_id": rec.id,
         "recommendation_kind": rec.kind,
-        "intro_verdict": rec.intro_verdict if rec.kind == KIND_READ else None,
+        # A news glean's pick ('news') has an intro too.
+        "intro_verdict": rec.intro_verdict if rec.kind in PICK_KINDS else None,
     }
 
 
@@ -1330,7 +1331,9 @@ def get_feed_picks(node_id):
     if owner_id != current_user.id:
         return jsonify({"error": "Unauthorized"}), 403
     from backend.utils.reference_log import outcomes
-    rows = (FeedPick.query.filter_by(node_id=node.id, kind="read")
+    from backend.utils.reference_log import PICK_KINDS
+    rows = (FeedPick.query.filter(FeedPick.node_id == node.id,
+                                  FeedPick.kind.in_(PICK_KINDS))
             .order_by(FeedPick.rank.asc()).all())
     counted = outcomes(rows)
     picks = []
@@ -1366,7 +1369,9 @@ def mark_feed_picks_read(node_id):
     from backend.utils.reference_log import ACTION_READ, record_action
     now = datetime.utcnow()
     read_at = {}
-    for row in FeedPick.query.filter_by(node_id=node.id, kind="read").all():
+    from backend.utils.reference_log import PICK_KINDS
+    for row in FeedPick.query.filter(FeedPick.node_id == node.id,
+                                     FeedPick.kind.in_(PICK_KINDS)).all():
         if row.item.read_at is None:
             record_action(row.item, ACTION_READ, node_id=node.id, at=now)
             row.item.read_at = now
@@ -1399,15 +1404,18 @@ def set_pick_verdict(node_id, item_id):
     does not have (or one hidden by a waiting deletion)."""
     from backend.models import ExternalItem, FeedPick
     from backend.routes.external import apply_item_feedback
-    from backend.utils.reference_log import KIND_READ
+    from backend.utils.reference_log import PICK_KINDS
     node = _visible_node(node_id)
     if node is None:
         return _node_not_found()
     if (node.human_owner_id or node.user_id) != current_user.id:
         return jsonify({"error": "Unauthorized"}), 403
-    pick = FeedPick.query.filter_by(
-        node_id=node.id, external_item_id=item_id, kind=KIND_READ,
-        user_id=current_user.id).first()
+    # A gleaning's pick, of tweets or (NEWS_GLEAN_V1) of news: the body's
+    # "tweet" key is the picked item's own verdict either way.
+    pick = FeedPick.query.filter(
+        FeedPick.node_id == node.id, FeedPick.external_item_id == item_id,
+        FeedPick.kind.in_(PICK_KINDS),
+        FeedPick.user_id == current_user.id).first()
     item = (ExternalItem.query.filter_by(id=item_id, user_id=current_user.id)
             .first() if pick is not None else None)
     if pick is None or item is None:

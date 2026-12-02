@@ -49,6 +49,15 @@ PROMPT_DEFAULTS = {
         'file': 'read_thread.txt',
         'admin': True,
     },
+    # The news glean (NEWS_GLEAN_V1, experimental; utils/news_glean.py):
+    # attached under an existing thread by "Glean news", it carries
+    # {news_items} in place of {ca_tweets}. Admins only, like the others.
+    'read_news': {
+        'title': 'Glean news',
+        'file': 'read_news.txt',
+        'admin': True,
+        'flag': 'NEWS_GLEAN_V1',
+    },
 }
 
 PROMPTS_DIR = os.path.join(

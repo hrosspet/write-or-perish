@@ -1961,7 +1961,7 @@ def _text_block_holding(messages, text):
 
 
 def _fit_read_list(messages, tweets_text, stats, refs, model_id, config,
-                   estimate):
+                   estimate, fit=None, prior="tweets"):
     """Fit a read's list of tweets to its prompt (#717), in *messages* as
     assembled: the newest of the render's tweets (*tweets_text*, *stats*,
     *refs*) that fit glean_prompt_budget with the rest of the prompt (the
@@ -1979,7 +1979,13 @@ def _fit_read_list(messages, tweets_text, stats, refs, model_id, config,
     that estimate is what keeps a Glean under its 100k price step (the
     budget there, #733): the claude_new prior counts a character of the
     list at 0.775 tokens, 1.5 to 2.2 times what Claude's tokenizer is
-    expected to make of it (test_glean_price_step has the numbers)."""
+    expected to make of it (test_glean_price_step has the numbers).
+
+    *fit* and *prior* serve the news glean's list (NEWS_GLEAN_V1): the
+    function that keeps the newest entries that fit
+    (news_glean.newest_news_that_fit; default the tweets',
+    community_archive.newest_that_fit) and the TOKENS_PER_UNIT_PRIOR row
+    its text is counted at off o200k ("threads": articles are prose)."""
     from backend.llm_providers import message_text
     from backend.utils import community_archive as ca
     from backend.utils.thread_size import CHARS_PER_UNIT
@@ -2010,13 +2016,13 @@ def _fit_read_list(messages, tweets_text, stats, refs, model_id, config,
     if counter is not None:
         count = counter
     else:
-        per_char = (TOKENS_PER_UNIT_PRIOR["tweets"][tokenizer_family(model_id)]
+        per_char = (TOKENS_PER_UNIT_PRIOR[prior][tokenizer_family(model_id)]
                     / CHARS_PER_UNIT)
 
         def count(text):
             return int(math.ceil(len(text or "") * per_char))
-    fitted = ca.newest_that_fit(tweets_text, stats, refs,
-                                budget - rest.tokens, count)
+    fitted = (fit or ca.newest_that_fit)(tweets_text, stats, refs,
+                                         budget - rest.tokens, count)
     if fitted is None:
         return ReadFit(None, None, None, None, rest)
     text, stats, refs = fitted
@@ -2152,7 +2158,8 @@ def _intro_verdicts(reply_ids, user_id):
     rows = (FeedPick.query
             .filter(FeedPick.node_id.in_(list(reply_ids)),
                     FeedPick.user_id == user_id,
-                    FeedPick.kind == "read",
+                    # A news glean's picks ('news') have intros too.
+                    FeedPick.kind.in_(("read", "news")),
                     FeedPick.intro_verdict.in_(("good", "bad")))
             .order_by(FeedPick.intro_verdict_at.asc(), FeedPick.id.asc())
             .all())
@@ -4138,8 +4145,10 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
             if system_node.ai_usage not in AI_ALLOWED:
                 return {"status": "skipped", "reason": "ai_usage"}
             sys_content = system_node.get_content() or ""
+            from backend.utils.news_glean import NEWS_ITEMS_PATTERN
             if (USER_EXPORT_PATTERN.search(sys_content)
                     or CA_TWEETS_PATTERN.search(sys_content)
+                    or NEWS_ITEMS_PATTERN.search(sys_content)
                     or has_quotes(sys_content)
                     or has_ext_quotes(sys_content)):
                 return {"status": "skipped", "reason": "volatile_prompt"}
@@ -4497,6 +4506,56 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             if ca_turn is not None:
                 logger.info("Node %s: {ca_tweets} turn is %r",
                             llm_node_id, ca_turn)
+            # {news_items?days=N} (NEWS_GLEAN_V1, experimental): the news
+            # glean, the twin of the read above for the last day of news
+            # articles (utils/news_glean.py). The same turn rule over the
+            # thread's news replies; a news read never also reads the
+            # tweets. A news reply anywhere in the chain is given back to
+            # the model by its articles on any later turn.
+            from backend.utils import news_glean
+            news_reply_ids = news_glean.news_reply_ids(node_chain)
+            news_node, news_placeholder_match = None, None
+            # The chain's text is searched (decrypted again) only while the
+            # switch is on, or the thread holds a news prompt (by its
+            # stamped key, no decrypt) or a news reply: with none of them
+            # no reply reads news, and nothing else changes. With the
+            # switch off a news prompt is still found, and its read refused.
+            if (news_reply_ids or news_glean.news_glean_on(flask_app.config)
+                    or any(n.prompt_key in news_glean.NEWS_PROMPT_KEYS
+                           for n in node_chain)):
+                news_node, news_placeholder_match = news_glean.find_news_node(
+                    node_chain, _alive)
+            news_turn = (_ca_turn(node_chain, news_node, parent_node,
+                                  news_reply_ids,
+                                  requested=news_glean.news_requested(
+                                      llm_node))
+                         if news_node is not None else None)
+            needs_news = (news_turn in ("read", "read_again")
+                          and not needs_ca and batch_entry is None)
+            if news_turn is not None:
+                logger.info("Node %s: {news_items} turn is %r",
+                            llm_node_id, news_turn)
+            if needs_news:
+                from backend.utils.hidden_rows import account_on_hold
+                if account_on_hold(llm_node.human_owner_id or user_id):
+                    llm_node.llm_task_status = 'failed'
+                    llm_node.llm_task_error = READ_ON_HOLD_TEXT
+                    llm_node.llm_task_progress = 100
+                    db.session.commit()
+                    return {
+                        'parent_node_id': parent_node_id,
+                        'llm_node_id': llm_node_id,
+                        'status': 'refused',
+                        'reason': 'writing_on_hold',
+                    }
+                # Like a read: never under the agentic prompt.
+                node_chain, dropped = strip_agentic_prompts(
+                    node_chain, keep=news_node)
+                if dropped:
+                    logger.info(
+                        "News glean for node %s: dropped agentic prompt "
+                        "node(s) %s from the context", llm_node_id,
+                        [n.id for n in dropped])
             if needs_ca and batch_entry is None:
                 from backend.utils.hidden_rows import account_on_hold
                 if account_on_hold(llm_node.human_owner_id or user_id):
@@ -4688,6 +4747,63 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         # in the commit before the first call or submit.
                         ca_fit_render = isinstance(ca_refs, dict)
 
+            # The news glean's list (NEWS_GLEAN_V1): the last *days* of
+            # articles, newest first, less what the user has been shown as
+            # picks and what the thread's earlier news gleans listed. Fitted
+            # to the prompt once it is assembled and pinned then
+            # (NewsRender), like the tweets' list.
+            news_content = None
+            news_refs = None
+            news_stats = None
+            news_days = news_glean.NEWS_ITEMS_DEFAULT_DAYS
+            news_fit_render = False
+            if needs_news:
+                news_user = User.query.get(user_id)
+                if not news_glean.news_turn_allowed(news_user, news_node):
+                    raise UserMessageError(news_glean.NEWS_DENIED_MESSAGE)
+                news_days = news_glean.parse_news_days(news_placeholder_match)
+                news_content, news_stats, news_refs = (
+                    news_glean.render_recent_news(
+                        days=news_days,
+                        exclude_external_ids=news_glean.seen_news_ids(
+                            user_id),
+                        skip_external_ids=news_glean.gleaned_news_ids(
+                            node_chain, news_reply_ids, user_id)))
+                logger.info("Rendered %s for node %s: %s (~%d tokens)",
+                            news_placeholder_match, news_node.id,
+                            {k: v for k, v in news_stats.items()
+                             if k in ("articles", "feeds", "excluded",
+                                      "skipped")},
+                            approximate_token_count(news_content))
+                if _superseded(llm_node, this_task_id):
+                    return {"status": "superseded",
+                            "llm_node_id": llm_node_id}
+                if not news_refs:
+                    # Nothing to read: refused before any call, nothing
+                    # billed. Either the thread's earlier news gleans
+                    # listed everything, or nothing has been collected.
+                    done = bool(news_stats.get("skipped"))
+                    code = (news_glean.NEWS_DONE_CODE if done
+                            else news_glean.NEWS_NONE_CODE)
+                    llm_node.llm_task_status = 'failed'
+                    llm_node.llm_task_error = (
+                        news_glean.NEWS_DONE_MESSAGE if done
+                        else news_glean.NEWS_NONE_MESSAGE)
+                    llm_node.llm_task_progress = 100
+                    llm_node.streaming_content = None
+                    update_tool_meta(llm_node, REFUSED_MARKER, {"code": code},
+                                     append_if_missing=True)
+                    db.session.commit()
+                    if speech_turn is not None:
+                        speech_turn.abort()
+                    return {
+                        'parent_node_id': parent_node_id,
+                        'llm_node_id': llm_node_id,
+                        'status': 'refused',
+                        'reason': code,
+                    }
+                news_fit_render = True
+
             # Every context artifact is pinned to a per-session snapshot.
             # The node carrying a placeholder also carries a
             # NodeContextArtifact row recording the exact artifact version
@@ -4737,6 +4853,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 system_render_cacheable = (
                     not USER_EXPORT_PATTERN.search(_sys_text)
                     and not CA_TWEETS_PATTERN.search(_sys_text)
+                    and not news_glean.NEWS_ITEMS_PATTERN.search(_sys_text)
                     and not has_quotes(_sys_text)
                     and not has_ext_quotes(_sys_text)
                 )
@@ -4886,7 +5003,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 from backend.utils.tool_approvals import ApprovalHold
                 write_hold = ApprovalHold(
                     history_by_others(node_chain, user_id,
-                                      read_reply_ids=ca_reply_ids),
+                                      read_reply_ids=(ca_reply_ids
+                                                      | news_reply_ids)),
                     turn_node_id=llm_node.id)
                 if write_hold:
                     logger.info(
@@ -5003,6 +5121,18 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # continuation nodes below copy it. A chat turn keeps the
                 # thread's setting: its call is on the chat key above,
                 # the stored value is the user's.
+                llm_node.ai_usage = FEED_AI_USAGE
+            if ((news_turn is not None or news_reply_ids)
+                    and key_type != 'chat'):
+                # The news glean's twin of the rule above: a news read
+                # lists third-party articles, a later turn re-sends the
+                # picked ones (their summaries), and none of it may reach
+                # the training key.
+                logger.info(
+                    "Node %s: news thread (turn %r); forcing chat keys "
+                    "over the chain's %r", llm_node_id, news_turn, key_type)
+                key_type = 'chat'
+            if needs_news and llm_node.ai_usage == 'train':
                 llm_node.ai_usage = FEED_AI_USAGE
             # That verdict is the chain's. What the chain's text resolves
             # to — quoted nodes, saved references, what a tool pulls in
@@ -5210,6 +5340,19 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         _log_api_cost(resp, llm_node)
                     raise
 
+            def _collect_news(resp):
+                """The news glean's collect (news_glean.collect_news_reply):
+                its picks saved, the reply's text rendered. A reply the
+                collect cannot use was still billed: its cost row is
+                written before the error fails the node, as above."""
+                try:
+                    return news_glean.collect_news_reply(
+                        llm_node, resp, news_refs)
+                except FeedReplyError:
+                    if not resp.get("cut_off"):
+                        _log_api_cost(resp, llm_node)
+                    raise
+
             # Turn-scoped relative-quote labels: a short label ("A") maps to
             # ("node"|"external", id) — assigned when search results are
             # labeled, consumed by canonicalization wherever the model's
@@ -5322,6 +5465,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 export_fill = FirstThen(user_export_content,
                                         "(see archive above)")
                 ca_fill = FirstThen(ca_tweets_content or "", CA_TWEETS_STUB)
+                news_fill = FirstThen(news_content or "",
+                                      news_glean.NEWS_STUB)
                 guidance_values = _guidance_values(user_id)
 
                 # Temporal grounding (#130): every message is prefixed with an
@@ -5434,6 +5579,16 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 pick_labels.update(labels)
                                 rendered_read_ids.append(node.id)
                                 licence.note_external(picked)
+                            elif node.id in news_reply_ids:
+                                # A news glean's reply: its picks come back
+                                # as the articles, by outlet and title, no
+                                # number (news_glean).
+                                message_text, picked, labels = (
+                                    news_glean.render_news_reply_for_model(
+                                        message_text, user_id))
+                                pick_labels.update(labels)
+                                rendered_read_ids.append(node.id)
+                                licence.note_external(picked)
                         # Tag proposals with node ID for tracking
                         if is_agentic and node.tool_calls_meta:
                             try:
@@ -5528,6 +5683,19 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 patterns.append((
                                     CA_TWEETS_PATTERN,
                                     lambda _found: CA_TWEETS_CHAT_STUB))
+                        # {news_items}: the same, for the news glean.
+                        if news_node is not None:
+                            if needs_news and node is news_node:
+                                patterns.append((
+                                    news_glean.NEWS_ITEMS_PATTERN,
+                                    lambda found: (
+                                        news_fill(found)
+                                        if found == news_placeholder_match
+                                        else news_glean.NEWS_STUB)))
+                            else:
+                                patterns.append((
+                                    news_glean.NEWS_ITEMS_PATTERN,
+                                    lambda _found: news_glean.NEWS_CHAT_STUB))
                         if owned:
                             # Profile, recent summary and raw window: the
                             # first message carrying one gets the content,
@@ -5729,12 +5897,20 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                else CA_READ_AGAIN_TURN)
                 elif ca_turn == "chat":
                     ca_note = CA_CHAT_TURN_NOTE
+                # The news glean's turn note, the same way.
+                news_note = None
+                if needs_news and news_turn == "read_again":
+                    news_note = news_glean.NEWS_READ_AGAIN_TURN
+                elif news_turn == "chat" and not needs_ca:
+                    news_note = news_glean.NEWS_CHAT_TURN_NOTE
                 plain_notes = []
                 notes = agentic_notes if is_agentic else plain_notes
                 if reference_marks:
                     notes.append(reference_marks)
                 if ca_note:
                     notes.append(ca_note)
+                if news_note:
+                    notes.append(news_note)
                 if is_agentic and in_others_thread:
                     notes.append(OTHERS_THREAD_NOTE)
 
@@ -5836,6 +6012,30 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     ca_counted = fit.counted
                     record_feed_render(llm_node, ca_stats, ca_refs,
                                        days=ca_days, scope=ca_scope)
+                # The news glean's list, fitted the same way (newest
+                # articles first) and pinned for the collect (NewsRender).
+                if news_fit_render:
+                    fit = _fit_read_list(
+                        messages, news_content, news_stats, news_refs,
+                        model_id, flask_app.config,
+                        estimate=lambda msgs: assembled_prompt_size(
+                            list(reversed(node_chain)), user_id, model_id,
+                            msgs, msg_start, nodes_end, tools=agentic_tools,
+                            reads=ca_reply_ids | news_reply_ids, whole=True),
+                        fit=news_glean.newest_news_that_fit,
+                        prior="threads")
+                    if fit.text is None:
+                        return _refuse_thread_too_long(fit.rest)
+                    if fit.text is not news_content:
+                        logger.info(
+                            "Node %s: listed the newest %d of %d news "
+                            "articles to fit the prompt", llm_node_id,
+                            len(fit.refs), len(news_refs))
+                    news_content, news_stats, news_refs = (
+                        fit.text, fit.stats, fit.refs)
+                    ca_counted = fit.counted
+                    news_glean.record_news_render(
+                        llm_node, news_stats, news_refs, days=news_days)
 
                 # Step 3: Call LLM API
                 self.update_state(state='PROGRESS', meta={'progress': 40, 'status': 'Generating response'})
@@ -5874,7 +6074,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 size = assembled_prompt_size(
                     list(reversed(node_chain)), user_id, model_id, messages,
                     msg_start, nodes_end, tools=agentic_tools,
-                    reads=ca_reply_ids, whole=needs_ca,
+                    reads=ca_reply_ids | news_reply_ids,
+                    whole=needs_ca or needs_news,
                     dense_chars=(len(ca_tweets_content)
                                  if needs_ca and ca_tweets_content
                                  and ca_tweets_content != CA_TWEETS_STUB
@@ -5929,6 +6130,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         f"{{ca_tweets}} is not supported on {model_id} "
                         f"({provider}); pick an Anthropic or OpenAI "
                         "model.")
+                if needs_news and provider not in CA_BATCH_PROVIDERS:
+                    raise UserMessageError(
+                        f"Glean news is not supported on {model_id} "
+                        f"({provider}); pick an Anthropic or OpenAI model.")
                 batch_mode = (needs_ca and not ca_live
                               and _read_batch_requested(llm_node))
                 if batch_mode or batch_resp is not None:
@@ -5938,6 +6143,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 if needs_ca:
                     from backend.utils.ca_feed import FEED_SCHEMA
                     feed_schema = FEED_SCHEMA
+                elif needs_news:
+                    # The tweet feed's fields, described for articles; a
+                    # news glean is always a live call.
+                    feed_schema = news_glean.NEWS_FEED_SCHEMA
                 if prewarm_token:
                     # #187: the cache entry the finalize pre-warm writes
                     # exists only once its request has been processed. Wait
@@ -5968,6 +6177,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         if _read_on_hold():
                             return _drop_held_read(response)
                         response = _collect_feed(response)
+                    elif needs_news:
+                        if _read_on_hold():
+                            return _drop_held_read(response)
+                        response = _collect_news(response)
                     break  # Success
                 except PromptTooLongError as e:
                     if attempt == MAX_RETRIES or not needs_export:
@@ -6136,7 +6349,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # is_agentic): its verdict is no proposal, and the todo
                 # merge would run on the read's model, which may be read
                 # only (2026-10-02).
-                if (is_agentic and not needs_ca and not in_others_thread
+                if (is_agentic and not needs_ca and not needs_news
+                        and not in_others_thread
                         and not resp.get("cut_off")):
                     auto_drafts = _auto_create_drafts(
                         f_llm_text, target_node, node_chain, user_id

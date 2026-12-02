@@ -45,6 +45,12 @@ from backend.extensions import db
 
 KIND_READ = "read"
 KIND_QUOTE = "quote"
+# A news glean's pick (NEWS_GLEAN_V1, experimental; utils/news_glean):
+# judged like a Read pick, kept apart from the tweets' in the report.
+KIND_NEWS = "news"
+# The kinds that are a glean's picks: a verdict on Loore's intro, the
+# pick routes, and marks made outside any reply count for them.
+PICK_KINDS = (KIND_READ, KIND_NEWS)
 
 ACTION_OPEN = "open"
 ACTION_READ = "read"
@@ -302,7 +308,7 @@ def outcomes(recs):
             nodes = set()
             for m in group + [rec]:
                 nodes |= turns.get(m.node_id, {m.node_id})
-            outside = rec.kind == KIND_READ
+            outside = rec.kind in PICK_KINDS
         else:
             nodes = set(turns.get(rec.node_id, {rec.node_id}))
             outside = False

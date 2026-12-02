@@ -30,6 +30,7 @@ from backend.utils.own_entries import has_own_entries
 from backend.utils.user_purge import deletion_status
 from backend.utils.account_deletion import account_deletion_info
 from backend.utils.glean import glean_user_fields
+from backend.utils.news_glean import news_glean_available
 from backend.utils.profile_providers import (
     both_providers_answer, both_providers_ask, profile_provider,
     search_kept_to_provider, set_both_providers)
@@ -154,6 +155,10 @@ def _serialize_current_user():
         # shows the switch); enabled = the switch's effective value,
         # which every Glean card and button keys off.
         **glean_user_fields(current_user),
+        # The news glean (NEWS_GLEAN_V1, experimental): the "Glean news"
+        # button shows only where this is true (the switch on, and in
+        # this experiment an admin).
+        "news_glean_available": news_glean_available(current_user),
         # Both providers for background tasks (#599): the user's answer
         # (null: never answered), the provider a no keeps them to, and
         # where the client asks now (profile_providers.both_providers_ask).
