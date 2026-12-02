@@ -124,6 +124,14 @@ class Config:
                              or "gpt-5.6-luna")
     GLEAN_MODEL_OPENAI = (os.environ.get("GLEAN_MODEL_OPENAI")
                           or "gpt-5.6-luna")
+    # News glean (experimental): a shared collector stores articles from
+    # public RSS / Atom feeds (backend/news_feeds.py) and a "Glean news"
+    # reads the last day of them against the user's profile and
+    # intentions (utils/news_glean.py). Off by default: off, the beat job
+    # fetches nothing, the routes answer 404 and no page shows it. On, it
+    # is for admins only in this experiment.
+    NEWS_GLEAN_V1 = os.environ.get(
+        "NEWS_GLEAN_V1", "false").lower() in ("1", "true", "yes")
 
     # --- API spend monitoring (issue #85) ---
     # Monthly Anthropic spend cap in USD. 0 (default) disables the check.

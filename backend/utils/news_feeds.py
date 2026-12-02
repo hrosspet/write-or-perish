@@ -1,0 +1,473 @@
+"""The news collector (NEWS_GLEAN_V1, experimental).
+
+Every NEWS_FETCH_INTERVAL the beat job (tasks/news.fetch_news_feeds), or
+`flask news-fetch` by hand, reads each feed in backend/news_feeds.py and
+stores its new articles as NewsItem rows, shared by every user: the
+title, the link and the feed's own short description. Article pages are
+never downloaded. A news glean then lists the last day of them in its
+prompt (utils/news_glean.py).
+
+Feeds are other people's XML, read without trusting them:
+
+- one GET per feed, with a timeout, a generic User-Agent, and a
+  conditional request (ETag / Last-Modified kept in NewsFeedState);
+- the body is read up to NEWS_MAX_BYTES and refused past it;
+- a document holding a DOCTYPE or an ENTITY declaration is refused before
+  it is parsed (no entity expansion, no external entities); the rest is
+  parsed by the standard library's ElementTree: RSS 2.0, RSS 1.0 (RDF)
+  and Atom;
+- titles and descriptions are text: their HTML is stripped and the
+  description cut to NEWS_SUMMARY_CHARS;
+- every feed runs in its own try: one broken feed is recorded on its
+  state row and the run goes on.
+
+An article is stored once, by the sha256 of its canonical URL (the web
+clip's key, utils/web_clip), and not at all when another feed stored an
+article with the same normalised title in the last
+NEWS_DUPLICATE_WINDOW (the same wire story under two outlets). Articles
+older than NEWS_RETENTION are deleted in the same run.
+"""
+import email.utils
+import hashlib
+import logging
+import re
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
+
+log = logging.getLogger(__name__)
+
+# ── Heuristics (each named in the PR) ──────────────────────────────────
+# How often the beat job runs (celery_app's beat entry says the same).
+NEWS_FETCH_INTERVAL = timedelta(minutes=30)
+# One feed's request: connect and read timeout, seconds.
+NEWS_FETCH_TIMEOUT_SECONDS = 15
+# The largest feed document read; a bigger one is refused. Ordinary
+# feeds are 20-500 KB.
+NEWS_MAX_BYTES = 2 * 1024 * 1024
+# The feed's description is cut here (a word boundary, then "…").
+NEWS_SUMMARY_CHARS = 600
+# A title is cut here (the column holds 512).
+NEWS_TITLE_CHARS = 300
+# A description of fewer words is a link label ("Comments", "Read more"),
+# not a summary, and is dropped.
+NEWS_MIN_SUMMARY_WORDS = 3
+# At most this many articles are taken from one feed per run, newest
+# first: a feed that lists its whole archive does not flood the table.
+NEWS_MAX_ITEMS_PER_FEED = 100
+# Two articles from different feeds with the same normalised title within
+# this window are one story: the second is not stored.
+NEWS_DUPLICATE_WINDOW = timedelta(hours=48)
+# Articles are kept this long after they were published.
+NEWS_RETENTION = timedelta(days=14)
+# A date further ahead than this is a feed's mistake: the fetch time is
+# used instead.
+NEWS_FUTURE_SKEW = timedelta(hours=1)
+
+USER_AGENT = "Loore news reader"
+ACCEPT = ("application/rss+xml, application/atom+xml, application/xml;q=0.9, "
+          "text/xml;q=0.8, */*;q=0.1")
+
+ATOM = "{http://www.w3.org/2005/Atom}"
+RSS1 = "{http://purl.org/rss/1.0/}"
+RDF = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
+DC = "{http://purl.org/dc/elements/1.1/}"
+CONTENT = "{http://purl.org/rss/1.0/modules/content/}"
+
+_DECLARATION_RE = re.compile(rb"<!\s*(DOCTYPE|ENTITY)", re.IGNORECASE)
+_SPACE_RE = re.compile(r"\s+")
+_WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+class FeedRefused(Exception):
+    """A feed document Loore does not read: too large, a DOCTYPE or ENTITY
+    declaration, not XML, or not a feed. The message is a short label,
+    never the document."""
+
+
+# ── Text ───────────────────────────────────────────────────────────────
+
+def strip_html(text):
+    """*text* (a feed's title or description: HTML, escaped or not) as
+    plain text on one line."""
+    if not text:
+        return ""
+    if "<" in text or "&" in text:
+        from bs4 import BeautifulSoup
+        import warnings
+        with warnings.catch_warnings():
+            # A title that merely looks like a file name or a URL makes
+            # BeautifulSoup warn; it is still text.
+            warnings.simplefilter("ignore")
+            text = BeautifulSoup(text, "html.parser").get_text(" ")
+    return _SPACE_RE.sub(" ", text).strip()
+
+
+def cut(text, limit):
+    """*text* cut to at most *limit* characters at a word boundary, with
+    "…" when anything was cut."""
+    if len(text) <= limit:
+        return text
+    head = text[:limit - 1]
+    if " " in head:
+        head = head.rsplit(" ", 1)[0]
+    return head.rstrip(" ,;:.-") + "…"
+
+
+def title_key(title):
+    """The normalised title the duplicate check compares: its words,
+    lowercased, single-spaced."""
+    return " ".join(w.lower() for w in _WORD_RE.findall(title or ""))[:512]
+
+
+def canonical_article_url(link):
+    """(canonical URL, external id) for an article link, or None for a
+    link that is not http(s) or is longer than the column holds."""
+    from backend.utils.web_clip import canonical_url
+    link = (link or "").strip()
+    if not link:
+        return None
+    try:
+        parts = urlsplit(link)
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        return None
+    canon = canonical_url(link)
+    if len(canon) > 512:
+        return None
+    return canon, hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
+# ── Dates ──────────────────────────────────────────────────────────────
+
+def _to_utc(dt, utc_offset_hours=0):
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone(timedelta(hours=utc_offset_hours)))
+    return dt.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def parse_date(text, utc_offset_hours=0):
+    """A feed date as naive UTC, or None. RFC 822 (RSS's pubDate) and ISO
+    8601 (Atom, dc:date); a date with no zone is read at the feed's
+    *utc_offset_hours* (0 unless the feed list says otherwise)."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    try:
+        dt = email.utils.parsedate_to_datetime(text)
+        if dt is not None:
+            return _to_utc(dt, utc_offset_hours)
+    except (TypeError, ValueError, IndexError):
+        pass
+    iso = text.replace("Z", "+00:00").replace("z", "+00:00")
+    if " " in iso and "T" not in iso:
+        iso = iso.replace(" ", "T", 1)
+    try:
+        return _to_utc(datetime.fromisoformat(iso), utc_offset_hours)
+    except ValueError:
+        return None
+
+
+# ── Parsing ────────────────────────────────────────────────────────────
+
+def _text(el):
+    """An element's whole text (an Atom xhtml body's children included)."""
+    if el is None:
+        return ""
+    return "".join(el.itertext())
+
+
+def _first(parent, *tags):
+    for tag in tags:
+        el = parent.find(tag)
+        if el is not None and _text(el).strip():
+            return el
+    return None
+
+
+def _rss_item(item, ns=""):
+    link = _text(item.find(f"{ns}link")).strip()
+    if not link:
+        guid = item.find("guid")
+        if guid is not None and (guid.get("isPermaLink") or "true") != "false":
+            link = _text(guid).strip()
+    description = _first(item, f"{ns}description", f"{CONTENT}encoded")
+    author = _first(item, "author", f"{DC}creator")
+    date = _first(item, "pubDate", f"{DC}date")
+    return {
+        "title": _text(item.find(f"{ns}title")),
+        "link": link,
+        "summary": _text(description),
+        "author": _text(author),
+        "date": _text(date),
+    }
+
+
+def _atom_link(entry):
+    fallback = None
+    for link in entry.findall(f"{ATOM}link"):
+        href = (link.get("href") or "").strip()
+        if not href:
+            continue
+        rel = link.get("rel") or "alternate"
+        if rel == "alternate":
+            return href
+        if fallback is None and rel not in ("self", "edit", "replies",
+                                            "enclosure"):
+            fallback = href
+    return fallback or ""
+
+
+def _atom_entry(entry):
+    author = entry.find(f"{ATOM}author")
+    date = _first(entry, f"{ATOM}published", f"{ATOM}updated")
+    return {
+        "title": _text(entry.find(f"{ATOM}title")),
+        "link": _atom_link(entry),
+        "summary": _text(_first(entry, f"{ATOM}summary", f"{ATOM}content")),
+        "author": _text(author.find(f"{ATOM}name")) if author is not None
+        else "",
+        "date": _text(date),
+    }
+
+
+def _refuse_declarations(body):
+    """Raise FeedRefused when *body* declares a DOCTYPE or an entity, in
+    whatever encoding it is written: a pass of the expat parser that only
+    watches for those declarations, before ElementTree builds anything.
+    The byte check in parse_feed catches the usual spelling first; this
+    one also sees a UTF-16 document, whose bytes the check cannot match.
+    (The project adds no XML package for this, so the stdlib parser is
+    used with every DTD refused, which is what defusedxml's forbid_dtd
+    does.)"""
+    import xml.parsers.expat
+
+    def refuse(*_args):
+        raise FeedRefused("DOCTYPE or ENTITY declaration")
+
+    parser = xml.parsers.expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = refuse
+    parser.EntityDeclHandler = refuse
+    try:
+        parser.Parse(body, True)
+    except xml.parsers.expat.ExpatError as e:
+        raise FeedRefused("not XML") from e
+
+
+def parse_feed(body):
+    """The articles of a feed document (bytes), in the feed's order, as
+    dicts of raw text: title, link, summary, author, date. Raises
+    FeedRefused for a document Loore does not read (see the module
+    docstring)."""
+    if len(body) > NEWS_MAX_BYTES:
+        raise FeedRefused("too large")
+    if _DECLARATION_RE.search(body):
+        raise FeedRefused("DOCTYPE or ENTITY declaration")
+    _refuse_declarations(body)
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError as e:
+        raise FeedRefused("not XML") from e
+    tag = root.tag
+    if tag == "rss" or tag.endswith("}rss"):
+        channel = root.find("channel")
+        items = channel.findall("item") if channel is not None else []
+        return [_rss_item(i) for i in items]
+    if tag == f"{ATOM}feed":
+        return [_atom_entry(e) for e in root.findall(f"{ATOM}entry")]
+    if tag == f"{RDF}RDF":
+        return [_rss_item(i, RSS1) for i in root.findall(f"{RSS1}item")]
+    raise FeedRefused("not a feed")
+
+
+def clean_article(raw, feed, now):
+    """A parsed article as the NewsItem it becomes (a dict), or None when
+    it has no usable title or link. Text stripped and cut; the date as
+    naive UTC, the fetch time when the feed gave none or one too far
+    ahead."""
+    title = cut(strip_html(raw.get("title")), NEWS_TITLE_CHARS)
+    url = canonical_article_url(raw.get("link"))
+    if not title or url is None:
+        return None
+    published = parse_date(raw.get("date"), feed.get("utc_offset_hours", 0))
+    if published is None or published > now + NEWS_FUTURE_SKEW:
+        published = now
+    summary = cut(strip_html(raw.get("summary")), NEWS_SUMMARY_CHARS)
+    if summary and (title_key(summary) == title_key(title)
+                    or len(summary.split()) < NEWS_MIN_SUMMARY_WORDS):
+        # A description that only repeats the title, or a link label
+        # (Hacker News's "Comments"): no summary.
+        summary = ""
+    return {
+        "title": title,
+        "title_key": title_key(title),
+        "url": url[0],
+        "external_id": url[1],
+        "summary": summary or None,
+        "author": cut(strip_html(raw.get("author")), 256) or None,
+        "published_at": published,
+        "lang": feed.get("lang", "en"),
+    }
+
+
+# ── Fetching ───────────────────────────────────────────────────────────
+
+def fetch_feed(url, etag=None, last_modified=None, get=None):
+    """GET one feed. Returns (status, body, etag, last_modified): status
+    "not_modified" (304, body None) or "ok". Raises for an HTTP error, a
+    timeout, or a body over NEWS_MAX_BYTES (FeedRefused)."""
+    import requests
+    get = get or requests.get
+    headers = {"User-Agent": USER_AGENT, "Accept": ACCEPT}
+    if etag:
+        headers["If-None-Match"] = etag
+    if last_modified:
+        headers["If-Modified-Since"] = last_modified
+    resp = get(url, headers=headers, timeout=NEWS_FETCH_TIMEOUT_SECONDS,
+               stream=True, allow_redirects=True)
+    try:
+        if resp.status_code == 304:
+            return "not_modified", None, etag, last_modified
+        resp.raise_for_status()
+        declared = resp.headers.get("Content-Length")
+        if declared and declared.isdigit() and int(declared) > NEWS_MAX_BYTES:
+            raise FeedRefused("too large")
+        chunks, size = [], 0
+        for chunk in resp.iter_content(chunk_size=65536):
+            size += len(chunk)
+            if size > NEWS_MAX_BYTES:
+                raise FeedRefused("too large")
+            chunks.append(chunk)
+        return ("ok", b"".join(chunks), resp.headers.get("ETag"),
+                resp.headers.get("Last-Modified"))
+    finally:
+        close = getattr(resp, "close", None)
+        if close:
+            close()
+
+
+def describe_failure(e):
+    """A failed feed's label: the exception's type and HTTP status, never
+    its text (it can quote the response)."""
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    if isinstance(e, FeedRefused):
+        return f"refused: {e}"[:128]
+    return (f"{type(e).__name__} {status}" if status
+            else type(e).__name__)[:128]
+
+
+# ── Storing ────────────────────────────────────────────────────────────
+
+def store_articles(feed, raws, now):
+    """Store the new articles of one feed's document. Returns how many
+    were stored. The session's caller commits."""
+    from backend.extensions import db
+    from backend.models import NewsItem
+    articles = []
+    for raw in raws:
+        article = clean_article(raw, feed, now)
+        if article is not None and now - article["published_at"] <= NEWS_RETENTION:
+            articles.append(article)
+    articles.sort(key=lambda a: a["published_at"], reverse=True)
+    articles = articles[:NEWS_MAX_ITEMS_PER_FEED]
+    if not articles:
+        return 0
+    ids = {a["external_id"] for a in articles}
+    known = {r[0] for r in db.session.query(NewsItem.external_id)
+             .filter(NewsItem.external_id.in_(ids)).all()}
+    keys = {a["title_key"] for a in articles}
+    since = now - NEWS_DUPLICATE_WINDOW
+    elsewhere = {r[0] for r in db.session.query(NewsItem.title_key)
+                 .filter(NewsItem.title_key.in_(keys),
+                         NewsItem.feed_key != feed["key"],
+                         NewsItem.published_at >= since).all()}
+    stored = 0
+    for a in articles:
+        if a["external_id"] in known or a["title_key"] in elsewhere:
+            continue
+        known.add(a["external_id"])
+        db.session.add(NewsItem(
+            feed_key=feed["key"], feed_title=feed["title"], fetched_at=now,
+            **a))
+        stored += 1
+    return stored
+
+
+def prune(now):
+    """Delete the articles published more than NEWS_RETENTION ago.
+    Returns how many. The caller commits."""
+    from backend.models import NewsItem
+    return (NewsItem.query
+            .filter(NewsItem.published_at < now - NEWS_RETENTION)
+            .delete(synchronize_session=False))
+
+
+def collect_feed(feed, now, get=None):
+    """Fetch, parse and store one feed, updating its NewsFeedState. Never
+    raises: a failure is recorded on the state row. Commits. Returns the
+    feed's report: {key, title, status, new, listed, error}."""
+    from backend.extensions import db
+    from backend.models import NewsFeedState
+    report = {"key": feed["key"], "title": feed["title"], "status": "error",
+              "new": 0, "listed": 0, "error": None}
+    state = db.session.get(NewsFeedState, feed["key"])
+    if state is None:
+        state = NewsFeedState(feed_key=feed["key"])
+        db.session.add(state)
+    etag, modified = state.etag, state.last_modified
+    try:
+        status, body, etag, modified = fetch_feed(
+            feed["url"], etag=state.etag, last_modified=state.last_modified,
+            get=get)
+        if status == "ok":
+            raws = parse_feed(body)
+            report["listed"] = len(raws)
+            report["new"] = store_articles(feed, raws, now)
+        report["status"] = status
+    except Exception as e:  # noqa: BLE001 - one feed never stops the run
+        from backend.utils import soft_limit
+        soft_limit.reraise(e)
+        db.session.rollback()
+        report["error"] = describe_failure(e)
+        log.warning("News feed %s failed: %s", feed["key"], report["error"])
+        state = db.session.get(NewsFeedState, feed["key"])
+        if state is None:
+            state = NewsFeedState(feed_key=feed["key"])
+            db.session.add(state)
+    state.last_fetched_at = now
+    state.last_status = report["status"]
+    state.last_error = report["error"]
+    if report["status"] != "error":
+        state.etag = (etag or "")[:256] or None
+        state.last_modified = (modified or "")[:64] or None
+        state.last_ok_at = now
+        state.last_new_items = report["new"]
+    db.session.commit()
+    return report
+
+
+def collect(feeds=None, now=None, get=None):
+    """One run of the collector over *feeds* (default: every feed in
+    backend/news_feeds.py), then the prune. Returns {"feeds": [report per
+    feed], "pruned": n}."""
+    from backend.extensions import db
+    if feeds is None:
+        from backend.news_feeds import NEWS_FEEDS
+        feeds = NEWS_FEEDS
+    now = now or datetime.utcnow()
+    reports = [collect_feed(feed, now, get=get) for feed in feeds]
+    try:
+        pruned = prune(now)
+        db.session.commit()
+    except Exception as e:  # noqa: BLE001 - the next run prunes
+        from backend.utils import soft_limit
+        soft_limit.reraise(e)
+        db.session.rollback()
+        log.warning("News prune failed: %s", type(e).__name__)
+        pruned = 0
+    failed = [r["key"] for r in reports if r["status"] == "error"]
+    log.info("News feeds: %d fetched, %d failed, %d new articles, %d pruned",
+             len(reports) - len(failed), len(failed),
+             sum(r["new"] for r in reports), pruned)
+    return {"feeds": reports, "pruned": pruned}

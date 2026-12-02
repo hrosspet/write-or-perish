@@ -2125,6 +2125,16 @@ class SpendAlert(db.Model):
 # Saving the tweet (clip, bookmark sync, import) turns this row into a
 # saved reference in place, so a tweet has one row and one set of marks.
 READ_PICK_SOURCE = "read_pick"
+# ExternalItem.source of a news article a news glean picked that the user
+# has not saved (NEWS_GLEAN_V1, experimental). Like READ_PICK_SOURCE it is
+# not a reference: it exists so the pick keeps the user's read mark and
+# verdict. Its external_id is the sha256 of the article's canonical URL,
+# the web clip's key, so clipping the article later turns this row into
+# the saved web clip in place (routes/external.py).
+NEWS_PICK_SOURCE = "news_pick"
+# Every source of a row a glean made and the user did not save: none of
+# them is a saved reference (ExternalItem.saved()).
+PICK_SOURCES = (READ_PICK_SOURCE, NEWS_PICK_SOURCE)
 # Sources whose external_id is a tweet id: the rows of one tweet are
 # found across these.
 TWEET_SOURCES = ("twitter_bookmark", "twitter_like", "community_archive",
@@ -2154,8 +2164,9 @@ class ExternalItem(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
                         nullable=False, index=True)
     # 'community_archive' | 'twitter_bookmark' | 'web_clip' | 'read_pick'
-    # | 'document' (READ_PICK_SOURCE: picked by a Read, not saved by the
-    # user; SOURCE_DOCUMENT: an uploaded PDF someone else wrote)
+    # | 'news_pick' | 'document' (READ_PICK_SOURCE: picked by a Read, not
+    # saved by the user; NEWS_PICK_SOURCE: an article a news glean picked,
+    # not saved; SOURCE_DOCUMENT: an uploaded PDF someone else wrote)
     source = db.Column(db.String(32), nullable=False)
     # Stable per-source identifier for dedupe: tweet id, for web clips
     # the sha256 hex of the canonical URL, for documents a keyed HMAC of
@@ -2247,14 +2258,15 @@ class ExternalItem(db.Model):
 
     @property
     def is_saved(self):
-        """A reference the user saved, as opposed to a Read pick they
-        have not (READ_PICK_SOURCE)."""
-        return self.source != READ_PICK_SOURCE
+        """A reference the user saved, as opposed to a Read pick or a news
+        glean's pick they have not (PICK_SOURCES)."""
+        return self.source not in PICK_SOURCES
 
     @classmethod
     def saved(cls):
-        """Filter clause for the user's saved references (#352)."""
-        return cls.source != READ_PICK_SOURCE
+        """Filter clause for the user's saved references (#352): never a
+        glean's unsaved pick, a tweet's or a news article's."""
+        return cls.source.notin_(PICK_SOURCES)
 
 
 class ExternalAccount(db.Model):
@@ -2811,6 +2823,99 @@ class FeedRender(db.Model):
         ids = self.tweet_ids.split(",") if self.tweet_ids else []
         if 1 <= n <= len(ids):
             return ids[n - 1] or None
+        return None
+
+
+class NewsItem(db.Model):
+    """One news article from a public RSS or Atom feed (NEWS_GLEAN_V1,
+    experimental; utils/news_feeds.py collects them). Shared by every
+    user and stored in plaintext: it is what the feed published, the
+    title and the feed's own short description, never the article page
+    and never anything of a user's. A news glean lists the last day of
+    these in its prompt (utils/news_glean.py). Kept NEWS_RETENTION_DAYS
+    (utils/news_feeds.py), then deleted by the collector."""
+    __tablename__ = "news_item"
+    id = db.Column(db.Integer, primary_key=True)
+    # The feed's key in backend/news_feeds.py, and its title as listed
+    # there (the card's byline).
+    feed_key = db.Column(db.String(64), nullable=False, index=True)
+    feed_title = db.Column(db.String(128), nullable=False)
+    # sha256 hex of the article's canonical URL (utils/web_clip): the
+    # same key a clip of the article gets.
+    external_id = db.Column(db.String(64), nullable=False, unique=True)
+    # At most 512 characters, the width of ExternalItem.url, which a pick
+    # copies (the collector skips an article with a longer one).
+    url = db.Column(db.String(512), nullable=False)
+    title = db.Column(db.String(512), nullable=False)
+    # Lowercased words of the title: the cross-feed duplicate check.
+    title_key = db.Column(db.String(512), nullable=False, index=True)
+    # The feed's own description of the article, HTML stripped, cut to
+    # NEWS_SUMMARY_CHARS.
+    summary = db.Column(db.Text, nullable=True)
+    author = db.Column(db.String(256), nullable=True)
+    # UTC. The feed's date, or the fetch time when the feed gave none or
+    # one in the future.
+    published_at = db.Column(db.DateTime, nullable=False, index=True)
+    fetched_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    lang = db.Column(db.String(8), nullable=True)
+
+
+class NewsFeedState(db.Model):
+    """What the collector keeps per feed between runs: the validators of
+    a conditional GET (ETag, Last-Modified), and the last run's outcome
+    for `flask news-fetch` and the logs."""
+    __tablename__ = "news_feed_state"
+    feed_key = db.Column(db.String(64), primary_key=True)
+    etag = db.Column(db.String(256), nullable=True)
+    last_modified = db.Column(db.String(64), nullable=True)
+    last_fetched_at = db.Column(db.DateTime, nullable=True)
+    last_ok_at = db.Column(db.DateTime, nullable=True)
+    # 'ok' | 'not_modified' | 'error'; the error is a short label
+    # (exception type or HTTP status), never a response body.
+    last_status = db.Column(db.String(16), nullable=True)
+    last_error = db.Column(db.String(128), nullable=True)
+    last_new_items = db.Column(db.Integer, nullable=True)
+
+
+class NewsRender(db.Model):
+    """What one news glean's reply was shown (NEWS_GLEAN_V1): the twin of
+    FeedRender, which stays the tweets' record. The list numbers articles
+    1..n and the model cites numbers, so the reply pins the NewsItem ids
+    in list order here before the call; the collect resolves picks
+    against it, and the next news glean in the thread leaves these out
+    (utils/news_glean.gleaned_news_ids). One row per reply."""
+    __tablename__ = "news_render"
+    id = db.Column(db.Integer, primary_key=True)
+    node_id = db.Column(db.Integer, db.ForeignKey("node.id"),
+                        nullable=False, unique=True)
+    days = db.Column(db.Integer, nullable=False, default=1)
+    # UTC bounds of the articles listed (oldest and newest published_at).
+    window_start = db.Column(db.DateTime, nullable=True)
+    window_end = db.Column(db.DateTime, nullable=True)
+    item_count = db.Column(db.Integer, nullable=False, default=0)
+    feed_count = db.Column(db.Integer, nullable=False, default=0)
+    # Articles of the window left out because the user had been shown
+    # them as picks already.
+    excluded_count = db.Column(db.Integer, nullable=False, default=0)
+    # Comma-joined NewsItem ids in list order: index i is the article the
+    # model saw as #i+1.
+    item_ids = db.Column(db.Text, nullable=False, default="")
+    # Their external ids (canonical-URL hashes), same order: the record
+    # outlives the NewsItem rows, which are deleted after two weeks.
+    external_ids = db.Column(db.Text, nullable=False, default="")
+    dropped_picks = db.Column(db.Integer, nullable=False, default=0,
+                              server_default="0")
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    node = db.relationship("Node", backref=db.backref(
+        "news_render", uselist=False, cascade="all, delete-orphan"))
+
+    def item_id_for(self, n):
+        """The NewsItem id the model saw as #n, or None."""
+        ids = self.item_ids.split(",") if self.item_ids else []
+        if 1 <= n <= len(ids) and ids[n - 1]:
+            return int(ids[n - 1])
         return None
 
 

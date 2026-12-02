@@ -129,6 +129,8 @@ TASK_QUEUES = {
     "backend.tasks.anthropic_batch_deletion.sweep_anthropic_batches": _B,
     # An unused invite's end (#439).
     "backend.tasks.invites.expire_invites": _B,
+    # The news collector (NEWS_GLEAN_V1, experimental): a GET per feed.
+    "backend.tasks.news.fetch_news_feeds": _B,
 }
 
 # The queues each worker reads while the split is on.

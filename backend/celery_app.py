@@ -250,6 +250,13 @@ celery.conf.update(
             'task': 'backend.tasks.invites.expire_invites',
             'schedule': 3600.0,  # hourly
         },
+        # The news collector (NEWS_GLEAN_V1, experimental): reads the
+        # public feeds in backend/news_feeds.py and stores new articles
+        # for the news glean. Returns at once while the switch is off.
+        'fetch-news-feeds': {
+            'task': 'backend.tasks.news.fetch_news_feeds',
+            'schedule': 1800.0,  # every 30 minutes
+        },
     },
 )
 
@@ -312,3 +319,4 @@ from backend.tasks import prefill_bundles  # noqa: F401
 from backend.tasks import unclaimed_accounts  # noqa: F401
 from backend.tasks import anthropic_batch_deletion  # noqa: F401
 from backend.tasks import invites  # noqa: F401
+from backend.tasks import news  # noqa: F401
