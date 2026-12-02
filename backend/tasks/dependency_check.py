@@ -15,9 +15,12 @@ logger = get_task_logger(__name__)
 
 @celery.task(name='backend.tasks.dependency_check.check_dependencies')
 def check_dependencies():
-    """A failed lookup or email is logged as a warning (not a Sentry
-    event) and tried again on the next daily run. The result holds counts
-    only, no package names."""
+    """A failed lookup is logged as a warning (a Sentry breadcrumb, not an
+    event) and tried again on the next daily run; after more than three
+    days without a successful lookup the admin gets an email, once a
+    week. A failed email is logged by the mail helper at ERROR with its
+    traceback (a Sentry event, with no package name) and sent again on
+    the next daily run. The result holds counts only, no package names."""
     with flask_app.app_context():
         result = check_and_report(flask_app.config)
         if result.get("status") in ("lookup_failed", "email_failed",
