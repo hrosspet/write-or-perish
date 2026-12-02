@@ -84,6 +84,8 @@ struct ExternalImportSection: View {
             await refreshTokens()
         }
         .onDisappear { pollTask?.cancel() }
+        // Disconnect X on Account may have ended the bookmarks connection (#815).
+        .onChange(of: app.signals.xBookmarksChanged) { _, _ in Task { await refresh() } }
         .fileImporter(isPresented: $pickingJSON, allowedContentTypes: [.json]) { outcome in
             if case .success(let url) = outcome { importBookmarks(url) }
         }

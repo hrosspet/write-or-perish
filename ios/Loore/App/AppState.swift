@@ -21,6 +21,9 @@ final class AppSignals {
         case logChanged
         /// Saved references were added, edited or deleted: the References list refetches.
         case referencesChanged
+        /// Disconnect X may have ended the X bookmarks connection (#815): the
+        /// Import page's X Bookmarks card reads its status again.
+        case xBookmarksChanged
     }
 
     private(set) var todoChanged = 0
@@ -30,6 +33,7 @@ final class AppSignals {
     private(set) var nodeCreated = 0
     private(set) var logChanged = 0
     private(set) var referencesChanged = 0
+    private(set) var xBookmarksChanged = 0
 
     func post(_ signal: Signal) {
         switch signal {
@@ -43,6 +47,8 @@ final class AppSignals {
             logChanged += 1
         case .referencesChanged:
             referencesChanged += 1
+        case .xBookmarksChanged:
+            xBookmarksChanged += 1
         }
     }
 }
@@ -303,10 +309,22 @@ final class AppState {
         user?.apply(state)
     }
 
-    /// After `DELETE /api/dashboard/x` (the web's `setUser({twitter_login:false, twitter_handle:null})`).
-    func markXDisconnected() {
+    /// `GET /api/account/data`, read again (the web's `setUser({...prev, data_deletion})`).
+    func applyDataDeletion(_ status: DataDeletionStatus) {
+        user?.dataDeletion = status
+    }
+
+    /// After `DELETE /api/dashboard/x` (the web's `setUser({twitter_login:false, twitter_handle:null})`
+    /// and its `reloadUser`, for the fields the Account page reads): the account no longer signs
+    /// in with X, and it has an X bookmarks connection only when that was kept (#494). The
+    /// Import page's X Bookmarks card reads its status again (#815).
+    func markXDisconnected(bookmarkSync: DisconnectXAnswer.BookmarkSync?) {
         user?.twitterLogin = false
         user?.twitterHandle = nil
+        user?.accountDeletion?.xSignIn = false
+        user?.accountDeletion?.xSignInRevocable = false
+        user?.dataDeletion?.xConnected = bookmarkSync == .kept
+        signals.post(.xBookmarksChanged)
     }
 
     /// `PATCH /api/dashboard/timezone` when the device zone differs (approved users only:
