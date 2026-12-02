@@ -64,6 +64,13 @@ NEWS_RETENTION = timedelta(days=14)
 # used instead.
 NEWS_FUTURE_SKEW = timedelta(hours=1)
 
+# The collector's run lock: one run at a time (beat and `flask
+# news-fetch`). Heuristic TTL: a run takes about a minute (40 GETs, most
+# answered 304); 15 minutes is far above that, and a run that dies frees
+# the lock before the next beat run, 30 minutes on.
+NEWS_COLLECT_LOCK_KEY = "loore:news_feeds:collect"
+NEWS_COLLECT_LOCK_TTL = 15 * 60
+
 USER_AGENT = "Loore news reader"
 ACCEPT = ("application/rss+xml, application/atom+xml, application/xml;q=0.9, "
           "text/xml;q=0.8, */*;q=0.1")
@@ -122,18 +129,21 @@ def title_key(title):
 
 def canonical_article_url(link):
     """(canonical URL, external id) for an article link, or None for a
-    link that is not http(s) or is longer than the column holds."""
+    link that is not http(s), cannot be read (a port out of range, which
+    the canonicaliser raises on) or is longer than the column holds: that
+    article is skipped, the rest of its feed is stored."""
     from backend.utils.web_clip import canonical_url
     link = (link or "").strip()
     if not link:
         return None
     try:
         parts = urlsplit(link)
+        if (parts.scheme.lower() not in ("http", "https")
+                or not parts.hostname):
+            return None
+        canon = canonical_url(link)
     except ValueError:
         return None
-    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
-        return None
-    canon = canonical_url(link)
     if len(canon) > 512:
         return None
     return canon, hashlib.sha256(canon.encode("utf-8")).hexdigest()
@@ -405,18 +415,20 @@ def prune(now):
 
 def collect_feed(feed, now, get=None):
     """Fetch, parse and store one feed, updating its NewsFeedState. Never
-    raises: a failure is recorded on the state row. Commits. Returns the
-    feed's report: {key, title, status, new, listed, error}."""
+    raises: a failure anywhere, the commit included (an IntegrityError
+    when another process stored the same article first), is rolled back
+    and recorded on the state row, and the run goes on with the next
+    feed. Returns the feed's report: {key, title, status, new, listed,
+    error}."""
     from backend.extensions import db
     from backend.models import NewsFeedState
     report = {"key": feed["key"], "title": feed["title"], "status": "error",
               "new": 0, "listed": 0, "error": None}
-    state = db.session.get(NewsFeedState, feed["key"])
-    if state is None:
-        state = NewsFeedState(feed_key=feed["key"])
-        db.session.add(state)
-    etag, modified = state.etag, state.last_modified
     try:
+        state = db.session.get(NewsFeedState, feed["key"])
+        if state is None:
+            state = NewsFeedState(feed_key=feed["key"])
+            db.session.add(state)
         status, body, etag, modified = fetch_feed(
             feed["url"], etag=state.etag, last_modified=state.last_modified,
             get=get)
@@ -424,33 +436,59 @@ def collect_feed(feed, now, get=None):
             raws = parse_feed(body)
             report["listed"] = len(raws)
             report["new"] = store_articles(feed, raws, now)
-        report["status"] = status
-    except Exception as e:  # noqa: BLE001 - one feed never stops the run
-        from backend.utils import soft_limit
-        soft_limit.reraise(e)
-        db.session.rollback()
-        report["error"] = describe_failure(e)
-        log.warning("News feed %s failed: %s", feed["key"], report["error"])
-        state = db.session.get(NewsFeedState, feed["key"])
-        if state is None:
-            state = NewsFeedState(feed_key=feed["key"])
-            db.session.add(state)
-    state.last_fetched_at = now
-    state.last_status = report["status"]
-    state.last_error = report["error"]
-    if report["status"] != "error":
+        state.last_fetched_at = now
+        state.last_status = status
+        state.last_error = None
         state.etag = (etag or "")[:256] or None
         state.last_modified = (modified or "")[:64] or None
         state.last_ok_at = now
         state.last_new_items = report["new"]
-    db.session.commit()
+        db.session.commit()
+        report["status"] = status
+        return report
+    except Exception as e:  # noqa: BLE001 - one feed never stops the run
+        from backend.utils import soft_limit
+        soft_limit.reraise(e)
+        db.session.rollback()
+        report.update(status="error", new=0, error=describe_failure(e))
+        log.warning("News feed %s failed: %s", feed["key"], report["error"])
+    try:
+        state = db.session.get(NewsFeedState, feed["key"])
+        if state is None:
+            state = NewsFeedState(feed_key=feed["key"])
+            db.session.add(state)
+        state.last_fetched_at = now
+        state.last_status = "error"
+        state.last_error = report["error"]
+        db.session.commit()
+    except Exception as e:  # noqa: BLE001 - the report still says it
+        from backend.utils import soft_limit
+        soft_limit.reraise(e)
+        db.session.rollback()
+        log.warning("News feed %s: its failure was not recorded (%s)",
+                    feed["key"], type(e).__name__)
     return report
 
 
 def collect(feeds=None, now=None, get=None):
     """One run of the collector over *feeds* (default: every feed in
     backend/news_feeds.py), then the prune. Returns {"feeds": [report per
-    feed], "pruned": n}."""
+    feed], "pruned": n}, with "skipped": "running" (and no feed read) when
+    another run holds the collector's run lock: the beat job and `flask
+    news-fetch` never run at the same time, so two runs never insert the
+    same article. Without Redis (tests, a script) the run goes ahead
+    unlocked (utils/run_locks)."""
+    from backend.utils import run_locks
+    with run_locks.single_run(NEWS_COLLECT_LOCK_KEY,
+                              NEWS_COLLECT_LOCK_TTL) as ok:
+        if not ok:
+            log.info("News feeds: skipped, another collector run holds "
+                     "the lock")
+            return {"feeds": [], "pruned": 0, "skipped": "running"}
+        return _collect(feeds, now, get)
+
+
+def _collect(feeds, now, get):
     from backend.extensions import db
     if feeds is None:
         from backend.news_feeds import NEWS_FEEDS

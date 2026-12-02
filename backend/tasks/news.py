@@ -17,6 +17,9 @@ def fetch_news_feeds():
             return {"status": "off"}
         from backend.utils.news_feeds import collect
         result = collect()
+        if result.get("skipped"):
+            # Another run (beat, or `flask news-fetch`) holds the lock.
+            return {"status": "skipped", "reason": result["skipped"]}
         reports = result["feeds"]
         return {
             "status": "ok",

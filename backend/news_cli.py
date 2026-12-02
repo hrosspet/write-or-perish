@@ -35,6 +35,10 @@ def news_fetch_command(feed_keys):
                 f"unknown feed(s): {', '.join(unknown)}")
         feeds = [known[k] for k in feed_keys]
     result = collect(feeds)
+    if result.get("skipped"):
+        raise click.ClickException(
+            "another collector run is in progress (the beat job or another "
+            "news-fetch); try again when it has finished")
     for r in result["feeds"]:
         if r["status"] == "error":
             click.echo(f"{r['key']:24s} FAILED  {r['error']}")

@@ -362,6 +362,66 @@ def test_an_article_older_than_the_retention_is_not_stored(app):
     assert [r.title for r in NewsItem.query.all()] == ["Second story"]
 
 
+def test_a_link_with_a_bad_port_skips_that_article_only(app):
+    """The canonicaliser raises on a port out of range: that one article
+    is skipped, the rest of its feed is stored, every run."""
+    assert nf.canonical_article_url("https://example.org:99999/x") is None
+    bad = RSS.replace(b"https://example.org/b",
+                      b"https://example.org:99999/b")
+    report = nf.collect([FEED], now=NOW,
+                        get=_getter({FEED["url"]: bad}))["feeds"][0]
+    assert (report["status"], report["new"]) == ("ok", 1)
+    assert [r.title for r in NewsItem.query.all()] == [
+        "Rivers & lakes are warming"]
+
+
+def test_a_failed_commit_is_rolled_back_and_the_run_goes_on(app, monkeypatch):
+    """Another process stored the same article between this run's lookup
+    and its commit: the commit's IntegrityError is that feed's failure,
+    recorded on its state row, and the next feed is still read."""
+    from sqlalchemy.exc import IntegrityError
+    real_commit = _db.session.commit
+    calls = []
+
+    def commit():
+        calls.append(1)
+        if len(calls) == 1:
+            raise IntegrityError("INSERT INTO news_item", {}, Exception("dup"))
+        return real_commit()
+
+    monkeypatch.setattr(_db.session, "commit", commit)
+    get = _getter({FEED["url"]: RSS, OTHER["url"]: ATOM})
+    reports = nf.collect([FEED, OTHER], now=NOW, get=get)["feeds"]
+    assert reports[0]["status"] == "error"
+    assert reports[0]["error"] == "IntegrityError"
+    assert reports[0]["new"] == 0
+    assert (reports[1]["status"], reports[1]["new"]) == ("ok", 2)
+    assert NewsItem.query.filter_by(feed_key="example").count() == 0
+    assert NewsItem.query.filter_by(feed_key="other").count() == 2
+    state = _db.session.get(NewsFeedState, "example")
+    assert (state.last_status, state.last_error) == ("error", "IntegrityError")
+
+
+def test_a_run_is_skipped_while_another_holds_the_lock(app, monkeypatch):
+    from contextlib import contextmanager
+    from backend.utils import run_locks
+    taken = []
+
+    @contextmanager
+    def held(key, ttl):
+        taken.append((key, ttl))
+        yield False
+
+    monkeypatch.setattr(run_locks, "single_run", held)
+    fetched = []
+    result = nf.collect([FEED], now=NOW,
+                        get=lambda *a, **k: fetched.append(1))
+    assert result == {"feeds": [], "pruned": 0, "skipped": "running"}
+    assert fetched == []
+    assert taken == [(nf.NEWS_COLLECT_LOCK_KEY, nf.NEWS_COLLECT_LOCK_TTL)]
+    assert NewsFeedState.query.count() == 0
+
+
 # ── The beat job ───────────────────────────────────────────────────────
 
 def _news_task_module(flask_app):
@@ -403,6 +463,15 @@ def test_the_beat_job_collects_while_the_switch_is_on(app, monkeypatch):
     app.config["NEWS_GLEAN_V1"] = True
     assert mod.fetch_news_feeds() == {
         "status": "ok", "feeds": 2, "failed": ["b"], "new": 3, "pruned": 1}
+
+
+def test_the_beat_job_says_when_another_run_holds_the_lock(app, monkeypatch):
+    mod = _news_task_module(app)
+    monkeypatch.setattr(nf, "collect", lambda *a, **k: {
+        "feeds": [], "pruned": 0, "skipped": "running"})
+    app.config["NEWS_GLEAN_V1"] = True
+    assert mod.fetch_news_feeds() == {"status": "skipped",
+                                      "reason": "running"}
 
 
 def test_the_beat_entry_runs_every_30_minutes():
