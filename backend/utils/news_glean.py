@@ -133,8 +133,10 @@ def check_news_items(text, user, from_news_prompt=False):
     written) for a user who may not glean news, or with a malformed
     window. *from_news_prompt*: the text is the news prompt "Glean news"
     attached for this user. Raises NewsItemsValidationError. No-op
-    without the placeholder."""
-    if not text:
+    without the placeholder, and while NEWS_GLEAN_V1 is off: then
+    "{news_items}" is ordinary text (an entry that writes about it), which
+    no reply refuses and the task leaves as written."""
+    if not text or not news_glean_on():
         return
     for match in NEWS_ITEMS_PATTERN.finditer(text):
         if not news_glean_available(user) or not (

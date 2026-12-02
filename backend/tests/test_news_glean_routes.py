@@ -118,6 +118,38 @@ def test_a_tweet_glean_prompt_above_does_not_make_it_a_tweet_read(app, monkeypat
     assert reply_news_turn(prompt) == "read"
 
 
+ABOUT_THE_PLACEHOLDER = "How would a {news_items} slot work?"
+
+
+def test_with_the_switch_off_the_placeholder_is_ordinary_text(app, monkeypatch):  # noqa: F811
+    """An entry that writes about {news_items} gets its reply like any
+    other while the switch is off, for anyone, and keeps its text."""
+    _on(app, monkeypatch, False)
+    client = app.test_client()
+    ana = _make_user("ana")
+    entry = _make_node(ana, content=ABOUT_THE_PLACEHOLDER)
+    _db.session.commit()
+    _login(client, ana.id)
+    resp = client.post(f"/api/nodes/{entry.id}/llm", json={"model": "gpt-5"})
+    assert resp.status_code == 202, resp.get_json()
+    reply = Node.query.get(resp.get_json()["node_id"])
+    assert reply.parent_id == entry.id and reply.llm_model == "gpt-5"
+    assert Node.query.get(entry.id).get_content() == ABOUT_THE_PLACEHOLDER
+
+
+def test_with_the_switch_on_a_typed_placeholder_is_refused_for_a_non_admin(app, monkeypatch):  # noqa: F811
+    _on(app, monkeypatch, True)
+    client = app.test_client()
+    ana = _make_user("ana")
+    entry = _make_node(ana, content=ABOUT_THE_PLACEHOLDER)
+    _db.session.commit()
+    _login(client, ana.id)
+    resp = client.post(f"/api/nodes/{entry.id}/llm", json={"model": "gpt-5"})
+    assert resp.status_code == 400
+    assert resp.get_json()["error"] == (
+        "Glean news is not available on your account.")
+
+
 def test_the_dashboard_flag(app, monkeypatch):  # noqa: F811
     from backend.utils.news_glean import news_glean_available
     boss = _make_user("boss", is_admin=True)

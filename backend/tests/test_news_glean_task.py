@@ -256,6 +256,34 @@ def test_with_the_switch_off_no_news_is_read(app, monkeypatch):  # noqa: F811
     assert _fresh(reply.id).llm_task_status == "failed"
 
 
+def test_with_the_switch_off_a_typed_placeholder_passes_through(app, monkeypatch):  # noqa: F811
+    """An ordinary user's entry that writes about {news_items}: with the
+    switch off the reply runs as any other, and the model reads the
+    placeholder as written, not a list of articles and not a stub."""
+    monkeypatch.setitem(app.config, "NEWS_GLEAN_V1", False)
+    monkeypatch.setattr(_llm_task_mod, "LLMProvider", _CapturingProvider)
+    _CapturingProvider.kwargs = []
+    ana = _mk_user("ana", approved=True, plan="alpha")
+    _db.session.flush()
+    _article(1, 1, title="Never listed")
+    text = "How would a {news_items} slot work? And {news_items?days=2}?"
+    entry = _entry(ana, None, text, ai_usage="chat")
+    reply = _pending(ana, entry)
+    _CapturingProvider.reset([_resp("Like a template slot.")])
+    generate_llm_response(_FakeSelf(), entry.id, reply.id, "gpt-5",
+                          ana.id, source_mode=None)
+    (call,) = _CapturingProvider.calls
+    joined = "\n".join(m["text"] for m in call["messages"])
+    assert text in joined
+    assert "Never listed" not in joined
+    assert news_glean.NEWS_CHAT_STUB not in joined
+    assert _CapturingProvider.kwargs[-1].get("output_schema") is None
+    node = _fresh(reply.id)
+    assert node.llm_task_status == "completed"
+    assert node.get_content() == "Like a template slot."
+    assert NewsRender.query.count() == 0
+
+
 def test_a_non_admin_is_refused_by_the_task(news_on):
     ana = _mk_user("ana", approved=True, plan="alpha")
     _db.session.flush()
