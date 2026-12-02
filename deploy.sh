@@ -101,8 +101,33 @@ fi
 # written by scripts/refresh_dependency_lock.sh): --require-hashes refuses a
 # file whose hash is not in the lock, and a dependency the lock does not list.
 log "Installing Python dependencies..."
+# The Gunicorn master loads gevent, greenlet and gunicorn itself, and a
+# reload (HUP) re-forks the workers from it, so they keep the versions it
+# loaded. When the install changes one of the three, the restart step below
+# restarts in full instead of reloading. A version that cannot be read counts
+# as changed.
+master_package_versions() {
+    python - <<'PY' 2>/dev/null || true
+from importlib import metadata
+for name in ("gevent", "greenlet", "gunicorn"):
+    try:
+        print(f"{name}={metadata.version(name)}")
+    except metadata.PackageNotFoundError:
+        print(f"{name}=none")
+PY
+}
+MASTER_PACKAGES_BEFORE=$(master_package_versions)
 pip install -q --upgrade pip
 pip install -q --require-hashes -r "$BACKEND_DIR/requirements.lock.txt" || error "Failed to install dependencies"
+MASTER_PACKAGES_AFTER=$(master_package_versions)
+MASTER_PACKAGES_CHANGED=""
+for MASTER_PKG in gevent greenlet gunicorn; do
+    PKG_BEFORE=$(echo "$MASTER_PACKAGES_BEFORE" | grep "^$MASTER_PKG=" || true)
+    PKG_AFTER=$(echo "$MASTER_PACKAGES_AFTER" | grep "^$MASTER_PKG=" || true)
+    if [ -z "$PKG_BEFORE" ] || [ -z "$PKG_AFTER" ] || [ "$PKG_BEFORE" != "$PKG_AFTER" ]; then
+        MASTER_PACKAGES_CHANGED="${MASTER_PACKAGES_CHANGED:+$MASTER_PACKAGES_CHANGED, }$MASTER_PKG"
+    fi
+done
 
 # pip never removes a package, so one that left the lock stays installed.
 # Such packages are counted here (pip, setuptools and wheel come with the
@@ -480,11 +505,14 @@ fi
 # master (ExecReload) — it re-forks workers on the new code while the old
 # ones drain, so nginx always has an upstream. A HUP does NOT re-read
 # EnvironmentFile, so if .env.production changed since the master started,
-# fall back to a full restart.
+# fall back to a full restart. Nor does it load packages the master has
+# already loaded (MASTER_PACKAGES_CHANGED, at the install step).
 GUNICORN_PID=$(cat "$PROJECT_DIR/gunicorn.pid" 2>/dev/null || true)
 NEED_FULL_RESTART=1
 if [ "$GUNICORN_UNIT_CHANGED" -eq 1 ]; then
     log "Gunicorn service file changed — full restart instead of reload"
+elif [ -n "$MASTER_PACKAGES_CHANGED" ]; then
+    log "This deploy's install changed $MASTER_PACKAGES_CHANGED (or could not read the version), which the Gunicorn master keeps over a reload — full restart instead of reload"
 elif [ "$SERVICES_STOPPED" -eq 0 ] && [ -n "$GUNICORN_PID" ] && sudo systemctl is-active --quiet write-or-perish; then
     MASTER_START=$(date -d "$(ps -o lstart= -p "$GUNICORN_PID" 2>/dev/null)" +%s 2>/dev/null || echo 0)
     ENV_MTIME=$(stat -c %Y "$PROJECT_DIR/.env.production" 2>/dev/null || echo 0)
