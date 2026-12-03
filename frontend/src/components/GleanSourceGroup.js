@@ -8,6 +8,9 @@ import { gleanLabel } from '../utils/gleanSources';
 // Room the list needs below the caret before it opens upward instead
 // (as the model list).
 const MENU_MAX_HEIGHT = 320;
+// The last answer of GET /read/sources ({key: line}), shared by every
+// group so a list never opens empty once one answer has arrived.
+let lastWaiting = null;
 
 // A visible ring while a control has the keyboard's focus. Buttons carry
 // no outline of their own (index.css), and these are joined to their
@@ -35,7 +38,7 @@ function useKeyboardRing() {
  * The name gleans the group's source: one press, as the Glean button
  * always did. With more than one enabled source a small caret beside the
  * name opens a list of them, each with what is waiting there (GET
- * /read/sources, asked when the list first opens); choosing one makes it
+ * /read/sources, asked when the group appears and when the list opens); choosing one makes it
  * the group's source (`onSourceChange`, which remembers it). With one
  * source there is no caret and the button reads "Glean" as before.
  *
@@ -58,11 +61,28 @@ const GleanSourceGroup = ({
   const [activeKey, setActiveKey] = useState(null);
   const [dropUp, setDropUp] = useState(false);
   const [alignRight, setAlignRight] = useState(false);
-  const [waiting, setWaiting] = useState(null);
+  const [waiting, setWaiting] = useState(lastWaiting);
   const rootRef = useRef(null);
   const caretRef = useRef(null);
   const listRef = useRef(null);
-  const asked = useRef(false);
+  // The lines are asked for as soon as the group shows (and again each
+  // time the list opens), and the last answer is kept for every group on
+  // the page and the next ones, so an opened list has its lines at once
+  // instead of filling in a moment later.
+  const loadWaiting = () => {
+    Promise.resolve(api.get('/read/sources'))
+      .then((res) => {
+        const rows = (res && res.data && res.data.sources) || [];
+        lastWaiting = Object.fromEntries(rows.map((r) => [r.key, r.waiting || '']));
+        setWaiting(lastWaiting);
+      })
+      .catch(() => {});
+  };
+  const hasChoice = sources.length > 1;
+  useEffect(() => {
+    if (hasChoice) loadWaiting();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasChoice]);
   const listId = useId();
   const rowId = (key) => `${listId}-${key}`;
   const [nameRing, nameRingHandlers] = useKeyboardRing();
@@ -87,15 +107,7 @@ const GleanSourceGroup = ({
     }
     setActiveKey(keys.includes(source) ? source : keys[0]);
     setOpen(true);
-    if (!asked.current) {
-      asked.current = true;
-      Promise.resolve(api.get('/read/sources'))
-        .then((res) => {
-          const rows = (res && res.data && res.data.sources) || [];
-          setWaiting(Object.fromEntries(rows.map((r) => [r.key, r.waiting || ''])));
-        })
-        .catch(() => { asked.current = false; });
-    }
+    loadWaiting();
   };
 
   const choose = (key) => {
