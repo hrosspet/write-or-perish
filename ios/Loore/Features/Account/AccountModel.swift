@@ -197,19 +197,76 @@ final class AccountModel {
         await app.loadUser()
     }
 
-    func disconnectX() async {
+    // MARK: Disconnect X (#494, #815)
+
+    /// The question Disconnect X asks an account whose X bookmarks also sync to
+    /// Loore (web `DisconnectXDialog`).
+    var disconnectXAsked = false
+
+    /// "Disconnect X" (web `startDisconnectX`). Disconnecting revokes Loore's access
+    /// at X (Peter, 2026-10-09: "I explicitly asked for revoke"). The X bookmarks
+    /// connection is separate, and Loore can't know whether it should end too, so an
+    /// account that has one is asked; any other disconnects at once. Whether it has
+    /// one is read again first (`GET /api/account/data`, the web reads it when its
+    /// Account page opens): a connection made on Import or on the web since the app
+    /// loaded the user must not be kept without asking. If that read fails, the
+    /// user loaded with the app decides.
+    func startDisconnectX() async {
+        guard !xSaving else { return }
+        xSaving = true
+        xMessage = nil
+        if let status: DataDeletionStatus = try? await app.api.get(APIPath.accountData) {
+            app.applyDataDeletion(status)
+        }
+        xSaving = false
+        if user?.dataDeletion?.xConnected == true {
+            disconnectXAsked = true
+        } else {
+            await disconnectX(endBookmarkSync: false)
+        }
+    }
+
+    /// `DELETE /api/dashboard/x`, with `{"end_bookmark_sync": true}` when the user
+    /// chose to stop the bookmark sync too; no body otherwise (the web's request,
+    /// and the server keeps the connection without the flag). The question closes
+    /// either way; the X row says what happened.
+    func disconnectX(endBookmarkSync: Bool) async {
         xSaving = true
         xMessage = nil
         defer { xSaving = false }
         do {
-            let _: EmptyResponse = try await app.api.delete(APIPath.disconnectX)
-            app.markXDisconnected()
-            xMessage = Message(kind: .success, text: "X disconnected. You sign in with email.")
+            let request = endBookmarkSync
+                ? APIRequest.json(.delete, APIPath.disconnectX, .object(["end_bookmark_sync": .bool(true)]))
+                : APIRequest(.delete, APIPath.disconnectX)
+            let answer: DisconnectXAnswer = try await app.api.send(request)
+            app.markXDisconnected(bookmarkSync: answer.bookmarkSync)
+            disconnectXAsked = false
+            xMessage = Message(kind: .success, text: Self.disconnectXMessage(answer))
         } catch let error as APIError {
+            disconnectXAsked = false
             xMessage = Message(kind: .error, text: error.userMessage(fallback: "Could not disconnect X."))
         } catch {
+            disconnectXAsked = false
             xMessage = Message(kind: .error, text: "Could not disconnect X.")
         }
+    }
+
+    /// What Disconnect X did, in the web's words (`disconnectXMessage`): what became
+    /// of the bookmark sync, and whether X confirmed that Loore's access is gone;
+    /// otherwise the steps to remove Loore on X.
+    static func disconnectXMessage(_ answer: DisconnectXAnswer) -> String {
+        var parts = ["X disconnected. You sign in with email."]
+        if answer.bookmarkSync == .kept {
+            parts.append("Your X bookmarks keep syncing, so X still lists Loore as an app with access to your account.")
+            return parts.joined(separator: " ")
+        }
+        if answer.bookmarkSync == .ended {
+            parts.append("Bookmark sync has stopped; bookmarks already in Loore stay.")
+        }
+        parts.append(answer.xAccessRemoved
+            ? "Loore has removed its access on X."
+            : "X may still list Loore as an app with access to your account. To remove it: \(AccountDeletion.xRemoveAccessSteps)")
+        return parts.joined(separator: " ")
     }
 
     // MARK: Settings

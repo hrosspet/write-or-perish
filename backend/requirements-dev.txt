@@ -5,14 +5,13 @@
 -r requirements.txt
 
 flake8>=6.0.0
-# >=9.0.3: the oldest release the dependency audit accepts.
+# >=9.0.3: the oldest release without a published advisory when the lock
+# was first made (A.143).
 # <9.2: pytest 9.2 undoes monkeypatch.setattr on a MagicMock by deleting the
 # attribute, and the tests' shared sys.modules mocks then fail every later
 # test that uses it (#727). The suite passes unchanged on 9.1.
 pytest>=9.0.3,<9.2
 pytest-cov
-# The vulnerability check of both lock files (.github/workflows/dependency-audit.yml).
-pip-audit>=2.10
 # watchmedo restarts the local dev containers on code changes
 # (docker-compose.override.yml).
 watchdog[watchmedo]

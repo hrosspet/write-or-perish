@@ -313,6 +313,37 @@ struct EmailState: Decodable, Equatable, Sendable {
     }
 }
 
+/// `DELETE /api/dashboard/x` answer (#494): whether X confirmed that Loore
+/// has no access left, and what became of the X bookmarks connection
+/// (nil: the account had none). Servers before #494 send neither.
+struct DisconnectXAnswer: Decodable, Equatable, Sendable {
+    enum BookmarkSync: String, Decodable, Sendable {
+        /// Its tokens were revoked at X and the connection deleted.
+        case ended
+        /// It stays, so X still lists Loore.
+        case kept
+    }
+
+    var xAccessRemoved: Bool
+    var bookmarkSync: BookmarkSync?
+
+    enum CodingKeys: String, CodingKey {
+        case xAccessRemoved = "x_access_removed"
+        case bookmarkSync = "bookmark_sync"
+    }
+
+    init(xAccessRemoved: Bool = false, bookmarkSync: BookmarkSync? = nil) {
+        self.xAccessRemoved = xAccessRemoved
+        self.bookmarkSync = bookmarkSync
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        xAccessRemoved = c.tolerant(.xAccessRemoved, default: false)
+        bookmarkSync = c.tolerant(.bookmarkSync)
+    }
+}
+
 /// `POST /api/terms/accept` answer.
 struct TermsAcceptResponse: Decodable, Sendable {
     var message: String?

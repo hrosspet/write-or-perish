@@ -397,7 +397,8 @@ reached by routes that never push (admin, waitlist, web pages).
   banner (view / accept / dismiss), history.
 - **Account**: username (validation), email (one request in flight, pending notice, resend / new link, cancel,
   remove with X, "Paste the link" for the confirmation), X (Connect in a signed-in web view with the outcome
-  messages, Disconnect), plan, settings that save on change (model, privacy, external references, public sharing,
+  messages, Disconnect; since #815 it asks, as the web does, whether an X bookmarks connection ends too, sends
+  `end_bookmark_sync`, says what the server did and refreshes Import's X Bookmarks card), plan, settings that save on change (model, privacy, external references, public sharing,
   AI usage, craft mode), AI Preferences link, M3's Voice section, version line with the Debug switcher, anchors.
 - **Confirm email** (pasted link, from Account or the waitlist) with every outcome; **Welcome** (hero, first
   entry → Write New Entry, prefill consent card, import sheet, How-to link, closing lines).
