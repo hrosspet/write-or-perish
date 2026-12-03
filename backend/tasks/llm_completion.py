@@ -5489,6 +5489,23 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     if not resp.get("cut_off"):
                         _log_api_cost(resp, llm_node)
                     raise
+                except Exception:
+                    # Anything else that stops the collect (saving the
+                    # picks failed in the database, 2026-12-03): the call
+                    # was billed all the same. The session may be unusable
+                    # until rolled back, and the task's error handler
+                    # would lose a row left pending, so the row is
+                    # committed here on its own before the error goes on.
+                    db.session.rollback()
+                    try:
+                        _log_api_cost(resp, llm_node)
+                        db.session.commit()
+                    except Exception:
+                        db.session.rollback()
+                        logger.exception(
+                            "Node %s: the cost row of a news glean whose "
+                            "collect failed was not written", llm_node_id)
+                    raise
 
             # Turn-scoped relative-quote labels: a short label ("A") maps to
             # ("node"|"external", id) — assigned when search results are

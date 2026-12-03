@@ -228,6 +228,25 @@ def test_a_broken_shortlist_fails_the_reply_and_logs_its_cost(two_steps):
     assert two_steps.fetched == []
 
 
+def test_picks_that_cannot_be_saved_still_log_both_costs(two_steps, monkeypatch):
+    """Saving the picks fails for a reason of the database's (a World risks
+    glean, 2026-12-03): both billed calls keep their cost rows."""
+    def cannot_save(*a, **k):
+        raise RuntimeError("the database refused the row")
+    monkeypatch.setattr(news_glean, "save_news_picks", cannot_save)
+    boss = _boss()
+    _article(1, 1, title="Battery chemistry", summary="Cells without lithium.")
+    with pytest.raises(Exception):
+        _glean(boss, [
+            _resp(json.dumps({"keep": [1]})),
+            _answer([{"n": 1, "qt": "The text says the cells hold twice the "
+                                    "charge.", "relevance": 70, "recommend": True}]),
+        ])
+    _db.session.rollback()
+    assert APICostLog.query.filter_by(user_id=boss.id).count() == 2
+    assert FeedPick.query.count() == 0
+
+
 def test_one_step_is_still_selectable(two_steps, monkeypatch):
     monkeypatch.setitem(two_steps.config, "NEWS_GLEAN_STEPS", 1)
     boss = _boss()
