@@ -27,8 +27,12 @@ token,
   GET {site}/api/digests/<date>/kept   that day's other kept items
 Each item is stored once (SentinelItem, by Sentinel's id) with whether it
 was in the report or only kept. An honest User-Agent, If-None-Match with
-the last ETag, a 30-second timeout, a 5 MB cap, one retry at most, https
-to the configured site only and no redirects. A 401 marks the sign-in
+the last ETag, a 30-second timeout per read and SENTINEL_REQUEST_SECONDS
+for the whole request (its connections are shut down when it passes), a
+5 MB cap, one retry at most, https to the configured site only and no
+redirects; the whole fetch within SENTINEL_FETCH_SECONDS. Whatever goes
+wrong (a body cut off, an answer that does not parse) is a SentinelError
+with a plain sentence, recorded on the sign-in's row. A 401 marks the sign-in
 expired: the fetch stops and the Account page says to sign in again.
 """
 import json
@@ -42,6 +46,13 @@ log = logging.getLogger(__name__)
 CLIENT_ID = "sentinel-tui"
 USER_AGENT = "LooreSentinelReader/0.1 (+https://loore.org)"
 SENTINEL_TIMEOUT_SECONDS = 30
+# One request, and one fetch (two requests and their retries), at most.
+SENTINEL_REQUEST_SECONDS = 60
+SENTINEL_FETCH_SECONDS = 180
+# The sign-in waits at most this long, and asks at most this far apart,
+# whatever the site's answer says.
+SENTINEL_SIGN_IN_MAX_SECONDS = 15 * 60
+SENTINEL_POLL_MAX_SECONDS = 30
 SENTINEL_MAX_BYTES = 5 * 1024 * 1024
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 # Sentinel's importance scale and the cap of what one item may carry.
@@ -116,18 +127,39 @@ def latest_date():
 # ── HTTP ───────────────────────────────────────────────────────────────
 
 def _http():
-    """The requests module (tests put a fake in its place)."""
+    """A requests session for one request: no proxies or credentials from
+    the environment, no retries of its own, and every connection it opens
+    recorded for the request's watchdog (news_text._Watchdog), which shuts
+    them down when the request's time is up. Tests put a fake in its
+    place."""
     import requests
-    return requests
+    from requests.adapters import HTTPAdapter
+    from backend.utils.news_text import _watched_pools
+    http_pool, https_pool = _watched_pools()
+
+    class WatchedAdapter(HTTPAdapter):
+        def init_poolmanager(self, *args, **kwargs):
+            super().init_poolmanager(*args, **kwargs)
+            self.poolmanager.pool_classes_by_scheme = {
+                "http": http_pool, "https": https_pool}
+
+    session = requests.Session()
+    session.trust_env = False
+    adapter = WatchedAdapter(max_retries=0)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
 
 
-def _read_capped(resp):
+def _read_capped(resp, deadline):
     declared = resp.headers.get("Content-Length")
     if declared and str(declared).isdigit() \
             and int(declared) > SENTINEL_MAX_BYTES:
         raise SentinelError("the answer is larger than 5 MB")
     chunks, size = [], 0
-    for chunk in resp.iter_content(chunk_size=65536):
+    for chunk in resp.iter_content(chunk_size=16384):
+        if time.monotonic() > deadline:
+            raise SentinelError("the answer took too long")
         size += len(chunk)
         if size > SENTINEL_MAX_BYTES:
             raise SentinelError("the answer is larger than 5 MB")
@@ -135,45 +167,91 @@ def _read_capped(resp):
     return b"".join(chunks)
 
 
-def request(method, url, token=None, body=None, etag=None, retries=1):
+def _parse(raw):
+    """The answer's JSON object; {} for an empty body or one that is not
+    an object. Raises SentinelError for a body that does not parse."""
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise SentinelError("the answer could not be read as JSON")
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def request(method, url, token=None, body=None, etag=None, retries=1,
+            deadline=None):
     """One request to the site: (status, parsed JSON object or {}, ETag).
     Only https to the configured site's host (the caller builds *url*
-    from site()); a redirect is refused, not followed. A connection error
-    or a 5xx is tried once more; anything else is answered as it is."""
+    from site()); a redirect is refused, not followed. A connection error,
+    a body cut off or a 5xx is tried once more, if there is time; anything
+    else is answered as it is. The whole request, retries included, ends
+    by SENTINEL_REQUEST_SECONDS from now or *deadline* (time.monotonic()),
+    whichever is first. Every failure is a SentinelError naming no more
+    than an exception's type."""
+    from backend.utils.news_text import _Watchdog
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     if etag:
         headers["If-None-Match"] = etag
-    http = _http()
+    ends = time.monotonic() + SENTINEL_REQUEST_SECONDS
+    if deadline is not None:
+        ends = min(ends, deadline)
     last_error = None
     for attempt in range(1 + max(0, int(retries))):
+        left = ends - time.monotonic()
+        if left <= 0:
+            last_error = last_error or SentinelError("the site took too long")
+            break
+        http = _http()
         try:
-            resp = http.request(
-                method, url, headers=headers, json=body,
-                timeout=SENTINEL_TIMEOUT_SECONDS, stream=True,
-                allow_redirects=False)
-        except Exception as e:  # noqa: BLE001 - its type only, below
-            last_error = SentinelError(
-                f"cannot reach the site ({type(e).__name__})")
-            continue
-        try:
-            status = resp.status_code
-            if 300 <= status < 400 and status != 304:
-                raise SentinelError(f"the site redirected ({status}); "
-                                    "redirects are not followed")
-            if status >= 500 and attempt < retries:
-                last_error = SentinelError(f"the site answered {status}")
-                continue
-            raw = b"" if status == 304 else _read_capped(resp)
-            try:
-                parsed = json.loads(raw.decode("utf-8")) if raw else {}
-            except (ValueError, UnicodeDecodeError):
-                parsed = {}
-            return (status, parsed if isinstance(parsed, dict) else {},
-                    resp.headers.get("ETag"))
+            with _Watchdog(ends):
+                try:
+                    resp = http.request(
+                        method, url, headers=headers, json=body,
+                        timeout=min(SENTINEL_TIMEOUT_SECONDS, left),
+                        stream=True, allow_redirects=False)
+                except Exception as e:  # noqa: BLE001 - its type only
+                    last_error = SentinelError(
+                        f"cannot reach the site ({type(e).__name__})")
+                    continue
+                try:
+                    status = resp.status_code
+                    if 300 <= status < 400 and status != 304:
+                        raise SentinelError(
+                            f"the site redirected ({status}); redirects "
+                            "are not followed")
+                    if status >= 500 and attempt < retries:
+                        last_error = SentinelError(
+                            f"the site answered {status}")
+                        continue
+                    try:
+                        raw = b"" if status == 304 else _read_capped(
+                            resp, ends)
+                    except SentinelError:
+                        raise
+                    except Exception as e:  # noqa: BLE001 - its type only
+                        # Past the time limit the watchdog ended the read.
+                        last_error = SentinelError(
+                            "the site took too long"
+                            if time.monotonic() >= ends else
+                            f"the answer was cut off ({type(e).__name__})")
+                        continue
+                    if 200 <= status < 300:
+                        parsed = _parse(raw)
+                    else:
+                        try:
+                            parsed = _parse(raw)
+                        except SentinelError:
+                            parsed = {}
+                    return status, parsed, resp.headers.get("ETag")
+                finally:
+                    close = getattr(resp, "close", None)
+                    if close:
+                        close()
         finally:
-            close = getattr(resp, "close", None)
+            close = getattr(http, "close", None)
             if close:
                 close()
     raise last_error or SentinelError("no answer")
@@ -211,11 +289,13 @@ def sign_in(say, sleep=time.sleep, clock=time.monotonic, config=None):
     say(f"and approve it if it shows this code:  {shown}")
     say("Waiting for the approval (Ctrl+C gives up)...")
     try:
-        wait = max(1.0, float(asked.get("interval") or 5))
+        wait = min(SENTINEL_POLL_MAX_SECONDS,
+                   max(1.0, float(asked.get("interval") or 5)))
     except (TypeError, ValueError):
         wait = 5.0
     try:
-        lasts = max(60.0, float(asked.get("expires_in") or 600))
+        lasts = min(SENTINEL_SIGN_IN_MAX_SECONDS,
+                    max(60.0, float(asked.get("expires_in") or 600)))
     except (TypeError, ValueError):
         lasts = 600.0
     until = clock() + lasts
@@ -234,7 +314,10 @@ def sign_in(say, sleep=time.sleep, clock=time.monotonic, config=None):
                                     "approved. Sign in again.")
             continue
         if why == "slow_down":
-            wait += 5  # RFC 8628
+            if clock() > until:
+                raise SentinelError("The code ran out before it was "
+                                    "approved. Sign in again.")
+            wait = min(SENTINEL_POLL_MAX_SECONDS, wait + 5)  # RFC 8628
             continue
         if why == "access_denied":
             raise SentinelError("The sign-in was refused on the page.")
@@ -396,9 +479,12 @@ def _report_items(digest):
 def fetch(config=None, now=None):
     """Fetch the newest digest and that day's kept items with the stored
     sign-in; store their items. Returns a summary dict. Does nothing
-    without a sign-in, or with one that has expired."""
+    without a sign-in, or with one that has expired. All of it within
+    SENTINEL_FETCH_SECONDS; a failure of any kind is recorded on the
+    sign-in's row and answered as {"status": "failed", "error": ...}."""
     from backend.extensions import db
     now = now or datetime.utcnow()
+    ends = time.monotonic() + SENTINEL_FETCH_SECONDS
     row = _login(config)
     if row is None:
         return {"status": "no_sign_in"}
@@ -410,7 +496,7 @@ def fetch(config=None, now=None):
     try:
         status, digest, etag = request(
             "GET", f"{row.site}/api/digests/latest", token=token,
-            etag=etags.get("latest"))
+            etag=etags.get("latest"), deadline=ends)
         if status == 401:
             raise SignInExpired("401 on /api/digests/latest")
         date = row.latest_date
@@ -434,7 +520,7 @@ def fetch(config=None, now=None):
             path = f"/api/digests/{date}/kept"
             status, kept, etag = request(
                 "GET", f"{row.site}{path}", token=token,
-                etag=etags.get(path))
+                etag=etags.get(path), deadline=ends)
             if status == 401:
                 raise SignInExpired(f"401 on {path}")
             if status == 200:
@@ -465,12 +551,14 @@ def fetch(config=None, now=None):
         row.last_fetch_status = "expired"
         out = {"status": "expired"}
         log.warning("Sentinel fetch: the sign-in has expired")
-    except SentinelError as e:
+    except Exception as e:  # noqa: BLE001 - recorded, never raised
         db.session.rollback()
         row = _login(config)
         row.last_fetch_status = "failed"
-        out = {"status": "failed", "error": str(e)}
-        log.warning("Sentinel fetch failed: %s", e)
+        why = (str(e) if isinstance(e, SentinelError)
+               else f"an unexpected error ({type(e).__name__})")
+        out = {"status": "failed", "error": why}
+        log.warning("Sentinel fetch failed: %s", why)
     row.last_fetch_at = now
     db.session.commit()
     if out.get("malformed"):

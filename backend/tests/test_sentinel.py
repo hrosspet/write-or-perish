@@ -353,3 +353,110 @@ def test_the_beat_entry_and_its_queue():
     assert "'backend.tasks.news.fetch_sentinel_digest'" in source
     assert "crontab(hour='7,19', minute=23)" in source
     assert "backend.tasks.news.fetch_sentinel_digest" in TASK_QUEUES
+
+
+# ── Answers that go wrong ──────────────────────────────────────────────
+
+class _CutResp(_Resp):
+    """A body cut off mid-chunk, as requests reports it."""
+
+    def iter_content(self, chunk_size=65536):
+        import requests
+        yield b'{"date": "2026'
+        raise requests.exceptions.ChunkedEncodingError("cut off")
+
+
+class _DripResp(_Resp):
+    """A body that keeps arriving, slowly."""
+
+    def iter_content(self, chunk_size=65536):
+        import time as _t
+        while True:
+            _t.sleep(0.05)
+            yield b" "
+
+
+def test_a_body_cut_off_is_tried_once_more_then_a_plain_failure(site,
+                                                                monkeypatch):
+    _signed_in()
+    http = _install(monkeypatch, {
+        ("GET", "/api/digests/latest"): [_CutResp(200), _CutResp(200)]})
+    result = sentinel.fetch()
+    assert result == {"status": "failed",
+                      "error": "the answer was cut off (ChunkedEncodingError)"}
+    assert len(http.calls) == 2
+    assert SentinelLogin.query.one().last_fetch_status == "failed"
+
+
+def test_a_body_too_deep_to_parse_is_a_plain_failure(site, monkeypatch):
+    _signed_in()
+    _install(monkeypatch, {
+        ("GET", "/api/digests/latest"): [_Resp(200, raw=b"[" * 200_000)]})
+    result = sentinel.fetch()
+    assert result == {"status": "failed",
+                      "error": "the answer could not be read as JSON"}
+
+
+def test_a_request_ends_by_its_time_limit(site, monkeypatch):
+    monkeypatch.setattr(sentinel, "SENTINEL_REQUEST_SECONDS", 0.3)
+    _install(monkeypatch, {("GET", "/x"): [_DripResp(200)]})
+    import time as _t
+    started = _t.monotonic()
+    with pytest.raises(sentinel.SentinelError, match="took too long"):
+        sentinel.request("GET", SITE + "/x")
+    assert _t.monotonic() - started < 1.0
+
+
+def test_the_whole_fetch_has_a_time_limit(site, monkeypatch):
+    _signed_in()
+    monkeypatch.setattr(sentinel, "SENTINEL_FETCH_SECONDS", 0.3)
+    _install(monkeypatch, {
+        ("GET", "/api/digests/latest"): [_DripResp(200)]})
+    result = sentinel.fetch()
+    assert result["status"] == "failed" and "too long" in result["error"]
+
+
+def test_an_unexpected_error_is_recorded_not_raised(site, monkeypatch):
+    _signed_in()
+    _install(monkeypatch, {
+        ("GET", "/api/digests/latest"): [_Resp(200, _digest({"11": _item()}))]})
+
+    def broken(*a, **k):
+        raise KeyError("x")
+
+    monkeypatch.setattr(sentinel, "store_items", broken)
+    result = sentinel.fetch()
+    assert result == {"status": "failed",
+                      "error": "an unexpected error (KeyError)"}
+    assert SentinelLogin.query.one().last_fetch_status == "failed"
+
+
+def test_the_fetch_command_prints_one_line(site, monkeypatch):
+    from backend.news_cli import news_sentinel_fetch_command
+    _signed_in()
+    _install(monkeypatch, {
+        ("GET", "/api/digests/latest"): [_Resp(200, raw=b"[" * 200_000)]})
+    result = site.test_cli_runner().invoke(news_sentinel_fetch_command)
+    assert result.exit_code == 1
+    assert result.output.strip() == (
+        "Error: The fetch failed: the answer could not be read as JSON")
+    assert "Traceback" not in result.output
+
+
+def test_the_sign_in_caps_what_the_site_asks_for(site, monkeypatch):
+    """A site asking to wait an hour between polls, for a day, is held
+    to 30 s and 15 minutes; slow_down past the end stops too."""
+    _install(monkeypatch, {
+        ("POST", "/api/auth/device/code"): [_Resp(200, {
+            "device_code": "d", "user_code": "U", "interval": 3600,
+            "expires_in": 86400})],
+        ("POST", "/api/auth/device/token"): [
+            _Resp(400, {"error": "slow_down"})],
+    })
+    slept = []
+    ticks = iter([0.0] + [i * 300.0 for i in range(1, 10)])
+    with pytest.raises(sentinel.SentinelError, match="ran out"):
+        sentinel.sign_in(lambda _l: None, sleep=slept.append,
+                         clock=lambda: next(ticks))
+    assert max(slept) <= sentinel.SENTINEL_POLL_MAX_SECONDS
+    assert len(slept) <= 5   # 15 minutes, checked on slow_down too
