@@ -133,6 +133,8 @@ TASK_QUEUES = {
     "backend.tasks.news.fetch_news_feeds": _B,
     # The Sentinel monitor's digest (the World risks glean): two GETs.
     "backend.tasks.news.fetch_sentinel_digest": _B,
+    # Daily: the locked packages looked up in the OSV advisory database.
+    "backend.tasks.dependency_check.check_dependencies": _B,
 }
 
 # The queues each worker reads while the split is on.

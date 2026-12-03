@@ -904,6 +904,8 @@ def create_app():
     app.cli.add_command(news_sentinel_login_command)
     app.cli.add_command(news_sentinel_logout_command)
     app.cli.add_command(news_sentinel_fetch_command)
+    from backend.dependency_check_cli import dependency_check_command
+    app.cli.add_command(dependency_check_command)
 
     try:
         from experiments.prompt_rct.run_rct import rct_cli

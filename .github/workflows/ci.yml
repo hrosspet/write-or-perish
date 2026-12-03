@@ -135,5 +135,7 @@ jobs:
         run: |
           bandit -r backend -ll || echo "Security issues found - review recommended"
 
-      # The dependencies are checked by .github/workflows/dependency-audit.yml
-      # (pip-audit on the lock files, on every push and weekly).
+      # The locked packages are checked against published advisories on
+      # the server, which reports by email (backend/utils/dependency_check.py),
+      # not here: a failing run in this public repository would show which
+      # package has a published problem.

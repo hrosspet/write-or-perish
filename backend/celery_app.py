@@ -71,6 +71,17 @@ celery.conf.update(
             'task': 'backend.tasks.disk_monitor.check_disk_usage',
             'schedule': 3600.0,  # every hour
         },
+        # The server's locked Python packages looked up in the OSV
+        # advisory database (backend/utils/dependency_check.py): an email
+        # to the admin when the findings change, and once a week while
+        # any remain; the results never go to GitHub. Production only;
+        # DEPENDENCY_CHECK_ENABLED=false turns it off. A fixed time
+        # (#614); 04:13 UTC is away from the other fixed times and the
+        # :00, :07, :22, :37 and :43 hourly jobs.
+        'check-dependency-advisories': {
+            'task': 'backend.tasks.dependency_check.check_dependencies',
+            'schedule': schedules.crontab(hour=4, minute=13),  # daily, 04:13 UTC
+        },
         # A daily job gets a fixed time, never an interval: deploy.sh
         # deletes beat's schedule file, so an interval's countdown starts
         # over on every deploy and the job only runs after 24 h without
@@ -326,3 +337,4 @@ from backend.tasks import unclaimed_accounts  # noqa: F401
 from backend.tasks import anthropic_batch_deletion  # noqa: F401
 from backend.tasks import invites  # noqa: F401
 from backend.tasks import news  # noqa: F401
+from backend.tasks import dependency_check  # noqa: F401

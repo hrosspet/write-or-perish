@@ -34,6 +34,8 @@ enum APIPath {
     static let accountDeleteConfirm = "/api/account/delete/confirm"
     static let accountRestore = "/api/account/restore"
     static let accountRestoreDecline = "/api/account/restore/decline"
+    /// `user.data_deletion` on its own (the web's Account page reads it again on open).
+    static let accountData = "/api/account/data"
 
     // MARK: Updates channel
     static let updates = "/api/updates"

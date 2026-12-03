@@ -278,11 +278,17 @@ private struct AccountForm: View {
             FlowLayout(spacing: 4, lineSpacing: 2) {
                 Text(model.xHelper)
                 if model.showsDisconnectX {
-                    inlineAction("Disconnect X") { Task { await model.disconnectX() } }
+                    inlineAction("Disconnect X") { Task { await model.startDisconnectX() } }
                         .disabled(model.xSaving)
+                        .accessibilityIdentifier("account.disconnectX")
                 }
             }
             .helperStyle()
+        }
+        .looreDialog(isPresented: $model.disconnectXAsked) {
+            DisconnectXDialog(busy: model.xSaving,
+                              onChoose: { end in Task { await model.disconnectX(endBookmarkSync: end) } },
+                              onCancel: { model.disconnectXAsked = false })
         }
     }
 
@@ -338,6 +344,39 @@ private struct AccountForm: View {
             .buttonStyle(.plain)
             .foregroundStyle(LooreColor.accent)
             .disabled(model.emailSaving)
+    }
+}
+
+/// Disconnect X's question for an account whose X bookmarks also sync to Loore
+/// (web `DisconnectXDialog`, #494): that connection is separate and Loore can't
+/// know whether it should end too, so both choices are shown, stopping the sync
+/// first in the accent colour. `onChoose(endBookmarkSync)` disconnects; the X row
+/// says what happened. Cancel and a tap outside change nothing.
+struct DisconnectXDialog: View {
+    let busy: Bool
+    let onChoose: (Bool) -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        LooreDialogCard(title: "Disconnect X?") {
+            DialogBodyText(text: "Sign in with X will no longer open this account. You sign in with email.")
+            DialogBodyText(text: "Your X bookmarks also sync to Loore. Stop that too? Bookmarks already in Loore stay either way.")
+            VStack(spacing: 8) {
+                ChoiceButton(title: busy ? "One moment…" : "Disconnect X and stop bookmark sync",
+                             subtitle: "Loore removes all its access on X.", tone: .accent) { onChoose(true) }
+                    .disabled(busy)
+                    .opacity(busy ? 0.45 : 1)
+                    .accessibilityIdentifier("disconnectX.stopSync")
+                ChoiceButton(title: "Disconnect X, keep bookmark sync",
+                             subtitle: "New bookmarks keep arriving every night, so X still lists Loore as an app with access to your account.",
+                             tone: .primary) { onChoose(false) }
+                    .disabled(busy)
+                    .opacity(busy ? 0.45 : 1)
+                    .accessibilityIdentifier("disconnectX.keepSync")
+                ChoiceButton(title: "Cancel", action: onCancel)
+                    .accessibilityIdentifier("disconnectX.cancel")
+            }
+        }
     }
 }
 
