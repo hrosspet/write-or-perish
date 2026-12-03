@@ -27,6 +27,10 @@ enum ReferenceUtils {
         "twitter_like": "Tweet",
         "community_archive": "Archive tweet",
         "read_pick": "Archive tweet",
+        // A glean's picks the user has not saved (NEWS_GLEAN_V1): an article of
+        // the news, an item of Sentinel's digest.
+        "news_pick": "Article",
+        "world_risk_pick": "Item",
     ]
 
     /// `sourceLabel(item)`: "Video" for a YouTube clip, else `sourceLabels`,
@@ -74,6 +78,8 @@ enum ReferenceUtils {
         case .tweet:
             return tweetOrigins[source] ?? "Tweet"
         case .page:
+            if source == "news_pick" { return host(url).map { "Article from \($0)" } ?? "Article" }
+            if source == "world_risk_pick" { return "Item of Sentinel's digest" }
             guard source == "web_clip" else { return sourceLabel(source: source, url: url) }
             return host(url).map { "Page from \($0)" } ?? "Saved page"
         }

@@ -76,8 +76,10 @@ final class FakeVoiceBackend: VoiceBackend {
     }
 
     var gleanResult: Result<GleanStartResponse, Error> = .success(GleanStartResponse(llmNodeId: 900))
-    func startGlean(nodeId: Int) async throws -> GleanStartResponse {
-        log.append("glean \(nodeId)")
+    func startGlean(nodeId: Int, source: String?) async throws -> GleanStartResponse {
+        // "glean <node>" for the tweets (People, or no source); the source after it otherwise.
+        log.append(source.map { $0 == GleanSources.people ? "glean \(nodeId)" : "glean \(nodeId) \($0)" }
+                   ?? "glean \(nodeId)")
         return try gleanResult.get()
     }
 
@@ -2085,6 +2087,56 @@ final class VoiceTurnTests: XCTestCase {
         XCTAssertTrue(turn.canGlean)
         XCTAssertFalse(turn.gleaningDone)
         XCTAssertFalse(audio.events.contains("sound.error"), "a refusal, not a failure")
+    }
+
+    // Glean's sources (NEWS_GLEAN_V1): the Voice screen gleans the user's chosen
+    // source, as the web's Voice page; without one it is the tweets' route.
+    func testAGleanReadsTheUsersChosenSource() async throws {
+        gleanSession(parentId: 7)
+        turn.gleanSource = { "world_risks" }
+        backend.llmStatuses[900] = [try llm(900, "completed", tts: nil, content: "Picks.")]
+        _ = await turn.glean()
+        XCTAssertTrue(backend.log.contains("glean 7 world_risks"), "\(backend.log)")
+    }
+
+    func testWithoutASourceTheGleanIsTheTweets() async throws {
+        gleanSession(parentId: 7)
+        backend.llmStatuses[900] = [try llm(900, "completed", tts: nil, content: "Picks.")]
+        _ = await turn.glean()
+        XCTAssertTrue(backend.log.contains("glean 7"), "\(backend.log)")
+    }
+
+    // A news or World risks glean with nothing (more) to read: refused before any
+    // model call. Shown and the Voice screen stays, as on the web; not said aloud
+    // (the web says nothing either).
+    func testANewsGleanWithNothingNewIsShownAndTheScreenStays() async throws {
+        for code in ["news_glean_empty", "news_glean_done", "world_risks_empty", "world_risks_done"] {
+            gleanSession(parentId: 7)
+            turn.gleanSource = { "news" }
+            var opened: [Int] = []
+            turn.onGleaningReady = { opened.append($0) }
+            let text = "You've gleaned through all of today's news. New articles come in every 30 minutes."
+            backend.llmStatuses[900] = [try llm(900, "failed", tts: nil, error: text, errorCode: code)]
+            _ = await turn.glean()
+            await wait("shown") { !notices.toasts.isEmpty }
+            XCTAssertEqual(notices.toasts, [text], code)
+            XCTAssertTrue(opened.isEmpty, "no gleaning to open (\(code))")
+            XCTAssertFalse(turn.isGleaning)
+            XCTAssertEqual(turn.gleanAnchor, 7, "Glean stays under the same message")
+            XCTAssertTrue(turn.canGlean)
+            XCTAssertFalse(audio.events.contains { $0.hasPrefix("speak: ") }, "nothing said aloud")
+            XCTAssertFalse(audio.events.contains("sound.error"), "a refusal, not a failure")
+            notices.toasts = []
+        }
+    }
+
+    func testANewsRefusalWithoutWordsSaysThereIsNothingNew() async throws {
+        gleanSession(parentId: 7)
+        turn.gleanSource = { "news" }
+        backend.llmStatuses[900] = [try llm(900, "failed", tts: nil, errorCode: "news_glean_empty")]
+        _ = await turn.glean()
+        await wait("shown") { !notices.toasts.isEmpty }
+        XCTAssertEqual(notices.toasts, [GleanSources.nothingNewText])
     }
 
     // Review of #493: a Glean from the lock screen, Loore opened much later. The

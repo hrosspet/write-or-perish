@@ -46,6 +46,92 @@ struct ReadWindowLine: View {
     }
 }
 
+/// What a news glean's reply read (NEWS_GLEAN_V1; web `NewsWindowLine`): the
+/// day's articles and, for a two-step glean, how many the first step kept and how
+/// many were read in full. The server sends `news_window` to the reply's owner only.
+struct NewsWindowLine: View {
+    let window: NewsWindow
+
+    static func text(_ w: NewsWindow) -> String? {
+        guard let articles = w.articles, articles > 0 else { return nil }
+        let n = ReadWindowLine.enUS
+        var parts = ["\(n(articles)) articles of the last day."]
+        if w.steps == 2 {
+            let how = w.step1 == "score" ? "scored" : "shortlisted"
+            parts.append("\(n(w.shortlisted)) kept after they were \(how);")
+            parts.append("\(n(w.withText)) read in full, \(n(w.descriptionOnly)) from their description only.")
+            if let cut = w.cut, cut > 0 { parts.append("\(n(cut)) left out for length (still to read next time).") }
+            if let failed = w.failedBatches, failed > 0 { parts.append("\(n(failed)) scoring batches failed.") }
+        }
+        return parts.joined(separator: " ")
+    }
+
+    var body: some View {
+        if let text = Self.text(window) {
+            Text(text)
+                .font(LooreFont.sans(12.8, .light))
+                .foregroundStyle(LooreColor.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 10)
+                .accessibilityIdentifier("thread.newsWindow")
+        }
+    }
+}
+
+/// What a World risks glean's reply read of the Sentinel monitor's digest
+/// (NEWS_GLEAN_V1; web `WorldRisksWindowLine`), with the attribution: "via
+/// Sentinel", linked to its site. Owner only, as the news line.
+struct WorldRisksWindowLine: View {
+    let window: NewsWindow
+    @Environment(AppState.self) private var app
+
+    static func text(_ w: NewsWindow) -> String? {
+        guard let articles = w.articles, articles > 0 else { return nil }
+        let n = ReadWindowLine.enUS
+        let digest = (w.digestDate?.isEmpty ?? true) ? "" : " of the digest of \(w.digestDate ?? "")"
+        var parts = ["\(n(articles)) items\(digest)."]
+        if w.shortlisted != nil {
+            parts.append("\(n(w.shortlisted)) kept after they were scored;")
+            parts.append("\(n(w.sent)) read with Sentinel's summary.")
+        }
+        if let failed = w.failedBatches, failed > 0 { parts.append("\(n(failed)) scoring batches failed.") }
+        return parts.joined(separator: " ")
+    }
+
+    /// "via Sentinel" (the server's `via`, else Sentinel).
+    static func via(_ w: NewsWindow) -> String { "via \((w.via?.isEmpty ?? true) ? "Sentinel" : w.via ?? "")" }
+
+    static func link(_ words: String, to url: URL) -> AttributedString {
+        var text = AttributedString(words)
+        text.link = url
+        return text
+    }
+
+    var body: some View {
+        if let text = Self.text(window) {
+            let site = window.site.flatMap { $0.isEmpty ? nil : URL(string: $0) }
+            Group {
+                if let site {
+                    // The attribution links to Sentinel's site, in the line's own colour.
+                    Text("\(text) ") + Text(Self.link(Self.via(window), to: site)).underline()
+                } else {
+                    Text("\(text) \(Self.via(window))")
+                }
+            }
+            .font(LooreFont.sans(12.8, .light))
+            .foregroundStyle(LooreColor.textMuted)
+            .tint(LooreColor.textMuted)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, 10)
+            .environment(\.openURL, OpenURLAction { url in
+                app.open(.external(url))
+                return .handled
+            })
+            .accessibilityIdentifier("thread.worldRisksWindow")
+        }
+    }
+}
+
 /// Why a read was cancelled, under its text ("This read was cancelled."), for the
 /// reply's owner (web `ReadCancelledLine`). The server sends `llm_task_error` to the
 /// owner only, so anyone else gets no line.

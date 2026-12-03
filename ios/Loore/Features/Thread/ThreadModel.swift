@@ -69,6 +69,10 @@ final class ThreadModel {
     /// The Glean button's own model (read models only, #355): the picker beside
     /// it, for everyone who gleans (#435, Peter 2026-10-09); nil until it loads.
     var readModel: String?
+    /// The Glean source chosen in the list beside Glean on this page
+    /// (NEWS_GLEAN_V1); it is remembered on the server too. Nil: Glean's own
+    /// default here (the reply's source, else the user's choice).
+    private(set) var pickedSource: String?
     var toolActionsExpanded = false
     var replyTarget: NodeTarget?
     var editTarget: NodeTarget?
@@ -361,6 +365,14 @@ final class ThreadModel {
         guard let item = quotes.external[itemId] ?? nil else { return }
         var copy = item
         copy.introVerdict = verdict
+        quotes.external[itemId] = copy
+    }
+
+    /// A gleaning pick saved to the references or taken back out (its bookmark).
+    func updateExternalSaved(_ itemId: Int, saved: Bool) {
+        guard let item = quotes.external[itemId] ?? nil else { return }
+        var copy = item
+        copy.saved = saved
         quotes.external[itemId] = copy
     }
 
@@ -743,19 +755,68 @@ final class ThreadModel {
     static let gleanMenuLabel = "Glean for this reflection"
     static let gleaningsTitle = "Today's gleanings"
 
-    /// The label stays "Glean" after the first gleaning; the hint says what the next press does.
-    var readLabel: String { "Glean" }
-    var readTitle: String { readReplyAbove ? Self.gleanAgainTitle : Self.gleanTitle }
+    /// The label stays "Glean" after the first gleaning; the hint says what the
+    /// next press does. With several sources (NEWS_GLEAN_V1) it names the source.
+    var readLabel: String { GleanSources.label(sources: gleanSources, key: groupSource) }
+    var readTitle: String {
+        guard let source = groupSource, source != GleanSources.people else {
+            return readReplyAbove ? Self.gleanAgainTitle : Self.gleanTitle
+        }
+        return GleanSources.titles[source] ?? Self.gleanTitle
+    }
 
-    /// The rollout gate and the user's own switch (`glean_enabled`).
+    /// The rollout gate and the user's own switch (`glean_enabled`); with Glean's
+    /// sources, at least one enabled source.
     var gleanEnabled: Bool { app?.capabilities.gleanEnabled ?? false }
     /// The thread was started from the Glean card.
     var gleanThread: Bool { node?.gleanThread ?? false }
 
-    /// The Glean entry: the read prompt a glean attaches (shown as "Glean").
+    // MARK: Glean's sources (NEWS_GLEAN_V1, web NodeDetail + GleanSourceGroup)
+
+    /// The sources the Glean menus offer: People alone outside the experiment.
+    var gleanSources: [GleanSourceRow] { app?.capabilities.gleanSources ?? [] }
+    private var gleanKeys: [String] { gleanSources.map(\.key) }
+
+    /// The user's own source: the one chosen on this page, else the one
+    /// remembered for them. "Glean for this reflection" gleans it.
+    var userSource: String? {
+        if let pickedSource, gleanKeys.contains(pickedSource) { return pickedSource }
+        return app?.capabilities.gleanSource
+    }
+
+    /// The node's own source: a glean's reply names it (`glean_source`), a glean's
+    /// entry by its prompt.
+    var nodeSource: String? {
+        guard let node else { return nil }
+        if let source = node.gleanSource { return source }
+        guard node.systemPrompt.isSystemPrompt, let key = node.systemPrompt.promptKey else { return nil }
+        return GleanSources.sourceOfPromptKey[key]
+    }
+
+    /// What Glean in the action row gleans: one chosen in its list here, else this
+    /// node's own when it is a glean's reply or entry ("Glean again" repeats it),
+    /// else the user's.
+    var groupSource: String? {
+        if let pickedSource, gleanKeys.contains(pickedSource) { return pickedSource }
+        if let nodeSource, gleanKeys.contains(nodeSource) { return nodeSource }
+        return userSource
+    }
+
+    /// A source chosen in the list beside Glean: Glean here gleans it, and it is
+    /// remembered for the user (the home card and the next threads show it too).
+    func chooseGleanSource(_ key: String) {
+        guard let app, gleanKeys.contains(key) else { return }
+        pickedSource = key
+        app.setGleanSource(key)
+    }
+
+    /// The Glean entry: the prompt a glean attaches (shown as "Glean"), while its
+    /// source is one the user has. With the experiment off a news entry is an
+    /// ordinary prompt, as before.
     var isGleanEntry: Bool {
-        guard let node, node.systemPrompt.isSystemPrompt else { return false }
-        return ["read", "read_thread"].contains(node.systemPrompt.promptKey ?? "")
+        guard let node, node.systemPrompt.isSystemPrompt,
+              let source = GleanSources.sourceOfPromptKey[node.systemPrompt.promptKey ?? ""] else { return false }
+        return gleanKeys.contains(source)
     }
 
     /// The Glean button (and its model picker) in the action row, for its owner,
@@ -799,22 +860,34 @@ final class ThreadModel {
         return nodeId
     }
 
-    /// The action row's Glean: on the model picked beside it, from `gleanTarget`.
+    /// The action row's Glean: on the model picked beside it, from `gleanTarget`,
+    /// of the source it names.
     func gleanHere() {
-        glean(under: gleanTarget, model: readModel)
+        glean(under: gleanTarget, model: readModel, source: groupSource)
+    }
+
+    /// "Glean for this reflection" in an entry's ⋯ menu: the user's own source,
+    /// on the server's default model. With several sources the menu names one
+    /// (`source`): it is gleaned and becomes the user's choice, as one chosen in
+    /// the list beside Glean does.
+    func gleanFromMenu(under targetId: Int, source: String? = nil) {
+        if let source, source != userSource { chooseGleanSource(source) }
+        glean(under: targetId, source: source ?? userSource)
     }
 
     /// `POST /api/read/from-node/<id>` (billed, a live call): a glean under the
     /// node; the click is the request, so auto-generate does not apply. The menu
     /// entry sends no model: the server's default, a read model of the user's own
-    /// provider. Lands on the pending gleaning, which its page watches.
-    func glean(under targetId: Int, model: String? = nil) {
+    /// provider. Lands on the pending gleaning, which its page watches. `source`
+    /// (NEWS_GLEAN_V1) picks the route: People (the tweets, as above), News
+    /// (`/api/read/news/from-node/<id>`) or World risks (`…/world-risks/…`).
+    func glean(under targetId: Int, model: String? = nil, source: String? = nil) {
         guard let app, !readLoading, !NodePrefetch.shared.isPending else { return }
         readLoading = true
         pageError = nil
         Task {
             do {
-                let answer: GleanStartResponse = try await app.api.post(APIPath.readFromNode(targetId),
+                let answer: GleanStartResponse = try await app.api.post(GleanSources.path(source, nodeId: targetId),
                                                                         json: GleanRequest.body(model: model))
                 readLoading = false
                 if let id = answer.openId { openThread(id, awaitLLM: nil) }
@@ -837,15 +910,17 @@ final class ThreadModel {
         gleaningDone && node?.readWindow != nil && readPickIds.isEmpty && (node?.feedPicksCount ?? 0) <= 0
     }
 
-    /// "N tweets from today, chosen for what you said." once the picks are in.
+    /// "N tweets from today, chosen for what you said." once the picks are in; a
+    /// news or World risks gleaning names its articles or items (NEWS_GLEAN_V1).
     var gleaningsSubline: String? {
         guard gleaningDone else { return nil }
-        return Self.gleaningsSubline(picks: readPickIds.count)
+        return Self.gleaningsSubline(picks: readPickIds.count,
+                                     noun: GleanSources.pickNoun(source: node?.gleanSource))
     }
 
-    static func gleaningsSubline(picks: Int) -> String? {
+    static func gleaningsSubline(picks: Int, noun: String = "tweet") -> String? {
         guard picks > 0 else { return nil }
-        return "\(picks) \(picks == 1 ? "tweet" : "tweets") from today, chosen for what you said."
+        return "\(picks) \(picks == 1 ? noun : noun + "s") from today, chosen for what you said."
     }
 
     /// The empty day's small line, from the reply's `read_window.tweets`.

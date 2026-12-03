@@ -23,7 +23,9 @@ protocol VoiceBackend: AnyObject {
     /// `POST /api/read/from-node/<id>` with `{}`: a glean under the node, a live
     /// call on the server's default model (the Voice screen has no picker, as on
     /// the web; the default is what `suggested-model?purpose=read` names).
-    func startGlean(nodeId: Int) async throws -> GleanStartResponse
+    /// `source` (NEWS_GLEAN_V1) "news" or "world_risks" posts to that source's
+    /// route instead; nil or "people" is the tweets' route.
+    func startGlean(nodeId: Int, source: String?) async throws -> GleanStartResponse
     /// `POST /api/nodes/<id>/tts`: `.ready(url)` for 200, `.started` for 202.
     func requestTTS(nodeId: Int) async throws -> TTSTriggerOutcome
     func ttsStatus(nodeId: Int) async throws -> TTSStatus
@@ -283,8 +285,8 @@ final class LiveVoiceBackend: VoiceBackend {
         try await api().get(APIPath.llmStatus(nodeId), poll: true)
     }
 
-    func startGlean(nodeId: Int) async throws -> GleanStartResponse {
-        try await api().post(APIPath.readFromNode(nodeId), json: GleanRequest.body(model: nil))
+    func startGlean(nodeId: Int, source: String?) async throws -> GleanStartResponse {
+        try await api().post(GleanSources.path(source, nodeId: nodeId), json: GleanRequest.body(model: nil))
     }
 
     func requestTTS(nodeId: Int) async throws -> TTSTriggerOutcome {

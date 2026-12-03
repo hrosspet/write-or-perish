@@ -188,6 +188,76 @@ struct ReadWindow: Decodable, Hashable, Sendable {
     }
 }
 
+/// What a news or World risks glean's reply read (NEWS_GLEAN_V1; `news_window` /
+/// `world_risks_window`, backend `news_glean.news_window_fields` and
+/// `world_risks.world_risks_window_fields`), sent to the reply's owner only.
+/// A World risks reply adds the digest's date and where its items came from.
+struct NewsWindow: Decodable, Hashable, Sendable {
+    var articles: Int?
+    var feeds: Int?
+    var steps: Int?
+    /// The first step of a two-step glean: "score" or "shortlist".
+    var step1: String?
+    var shortlisted: Int?
+    var sent: Int?
+    var withText: Int?
+    var descriptionOnly: Int?
+    var cut: Int?
+    var failedBatches: Int?
+    var windowStart: Date?
+    var windowEnd: Date?
+    /// World risks: the Sentinel digest's day ("2026-12-02"), "Sentinel" and its site.
+    var digestDate: String?
+    var via: String?
+    var site: String?
+
+    enum CodingKeys: String, CodingKey {
+        case articles, feeds, steps, step1, shortlisted, sent, cut, via, site
+        case withText = "with_text"
+        case descriptionOnly = "description_only"
+        case failedBatches = "failed_batches"
+        case windowStart = "window_start"
+        case windowEnd = "window_end"
+        case digestDate = "digest_date"
+    }
+
+    init(articles: Int? = nil, steps: Int? = nil, step1: String? = nil, shortlisted: Int? = nil, sent: Int? = nil,
+         withText: Int? = nil, descriptionOnly: Int? = nil, cut: Int? = nil, failedBatches: Int? = nil,
+         digestDate: String? = nil, via: String? = nil, site: String? = nil) {
+        self.articles = articles
+        self.steps = steps
+        self.step1 = step1
+        self.shortlisted = shortlisted
+        self.sent = sent
+        self.withText = withText
+        self.descriptionOnly = descriptionOnly
+        self.cut = cut
+        self.failedBatches = failedBatches
+        self.digestDate = digestDate
+        self.via = via
+        self.site = site
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        articles = c.flexibleInt(.articles)
+        feeds = c.flexibleInt(.feeds)
+        steps = c.flexibleInt(.steps)
+        step1 = c.tolerant(.step1)
+        shortlisted = c.flexibleInt(.shortlisted)
+        sent = c.flexibleInt(.sent)
+        withText = c.flexibleInt(.withText)
+        descriptionOnly = c.flexibleInt(.descriptionOnly)
+        cut = c.flexibleInt(.cut)
+        failedBatches = c.flexibleInt(.failedBatches)
+        windowStart = c.tolerant(.windowStart)
+        windowEnd = c.tolerant(.windowEnd)
+        digestDate = c.tolerant(.digestDate)
+        via = c.tolerant(.via)
+        site = c.tolerant(.site)
+    }
+}
+
 /// Shape A: the focal node of `GET /api/nodes/<id>` (with `ancestors` and the whole
 /// `children` subtree), and `node` in `PUT /api/nodes/<id>` (tree keys absent → empty).
 struct NodeDetail: Decodable, Identifiable, Sendable {
@@ -222,6 +292,13 @@ struct NodeDetail: Decodable, Identifiable, Sendable {
     var systemPrompt: SystemPromptFields
     var readReply: Bool
     var readWindow: ReadWindow?
+    /// A glean's reply, for its owner (NEWS_GLEAN_V1): the source it gleaned
+    /// ("people", "news", "world_risks"); Glean on its page repeats it.
+    var gleanSource: String?
+    /// What a news glean's reply read (owner only).
+    var newsWindow: NewsWindow?
+    /// What a World risks glean's reply read (owner only).
+    var worldRisksWindow: NewsWindow?
 
     // Tree keys (GET only)
     var childCount: Int
@@ -269,6 +346,9 @@ struct NodeDetail: Decodable, Identifiable, Sendable {
         case feedPicksCount = "feed_picks_count"
         case readReply = "read_reply"
         case readWindow = "read_window"
+        case gleanSource = "glean_source"
+        case newsWindow = "news_window"
+        case worldRisksWindow = "world_risks_window"
         case childCount = "child_count"
         case inReadThread = "in_read_thread"
         case readReplyAbove = "read_reply_above"
@@ -302,6 +382,9 @@ struct NodeDetail: Decodable, Identifiable, Sendable {
         systemPrompt = (try? SystemPromptFields(from: decoder)) ?? SystemPromptFields()
         readReply = c.tolerant(.readReply, default: false)
         readWindow = c.tolerant(.readWindow)
+        gleanSource = c.tolerant(.gleanSource)
+        newsWindow = c.tolerant(.newsWindow)
+        worldRisksWindow = c.tolerant(.worldRisksWindow)
         childCount = c.tolerant(.childCount, default: 0)
         ancestors = c.tolerant(.ancestors, default: [])
         children = c.tolerant(.children, default: [])
@@ -628,9 +711,15 @@ struct ResolvedQuotes: Decodable, Sendable {
         var recommendationKind: String?
         /// A gleaning pick's verdict on Loore's intro to the tweet (#502).
         var introVerdict: String?
+        /// A saved reference, or a glean's pick the user has not saved: the pick
+        /// card's bookmark shows which (nil from a server before NEWS_GLEAN_V1).
+        var saved: Bool?
+        /// What Loore read of a glean's pick of an article (NEWS_GLEAN_V1).
+        var looreRead: LooreRead?
 
         enum CodingKeys: String, CodingKey {
-            case id, content, source, title, url, feedback
+            case id, content, source, title, url, feedback, saved
+            case looreRead = "loore_read"
             case authorHandle = "author_handle"
             case authorName = "author_name"
             case postedAt = "posted_at"
@@ -661,6 +750,8 @@ struct ResolvedQuotes: Decodable, Sendable {
             ratedBefore = c.tolerant(.ratedBefore)
             recommendationKind = c.tolerant(.recommendationKind)
             introVerdict = c.tolerant(.introVerdict)
+            saved = c.tolerant(.saved)
+            looreRead = c.tolerant(.looreRead)
         }
     }
 
