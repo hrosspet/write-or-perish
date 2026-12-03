@@ -784,7 +784,7 @@ class TestMails:
             def __exit__(self, *a):
                 return False
 
-            def starttls(self):
+            def starttls(self, *a, **k):
                 pass
 
             def login(self, *a):
@@ -821,3 +821,49 @@ class TestMails:
         m.send_email_changed_notice("old@example.com", "<b>x</b>@example.com")
         assert "<b>x</b>" not in mails[0]["html"]
         assert "&lt;b&gt;x&lt;/b&gt;@example.com" in mails[0]["html"]
+
+
+class TestMailTlsVerification:
+    def _send(self, app, **config):
+        import backend.utils.email as m
+        app.config.update(config)
+        seen = []
+
+        class FakeSMTP:
+            def __init__(self, *a, **k):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def starttls(self, *a, **k):
+                seen.append(k.get("context"))
+
+            def login(self, *a):
+                pass
+
+            def sendmail(self, *a):
+                pass
+
+        with patch("smtplib.SMTP", FakeSMTP):
+            m.send_magic_link_email("a@example.com", "https://x/verify")
+        return seen
+
+    def test_the_relay_certificate_and_host_name_are_checked_by_default(self, app):
+        import ssl
+        seen = self._send(app, MAIL_USE_TLS=True)
+        assert len(seen) == 1
+        assert seen[0].verify_mode == ssl.CERT_REQUIRED
+        assert seen[0].check_hostname is True
+
+    def test_verification_is_off_only_when_configured(self, app):
+        import ssl
+        seen = self._send(app, MAIL_USE_TLS=True, MAIL_TLS_VERIFY=False)
+        assert seen[0].verify_mode == ssl.CERT_NONE
+        assert seen[0].check_hostname is False
+
+    def test_no_tls_skips_starttls(self, app):
+        assert self._send(app, MAIL_USE_TLS=False) == []

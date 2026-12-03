@@ -1122,6 +1122,9 @@ class Config:
     # vars as empty strings, and int('') crashes the app on local dev.
     MAIL_PORT = int(os.environ.get("MAIL_PORT") or "587")
     MAIL_USE_TLS = os.environ.get("MAIL_USE_TLS", "true").lower() in ("true", "1", "yes")
+    # Check the relay's certificate and host name on STARTTLS. Turn off only
+    # for a local relay with a self-signed certificate.
+    MAIL_TLS_VERIFY = (os.environ.get("MAIL_TLS_VERIFY") or "true").lower() in ("true", "1", "yes")
     MAIL_USERNAME = os.environ.get("MAIL_USERNAME")
     MAIL_PASSWORD = os.environ.get("MAIL_PASSWORD")
     MAIL_DEFAULT_SENDER = os.environ.get("MAIL_DEFAULT_SENDER", "login@loore.org")
