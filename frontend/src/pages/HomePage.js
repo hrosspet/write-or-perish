@@ -315,8 +315,10 @@ function ModeSwitch({ title, mode, onChange }) {
   );
 }
 
-// What the Glean card gleans (NEWS_GLEAN_V1): the enabled sources in the
-// Voice | Text switch's style, one segment each, below it. Choosing one
+// What the Glean card gleans (NEWS_GLEAN_V1): the enabled sources as one
+// row of small words under the Voice | Text switch, the chosen one in the
+// accent. It is deliberately the lesser control, and it sits in the
+// card's bottom padding, so the card is no taller for it. Choosing one
 // saves it for the user and never starts the card; the thread the card
 // starts then gleans it. Shown only with two or more sources.
 function SourceSwitch({ sources, source, onChange }) {
@@ -335,19 +337,9 @@ function SourceSwitch({ sources, source, onChange }) {
     <div
       role="radiogroup"
       aria-label="Glean: what it reads"
-      className="home-mode-switch"
-      data-mode={source}
+      className="home-source-row"
       onKeyDown={onKeyDown}
-      style={{ gridTemplateColumns: `repeat(${keys.length}, 1fr)` }}
     >
-      <span
-        className="home-mode-switch-thumb"
-        aria-hidden="true"
-        style={{
-          width: `calc((100% - 6px) / ${keys.length})`,
-          transform: `translateX(${at * 100}%)`,
-        }}
-      />
       {sources.map((s) => {
         const checked = s.key === source;
         return (
@@ -358,7 +350,7 @@ function SourceSwitch({ sources, source, onChange }) {
             role="radio"
             aria-checked={checked}
             tabIndex={checked ? 0 : -1}
-            className="home-mode-switch-option"
+            className="home-source-option"
             onClick={() => onChange(s.key)}
           >
             {s.name}
@@ -434,9 +426,7 @@ function ModeCard({ card, delay, sources = [], source = null, onSourceChange }) 
         <ModeSwitch title={card.title} mode={mode} onChange={choose} />
       </div>
       {sources.length > 1 && (
-        <div>
-          <SourceSwitch sources={sources} source={source} onChange={onSourceChange} />
-        </div>
+        <SourceSwitch sources={sources} source={source} onChange={onSourceChange} />
       )}
     </div>
   );
