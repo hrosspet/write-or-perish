@@ -812,12 +812,20 @@ def parse_shortlist(resp, refs):
     return sorted(kept)[:NEWS_SHORTLIST_MAX]
 
 
-def nothing_today(resp):
+def nothing_today(resp, cost_logged=False):
     """A first step that kept nothing ends the glean: its own response
     (billed, so its cost is logged by the finalize) carrying the reply the
-    collect renders, the verdict alone."""
+    collect renders, the verdict alone. *cost_logged*: every call's cost
+    row is written already (the scoring calls write their own), so the
+    response carries no usage, and is marked like a reply whose usage is
+    not logged by the finalize (cut_off)."""
     out = dict(resp)
     out["content"] = json.dumps({"verdict": NOTHING_TODAY, "picks": []})
+    if cost_logged:
+        for key in list(out):
+            if key.endswith("tokens"):
+                out[key] = 0
+        out["cut_off"] = True
     return out
 
 
@@ -1154,12 +1162,15 @@ def score_articles(prefix, refs, call, batch_size, pool=NEWS_SCORE_POOL,
                    deadline=NEWS_SCORE_DEADLINE_SECONDS, instructions=None):
     """Score every article of *refs* ({n: ref}) in batches of
     *batch_size*: each call is *prefix* plus its batch (score_batch_message)
-    through *call* (messages -> response; it runs in worker threads, so it
-    must set up what it needs, the app context included). The first batch
-    goes alone, the rest at most *pool* at a time, within *deadline*
-    seconds; a failed batch is tried once more. Returns (scores {n: score,
-    0 for a number left out or a failed batch}, responses, failed batch
-    count, unscored list numbers, reasons {n: the model's short reason})."""
+    through *call* ((messages, seconds left) -> response; it runs in
+    worker threads, so it sets up what it needs, the app context included,
+    and logs its own cost row the moment its response arrives, also one
+    that arrives after the deadline). The first batch goes alone, the rest
+    at most *pool* at a time, within *deadline* seconds; a failed batch is
+    tried once more, never once the deadline has passed. Returns (scores
+    {n: score, 0 for a number left out or a failed batch}, responses
+    collected in time, failed batch count, unscored list numbers, reasons
+    {n: the model's short reason})."""
     import time as _time
     from concurrent.futures import ThreadPoolExecutor, wait
     order = sorted(refs)
@@ -1174,10 +1185,11 @@ def score_articles(prefix, refs, call, batch_size, pool=NEWS_SCORE_POOL,
             [refs[n] for n in numbers], instructions)]
         got = []
         for _attempt in range(2):
-            if _time.monotonic() > ends_at:
+            left = ends_at - _time.monotonic()
+            if left <= 0:
                 break
             try:
-                resp = call(msgs)
+                resp = call(msgs, left)
             except Exception as e:  # noqa: BLE001 - tried again, then 0
                 log.warning("News scoring batch %d failed (%s)", index,
                             type(e).__name__)

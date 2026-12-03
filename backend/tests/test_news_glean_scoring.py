@@ -37,12 +37,14 @@ class _ScoringProvider:
     calls = []
     fail_titles = ()
     leave_out = ()
+    slow_titles = ()
     answer = None
 
     @classmethod
-    def reset(cls, answer, fail_titles=(), leave_out=()):
+    def reset(cls, answer, fail_titles=(), leave_out=(), slow_titles=()):
         cls.calls, cls.answer = [], answer
         cls.fail_titles, cls.leave_out = tuple(fail_titles), tuple(leave_out)
+        cls.slow_titles = tuple(slow_titles)
 
     @classmethod
     def get_completion(cls, model_id, messages, api_keys, tools=None,
@@ -52,11 +54,15 @@ class _ScoringProvider:
         with cls.lock:
             cls.calls.append({"schema": output_schema, "texts": texts,
                               "messages": json.loads(json.dumps(messages)),
-                              "model_id": model_id})
+                              "model_id": model_id,
+                              "timeout": kwargs.get("request_timeout")})
         if output_schema == news_glean.NEWS_SCORE_SCHEMA:
             batch = texts[-1]
             if any(t in batch for t in cls.fail_titles):
                 raise RuntimeError("provider failed")
+            if any(t in batch for t in cls.slow_titles):
+                import time
+                time.sleep(1.2)  # answers after the glean's deadline
             scores = []
             for n, title in re.findall(r"\[#(\d+)\] [^\n]* — ([^\n]+)", batch):
                 if any(t in title for t in cls.leave_out):
@@ -130,6 +136,9 @@ def test_scores_in_batches_with_one_prefix_then_reads_the_best(scoring):
     assert list(item["properties"]) == ["n", "reason", "score"]
     assert item["required"] == ["n", "reason", "score"]
     assert "then your reason in at most 12 words" in calls[0]["texts"][-1]
+    # Each scoring request ends within the time the step has left.
+    assert all(0 < c["timeout"] <= news_glean.NEWS_SCORE_DEADLINE_SECONDS
+               for c in calls)
     assert news_glean.NEWS_SCORE_LIST_STUB in prefix
     assert "Battery chemistry" not in prefix
     batches = sorted(c["texts"][-1] for c in calls)
@@ -182,6 +191,29 @@ def test_a_failed_batch_is_tried_again_then_scores_zero(scoring):
     assert f"{3:064x}" not in (render.listed_external_ids or "")
     assert f"{3:064x}" not in render.external_ids
     assert render.listed_external_ids == f"{2:064x}"
+
+
+def test_a_batch_answering_after_the_deadline_still_logs_its_cost(
+        scoring, monkeypatch):
+    """The glean moves on at its deadline; the late answer still writes
+    its own cost row when it arrives, and the batch is not tried again."""
+    import time
+    monkeypatch.setattr(news_glean, "NEWS_SCORE_DEADLINE_SECONDS", 0.5)
+    boss = _boss()
+    _day()
+    reply = _run(boss, slow_titles=("Lab",))
+    render = NewsRender.query.filter_by(node_id=reply.id).one()
+    assert render.failed_batches == 1
+    assert _fresh(reply.id).llm_task_status == "completed"
+    for _ in range(40):  # the late call finishes in the background
+        _db.session.expire_all()
+        if APICostLog.query.filter_by(user_id=boss.id).count() >= 3:
+            break
+        time.sleep(0.1)
+    # Batch 1, the late batch 2 and step 2: one row each.
+    assert APICostLog.query.filter_by(user_id=boss.id).count() == 3
+    lab_calls = [c for c in _scoring_calls() if "Lab result" in c["texts"][-1]]
+    assert len(lab_calls) == 1
 
 
 def test_when_every_batch_fails_the_glean_says_so(scoring):
@@ -312,3 +344,11 @@ def test_what_counts_as_shown():
     # Kept 1, 2, 3; batch with 6 failed: 4 and 5 were judged and dropped.
     shown = news_glean.shown_by_first_step(refs, [1, 2, 3], unscored=[6])
     assert shown == [f"{4:064x}", f"{5:064x}"]
+
+
+def test_a_request_timeout_means_no_sdk_retries():
+    import importlib
+    providers = importlib.import_module("backend.llm_providers")
+    assert providers._timeout_kwargs(None) == {}
+    assert providers._timeout_kwargs(12.5) == {"timeout": 12.5,
+                                               "max_retries": 0}

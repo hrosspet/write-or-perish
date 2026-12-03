@@ -721,6 +721,15 @@ class PromptTooLongError(Exception):
         )
 
 
+def _timeout_kwargs(request_timeout):
+    """SDK client options for a request that must end within
+    *request_timeout* seconds: that timeout and no SDK retries. Nothing
+    without one."""
+    if not request_timeout:
+        return {}
+    return {"timeout": float(request_timeout), "max_retries": 0}
+
+
 class LLMProvider:
     """Unified interface for multiple LLM providers"""
 
@@ -734,7 +743,8 @@ class LLMProvider:
                        output_schema_name: str = None,
                        user_id: int = None,
                        reasoning_effort: str = None,
-                       one_shot: bool = False) -> dict:
+                       one_shot: bool = False,
+                       request_timeout: float = None) -> dict:
         """
         Generate a completion using the specified model.
 
@@ -767,6 +777,10 @@ class LLMProvider:
                 (#803, utils/one_shot_cache.py). Sent only to models that
                 take the option; ignored for every other model and for
                 Anthropic. A conversation turn never sets it.
+            request_timeout: Optional seconds the provider's SDK may take
+                for the request, with no SDK retries (the news glean's
+                scoring calls end by their deadline). None keeps the SDK's
+                own timeout and retries.
 
         Returns:
             Dict with:
@@ -805,12 +819,13 @@ class LLMProvider:
                 listener=listener, output_schema_name=output_schema_name,
                 user_id=user_id, reasoning_effort=reasoning_effort,
                 no_prompt_cache=(one_shot
-                                 and takes_prompt_cache_options(config)))
+                                 and takes_prompt_cache_options(config)),
+                request_timeout=request_timeout)
         elif provider == "anthropic":
             return LLMProvider._call_anthropic(
                 api_model, messages, api_keys["anthropic"], max_tokens,
                 tools=tools, output_schema=output_schema,
-                listener=listener)
+                listener=listener, request_timeout=request_timeout)
         else:
             raise ValueError(f"Unknown provider: {provider}")
 
@@ -825,7 +840,8 @@ class LLMProvider:
                      output_schema_name: str = None,
                      user_id: int = None,
                      reasoning_effort: str = None,
-                     no_prompt_cache: bool = False) -> dict:
+                     no_prompt_cache: bool = False,
+                     request_timeout: float = None) -> dict:
         """
         Call OpenAI via the Responses API (/v1/responses).
 
@@ -921,7 +937,8 @@ class LLMProvider:
                     transport=httpx.HTTPTransport(
                         socket_options=_keepalive_socket_options())
             ) as http_client:
-                client = OpenAI(api_key=api_key, http_client=http_client)
+                client = OpenAI(api_key=api_key, http_client=http_client,
+                                **_timeout_kwargs(request_timeout))
                 return _retry_mid_stream(
                     lambda: _openai_final_response(client, kwargs, listener),
                     "OpenAI", listener, model=model, api_key=api_key)
@@ -1170,7 +1187,8 @@ class LLMProvider:
     def _call_anthropic(model: str, messages: list, api_key: str,
                         max_tokens: int = None, tools: list = None,
                         output_schema: dict = None,
-                        listener: StreamListener = None) -> dict:
+                        listener: StreamListener = None,
+                        request_timeout: float = None) -> dict:
         """
         Call Anthropic API with the given model and messages.
 
@@ -1187,7 +1205,8 @@ class LLMProvider:
         Returns:
             Dict with content, total_tokens, and tool_calls
         """
-        client = Anthropic(api_key=api_key)
+        client = Anthropic(api_key=api_key,
+                           **_timeout_kwargs(request_timeout))
 
         system_param, anthropic_messages = \
             LLMProvider._to_anthropic_params(messages)

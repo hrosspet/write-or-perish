@@ -5391,21 +5391,41 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             "estimated $%.4f with step 2", llm_node_id,
                             batches, batch, estimate)
 
-                def call(msgs):
+                def call(msgs, seconds_left):
+                    """One scoring call, in a worker thread: its request
+                    ends within the time left, and its cost row is written
+                    here, in the worker's own app context and session, as
+                    soon as the response arrives, also when that is after
+                    the glean has moved on."""
                     with flask_app.app_context():
-                        return LLMProvider.get_completion(
+                        resp = LLMProvider.get_completion(
                             model_id, msgs, api_keys, tools=None,
                             prompt_cache_key=f"loore-t{thread_root_id}",
                             output_schema=news_glean.NEWS_SCORE_SCHEMA,
-                            user_id=user_id)
+                            user_id=user_id,
+                            request_timeout=max(1.0, seconds_left))
+                        try:
+                            db.session.add(APICostLog(
+                                user_id=user_id, model_id=model_id,
+                                request_type="conversation",
+                                request_ref=f"node:{llm_node_id}",
+                                **llm_cost_log_fields(model_id, resp)))
+                            db.session.commit()
+                        except Exception:
+                            db.session.rollback()
+                            logger.exception(
+                                "Node %s: a news scoring call's cost row "
+                                "was not written", llm_node_id)
+                        finally:
+                            db.session.remove()
+                        return resp
 
                 scores, responses, failed, unscored, reasons = (
                     news_glean.score_articles(
                         prefix, news_refs, call, batch,
+                        deadline=news_glean.NEWS_SCORE_DEADLINE_SECONDS,
                         instructions=None if swapped else instructions))
                 if failed and failed >= batches:
-                    for resp_one in responses:
-                        _log_api_cost(resp_one, llm_node)
                     raise UserMessageError(
                         "The news could not be scored this time. Please try "
                         "again.")
@@ -6251,22 +6271,27 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         # Nothing kept: the reply is the verdict alone, no
                         # second call. The finalize logs the last call's
                         # cost, this the others'.
-                        for resp_one in step_ones[:-1]:
-                            _log_api_cost(resp_one, llm_node)
+                        if news_step1 == "score":
+                            # Each scoring call wrote its own cost row: the
+                            # verdict alone costs nothing more.
+                            last = news_glean.nothing_today(
+                                step_ones[-1], cost_logged=True)
+                        else:
+                            last = news_glean.nothing_today(step_ones[-1])
                         if _read_on_hold():
-                            return _drop_held_read(step_ones[-1])
+                            return _drop_held_read(last)
                         news_glean.record_news_render(
                             llm_node, dict(news_stats, shortlist_count=0),
                             news_refs, days=news_days, steps=2,
                             step1=news_step1, scores=news_scores_by_id,
                             listed_external_ids=news_glean.shown_by_first_step(
                                 news_refs, (), news_unscored))
-                        response = _collect_news(
-                            news_glean.nothing_today(step_ones[-1]))
+                        response = _collect_news(last)
                         batch_mode = False  # read after the loop
                         break
-                    for resp_one in step_ones:
-                        _log_api_cost(resp_one, llm_node)
+                    if news_step1 != "score":
+                        for resp_one in step_ones:
+                            _log_api_cost(resp_one, llm_node)
                     db.session.commit()
                     # Step 2: the kept articles with each one's text when it
                     # could be read, in place of the day's list, fitted by
