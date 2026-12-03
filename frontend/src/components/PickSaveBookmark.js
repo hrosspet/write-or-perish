@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import api from '../api';
-import LooreTooltip from './LooreTooltip';
 import { useToast } from '../contexts/ToastContext';
 
 export const SAVE_LABEL = 'Save to references';
@@ -61,20 +60,19 @@ const PickSaveBookmark = ({ itemId, saved = false, size = 16, onChange }) => {
 
   const label = isSaved ? SAVED_LABEL : SAVE_LABEL;
   return (
-    <LooreTooltip text={label} describe={false}>
-      <button
-        type="button"
-        className="ref-feedback-glyph pick-save"
-        data-selected={isSaved ? 'true' : 'false'}
-        aria-label={label}
-        aria-pressed={isSaved}
-        onClick={toggle}
-        disabled={busy}
-        style={{ '--ref-feedback-icon': `${size}px` }}
-      >
-        <BookmarkGlyph filled={isSaved} size={size} />
-      </button>
-    </LooreTooltip>
+    <button
+      type="button"
+      className="ref-feedback-glyph pick-save"
+      data-selected={isSaved ? 'true' : 'false'}
+      aria-label={label}
+      aria-pressed={isSaved}
+      title={label}
+      onClick={toggle}
+      disabled={busy}
+      style={{ '--ref-feedback-icon': `${size}px` }}
+    >
+      <BookmarkGlyph filled={isSaved} size={size} />
+    </button>
   );
 };
 
