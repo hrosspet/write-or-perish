@@ -143,9 +143,11 @@ jobs:
               exit 0
             fi
             echo "ffmpeg install: attempt $attempt failed or timed out"
-            # An attempt stopped part-way can leave a package half set up.
-            sudo dpkg --configure -a || true
-            sleep 5
+            if [ "$attempt" -lt 3 ]; then
+              # An attempt stopped part-way can leave a package half set up.
+              sudo timeout 60 dpkg --configure -a || true
+              sleep 5
+            fi
           done
           exit 1
 
