@@ -3,19 +3,21 @@ name: Dependency lock refresh
 # Once a month: every locked Python package moves to its newest release that
 # is at least 7 days old (scripts/refresh_dependency_lock.sh --upgrade). The
 # new locks must install on Linux x86_64 (the server, CI, staging) and arm64
-# (local Docker on Apple silicon) and pass the backend tests; then a pull
-# request with them is opened. Nothing happens when the locks do not change.
+# (local Docker on Apple silicon) and pass the backend tests; then they are
+# pushed to a new branch, and the run ends with a message that names the
+# branch. A person opens the pull request from it: the run's summary has a
+# link that opens it, a title and a description with the version changes.
+# Nothing happens when the locks do not change.
 #
-# Opening the pull request needs one of these two:
-# - The secret DEPENDENCY_LOCK_TOKEN: a fine-grained token for this
-#   repository with "Contents" and "Pull requests" read and write. CI and the
-#   dependency audit then run on the pull request as on any other.
-# - The repository setting Settings > Actions > General > Workflow
-#   permissions > "Allow GitHub Actions to create and approve pull requests".
-#   GitHub then starts no other workflow for the pull request, so CI and the
-#   audit do not run on it; the checks in this workflow are its test.
-# With neither, the last step fails and says so; the branch is pushed by
-# then, and the pull request can be opened from it by hand.
+# The run needs no secret and no repository setting: it only pushes a
+# branch, with the workflow's own token. GitHub starts no other workflow
+# for a push made with that token, so CI does not run on the branch; the
+# checks in this workflow are its test.
+#
+# It prints no advisory findings: the check of the locked packages against
+# published advisories runs on the server and reports by email
+# (backend/utils/dependency_check.py), because a failing run in this public
+# repository would show which package has a published problem.
 
 on:
   schedule:
@@ -143,20 +145,15 @@ jobs:
         if: matrix.tests
         run: pytest backend/tests
 
-  pull-request:
+  push-branch:
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
-      pull-requests: write
-    env:
-      GH_TOKEN: ${{ secrets.DEPENDENCY_LOCK_TOKEN || github.token }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.DEPENDENCY_LOCK_TOKEN || github.token }}
 
       - name: Download the change
         uses: actions/download-artifact@v4
@@ -186,16 +183,20 @@ jobs:
           echo "name=$BRANCH" >> "$GITHUB_OUTPUT"
           echo "cutoff=$CUTOFF" >> "$GITHUB_OUTPUT"
 
-      - name: Open the pull request
+      # This workflow opens no pull request (so it needs no token and no
+      # repository setting): it names the branch and leaves the pull
+      # request to a person, with a link, a title and a description.
+      - name: Leave the pull request to a person
         env:
           BRANCH: ${{ steps.branch.outputs.name }}
           CUTOFF: ${{ steps.branch.outputs.cutoff }}
+          COMPARE_URL: ${{ github.server_url }}/${{ github.repository }}/compare/main...${{ steps.branch.outputs.name }}?expand=1
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           {
             echo "The monthly refresh of the Python dependency locks: every package at its newest release uploaded before $CUTOFF (the 7-day wait), from the ranges in \`backend/requirements.txt\` and \`backend/requirements-dev.txt\`."
             echo
-            echo "Both locks installed with \`--require-hashes\` on Linux x86_64 and arm64, and the backend tests passed on x86_64: $RUN_URL"
+            echo "Both locks installed with \`--require-hashes\` on Linux x86_64 and arm64, and the backend tests passed on x86_64: $RUN_URL (CI does not start for a branch a workflow pushed; this run is its check)."
             echo
             echo "| Package | Before | After |"
             echo "|---|---|---|"
@@ -217,9 +218,22 @@ jobs:
               print(f"| {name} | {changes[name][0]} | {changes[name][1]} |")
           PY
           } > "$RUNNER_TEMP/pr-body.md"
-          if ! gh pr create --base main --head "$BRANCH" \
-              --title "Dependency lock refresh: releases uploaded before $CUTOFF" \
-              --body-file "$RUNNER_TEMP/pr-body.md"; then
-            echo "::error::GitHub refused to open the pull request. Add the secret DEPENDENCY_LOCK_TOKEN, or turn on Settings > Actions > General > Workflow permissions > 'Allow GitHub Actions to create and approve pull requests' (see the top of .github/workflows/dependency-lock-refresh.yml). The branch $BRANCH is pushed: open the pull request from it by hand."
-            exit 1
-          fi
+          {
+            echo "## Open the pull request"
+            echo
+            echo "The new locks passed this run's checks and are on the branch \`$BRANCH\`. This workflow opens no pull request: a person opens it here: $COMPARE_URL"
+            echo
+            echo "Title:"
+            echo
+            echo '```text'
+            echo "Dependency lock refresh: releases uploaded before $CUTOFF"
+            echo '```'
+            echo
+            echo "Description:"
+            echo
+            echo '````markdown'
+            cat "$RUNNER_TEMP/pr-body.md"
+            echo '````'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/pr-body.md"
+          echo "::notice title=Open the pull request::The new locks are on the branch $BRANCH. A person opens the pull request: $COMPARE_URL (title and description in this run's summary)."

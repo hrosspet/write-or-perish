@@ -129,6 +129,8 @@ TASK_QUEUES = {
     "backend.tasks.anthropic_batch_deletion.sweep_anthropic_batches": _B,
     # An unused invite's end (#439).
     "backend.tasks.invites.expire_invites": _B,
+    # Daily: the locked packages looked up in the OSV advisory database.
+    "backend.tasks.dependency_check.check_dependencies": _B,
 }
 
 # The queues each worker reads while the split is on.
