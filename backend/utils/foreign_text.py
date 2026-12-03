@@ -30,7 +30,7 @@ The state is known before the reply's first model call and does not
 change during the reply.
 """
 from backend.extensions import db
-from backend.models import ExternalItem, Node, READ_PICK_SOURCE
+from backend.models import ExternalItem, Node, PICK_SOURCES
 from backend.utils.privacy import (
     AI_ALLOWED, can_user_access_node, owner_hidden, shown_as_deleted,
 )
@@ -86,7 +86,8 @@ def _reference_kinds(item_ids, user_id):
     sources = db.session.query(ExternalItem.source).filter(
         ExternalItem.id.in_(set(item_ids)),
         ExternalItem.user_id == user_id).all()
-    return {GLEAN if source == READ_PICK_SOURCE else SAVED_REFERENCE
+    # A glean's unsaved pick, of a tweet or (NEWS_GLEAN_V1) of an article.
+    return {GLEAN if source in PICK_SOURCES else SAVED_REFERENCE
             for (source,) in sources}
 
 

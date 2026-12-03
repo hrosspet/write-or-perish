@@ -4,7 +4,9 @@ jest.mock('../contexts/ToastContext', () => ({ useToast: () => ({ addToast: jest
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import api from '../api';
-import { ReadWindowLine, ReadReplyTail } from './ReadReply';
+import {
+  ReadWindowLine, ReadReplyTail, NewsWindowLine, WorldRisksWindowLine,
+} from './ReadReply';
 
 beforeEach(() => {
   api.post.mockReset();
@@ -69,5 +71,41 @@ test('an all-read list says so; the tail carries no other action', () => {
 
 test('before the quotes load the state is silent', () => {
   const { container } = render(<ReadReplyTail nodeId={77} unread={0} total={3} loaded={false} />);
+  expect(container.textContent).toBe('');
+});
+
+test('a news glean says what it read, and what was left out for length', () => {
+  render(<NewsWindowLine window={{
+    articles: 633, steps: 2, step1: 'score', shortlisted: 88, sent: 76,
+    with_text: 61, description_only: 15, cut: 12, failed_batches: 1,
+  }} />);
+  expect(screen.getByText(/articles of the last day/).textContent).toBe(
+    '633 articles of the last day. 88 kept after they were scored; 61 read in '
+    + 'full, 15 from their description only. 12 left out for length (still to '
+    + 'read next time). 1 scoring batches failed.');
+});
+
+test('a one-step news glean says only how many it read; none, no line', () => {
+  const { container, rerender } = render(
+    <NewsWindowLine window={{ articles: 450, steps: 1 }} />);
+  expect(container.textContent).toBe('450 articles of the last day.');
+  rerender(<NewsWindowLine window={null} />);
+  expect(container.textContent).toBe('');
+});
+
+test('a World risks reply says what it read of the digest, via Sentinel, linked', () => {
+  const { container, rerender } = render(<WorldRisksWindowLine window={{
+    articles: 410, shortlisted: 90, sent: 88, step1: 'score', failed_batches: 1,
+    digest_date: '2026-12-02', via: 'Sentinel', site: 'https://monitor.sentinel-team.org',
+  }} />);
+  expect(container.textContent).toBe(
+    '410 items of the digest of 2026-12-02. 90 kept after they were scored; '
+    + "88 read with Sentinel's summary. 1 scoring batches failed. via Sentinel",
+  );
+  const link = screen.getByRole('link', { name: 'via Sentinel' });
+  expect(link).toHaveAttribute('href', 'https://monitor.sentinel-team.org');
+  expect(link).toHaveAttribute('target', '_blank');
+  expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  rerender(<WorldRisksWindowLine window={null} />);
   expect(container.textContent).toBe('');
 });

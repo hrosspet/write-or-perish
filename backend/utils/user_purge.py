@@ -80,7 +80,8 @@ from backend.extensions import db
 from backend.models import (
     HIDDEN_ROW_TABLES, APICostLog, ArtifactView, Draft, ExternalAccount,
     ExternalDigestBatchJob, ExternalItem, ExternalItemEmbedding, FeedPick,
-    FeedRender, Node, NodeContextArtifact, NodeEmbedding, NodeTranscriptChunk,
+    FeedRender, NewsRender, Node, NodeContextArtifact, NodeEmbedding,
+    NodeTranscriptChunk,
     NodeVersion, PollDraftBatchJob, PollResponse, PrefillBundleLoad,
     PrefillBundleNodeMap, ProfileBatchJob,
     ProfileBlockedRange, RecentContextBatchJob, ReferenceAction, ShareDraft, TTSChunk, Thread,
@@ -1095,6 +1096,7 @@ def _count_user_data(user_id, plan, scope):
             FeedPick.node_id.in_(owned_ids), scope.rows(FeedPick),
             FeedPick.external_item_id.in_(item_ids))),
         "feed_render": _count(FeedRender, FeedRender.node_id.in_(owned_ids)),
+        "news_render": _count(NewsRender, NewsRender.node_id.in_(owned_ids)),
         "reference_action": _count(ReferenceAction, or_(
             ReferenceAction.node_id.in_(owned_ids),
             scope.rows(ReferenceAction),
@@ -1164,6 +1166,7 @@ def _delete_node_rows_dependents(ids, counts):
             (Thread, Thread.root_node_id, "thread"),
             (FeedPick, FeedPick.node_id, "feed_pick"),
             (FeedRender, FeedRender.node_id, "feed_render"),
+            (NewsRender, NewsRender.node_id, "news_render"),
             (ReferenceAction, ReferenceAction.node_id, "reference_action"),
     ):
         counts[key] += _delete(model, col.in_(ids))

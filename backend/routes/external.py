@@ -28,8 +28,8 @@ from sqlalchemy.exc import IntegrityError
 from backend.extensions import db
 from backend.models import (
     ApiToken, ExternalAccount, ExternalItem, ExternalItemEmbedding,
-    FeedPick, READ_PICK_SOURCE, SOURCE_DOCUMENT, TTSChunk, TWEET_SOURCES,
-    UserNotification,
+    FeedPick, NEWS_PICK_SOURCE, READ_PICK_SOURCE, SOURCE_DOCUMENT, TTSChunk,
+    TWEET_SOURCES, UserNotification, WORLD_RISK_PICK_SOURCE,
 )
 from backend.utils import document_reference, reference_log
 from backend.utils.reference_rows import save_pick_row
@@ -39,6 +39,7 @@ from backend.utils.api_tokens import (
 from backend.utils.magic_link import hash_token
 from backend.utils.timefmt import iso_utc
 from backend.utils.web_clip import SOURCE_WEB_CLIP, classify_clip
+from backend.utils.news_glean import loore_read_fields
 from backend.utils.spend import require_spend_headroom
 from backend.utils.api_keys import get_openai_chat_key
 from backend.utils.audio_storage import clear_tts_artifacts
@@ -85,6 +86,9 @@ def _serialize_item(item, with_content=False):
         "surfaced_count": item.surfaced_count or 0,
         "last_surfaced_at": (iso_utc(item.last_surfaced_at)
                              if item.last_surfaced_at else None),
+        # A glean's pick of an article (NEWS_GLEAN_V1): what Loore read
+        # of it, shown above its text; None for every other reference.
+        "loore_read": loore_read_fields(item),
     }
     if with_content:
         data["content"] = content
@@ -197,6 +201,8 @@ def update_item(item_id):
         changed = True
     if changed:
         item.edited_at = datetime.utcnow()
+        if text != stored:
+            item.pick_meta = None
         db.session.commit()
     return jsonify(_serialize_item(item, with_content=True)), 200
 
@@ -216,12 +222,9 @@ def delete_item(item_id):
     if item is None:
         return jsonify({"error": "not found"}), 404
     ExternalItemEmbedding.query.filter_by(item_id=item.id).delete()
-    was_picked = item.is_saved and db.session.query(FeedPick.id).filter_by(
-        external_item_id=item.id, kind=reference_log.KIND_READ).first()
-    if was_picked and ExternalItem.query.filter_by(
-            user_id=item.user_id, source=READ_PICK_SOURCE,
-            external_id=item.external_id).first() is None:
-        item.source = READ_PICK_SOURCE
+    back = _pick_source_to_return_to(item)
+    if back is not None:
+        item.source = back
         db.session.commit()
         return jsonify({"deleted": True, "id": item_id,
                         "kept_as_pick": True}), 200
@@ -244,6 +247,106 @@ def delete_item(item_id):
             "delete_item: speech of item %s not deleted (%s)",
             item_id, type(e).__name__)
     return jsonify({"deleted": True, "id": item_id}), 200
+
+
+# What a glean's pick becomes when its owner saves it with the bookmark on
+# its card, and the way back (DELETE on a saved one, here or on the
+# references page). A tweet becomes "twitter_bookmark", the source the
+# clipper saves a tweet as: the X bookmark sync skips a tweet it already
+# holds under it (no duplicate) and deletes nothing, and the Community
+# Archive fetch deletes nothing (it adds a row of its own only for a
+# tweet in the user's own archive likes, as it does for a clipped tweet).
+# An article (a news or World risks pick) becomes a web clip, keyed alike
+# (the canonical URL's hash), holding what the pick row holds: the text
+# Loore read, the outlet's description or Sentinel's summary.
+SAVED_SOURCE_OF_PICK = {
+    READ_PICK_SOURCE: "twitter_bookmark",
+    NEWS_PICK_SOURCE: SOURCE_WEB_CLIP,
+    WORLD_RISK_PICK_SOURCE: SOURCE_WEB_CLIP,
+}
+# The pick row a saved one goes back to, by the kind of its glean's pick.
+PICK_SOURCE_OF_KIND = {
+    reference_log.KIND_READ: READ_PICK_SOURCE,
+    reference_log.KIND_NEWS: NEWS_PICK_SOURCE,
+    reference_log.KIND_WORLD_RISK: WORLD_RISK_PICK_SOURCE,
+}
+
+
+def _pick_source_to_return_to(item):
+    """The pick source a saved reference goes back to when its owner
+    removes it, or None (it is then deleted): a tweet a Read picked (#352)
+    and an article a news or World risks glean picked (NEWS_GLEAN_V1)
+    stay the glean's pick, with their marks and the pick's record, unless
+    the user has another row of that pick already."""
+    if not item.is_saved:
+        return None
+    kinds = {k for (k,) in db.session.query(FeedPick.kind).filter_by(
+        external_item_id=item.id).distinct().all()}
+    for kind in (reference_log.KIND_READ, reference_log.KIND_NEWS,
+                 reference_log.KIND_WORLD_RISK):
+        if kind not in kinds:
+            continue
+        if kind != reference_log.KIND_READ and item.source != SOURCE_WEB_CLIP:
+            continue
+        back = PICK_SOURCE_OF_KIND[kind]
+        if ExternalItem.query.filter_by(
+                user_id=item.user_id, source=back,
+                external_id=item.external_id).first() is None:
+            return back
+    return None
+
+
+@external_bp.route("/items/<int:item_id>/save", methods=["POST", "DELETE"])
+@login_required
+def save_glean_pick(item_id):
+    """The bookmark on a glean's pick card, for the pick's owner only.
+
+    POST saves the pick as a reference in place (save_pick_row), so its
+    read mark, verdicts and FeedPick links stay: a tweet as
+    "twitter_bookmark", an article as a web clip (SAVED_SOURCE_OF_PICK).
+    saved_at and fetched_at move as for a clip, so the saved references'
+    digest and the embedding sweep take it up. Saving a saved one is a
+    no-op. DELETE takes a saved pick back to the pick row, as removing it
+    from the references does; a reference that was never a glean's pick
+    is refused (it is deleted on its own page). Answers {saved, id,
+    source}."""
+    item = ExternalItem.query.filter_by(
+        id=item_id, user_id=current_user.id).first()
+    if item is None:
+        return jsonify({"error": "not found"}), 404
+    if request.method == "DELETE":
+        if not item.is_saved:
+            return jsonify({"saved": False, "id": item.id,
+                            "source": item.source}), 200
+        back = _pick_source_to_return_to(item)
+        if back is None:
+            return jsonify({"error": "This reference is not a glean's "
+                                     "pick: remove it on its page."}), 400
+        item.source = back
+        ExternalItemEmbedding.query.filter_by(item_id=item.id).delete()
+        db.session.commit()
+        return jsonify({"saved": False, "id": item.id,
+                        "source": item.source}), 200
+    if item.is_saved:
+        return jsonify({"saved": True, "id": item.id,
+                        "source": item.source}), 200
+    target = SAVED_SOURCE_OF_PICK.get(item.source)
+    if target is None:
+        return jsonify({"error": "This item cannot be saved."}), 400
+    other = ExternalItem.query.filter_by(
+        user_id=item.user_id, source=target,
+        external_id=item.external_id).first()
+    if other is not None:
+        # Saved already as another row (a race with a clip or a sync).
+        return jsonify({"error": "It is in your references already.",
+                        "id": other.id}), 409
+    save_pick_row(item, target)
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({"error": "It is in your references already."}), 409
+    return jsonify({"saved": True, "id": item.id, "source": item.source}), 200
 
 
 # ── Reference TTS (same contract as /nodes/<id> and /profile/<id>) ──────
@@ -920,6 +1023,8 @@ def _upgrade_clip(item, content, title, author, posted_at):
     if len(content) <= len(item.get_content() or ""):
         return False
     item.set_content(content)
+    # No longer what a glean read (NEWS_GLEAN_V1): the user's own capture.
+    item.pick_meta = None
     item.fetched_at = datetime.utcnow()
     if title and not item.title:
         item.title = title
@@ -1013,6 +1118,23 @@ def clip():
             _upgrade_clip(pick_row, content, title, author, posted_at)
             if author_protected:
                 pick_row.public_source = False
+            db.session.commit()
+            return _clip_answer({
+                "created": True, "id": pick_row.id, "source": source,
+                "title": pick_row.title, "truncated": truncated,
+            }, 201)
+    elif source == SOURCE_WEB_CLIP:
+        # An article a news glean picked (NEWS_GLEAN_V1) becomes the saved
+        # clip in place, keyed alike (the canonical URL's hash), so its
+        # read mark and verdicts stay with it. A clip is whatever the tab
+        # showed: assessed, not vouched public, like any other clip.
+        pick_row = ExternalItem.query.filter_by(
+            user_id=user.id, source=NEWS_PICK_SOURCE,
+            external_id=external_id).first()
+        if pick_row is not None:
+            save_pick_row(pick_row, source)
+            _upgrade_clip(pick_row, content, title, author, posted_at)
+            pick_row.public_source = False
             db.session.commit()
             return _clip_answer({
                 "created": True, "id": pick_row.id, "source": source,

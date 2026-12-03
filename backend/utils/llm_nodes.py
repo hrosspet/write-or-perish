@@ -269,6 +269,14 @@ def _has_read_marker(node):
     return READ_FURTHER_MARKER in entry_names(node)
 
 
+def _has_news_marker(node):
+    """"Glean news" (or World risks) pressed inside its own thread (a
+    further marker)."""
+    from backend.utils.news_glean import FURTHER_MARKERS
+    from backend.utils.tool_record import entry_names
+    return bool(set(FURTHER_MARKERS) & set(entry_names(node)))
+
+
 class _Chain:
     """*node*'s ancestor chain, nearest first, with what the model rules
     read loaded in bulk: two queries for the chain
@@ -316,6 +324,21 @@ class _Chain:
             if (n.id in self.rendered or _has_read_marker(n)
                     or (parent is not None and parent.deleted_at is None
                         and self.keys.get(parent.id) in READ_PROMPT_KEYS)):
+                self.reads.add(n.id)
+        # The news glean's replies (NEWS_GLEAN_V1, utils/news_glean) are
+        # reads too: on a read model, never the chat default, never the
+        # provider of the conversation around them. Kept apart from
+        # ``rendered``, which the tweets' turn rule reads.
+        from backend.utils import news_glean
+        self.news_rendered = news_glean.news_reply_ids(self.nodes)
+        for i, n in enumerate(self.nodes):
+            if not _is_llm(n):
+                continue
+            parent = self.nodes[i + 1] if i + 1 < len(self.nodes) else None
+            if (n.id in self.news_rendered or _has_news_marker(n)
+                    or (parent is not None and parent.deleted_at is None
+                        and self.keys.get(parent.id)
+                        in news_glean.NEWS_PROMPT_KEYS)):
                 self.reads.add(n.id)
 
     def unreadable(self, user_id):
@@ -557,6 +580,34 @@ def reply_read_turn(parent, meta=None, parent_content=None, chain=None):
                    chain.rendered, requested=requested)
 
 
+def reply_news_turn(parent, meta=None, chain=None):
+    """The news glean's twin of reply_read_turn (NEWS_GLEAN_V1): "read",
+    "read_again" or "chat" for a reply under *parent* in a thread with a
+    news prompt (by key), by the same rule (ca_feed.ca_turn) over the
+    thread's news replies; None outside a news thread. "Glean news" inside
+    a news thread marks its request with NEWS_FURTHER_MARKER in *meta*."""
+    from backend.utils.news_glean import (
+        FURTHER_MARKERS, NEWS_PROMPT_KEY, NEWS_PROMPT_KEYS,
+        WORLD_RISKS_PROMPT_KEY)
+    if parent is None:
+        return None
+    chain = chain or _Chain(parent)
+    source = next((FURTHER_MARKERS[m.get("name")] for m in (meta or ())
+                   if isinstance(m, dict)
+                   and m.get("name") in FURTHER_MARKERS), None)
+    keys = ((WORLD_RISKS_PROMPT_KEY,) if source == "world_risks"
+            else (NEWS_PROMPT_KEY,) if source == "news"
+            else NEWS_PROMPT_KEYS)
+    news_node = next((n for n in chain.nodes
+                      if n.deleted_at is None
+                      and chain.keys.get(n.id) in keys), None)
+    if news_node is None:
+        return None
+    requested = source is not None
+    return ca_turn(list(reversed(chain.nodes)), news_node, chain.nodes[0],
+                   chain.news_rendered, requested=requested)
+
+
 def read_only_model_refusal(model_id, parent_node=None, new_entry=False):
     """Why a reply may not run on *model_id* (a ReadOnlyModelRefused), or
     None: the check create_llm_placeholder makes, for the routes that
@@ -609,6 +660,10 @@ def reply_ai_usage(parent_node, user, chain=None, parent_content=None):
                if chain.keys.get(n.id) in READ_PROMPT_KEYS}
     if not prompts and CA_TWEETS_PATTERN.search(parent_content or ""):
         prompts = {0}
+    # The news glean's prompts are 'chat' by construction too.
+    from backend.utils.news_glean import NEWS_PROMPT_KEYS
+    prompts |= {i for i, n in enumerate(nodes)
+                if chain.keys.get(n.id) in NEWS_PROMPT_KEYS}
     for i, n in enumerate(nodes):
         if i in prompts or n.id in chain.reads:
             continue
@@ -1037,6 +1092,13 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
     validate_ca_tweets_placeholders(
         parent_content, user_id=human_owner_id,
     )
+    # {news_items} (NEWS_GLEAN_V1): only for a user who may glean news,
+    # from the news prompt "Glean news" attached (an admin anywhere), and
+    # only with a valid window. The task checks the placeholder it runs
+    # again, wherever in the thread it sits.
+    from backend.utils.news_glean import check_news_items, is_news_prompt_node
+    check_news_items(parent_content, owner,
+                     from_news_prompt=is_news_prompt_node(parent, owner))
     # Plan gate: an uncapped export in the parent entry is refused here
     # for non-Pro users, before any node exists. A placeholder inherited
     # from an older message or the thread's system prompt is caught by
@@ -1070,6 +1132,12 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
     # routes that write the user's entry first ask read_only_model_refusal
     # before writing.
     turn = reply_read_turn(parent, meta, parent_content, chain=chain)
+    # A news glean's read (NEWS_GLEAN_V1) is a read too: on the read model
+    # Glean would use, live, 'chat'. Its turn decides where it is a read;
+    # elsewhere the tweets' turn stands as before.
+    news_turn = reply_news_turn(parent, meta, chain=chain)
+    if news_turn in ("read", "read_again"):
+        turn = news_turn
     is_read_turn = turn in ("read", "read_again")
     if is_read_turn:
         model_id = _read_turn_model(parent, owner, model_id, chain)

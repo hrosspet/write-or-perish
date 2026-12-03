@@ -261,6 +261,19 @@ celery.conf.update(
             'task': 'backend.tasks.invites.expire_invites',
             'schedule': 3600.0,  # hourly
         },
+        # The news collector (NEWS_GLEAN_V1, experimental): reads the
+        # public feeds in backend/news_feeds.py and stores new articles
+        # for the news glean. Returns at once while the switch is off.
+        'fetch-news-feeds': {
+            'task': 'backend.tasks.news.fetch_news_feeds',
+            'schedule': 1800.0,  # every 30 minutes
+        },
+        # The Sentinel monitor's digest (NEWS_GLEAN_V1, the World risks
+        # glean): twice a day; nothing without a stored sign-in.
+        'fetch-sentinel-digest': {
+            'task': 'backend.tasks.news.fetch_sentinel_digest',
+            'schedule': schedules.crontab(hour='7,19', minute=23),
+        },
     },
 )
 
@@ -323,4 +336,5 @@ from backend.tasks import prefill_bundles  # noqa: F401
 from backend.tasks import unclaimed_accounts  # noqa: F401
 from backend.tasks import anthropic_batch_deletion  # noqa: F401
 from backend.tasks import invites  # noqa: F401
+from backend.tasks import news  # noqa: F401
 from backend.tasks import dependency_check  # noqa: F401

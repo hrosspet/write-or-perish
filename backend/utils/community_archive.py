@@ -776,6 +776,27 @@ def snapshot_newest_tweet_at(snapshot_dir):
     return row[0] if row else None
 
 
+def count_recent_tweets(snapshot_dir, days=1):
+    """How many tweets the last ``days`` days of the cached snapshot hold,
+    counted as a render windows them (back from the newest tweet, retweets
+    dropped), before anything of the reader's is left out. None when no
+    snapshot is cached."""
+    if not snapshot_export_id(snapshot_dir):
+        return None
+    with _snapshot_lock(snapshot_dir, shared=True):
+        newest = snapshot_newest_tweet_at(snapshot_dir)
+        if not newest:
+            return None
+        con, tweets, _ = _duckdb(snapshot_dir)
+        row = con.execute(
+            "select count(*) from read_parquet(?) t "
+            "where (t.created_at at time zone 'UTC') "
+            "> (?::TIMESTAMP - to_days(?)) "
+            "and t.full_text not like 'RT @%'",
+            [tweets, newest, int(days)]).fetchone()
+    return int(row[0]) if row else None
+
+
 def render_recent_tweets(snapshot_dir, days=1, exclude_usernames=(),
                          include_usernames=None, exclude_tweet_ids=(),
                          skip_tweet_ids=()):
