@@ -60,3 +60,51 @@ test('turning it off saves the explicit choice', async () => {
   expect(mockPut).toHaveBeenCalledWith('/dashboard/user', { glean_enabled: false });
   await waitFor(() => expect(mockUserCtx.setUser).toHaveBeenCalledWith(updated));
 });
+
+// What Glean reads (NEWS_GLEAN_V1, experimental): tick boxes under the
+// switch, only when the server sends the choices (inside the experiment).
+const CHOICES = [
+  { key: 'people', name: 'People', available: true, ticked: true, note: null },
+  { key: 'news', name: 'News', available: true, ticked: false, note: null },
+  { key: 'world_risks', name: 'World risks', available: false, ticked: true,
+    note: 'Needs a Sentinel sign-in (flask news-sentinel-login).' },
+];
+
+test('without the choices there are no tick boxes', () => {
+  renderPage({ glean_available: true, glean_enabled: true });
+  expect(screen.queryByText('What Glean reads')).toBeNull();
+  expect(screen.queryByRole('checkbox', { name: 'News' })).toBeNull();
+});
+
+test('with Glean off the tick boxes are not shown', () => {
+  renderPage({ glean_available: true, glean_enabled: false, glean_source_choices: CHOICES });
+  expect(screen.queryByText('What Glean reads')).toBeNull();
+});
+
+test('the three tick boxes show what is ticked and what is not offered', () => {
+  renderPage({ glean_available: true, glean_enabled: true, glean_source_choices: CHOICES });
+  expect(screen.getByText('What Glean reads')).toBeInTheDocument();
+  expect(screen.getByRole('checkbox', { name: 'People' })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: 'News' })).not.toBeChecked();
+  const world = screen.getByRole('checkbox', { name: 'World risks' });
+  expect(world).toBeDisabled();
+  expect(screen.getByText('Needs a Sentinel sign-in (flask news-sentinel-login).')).toBeInTheDocument();
+});
+
+test('ticking one saves the whole ticked list', async () => {
+  const updated = { ...baseUser, glean_available: true, glean_enabled: true,
+    glean_source_choices: CHOICES.map((c) => (c.key === 'news' ? { ...c, ticked: true } : c)) };
+  mockPut.mockResolvedValue({ data: { user: updated } });
+  renderPage({ glean_available: true, glean_enabled: true, glean_source_choices: CHOICES });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'News' }));
+  expect(mockPut).toHaveBeenCalledWith('/dashboard/user',
+    { glean_sources: ['people', 'news', 'world_risks'] });
+  await waitFor(() => expect(mockUserCtx.setUser).toHaveBeenCalledWith(updated));
+});
+
+test('unticking one leaves it out of the list', () => {
+  mockPut.mockResolvedValue({ data: {} });
+  renderPage({ glean_available: true, glean_enabled: true, glean_source_choices: CHOICES });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'People' }));
+  expect(mockPut).toHaveBeenCalledWith('/dashboard/user', { glean_sources: ['world_risks'] });
+});
