@@ -31,10 +31,15 @@ How a page is read, all of it required:
   robots.txt included.
 - NEWS_TEXT_TIMEOUT_SECONDS per request, the body streamed and refused
   past NEWS_TEXT_MAX_BYTES, and only a text/html answer is read.
-- At most NEWS_TEXT_PER_HOST requests to one host at a time, a pool of
-  NEWS_TEXT_POOL, and the whole fetch stops waiting after
-  NEWS_TEXT_DEADLINE_SECONDS: an article not read by then goes into the
-  second step with its description only.
+- At most NEWS_TEXT_PER_HOST requests to one host at a time, one pool of
+  NEWS_TEXT_POOL workers per process shared by every glean, and one
+  deadline per glean, NEWS_TEXT_DEADLINE_SECONDS from its start, which
+  every fetch of it keeps: robots.txt, each redirect hop and each read
+  wait at most the time left (and at most NEWS_TEXT_TIMEOUT_SECONDS), and
+  a watchdog shuts the fetch's connections down when the deadline passes,
+  so a server that sends a byte now and then cannot hold a worker. An
+  article not read by then goes into the second step with its
+  description only.
 - One attempt per article per day (NewsItem.text_fetched_at).
 
 Extraction uses BeautifulSoup only: the <article> with the most paragraph
@@ -49,6 +54,7 @@ import logging
 import re
 import socket
 import threading
+import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
@@ -96,6 +102,87 @@ class Blocked(Exception):
 
 class TooLarge(Exception):
     pass
+
+
+class DeadlineExceeded(Exception):
+    """The glean's deadline for reading pages has passed."""
+
+
+def _time_left(deadline):
+    """Seconds until *deadline* (a time.monotonic() value), or None
+    without one. Raises DeadlineExceeded when it has passed."""
+    if deadline is None:
+        return None
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise DeadlineExceeded()
+    return left
+
+
+def _request_timeout(deadline):
+    """A request's connect and read timeout: NEWS_TEXT_TIMEOUT_SECONDS, or
+    the time left before *deadline* when that is shorter."""
+    left = _time_left(deadline)
+    if left is None:
+        return NEWS_TEXT_TIMEOUT_SECONDS
+    return min(NEWS_TEXT_TIMEOUT_SECONDS, left)
+
+
+# The connections the current thread's fetch opened (a duplicate of each
+# socket, which can shut the connection down from the watchdog's thread:
+# shutdown acts on the connection, whichever descriptor names it).
+_watched = threading.local()
+
+
+def _register_connection(sock):
+    holder = getattr(_watched, "sockets", None)
+    if holder is None:
+        return
+    try:
+        holder.append(sock.dup())
+    except OSError:
+        pass
+
+
+class _Watchdog:
+    """For one fetch: the connections it opens are recorded, and when
+    *deadline* passes they are shut down, which ends any read blocked on
+    them at once (a slow-drip server included). Closes its duplicates on
+    exit."""
+
+    def __init__(self, deadline):
+        self.deadline = deadline
+        self.sockets = []
+        self.timer = None
+        self.fired = False
+
+    def __enter__(self):
+        _watched.sockets = self.sockets
+        if self.deadline is not None:
+            left = max(0.0, self.deadline - time.monotonic())
+            self.timer = threading.Timer(left, self._fire)
+            self.timer.daemon = True
+            self.timer.start()
+        return self
+
+    def _fire(self):
+        self.fired = True
+        for sock in list(self.sockets):
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def __exit__(self, *exc):
+        if self.timer is not None:
+            self.timer.cancel()
+        _watched.sockets = None
+        for sock in self.sockets:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        return False
 
 
 @dataclass
@@ -165,13 +252,48 @@ def check_url(url):
 
 # ── One request, to the checked address ───────────────────────────────
 
+def _watched_pools():
+    """urllib3 connection pools whose connections record their socket for
+    the current fetch's watchdog as soon as it is opened (before the TLS
+    handshake)."""
+    from urllib3.connection import HTTPConnection, HTTPSConnection
+    from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+
+    class WatchedHTTPConnection(HTTPConnection):
+        def _new_conn(self):
+            sock = super()._new_conn()
+            _register_connection(sock)
+            return sock
+
+    class WatchedHTTPSConnection(HTTPSConnection):
+        def _new_conn(self):
+            sock = super()._new_conn()
+            _register_connection(sock)
+            return sock
+
+    class WatchedHTTPPool(HTTPConnectionPool):
+        ConnectionCls = WatchedHTTPConnection
+
+    class WatchedHTTPSPool(HTTPSConnectionPool):
+        ConnectionCls = WatchedHTTPSConnection
+
+    return WatchedHTTPPool, WatchedHTTPSPool
+
+
 def _pinned_adapter(host):
     """A requests adapter whose TLS handshake names *host* (SNI) and checks
     the certificate against it while the connection goes to the URL's
     address: the request is sent to the address that was checked."""
     from requests.adapters import HTTPAdapter
+    http_pool, https_pool = _watched_pools()
 
     class PinnedAdapter(HTTPAdapter):
+        def init_poolmanager(self, *args, **kwargs):
+            super().init_poolmanager(*args, **kwargs)
+            # Every connection is recorded for the fetch's watchdog.
+            self.poolmanager.pool_classes_by_scheme = {
+                "http": http_pool, "https": https_pool}
+
         def build_connection_pool_key_attributes(self, request, verify,
                                                  cert=None):
             host_params, pool_kwargs = (
@@ -185,10 +307,11 @@ def _pinned_adapter(host):
     return PinnedAdapter(max_retries=0)
 
 
-def pinned_get(url, checked, accept):
+def pinned_get(url, checked, accept, deadline=None):
     """GET *url* at the address *checked* (check_url's answer): no
     redirects followed, no cookies, no proxy from the environment, the
-    honest User-Agent. Returns the streamed response."""
+    honest User-Agent, connect and read timeouts of at most the time left
+    before *deadline*. Returns the streamed response."""
     import requests
     scheme, host, port, netloc, address = checked
     parts = urlsplit(url)
@@ -197,16 +320,18 @@ def pinned_get(url, checked, accept):
         target_host = f"{target_host}:{port}"
     target = urlunsplit((scheme, target_host, parts.path or "/",
                          parts.query, ""))
+    timeout = _request_timeout(deadline)
     session = requests.Session()
     session.trust_env = False
-    session.mount("https://", _pinned_adapter(host))
+    adapter = _pinned_adapter(host)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
     try:
         resp = session.get(
             target, headers={"User-Agent": USER_AGENT, "Host": netloc,
                              "Accept": accept,
                              "Accept-Language": "en;q=1, *;q=0.5"},
-            timeout=NEWS_TEXT_TIMEOUT_SECONDS, stream=True,
-            allow_redirects=False)
+            timeout=timeout, stream=True, allow_redirects=False)
     except Exception:
         session.close()
         raise
@@ -222,16 +347,21 @@ def close_response(resp):
         session.close()
 
 
-def read_capped(resp, limit):
+def read_capped(resp, limit, deadline=None):
+    """The body, refused past *limit* bytes or once *deadline* has passed
+    (checked between chunks; the fetch's watchdog ends a read blocked
+    inside one)."""
     declared = resp.headers.get("Content-Length")
     if declared and declared.isdigit() and int(declared) > limit:
         raise TooLarge()
     chunks, size = [], 0
-    for chunk in resp.iter_content(chunk_size=65536):
+    for chunk in resp.iter_content(chunk_size=16384):
+        _time_left(deadline)
         size += len(chunk)
         if size > limit:
             raise TooLarge()
         chunks.append(chunk)
+    _time_left(deadline)
     return b"".join(chunks)
 
 
@@ -247,27 +377,28 @@ class RobotsCache:
         self._host_locks = {}
         self._rules = {}
 
-    def allows(self, url, checked):
+    def allows(self, url, checked, deadline=None):
         scheme, host, port, netloc, _address = checked
         key = f"{scheme}://{netloc}"
         with self._lock:
             host_lock = self._host_locks.setdefault(key, threading.Lock())
         with host_lock:
             if key not in self._rules:
-                self._rules[key] = self._load(key, checked)
+                self._rules[key] = self._load(key, checked, deadline)
         rules = self._rules[key]
         if rules is None:  # unreadable or forbidden: no fetch
             return False
         return rules.can_fetch(ROBOTS_AGENT, url)
 
-    def _load(self, base, checked):
+    def _load(self, base, checked, deadline=None):
         """A RobotFileParser for *base*, or None when the page may not be
         fetched (robots.txt answered 401/403, 5xx, or could not be read).
         Follows its redirects as a page's are followed, each hop checked."""
         url = base + "/robots.txt"
         try:
             for _hop in range(NEWS_TEXT_MAX_REDIRECTS + 1):
-                resp = self._get(url, checked, "text/plain, */*;q=0.1")
+                resp = self._get(url, checked, "text/plain, */*;q=0.1",
+                                 deadline=deadline)
                 try:
                     if resp.status_code in REDIRECT_CODES:
                         location = resp.headers.get("Location")
@@ -283,7 +414,8 @@ class RobotsCache:
                     if status >= 400:
                         rules.parse([])  # no robots.txt: everything allowed
                         return rules
-                    body = read_capped(resp, NEWS_ROBOTS_MAX_BYTES)
+                    body = read_capped(resp, NEWS_ROBOTS_MAX_BYTES,
+                                       deadline)
                     rules.parse(body.decode("utf-8", "replace").splitlines())
                     return rules
                 finally:
@@ -382,7 +514,7 @@ def _failure_label(e):
         return f"blocked_{e}"[:32]
     if isinstance(e, TooLarge):
         return "too_large"
-    if isinstance(e, requests.Timeout):
+    if isinstance(e, (requests.Timeout, DeadlineExceeded)):
         return "timeout"
     if isinstance(e, requests.exceptions.SSLError):
         return "tls"
@@ -391,7 +523,7 @@ def _failure_label(e):
     return f"error_{type(e).__name__}"[:32]
 
 
-def _answer(resp, current):
+def _answer(resp, current, deadline=None):
     """What one response says: ("redirect", next URL), ("fail", status),
     or ("page", (body, encoding)) for a 200 text/html body within the cap."""
     if resp.status_code in REDIRECT_CODES:
@@ -404,27 +536,40 @@ def _answer(resp, current):
     content_type = resp.headers.get("Content-Type") or ""
     if content_type.split(";")[0].strip().lower() != "text/html":
         return "fail", "not_html"
-    body = read_capped(resp, NEWS_TEXT_MAX_BYTES)
+    body = read_capped(resp, NEWS_TEXT_MAX_BYTES, deadline)
     encoding = (getattr(resp, "encoding", None)
                 if "charset" in content_type.lower() else None)
     return "page", (body, encoding)
 
 
-def fetch_article(url, robots, slots, get=None):
-    """Read one article's page by the rules in the module docstring.
-    Returns a PageResult; never raises (a failure is its status)."""
-    get = get or pinned_get
+def fetch_article(url, robots, slots, get=None, deadline=None, check=None):
+    """Read one article's page by the rules in the module docstring, all
+    of it (robots.txt, every hop, every read) by *deadline* (a
+    time.monotonic() value): a watchdog shuts its connections down when it
+    passes. *check* is check_url (tests pass their own). Returns a
+    PageResult; never raises (a failure is its status)."""
+    with _Watchdog(deadline) as watchdog:
+        result = _fetch_article(url, robots, slots, get or pinned_get,
+                                deadline, check or check_url)
+    if watchdog.fired and result.status != "ok":
+        return PageResult("timeout")
+    return result
+
+
+def _fetch_article(url, robots, slots, get, deadline, check):
     current = url
     try:
         for _hop in range(NEWS_TEXT_MAX_REDIRECTS + 1):
-            checked = check_url(current)
-            if not robots.allows(current, checked):
+            _time_left(deadline)
+            checked = check(current)
+            if not robots.allows(current, checked, deadline):
                 return PageResult("robots")
             with slots.slot(checked[1]):
                 resp = get(current, checked,
-                           "text/html, application/xhtml+xml;q=0.9")
+                           "text/html, application/xhtml+xml;q=0.9",
+                           deadline=deadline)
                 try:
-                    kind, value = _answer(resp, current)
+                    kind, value = _answer(resp, current, deadline)
                 finally:
                     close_response(resp)
             if kind == "redirect":
@@ -454,6 +599,22 @@ def needs_fetch(item, now):
     return True
 
 
+_executors = {}
+_executors_lock = threading.Lock()
+
+
+def _executor(size):
+    """The process's pool of *size* fetch workers, shared by every glean:
+    leftover work never grows past it (each fetch also ends by its own
+    deadline). One per size: NEWS_TEXT_POOL outside the tests."""
+    with _executors_lock:
+        found = _executors.get(size)
+        if found is None:
+            found = _executors[size] = ThreadPoolExecutor(
+                max_workers=max(1, size), thread_name_prefix="news-text")
+        return found
+
+
 def ensure_texts(items, now=None, deadline=NEWS_TEXT_DEADLINE_SECONDS,
                  fetch=None, get=None, pool=NEWS_TEXT_POOL,
                  per_host=NEWS_TEXT_PER_HOST):
@@ -480,24 +641,22 @@ def ensure_texts(items, now=None, deadline=NEWS_TEXT_DEADLINE_SECONDS,
         return outcome
     robots = RobotsCache(get=get)
     slots = HostSlots(per_host)
-    executor = ThreadPoolExecutor(max_workers=max(1, pool),
-                                  thread_name_prefix="news-text")
-    try:
-        futures = {executor.submit(fetch, item.url, robots, slots, get): item
-                   for item in todo}
-        done, pending = wait(futures, timeout=deadline)
-        for future in done:
-            _apply(futures[future], future.result(), now, outcome)
-        for future in pending:
-            item = futures[future]
-            if future.cancel():
-                outcome["not_started"] += 1
-                continue
-            item.text_status = "timeout"
-            item.text_fetched_at = now
-            outcome["timeout"] += 1
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
+    ends_at = time.monotonic() + deadline
+    executor = _executor(pool)
+    futures = {executor.submit(fetch, item.url, robots, slots, get, ends_at):
+               item for item in todo}
+    done, pending = wait(futures, timeout=deadline)
+    for future in done:
+        _apply(futures[future], future.result(), now, outcome)
+    for future in pending:
+        item = futures[future]
+        if future.cancel():
+            outcome["not_started"] += 1
+            continue
+        # Still running: its watchdog ends it in a moment.
+        item.text_status = "timeout"
+        item.text_fetched_at = now
+        outcome["timeout"] += 1
     log.info("News texts: %s", dict(outcome))
     return outcome
 

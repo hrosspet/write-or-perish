@@ -37,7 +37,7 @@ def two_steps(app, monkeypatch):  # noqa: F811
     _CapturingProvider.kwargs = []
     fetched = []
 
-    def fetch(url, robots, slots, get):
+    def fetch(url, robots, slots, get, deadline=None):
         fetched.append(url)
         if url.endswith("/1"):
             return news_text.PageResult("ok", FULL_TEXT[:news_text.NEWS_TEXT_CHARS])

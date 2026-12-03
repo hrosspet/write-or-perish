@@ -12,6 +12,7 @@ going to the checked address with the honest User-Agent and no cookies
 or proxy, one attempt per article per day, and the time limit.
 """
 import socket
+import time
 import threading
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -77,7 +78,7 @@ class Web:
         self.pages = pages
         self.requests = []
 
-    def get(self, url, checked, accept):
+    def get(self, url, checked, accept, deadline=None):
         self.requests.append((url, checked[4]))
         if url in self.pages:
             found = self.pages[url]
@@ -312,7 +313,7 @@ def test_results_are_written_to_the_rows_and_an_older_page_date_kept():
     dates = {"https://news.example/old": NOW - timedelta(days=3),
              "https://news.example/recent": NOW - timedelta(hours=6)}
 
-    def fetch(url, robots, slots, get):
+    def fetch(url, robots, slots, get, deadline=None):
         return nt.PageResult("ok", "x" * 500, dates[url])
 
     outcome = nt.ensure_texts([old, recent], now=NOW, fetch=fetch)
@@ -326,7 +327,7 @@ def test_results_are_written_to_the_rows_and_an_older_page_date_kept():
 def test_one_attempt_per_article_per_day():
     tried = []
 
-    def fetch(url, robots, slots, get):
+    def fetch(url, robots, slots, get, deadline=None):
         tried.append(url)
         return nt.PageResult("http_404")
 
@@ -348,7 +349,7 @@ def test_one_attempt_per_article_per_day():
 def test_the_time_limit_leaves_the_rest_with_their_description():
     release = threading.Event()
 
-    def fetch(url, robots, slots, get):
+    def fetch(url, robots, slots, get, deadline=None):
         if url.endswith("/slow"):
             release.wait(5)
             return nt.PageResult("ok", "late " * 200)
@@ -368,3 +369,90 @@ def test_the_time_limit_leaves_the_rest_with_their_description():
     assert (slow.text_status, slow.text) == ("timeout", None)
     assert (queued.text_status, queued.text_fetched_at) == (None, None)
     assert outcome["timeout"] == 1 and outcome["not_started"] == 1
+
+
+# ── A server that drips: the fetch still ends by its deadline ──────────
+
+class _DripServer:
+    """A local HTTP server (127.0.0.1) that answers every request slowly:
+    a byte every 0.1 s, forever, either in the body after prompt headers
+    ("body") or in the headers themselves ("headers"). Each read gets data
+    well within any read timeout, so only a total deadline ends it."""
+
+    def __init__(self, mode):
+        self.mode = mode
+        self.stop = threading.Event()
+        self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(4)
+        self.server.settimeout(0.2)
+        self.port = self.server.getsockname()[1]
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        while not self.stop.is_set():
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                continue
+            threading.Thread(target=self._drip, args=(conn,),
+                             daemon=True).start()
+
+    def _drip(self, conn):
+        try:
+            conn.recv(65536)
+            if self.mode == "body":
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/html"
+                             b"\r\n\r\n<html><body><p>")
+            else:
+                conn.sendall(b"HTTP/1.1 200 OK\r\n")
+            while not self.stop.is_set():
+                conn.sendall(b"a" if self.mode == "body" else b"X-Drip: a\r\n")
+                time.sleep(0.1)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def close(self):
+        self.stop.set()
+        self.server.close()
+
+
+class _AllowAll:
+    def allows(self, url, checked, deadline=None):
+        return True
+
+
+@pytest.mark.parametrize("mode", ["body", "headers"])
+def test_a_slow_drip_ends_at_the_deadline(mode):
+    """The real request path against a server that never finishes: the
+    read timeout never fires (a byte comes every 0.1 s), and the fetch
+    still ends by its deadline, its connection shut down."""
+    server = _DripServer(mode)
+    port = server.port
+    checked = ("http", "drip.test", port, f"drip.test:{port}", "127.0.0.1")
+    try:
+        started = time.monotonic()
+        result = nt.fetch_article(
+            f"http://drip.test:{port}/a", _AllowAll(), nt.HostSlots(),
+            deadline=started + 1.0, check=lambda url: checked)
+        took = time.monotonic() - started
+    finally:
+        server.close()
+    assert result.status == "timeout"
+    assert took < 2.5, took
+
+
+def test_a_fetch_past_its_deadline_does_not_start():
+    web = Web({"https://news.example/a": Resp(200, ARTICLE)})
+    result = nt.fetch_article("https://news.example/a",
+                              nt.RobotsCache(get=web.get), nt.HostSlots(),
+                              get=web.get, deadline=time.monotonic() - 1)
+    assert result.status == "timeout" and web.requests == []
+
+
+def test_every_glean_shares_one_bounded_pool():
+    assert nt._executor(nt.NEWS_TEXT_POOL) is nt._executor(nt.NEWS_TEXT_POOL)
+    assert nt._executor(nt.NEWS_TEXT_POOL)._max_workers == nt.NEWS_TEXT_POOL
