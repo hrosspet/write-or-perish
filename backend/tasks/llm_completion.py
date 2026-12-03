@@ -5397,10 +5397,19 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 news_glean.mark_prefix_for_cache(prefix, provider)
                 batch = news_glean.news_score_batch(flask_app.config)
                 batches = _math.ceil(len(news_refs) / batch)
+                # The model's lowest effort, for a model that thinks or
+                # reasons first; its cap gets room for that.
+                score_effort = (flask_app.config["SUPPORTED_MODELS"]
+                                .get(model_id) or {}).get("lowest_effort")
+                thinking = (news_glean.news_score_thinking_tokens(
+                    flask_app.config) if score_effort else 0)
+                per_article = news_glean.news_score_tokens_per_article(
+                    flask_app.config)
                 estimate = news_glean.estimate_scoring_usd(
                     model_id, approximate_token_count(_messages_text(prefix)),
                     approximate_token_count(news_content), batches,
-                    len(news_refs))
+                    len(news_refs), per_article=per_article,
+                    thinking=thinking)
                 budget = glean_prompt_budget(model_id, flask_app.config)
                 from backend.utils.cost import calculate_llm_cost_microdollars
                 estimate += calculate_llm_cost_microdollars(
@@ -5415,19 +5424,26 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             batches, batch, estimate)
 
                 def call(msgs, seconds_left, max_tokens):
-                    """One scoring call, in a worker thread: its request
-                    ends within the time left, and its cost row is written
-                    here, in the worker's own app context and session, as
-                    soon as the response arrives, also when that is after
-                    the glean has moved on."""
+                    """One scoring call, in a worker thread, at the model's
+                    lowest effort. It is never retried past the step's
+                    deadline and stops at its first stream event after it;
+                    a stall ends at its read timeout (at most
+                    NEWS_SCORE_READ_SECONDS). Its cost row is written here,
+                    in the worker's own app context and session, as soon as
+                    the response arrives, also when that is after the
+                    glean has moved on."""
+                    deadline = time.monotonic() + seconds_left
                     with flask_app.app_context():
                         resp = LLMProvider.get_completion(
                             model_id, msgs, api_keys, tools=None,
                             prompt_cache_key=f"loore-t{thread_root_id}",
                             output_schema=news_glean.NEWS_SCORE_SCHEMA,
                             user_id=user_id, max_tokens=max_tokens,
-                            request_timeout=max(1.0, seconds_left),
-                            explicit_cache=True)
+                            request_timeout=max(1.0, min(
+                                seconds_left,
+                                news_glean.NEWS_SCORE_READ_SECONDS)),
+                            explicit_cache=True, deadline=deadline,
+                            effort=score_effort)
                         try:
                             db.session.add(APICostLog(
                                 user_id=user_id, model_id=model_id,
@@ -5449,8 +5465,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         prefix, news_refs, call, batch,
                         deadline=news_glean.NEWS_SCORE_DEADLINE_SECONDS,
                         instructions=None if swapped else instructions,
-                        per_article=news_glean.news_score_tokens_per_article(
-                            flask_app.config)))
+                        per_article=per_article, thinking=thinking))
                 if failed and failed >= batches:
                     raise UserMessageError(
                         ("Sentinel's items" if is_world_risks

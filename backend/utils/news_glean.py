@@ -1335,6 +1335,14 @@ NEWS_SCORE_REASON_CHARS = 120
 # ends the answer at the cap instead of using the model's whole output
 # allowance; the complete entries before the cut are kept.
 NEWS_SCORE_TOKENS_MARGIN = 200
+# A model that thinks (or reasons) before it answers spends those tokens
+# from the same cap; scoring runs at the model's lowest effort
+# (SUPPORTED_MODELS "lowest_effort"), and its cap gets this much more
+# (NEWS_SCORE_THINKING_TOKENS, config) for the thinking.
+NEWS_SCORE_THINKING_DEFAULT = 4000
+# A scoring call's per-read timeout: at most this, and never more than the
+# time the step has left when the call starts.
+NEWS_SCORE_READ_SECONDS = 30
 
 
 def news_score_tokens_per_article(config=None):
@@ -1347,9 +1355,23 @@ def news_score_tokens_per_article(config=None):
         return 80
 
 
-def score_output_cap(articles, per_article):
-    """The output cap of a scoring call over *articles* articles."""
-    return int(articles) * int(per_article) + NEWS_SCORE_TOKENS_MARGIN
+def news_score_thinking_tokens(config=None):
+    if config is None:
+        from flask import current_app
+        config = current_app.config
+    try:
+        return max(0, int(config.get("NEWS_SCORE_THINKING_TOKENS")
+                          if config.get("NEWS_SCORE_THINKING_TOKENS")
+                          is not None else NEWS_SCORE_THINKING_DEFAULT))
+    except (TypeError, ValueError):
+        return NEWS_SCORE_THINKING_DEFAULT
+
+
+def score_output_cap(articles, per_article, thinking=0):
+    """The output cap of a scoring call over *articles* articles, with
+    *thinking* tokens of room for a model that thinks first."""
+    return (int(articles) * int(per_article) + NEWS_SCORE_TOKENS_MARGIN
+            + int(thinking or 0))
 
 
 def _entry_value(entry, size):
@@ -1414,15 +1436,18 @@ def parse_scores(resp, size):
 
 def score_articles(prefix, refs, call, batch_size, pool=NEWS_SCORE_POOL,
                    deadline=NEWS_SCORE_DEADLINE_SECONDS, instructions=None,
-                   per_article=80):
+                   per_article=80, thinking=0):
     """Score every article of *refs* ({n: ref}) in batches of
     *batch_size*: each call is *prefix* plus its batch (score_batch_message)
     through *call* ((messages, seconds left, output cap) -> response; it
     runs in worker threads, so it sets up what it needs, the app context
     included, and logs its own cost row the moment its response arrives,
     also one that arrives after the deadline). Each call's output is
-    capped at score_output_cap(batch, *per_article*). The first batch goes
-    alone, the rest at most *pool* at a time, within *deadline* seconds.
+    capped at score_output_cap(batch, *per_article*, *thinking*). Every
+    batch runs on a worker thread and the step waits for none of them past
+    *deadline* seconds: the first batch alone (it writes the prompt cache),
+    then the rest at most *pool* at a time. A call still running then is
+    left to finish on its own (its cost row is its own).
     An answer that fails, is cut off at the cap or does not parse fails
     the attempt, and the batch is tried once more, never once the deadline
     has passed; when both fail, the complete entries an attempt did give
@@ -1443,7 +1468,7 @@ def score_articles(prefix, refs, call, batch_size, pool=NEWS_SCORE_POOL,
         msgs = list(prefix) + [score_batch_message(
             [refs[n] for n in numbers], instructions)]
         got, salvaged = [], {}
-        cap = score_output_cap(len(numbers), per_article)
+        cap = score_output_cap(len(numbers), per_article, thinking)
         for _attempt in range(2):
             left = ends_at - _time.monotonic()
             if left <= 0:
@@ -1465,26 +1490,26 @@ def score_articles(prefix, refs, call, batch_size, pool=NEWS_SCORE_POOL,
                     salvaged = partial
         return index, (salvaged, False), got
 
-    if batches:
-        first = run(0)
-        results[0] = first[1]
-        responses.extend(first[2])
-    rest = list(range(1, len(batches)))
-    if rest:
-        executor = ThreadPoolExecutor(max_workers=max(1, pool),
-                                      thread_name_prefix="news-score")
-        try:
-            futures = [executor.submit(run, i) for i in rest]
-            done, pending = wait(futures,
-                                 timeout=max(0.0, ends_at - _time.monotonic()))
-            for future in done:
-                index, found, got = future.result()
-                results[index] = found
-                responses.extend(got)
-            for future in pending:
-                future.cancel()
-        finally:
-            executor.shutdown(wait=False, cancel_futures=True)
+    def collect(futures):
+        done, pending = wait(futures,
+                             timeout=max(0.0, ends_at - _time.monotonic()))
+        for future in done:
+            index, found, got = future.result()
+            results[index] = found
+            responses.extend(got)
+        for future in pending:
+            future.cancel()
+
+    executor = ThreadPoolExecutor(max_workers=max(1, pool),
+                                  thread_name_prefix="news-score")
+    try:
+        if batches:
+            collect([executor.submit(run, 0)])
+        rest = list(range(1, len(batches)))
+        if rest and _time.monotonic() < ends_at:
+            collect([executor.submit(run, i) for i in rest])
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
     scores, reasons, unscored, failed = {}, {}, [], 0
     for index, numbers in enumerate(batches):
         found, complete = results.get(index) or ({}, False)
@@ -1521,14 +1546,15 @@ def shortlist_from_scores(scores, refs, minimum=NEWS_SCORE_MIN,
 
 
 def estimate_scoring_usd(model_id, prefix_tokens, list_tokens, batches,
-                         articles):
-    """What the scoring calls should cost: the prefix once per batch (at
-    the full input price: no cache discount assumed), the list once, about
-    12 output tokens an article."""
+                         articles, per_article=80, thinking=0):
+    """The most the scoring calls can cost: the prefix once per batch (at
+    the full input price: no cache discount assumed), the list once, and
+    every call's whole output cap (score_output_cap)."""
     from backend.utils.cost import calculate_llm_cost_microdollars
+    output = (int(articles) * int(per_article)
+              + int(batches) * (NEWS_SCORE_TOKENS_MARGIN + int(thinking or 0)))
     return calculate_llm_cost_microdollars(
-        model_id, prefix_tokens * batches + list_tokens,
-        12 * articles + 20 * batches) / 1e6
+        model_id, prefix_tokens * batches + list_tokens, output) / 1e6
 
 
 def scoring_fits_spend_limit(user, config, estimate_usd):

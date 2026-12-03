@@ -595,8 +595,17 @@ class StreamListener:
         return True
 
 
+class CallDeadlinePassed(Exception):
+    """A call given a deadline (get_completion's *deadline*) was still
+    streaming when it passed: it stops at its next stream event."""
+
+
+def _past(deadline):
+    return deadline is not None and time.monotonic() >= deadline
+
+
 def _retry_mid_stream(call, provider, listener=None, model=None,
-                      api_key=None):
+                      api_key=None, deadline=None):
     """Run ``call`` (one streamed request, collected to its final result),
     retrying mid-stream failures per STREAM_RETRY_DELAYS. Request-level
     errors are left to the SDK's own retries so the two don't stack. A
@@ -606,7 +615,8 @@ def _retry_mid_stream(call, provider, listener=None, model=None,
     ProviderAccountError at once, reported to the admin (*model*, the
     API model id, and the role of *api_key* go in the report). A retry
     restarts the reply, so a *listener* is asked first
-    (StreamListener.on_restart)."""
+    (StreamListener.on_restart). With a *deadline* (time.monotonic())
+    no retry starts, or waits, past it."""
     for retry_delay in (*STREAM_RETRY_DELAYS, None):
         try:
             return call()
@@ -617,7 +627,9 @@ def _retry_mid_stream(call, provider, listener=None, model=None,
                 raise ProviderUnavailableError(provider) from e
             if not _retryable_stream_error(e):
                 raise
-            if retry_delay is None:
+            if retry_delay is None or (
+                    deadline is not None
+                    and time.monotonic() + retry_delay >= deadline):
                 raise ProviderUnavailableError(provider) from e
             if listener is not None and not listener.on_restart():
                 logger.warning(
@@ -630,7 +642,7 @@ def _retry_mid_stream(call, provider, listener=None, model=None,
             time.sleep(retry_delay)
 
 
-def _openai_final_response(client, kwargs, listener=None):
+def _openai_final_response(client, kwargs, listener=None, deadline=None):
     """Send a Responses API call as a stream and return its final Response
     — the same object a non-streamed create() returns, carried by the
     terminal event. Streaming keeps data flowing on a long generation
@@ -638,6 +650,8 @@ def _openai_final_response(client, kwargs, listener=None):
     the text and tool-call starts as they arrive (#367)."""
     with client.responses.create(**kwargs, stream=True) as stream:
         for event in stream:
+            if _past(deadline):
+                raise CallDeadlinePassed()
             if listener is not None:
                 if event.type == "response.output_text.delta":
                     listener.on_text(event.delta)
@@ -777,7 +791,9 @@ class LLMProvider:
                        reasoning_effort: str = None,
                        one_shot: bool = False,
                        request_timeout: float = None,
-                       explicit_cache: bool = False) -> dict:
+                       explicit_cache: bool = False,
+                       deadline: float = None,
+                       effort: str = None) -> dict:
         """
         Generate a completion using the specified model.
 
@@ -814,6 +830,17 @@ class LLMProvider:
                 for the request, with no SDK retries (the news glean's
                 scoring calls end by their deadline). None keeps the SDK's
                 own timeout and retries.
+            deadline: Optional time.monotonic() value the call must not
+                outlast: no mid-stream retry starts or waits past it, and a
+                stream still running stops (CallDeadlinePassed) at its first
+                event after it. A stall in between ends at the per-read
+                *request_timeout*.
+            effort: Optional effort for a model that takes one: Anthropic's
+                output_config.effort, OpenAI's reasoning.effort (when
+                *reasoning_effort* is not given). Both count their thinking
+                or reasoning against *max_tokens*. The caller reads which
+                value a model takes from its SUPPORTED_MODELS entry
+                ("lowest_effort").
             explicit_cache: True for a request whose messages mark where
                 its shared prefix ends (CACHE_BREAKPOINT_KEY on a text
                 block): it asks OpenAI for explicit cache mode, so only
@@ -860,16 +887,18 @@ class LLMProvider:
                 output_schema=output_schema,
                 cache_comparison_response_id=cache_comparison_response_id,
                 listener=listener, output_schema_name=output_schema_name,
-                user_id=user_id, reasoning_effort=reasoning_effort,
+                user_id=user_id,
+                reasoning_effort=reasoning_effort or effort,
                 no_prompt_cache=(one_shot
                                  and takes_prompt_cache_options(config)),
                 request_timeout=request_timeout,
-                explicit_cache=explicit)
+                explicit_cache=explicit, deadline=deadline)
         elif provider == "anthropic":
             return LLMProvider._call_anthropic(
                 api_model, messages, api_keys["anthropic"], max_tokens,
                 tools=tools, output_schema=output_schema,
-                listener=listener, request_timeout=request_timeout)
+                listener=listener, request_timeout=request_timeout,
+                deadline=deadline, effort=effort)
         else:
             raise ValueError(f"Unknown provider: {provider}")
 
@@ -886,7 +915,8 @@ class LLMProvider:
                      reasoning_effort: str = None,
                      no_prompt_cache: bool = False,
                      request_timeout: float = None,
-                     explicit_cache: bool = False) -> dict:
+                     explicit_cache: bool = False,
+                     deadline: float = None) -> dict:
         """
         Call OpenAI via the Responses API (/v1/responses).
 
@@ -987,8 +1017,10 @@ class LLMProvider:
                 client = OpenAI(api_key=api_key, http_client=http_client,
                                 **_timeout_kwargs(request_timeout))
                 return _retry_mid_stream(
-                    lambda: _openai_final_response(client, kwargs, listener),
-                    "OpenAI", listener, model=model, api_key=api_key)
+                    lambda: _openai_final_response(client, kwargs, listener,
+                                                   deadline),
+                    "OpenAI", listener, model=model, api_key=api_key,
+                    deadline=deadline)
 
         # A request error arrives as a 400 before the stream starts, or
         # after it as an error the SDK raises or a response.failed event
@@ -1235,7 +1267,9 @@ class LLMProvider:
                         max_tokens: int = None, tools: list = None,
                         output_schema: dict = None,
                         listener: StreamListener = None,
-                        request_timeout: float = None) -> dict:
+                        request_timeout: float = None,
+                        deadline: float = None,
+                        effort: str = None) -> dict:
         """
         Call Anthropic API with the given model and messages.
 
@@ -1277,6 +1311,8 @@ class LLMProvider:
         if output_schema:
             kwargs["output_config"] = {
                 "format": {"type": "json_schema", "schema": output_schema}}
+        if effort:
+            kwargs.setdefault("output_config", {})["effort"] = effort
 
         try:
             # Streamed, then collected into the same Message create()
@@ -1286,12 +1322,16 @@ class LLMProvider:
             # of idling toward a timeout. A listener reads it live (#367).
             def _collect():
                 with client.messages.stream(**kwargs) as stream:
-                    if listener is not None:
+                    if listener is not None or deadline is not None:
                         for event in stream:
-                            _anthropic_event_to_listener(event, listener)
+                            if _past(deadline):
+                                raise CallDeadlinePassed()
+                            if listener is not None:
+                                _anthropic_event_to_listener(event, listener)
                     return stream.get_final_message()
 
             response = _retry_mid_stream(_collect, "Anthropic", listener,
+                                         deadline=deadline,
                                          model=model, api_key=api_key)
         except anthropic.BadRequestError as e:
             error_msg = str(e)
