@@ -186,6 +186,7 @@ const GleanSourceGroup = ({
   const nameButton = (
     <button
       type="button"
+      className="glean-cell-part"
       onClick={onGlean}
       disabled={busy}
       {...nameRingHandlers}
@@ -204,6 +205,7 @@ const GleanSourceGroup = ({
     <span data-action-group={inActionRow ? '' : undefined} style={groupStyle}>
       <span
         ref={rootRef}
+        className="glean-cell"
         style={{ position: 'relative', display: 'inline-flex', alignItems: 'stretch', ...nameStyle }}
       >
         <LooreTooltip text={title}>{nameButton}</LooreTooltip>
@@ -211,6 +213,7 @@ const GleanSourceGroup = ({
           <button
             ref={caretRef}
             type="button"
+            className="glean-cell-part"
             aria-haspopup="listbox"
             aria-expanded={open}
             aria-controls={open ? listId : undefined}

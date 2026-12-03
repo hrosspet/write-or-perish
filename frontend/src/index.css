@@ -211,6 +211,17 @@ button:disabled:active {
   color: var(--text-secondary);
 }
 
+/* Glean and its source arrow (GleanSourceGroup) are one cell: pointing
+   at either part highlights both. */
+.glean-cell:has(.glean-cell-part:hover) .glean-cell-part:not(:disabled) {
+  background-color: var(--accent-subtle);
+  border-color: var(--border-hover);
+  color: var(--text-primary);
+}
+.glean-cell:has(.glean-cell-part:active) .glean-cell-part:not(:disabled) {
+  background-color: var(--accent-glow);
+}
+
 /* Search highlight */
 mark {
   background-color: var(--accent-glow);
