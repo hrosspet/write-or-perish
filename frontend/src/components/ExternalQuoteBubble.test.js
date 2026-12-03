@@ -337,7 +337,7 @@ test('a World risks pick shows Sentinel’s summary, its discussion and the attr
       quote={quote({
         source: 'world_risk_pick', title: 'Strait closed to shipping',
         author_name: 'reuters.com', author_handle: null,
-        url: 'https://news.example/strait', recommendation_kind: 'world_risk',
+        url: 'https://news.example/strait', recommendation_kind: 'risk',
         intro_verdict: 'good',
         content: 'Shipping through the strait stopped on Tuesday.',
         loore_read: { mode: 'summary', chars: 47, reason: null,

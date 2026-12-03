@@ -50,7 +50,9 @@ KIND_QUOTE = "quote"
 KIND_NEWS = "news"
 # A World risks glean's pick (NEWS_GLEAN_V1; utils/world_risks): an item
 # of the Sentinel monitor's digest, judged like a news pick.
-KIND_WORLD_RISK = "world_risk"
+# At most 8 characters: FeedPick.kind is String(8), and Postgres refuses
+# a longer value (sqlite, which the tests use, does not).
+KIND_WORLD_RISK = "risk"
 # The kinds that are a glean's picks: a verdict on Loore's intro, the
 # pick routes, and marks made outside any reply count for them.
 PICK_KINDS = (KIND_READ, KIND_NEWS, KIND_WORLD_RISK)

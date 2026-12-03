@@ -64,7 +64,7 @@ test('the filled bookmark takes the pick back out of the references', async () =
 });
 
 test('every kind of glean pick has it', () => {
-  for (const kind of ['read', 'news', 'world_risk']) {
+  for (const kind of ['read', 'news', 'risk']) {
     const { unmount } = show(pick({ recommendation_kind: kind }));
     expect(screen.getByRole('button', { name: SAVE_LABEL })).toBeInTheDocument();
     unmount();

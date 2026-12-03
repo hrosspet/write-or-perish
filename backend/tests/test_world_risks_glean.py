@@ -128,7 +128,7 @@ def test_scores_the_digest_then_reads_the_summaries_and_saves_picks(wr):
     assert wr.fetched == []                               # no page read
     # The pick: Sentinel's summary on a world-risk pick row.
     pick = FeedPick.query.filter_by(node_id=reply.id).one()
-    assert pick.kind == "world_risk"
+    assert pick.kind == "risk"
     item = ExternalItem.query.get(pick.external_item_id)
     assert item.source == WORLD_RISK_PICK_SOURCE
     assert item.get_content() == "Sentinel's summary of Battery supply " \
@@ -188,3 +188,14 @@ def test_nothing_scored_high_enough_ends_with_the_digest_verdict(wr):
     assert node.llm_task_status == "completed"
     assert node.get_content() == world_risks.NOTHING_TODAY
     assert FeedPick.query.count() == 0
+
+
+def test_every_pick_kind_fits_the_column():
+    """Postgres refuses a FeedPick.kind longer than the column; sqlite does
+    not, so the tests' database never notices (a World risks glean failed
+    on saving its picks, 2026-12-03)."""
+    from backend.models import FeedPick
+    from backend.utils import reference_log
+    width = FeedPick.__table__.c.kind.type.length
+    kinds = [v for k, v in vars(reference_log).items() if k.startswith("KIND_") and isinstance(v, str)]
+    assert kinds and all(len(k) <= width for k in kinds), kinds

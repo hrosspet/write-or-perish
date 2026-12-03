@@ -54,7 +54,7 @@ def _news_pick(**kw):
 
 
 def _world_pick(**kw):
-    return _pick(WORLD_RISK_PICK_SOURCE, "world_risk",
+    return _pick(WORLD_RISK_PICK_SOURCE, "risk",
                  web_clip_external_id(URL), text="Sentinel's summary.",
                  meta={"read": "summary", "via": "sentinel", "chars": 19},
                  **kw)

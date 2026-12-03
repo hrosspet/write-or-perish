@@ -17,9 +17,9 @@ const TWEET_SOURCES = ['community_archive', 'read_pick', 'twitter_bookmark', 'tw
 // the source (author_name), else the site.
 const ARTICLE_PICK_SOURCES = ['news_pick', 'world_risk_pick'];
 // The recommendation kinds that are a gleaning's picks.
-const PICK_KINDS = ['read', 'news', 'world_risk'];
+const PICK_KINDS = ['read', 'news', 'risk'];
 // How the pick's verdicts name the picked thing, by its kind.
-const PICK_NOUN = { read: 'tweet', news: 'article', world_risk: 'item' };
+const PICK_NOUN = { read: 'tweet', news: 'article', risk: 'item' };
 
 // The preview is cut here, with "…"; the reference page has the rest.
 export const QUOTE_PREVIEW_CHARS = 500;
