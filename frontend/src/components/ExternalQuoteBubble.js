@@ -8,6 +8,7 @@ import { useToast } from '../contexts/ToastContext';
 import ReferenceFeedback from './ReferenceFeedback';
 import PickVerdict from './PickVerdict';
 import LooreReadLine from './LooreReadLine';
+import PickSaveBookmark from './PickSaveBookmark';
 
 // Sources whose reference is a tweet: the card names its author.
 const TWEET_SOURCES = ['community_archive', 'read_pick', 'twitter_bookmark', 'twitter_like'];
@@ -257,6 +258,11 @@ const ExternalQuoteBubble = ({ quote, nodeId, onReadChange, onFeedbackChange, on
           >
             {readAt ? 'Mark as unread' : 'Mark as read'}
           </button>
+        )}
+        {gleaningPick && (
+          // Save the pick to the references, or take it back out: its
+          // owner only, on every gleaning's pick card.
+          <PickSaveBookmark itemId={quote.id} saved={!!quote.saved} />
         )}
         {mine && showRecommendationFeedback && !gleaningPick
           && quote.rated_before && !quote.feedback && (

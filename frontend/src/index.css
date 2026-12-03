@@ -558,6 +558,13 @@ code {
   background: none;
   border: 0;
 }
+/* The bookmark on a glean's pick card (PickSaveBookmark): the verdict
+   glyphs' look, and a ring for keyboard focus. */
+.pick-save:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -8px;
+  border-radius: 6px;
+}
 
 /* A gleaning pick's verdicts (PickVerdict, #502, option B): under the
    card, closing the whole pick. At rest one pair; once the pick has a

@@ -249,6 +249,21 @@ def delete_item(item_id):
     return jsonify({"deleted": True, "id": item_id}), 200
 
 
+# What a glean's pick becomes when its owner saves it with the bookmark on
+# its card, and the way back (DELETE on a saved one, here or on the
+# references page). A tweet becomes "twitter_bookmark", the source the
+# clipper saves a tweet as: the X bookmark sync skips a tweet it already
+# holds under it (no duplicate) and deletes nothing, and the Community
+# Archive fetch deletes nothing (it adds a row of its own only for a
+# tweet in the user's own archive likes, as it does for a clipped tweet).
+# An article (a news or World risks pick) becomes a web clip, keyed alike
+# (the canonical URL's hash), holding what the pick row holds: the text
+# Loore read, the outlet's description or Sentinel's summary.
+SAVED_SOURCE_OF_PICK = {
+    READ_PICK_SOURCE: "twitter_bookmark",
+    NEWS_PICK_SOURCE: SOURCE_WEB_CLIP,
+    WORLD_RISK_PICK_SOURCE: SOURCE_WEB_CLIP,
+}
 # The pick row a saved one goes back to, by the kind of its glean's pick.
 PICK_SOURCE_OF_KIND = {
     reference_log.KIND_READ: READ_PICK_SOURCE,
@@ -279,6 +294,59 @@ def _pick_source_to_return_to(item):
                 external_id=item.external_id).first() is None:
             return back
     return None
+
+
+@external_bp.route("/items/<int:item_id>/save", methods=["POST", "DELETE"])
+@login_required
+def save_glean_pick(item_id):
+    """The bookmark on a glean's pick card, for the pick's owner only.
+
+    POST saves the pick as a reference in place (save_pick_row), so its
+    read mark, verdicts and FeedPick links stay: a tweet as
+    "twitter_bookmark", an article as a web clip (SAVED_SOURCE_OF_PICK).
+    saved_at and fetched_at move as for a clip, so the saved references'
+    digest and the embedding sweep take it up. Saving a saved one is a
+    no-op. DELETE takes a saved pick back to the pick row, as removing it
+    from the references does; a reference that was never a glean's pick
+    is refused (it is deleted on its own page). Answers {saved, id,
+    source}."""
+    item = ExternalItem.query.filter_by(
+        id=item_id, user_id=current_user.id).first()
+    if item is None:
+        return jsonify({"error": "not found"}), 404
+    if request.method == "DELETE":
+        if not item.is_saved:
+            return jsonify({"saved": False, "id": item.id,
+                            "source": item.source}), 200
+        back = _pick_source_to_return_to(item)
+        if back is None:
+            return jsonify({"error": "This reference is not a glean's "
+                                     "pick: remove it on its page."}), 400
+        item.source = back
+        ExternalItemEmbedding.query.filter_by(item_id=item.id).delete()
+        db.session.commit()
+        return jsonify({"saved": False, "id": item.id,
+                        "source": item.source}), 200
+    if item.is_saved:
+        return jsonify({"saved": True, "id": item.id,
+                        "source": item.source}), 200
+    target = SAVED_SOURCE_OF_PICK.get(item.source)
+    if target is None:
+        return jsonify({"error": "This item cannot be saved."}), 400
+    other = ExternalItem.query.filter_by(
+        user_id=item.user_id, source=target,
+        external_id=item.external_id).first()
+    if other is not None:
+        # Saved already as another row (a race with a clip or a sync).
+        return jsonify({"error": "It is in your references already.",
+                        "id": other.id}), 409
+    save_pick_row(item, target)
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({"error": "It is in your references already."}), 409
+    return jsonify({"saved": True, "id": item.id, "source": item.source}), 200
 
 
 # ── Reference TTS (same contract as /nodes/<id> and /profile/<id>) ──────
