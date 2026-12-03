@@ -6,7 +6,10 @@ import React from 'react';
 // It is a button with role="switch", so Tab reaches it, Space and Enter
 // toggle it, and screen readers announce it as on or off. The label is the
 // button's content, so a click on the label toggles it too.
-export default function Switch({ checked, onChange, disabled, title, children }) {
+// A disabled switch keeps its full colour unless `dimmed` is set: the
+// global rule for disabled buttons would fade it, and a switch that is
+// only locked or waiting for a save should not look unavailable.
+export default function Switch({ checked, onChange, disabled, dimmed, title, children }) {
   return (
     <button
       type="button"
@@ -27,6 +30,7 @@ export default function Switch({ checked, onChange, disabled, title, children })
         color: 'inherit',
         textAlign: 'left',
         cursor: disabled ? 'not-allowed' : 'pointer',
+        opacity: dimmed ? 0.45 : 1,
       }}
     >
       <span style={{
