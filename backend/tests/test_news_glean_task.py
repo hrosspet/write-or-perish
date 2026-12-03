@@ -341,6 +341,12 @@ def test_a_change_in_how_the_reader_sees_something_counts_but_bounded():
             "the conversation above are about") in text
     assert "not merely touch the topic" in text
     assert "Do not manufacture relevance" in text
+    # "Work" is not the example of what the person cares about (owner,
+    # 2026-12-03): it biased the picks toward work.
+    assert ("an article about a topic I talk about is not relevant just "
+            "because I mention it") in text
+    for key in ("read_news", "read_news_shortlist"):
+        assert " work" not in load_default_prompt(key).lower()
     assert ("the probability that reading it changes what I do this week or "
             "how I see one of those things") in text
     relevance = news_glean.NEWS_FEED_SCHEMA["properties"]["picks"]["items"][

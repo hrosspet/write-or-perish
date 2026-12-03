@@ -6,7 +6,7 @@ An article has a chance when its title or description touches any of these:
 - a project, organisation, person, place, field or technology named in my profile, my intentions or the conversation above;
 - a decision I am weighing, a question I am holding, or something I am trying to learn or build;
 - something that could change how I see a subject my profile, my intentions or the conversation are about;
-- a development in a field I work in or follow closely, even when the title does not name my exact topic.
+- a development in a field I follow closely or talk about, even when the title does not name my exact topic.
 
 Leave out what touches none of these: for example sport results, celebrity and entertainment news, local crime, weather and routine market moves, unless my profile or intentions are about one of them.
 
