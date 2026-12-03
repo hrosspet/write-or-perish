@@ -61,7 +61,7 @@ test('turning it off saves the explicit choice', async () => {
   await waitFor(() => expect(mockUserCtx.setUser).toHaveBeenCalledWith(updated));
 });
 
-// What Glean reads (NEWS_GLEAN_V1, experimental): tick boxes under the
+// What Glean reads (NEWS_GLEAN_V1, experimental): switches under the
 // switch, only when the server sends the choices (inside the experiment).
 const CHOICES = [
   { key: 'people', name: 'People', available: true, ticked: true, note: null },
@@ -70,51 +70,69 @@ const CHOICES = [
     note: 'Needs a Sentinel sign-in (flask news-sentinel-login).' },
 ];
 
-test('without the choices there are no tick boxes', () => {
+test('without the choices there are no switches', () => {
   renderPage({ glean_available: true, glean_enabled: true });
   expect(screen.queryByText('What Glean reads')).toBeNull();
-  expect(screen.queryByRole('checkbox', { name: 'News' })).toBeNull();
+  expect(screen.queryByRole('switch', { name: 'News' })).toBeNull();
 });
 
-test('with Glean off the tick boxes are not shown', () => {
+test('with Glean off the switches are not shown', () => {
   renderPage({ glean_available: true, glean_enabled: false, glean_source_choices: CHOICES });
   expect(screen.queryByText('What Glean reads')).toBeNull();
 });
 
-test('the three tick boxes show what is ticked and what is not offered', () => {
+test('the three switches show what is ticked and what is not offered', () => {
   renderPage({ glean_available: true, glean_enabled: true, glean_source_choices: CHOICES });
   expect(screen.getByText('What Glean reads')).toBeInTheDocument();
-  expect(screen.getByRole('checkbox', { name: 'People' })).toBeChecked();
-  expect(screen.getByRole('checkbox', { name: 'News' })).not.toBeChecked();
-  const world = screen.getByRole('checkbox', { name: 'World risks' });
+  expect(screen.getByRole('switch', { name: 'People' })).toBeChecked();
+  expect(screen.getByRole('switch', { name: 'News' })).not.toBeChecked();
+  const world = screen.getByRole('switch', { name: 'World risks' });
   expect(world).toBeDisabled();
   expect(screen.getByText('Needs a Sentinel sign-in (flask news-sentinel-login).')).toBeInTheDocument();
 });
 
-test('ticking one saves the whole ticked list', async () => {
+test('turning one on saves the whole ticked list', async () => {
   const updated = { ...baseUser, glean_available: true, glean_enabled: true,
     glean_source_choices: CHOICES.map((c) => (c.key === 'news' ? { ...c, ticked: true } : c)) };
   mockPut.mockResolvedValue({ data: { user: updated } });
   renderPage({ glean_available: true, glean_enabled: true, glean_source_choices: CHOICES });
-  fireEvent.click(screen.getByRole('checkbox', { name: 'News' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'News' }));
   expect(mockPut).toHaveBeenCalledWith('/dashboard/user',
     { glean_sources: ['people', 'news', 'world_risks'] });
   await waitFor(() => expect(mockUserCtx.setUser).toHaveBeenCalledWith(updated));
 });
 
-test('unticking one leaves it out of the list', () => {
+test('turning one off leaves it out of the list', () => {
   mockPut.mockResolvedValue({ data: {} });
   const bothTicked = CHOICES.map((c) => (c.key === 'news' ? { ...c, ticked: true } : c));
   renderPage({ glean_available: true, glean_enabled: true, glean_source_choices: bothTicked });
-  fireEvent.click(screen.getByRole('checkbox', { name: 'People' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'People' }));
   expect(mockPut).toHaveBeenCalledWith('/dashboard/user', { glean_sources: ['news', 'world_risks'] });
 });
 
-test('the last ticked source Loore can offer cannot be unticked', () => {
+test('the last ticked source Loore can offer cannot be turned off', () => {
   // World risks is ticked but not offered: People is the last one.
   renderPage({ glean_available: true, glean_enabled: true, glean_source_choices: CHOICES });
-  const people = screen.getByRole('checkbox', { name: 'People' });
+  const people = screen.getByRole('switch', { name: 'People' });
   expect(people).toBeChecked();
   expect(people).toBeDisabled();
-  expect(screen.getByRole('checkbox', { name: 'News' })).not.toBeDisabled();
+  expect(screen.getByRole('switch', { name: 'News' })).not.toBeDisabled();
+});
+
+test('each source switch exposes its state and shows why the last one is locked', () => {
+  renderPage({ glean_available: true, glean_enabled: true, glean_source_choices: CHOICES });
+  const people = screen.getByRole('switch', { name: 'People' });
+  expect(people).toHaveAttribute('aria-checked', 'true');
+  expect(people).toHaveAttribute('title', expect.stringContaining('At least one source stays on'));
+  const news = screen.getByRole('switch', { name: 'News' });
+  expect(news).toHaveAttribute('aria-checked', 'false');
+  expect(news).not.toHaveAttribute('title');
+});
+
+test('a switch can be focused and is a native button, so Space and Enter toggle it', () => {
+  renderPage({ glean_available: true, glean_enabled: true, glean_source_choices: CHOICES });
+  const news = screen.getByRole('switch', { name: 'News' });
+  news.focus();
+  expect(news).toHaveFocus();
+  expect(news.tagName).toBe('BUTTON');
 });
