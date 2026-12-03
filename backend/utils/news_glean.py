@@ -1110,6 +1110,27 @@ def score_prefix(messages, news_prompt_text, instructions, list_text):
     return msgs, swapped
 
 
+def mark_prefix_for_cache(prefix, provider):
+    """Mark the end of the scoring prefix for *provider*'s prompt cache, in
+    place: Anthropic's cache_control, else OpenAI's explicit breakpoint.
+    OpenAI (GPT-5.6 and later) writes the cache only at a breakpoint, by
+    default the end of the last user message, which is each call's own
+    batch: without one at the prefix's end no call read another's entry
+    (round 4: 27 calls, every one writing its whole prompt, none reading).
+    The calls then ask for explicit mode (get_completion's
+    explicit_cache), so only the prefix is written."""
+    from backend.utils.one_shot_cache import CACHE_BREAKPOINT_KEY
+    blocks = prefix[-1].get("content") if prefix else None
+    if not (isinstance(blocks, list) and blocks
+            and isinstance(blocks[-1], dict)):
+        return prefix
+    if provider == "anthropic":
+        blocks[-1]["cache_control"] = {"type": "ephemeral"}
+    else:
+        blocks[-1][CACHE_BREAKPOINT_KEY] = {"mode": "explicit"}
+    return prefix
+
+
 def score_batch_message(batch_refs, instructions=None):
     """The last message of a scoring call: its batch of articles, numbered
     from 1 (titles and descriptions only), and what to answer."""

@@ -56,7 +56,8 @@ class _ScoringProvider:
                               "messages": json.loads(json.dumps(messages)),
                               "model_id": model_id,
                               "timeout": kwargs.get("request_timeout"),
-                              "max_tokens": kwargs.get("max_tokens")})
+                              "max_tokens": kwargs.get("max_tokens"),
+                              "explicit_cache": kwargs.get("explicit_cache")})
         if output_schema == news_glean.NEWS_SCORE_SCHEMA:
             batch = texts[-1]
             if any(t in batch for t in cls.fail_titles):
@@ -409,3 +410,27 @@ def test_a_complete_answer_that_leaves_a_number_out_is_no_failure():
         [], refs, call, batch_size=3)
     assert (failed, unscored) == (0, [])
     assert scores == {1: 7, 2: 0, 3: 0}
+
+
+def test_each_scoring_call_marks_where_its_shared_prefix_ends(scoring):
+    """OpenAI caches at a breakpoint: the prefix's last block carries an
+    explicit one and the call asks for explicit mode, so the first batch
+    (sent alone) writes the prefix and the rest read it."""
+    boss = _boss()
+    _day()
+    _run(boss)
+    calls = _scoring_calls()
+    assert len(calls) == 2
+    for call in calls:
+        assert call["explicit_cache"] is True
+        last_prefix_block = call["messages"][-2]["content"][-1]
+        assert last_prefix_block["prompt_cache_breakpoint"] == {
+            "mode": "explicit"}
+        assert all("prompt_cache_breakpoint" not in b
+                   for b in call["messages"][-1]["content"])
+    # Step 2's call asks for nothing of the kind.
+    others = [c for c in _ScoringProvider.calls
+              if c["schema"] != news_glean.NEWS_SCORE_SCHEMA]
+    assert others and all(not c["explicit_cache"] for c in others)
+    assert all("prompt_cache_breakpoint" not in json.dumps(c["messages"])
+               for c in others)

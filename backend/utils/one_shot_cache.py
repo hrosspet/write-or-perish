@@ -27,6 +27,19 @@ no one-shot request sets it.
 # breakpoint of its own, and Loore places none.
 ONE_SHOT_CACHE_OPTIONS = {"mode": "explicit"}
 
+# The other use of explicit mode: calls that share a long prefix and each
+# end in a different last message (the news glean's scoring batches). In
+# implicit mode OpenAI writes the cache only at the end of the latest user
+# message, which is each call's own batch, so no call reads another's
+# entry. A text block carrying CACHE_BREAKPOINT_KEY ({"mode": "explicit"})
+# ends the shared prefix; LLMProvider.get_completion(explicit_cache=True)
+# sends it as "prompt_cache_breakpoint" on that input_text part with
+# EXPLICIT_CACHE_OPTIONS, so the prefix is written once and read by the
+# next calls, and nothing after it is written. Only to a model that takes
+# prompt_cache_options; the marker is dropped for any other.
+CACHE_BREAKPOINT_KEY = "prompt_cache_breakpoint"
+EXPLICIT_CACHE_OPTIONS = {"mode": "explicit"}
+
 
 def takes_prompt_cache_options(model_cfg):
     """Whether OpenAI accepts ``prompt_cache_options`` for this

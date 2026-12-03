@@ -5367,11 +5367,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 prefix, swapped = news_glean.score_prefix(
                     messages, news_node.get_content(), instructions,
                     news_content)
-                if provider == "anthropic" and prefix:
-                    # The prefix is the cache's: the same bytes each call.
-                    blocks = prefix[-1].get("content")
-                    if isinstance(blocks, list) and blocks:
-                        blocks[-1]["cache_control"] = {"type": "ephemeral"}
+                # The prefix is the cache's: the same bytes each call,
+                # its end marked for the provider.
+                news_glean.mark_prefix_for_cache(prefix, provider)
                 batch = news_glean.news_score_batch(flask_app.config)
                 batches = _math.ceil(len(news_refs) / batch)
                 estimate = news_glean.estimate_scoring_usd(
@@ -5403,7 +5401,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             prompt_cache_key=f"loore-t{thread_root_id}",
                             output_schema=news_glean.NEWS_SCORE_SCHEMA,
                             user_id=user_id, max_tokens=max_tokens,
-                            request_timeout=max(1.0, seconds_left))
+                            request_timeout=max(1.0, seconds_left),
+                            explicit_cache=True)
                         try:
                             db.session.add(APICostLog(
                                 user_id=user_id, model_id=model_id,

@@ -20,7 +20,8 @@ from flask import current_app
 from backend.utils import soft_limit
 from backend.utils.llm_batch import BatchItemPolicyBlocked, is_policy_block
 from backend.utils.one_shot_cache import (
-    ONE_SHOT_CACHE_OPTIONS, takes_prompt_cache_options)
+    CACHE_BREAKPOINT_KEY, EXPLICIT_CACHE_OPTIONS, ONE_SHOT_CACHE_OPTIONS,
+    takes_prompt_cache_options)
 from backend.utils.refusal_backoff import report_policy_block
 from backend.utils.safety_identifier import openai_safety_identifier
 
@@ -49,6 +50,7 @@ TRUNCATED_STOP_REASONS = frozenset({"max_tokens",
 # items (responses_input). The Batch API path (utils/llm_batch) carries
 # none: only a Read goes through a batch, and a Read is never agentic.
 TOOL_BLOCK_TYPES = frozenset({"tool_use", "tool_result"})
+
 
 
 def block_text(block):
@@ -115,14 +117,44 @@ def responses_input(messages):
                     "output": block_text(block),
                 })
             else:
-                texts.append({
+                part = {
                     "type": block_type,
                     "text": (block["text"]
                              if isinstance(block, dict) and "text" in block
                              else str(block)),
-                })
+                }
+                # An explicit prompt-cache breakpoint (GPT-5.6 and later):
+                # only the callers that ask for one (the news glean's
+                # scoring calls) put it on a block, and only for a model
+                # that takes it.
+                if (isinstance(block, dict)
+                        and block.get(CACHE_BREAKPOINT_KEY)):
+                    part[CACHE_BREAKPOINT_KEY] = dict(
+                        block[CACHE_BREAKPOINT_KEY])
+                texts.append(part)
         _flush()
     return items
+
+
+def _without_cache_breakpoints(messages):
+    """*messages* with no CACHE_BREAKPOINT_KEY on any block (the same
+    list when none has one): a request that does not ask for explicit
+    cache mode never sends a breakpoint."""
+    def marked(msg):
+        content = msg.get("content")
+        return isinstance(content, list) and any(
+            isinstance(b, dict) and CACHE_BREAKPOINT_KEY in b
+            for b in content)
+    if not any(marked(m) for m in messages or []):
+        return messages
+    out = []
+    for msg in messages:
+        if marked(msg):
+            msg = dict(msg, content=[
+                {k: v for k, v in b.items() if k != CACHE_BREAKPOINT_KEY}
+                if isinstance(b, dict) else b for b in msg["content"]])
+        out.append(msg)
+    return out
 
 
 def _input_item_chars(item):
@@ -744,7 +776,8 @@ class LLMProvider:
                        user_id: int = None,
                        reasoning_effort: str = None,
                        one_shot: bool = False,
-                       request_timeout: float = None) -> dict:
+                       request_timeout: float = None,
+                       explicit_cache: bool = False) -> dict:
         """
         Generate a completion using the specified model.
 
@@ -781,6 +814,13 @@ class LLMProvider:
                 for the request, with no SDK retries (the news glean's
                 scoring calls end by their deadline). None keeps the SDK's
                 own timeout and retries.
+            explicit_cache: True for a request whose messages mark where
+                its shared prefix ends (CACHE_BREAKPOINT_KEY on a text
+                block): it asks OpenAI for explicit cache mode, so only
+                that prefix is written and the next calls read it (the
+                news glean's scoring calls). Sent only to models that take
+                prompt_cache_options; for any other model, and for
+                Anthropic, the markers are dropped.
 
         Returns:
             Dict with:
@@ -807,6 +847,9 @@ class LLMProvider:
         else:
             max_tokens = min(max_tokens, model_max, DEFAULT_MAX_OUTPUT_TOKENS)
 
+        explicit = explicit_cache and takes_prompt_cache_options(config)
+        if not explicit:
+            messages = _without_cache_breakpoints(messages)
         if provider == "openai":
             if not config.get("cache_diagnostics"):
                 cache_comparison_response_id = None
@@ -820,7 +863,8 @@ class LLMProvider:
                 user_id=user_id, reasoning_effort=reasoning_effort,
                 no_prompt_cache=(one_shot
                                  and takes_prompt_cache_options(config)),
-                request_timeout=request_timeout)
+                request_timeout=request_timeout,
+                explicit_cache=explicit)
         elif provider == "anthropic":
             return LLMProvider._call_anthropic(
                 api_model, messages, api_keys["anthropic"], max_tokens,
@@ -841,7 +885,8 @@ class LLMProvider:
                      user_id: int = None,
                      reasoning_effort: str = None,
                      no_prompt_cache: bool = False,
-                     request_timeout: float = None) -> dict:
+                     request_timeout: float = None,
+                     explicit_cache: bool = False) -> dict:
         """
         Call OpenAI via the Responses API (/v1/responses).
 
@@ -923,6 +968,8 @@ class LLMProvider:
         cache_options = {}
         if no_prompt_cache:
             cache_options.update(ONE_SHOT_CACHE_OPTIONS)
+        elif explicit_cache:
+            cache_options.update(EXPLICIT_CACHE_OPTIONS)
         if cache_comparison_response_id:
             cache_options["comparison_response_id"] = \
                 cache_comparison_response_id
