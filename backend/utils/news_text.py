@@ -42,8 +42,10 @@ How a page is read, all of it required:
   description only.
 - One attempt per article per day (NewsItem.text_fetched_at).
 
-Extraction uses BeautifulSoup only, in one pass over the page (bounded in
-size, tags, nodes and time): the <article> with the most paragraph text,
+Extraction reads the page in one pass as the standard library's
+html.parser parses it, building no tree (bounded in size, tags, tag
+length, depth, nodes and time, the parse included): the <article> with
+the most paragraph text,
 else <main>, else the parent holding the most <p> text; script, style,
 nav, aside, footer and forms left out; whitespace collapsed. Under
 NEWS_TEXT_MIN_CHARS is a failure ('too_short'), and the description
@@ -63,6 +65,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from html.parser import HTMLParser
 from typing import Optional
 from urllib import robotparser
 from urllib.parse import urljoin, urlsplit, urlunsplit
@@ -438,19 +441,26 @@ class RobotsCache:
 
 _DROP = frozenset(("script", "style", "nav", "aside", "footer", "form",
                    "noscript", "template", "svg", "iframe"))
-# Extraction reads at most the first NEWS_EXTRACT_MAX_BYTES of a page,
-# walks at most NEWS_EXTRACT_MAX_NODES elements and text nodes, once each,
-# and stops after NEWS_EXTRACT_SECONDS: an article's text is near its
-# start.
+# Extraction reads at most the first NEWS_EXTRACT_MAX_BYTES of a page and
+# at most NEWS_EXTRACT_MAX_NODES tags and text nodes, once each, as the
+# page is parsed (no tree is built), and stops after NEWS_EXTRACT_SECONDS,
+# the parse included: an article's text is near its start.
 NEWS_EXTRACT_MAX_BYTES = 1024 * 1024
-# The page is cut before its NEWS_EXTRACT_MAX_TAGS-th tag before it is
-# parsed: the parse, which cannot stop half-way, stays bounded in time and
-# memory. A news article's page has a few thousand tags.
+# Before the parse the page is cut before its NEWS_EXTRACT_MAX_TAGS-th
+# tag, and a start tag longer than NEWS_EXTRACT_MAX_TAG_BYTES keeps its
+# name only. A news article's page has a few thousand tags, each well
+# under a kilobyte.
 NEWS_EXTRACT_MAX_TAGS = 15_000
+NEWS_EXTRACT_MAX_TAG_BYTES = 4096
 NEWS_EXTRACT_MAX_NODES = 50_000
-NEWS_EXTRACT_SECONDS = 2.0
-# How often (in nodes) the walk looks at the clock.
+# The page is read no deeper than this many open elements; a news page
+# nests a few dozen.
+NEWS_EXTRACT_MAX_DEPTH = 400
+NEWS_EXTRACT_SECONDS = 1.0
+# How often (in nodes) the reader looks at the clock, and how much text
+# the parser is fed at a time.
 _CLOCK_EVERY = 256
+_FEED_CHARS = 32_768
 # The most JSON-LD blocks read for a published date, and their size.
 _LD_BLOCKS = 5
 _LD_MAX_CHARS = 200_000
@@ -459,7 +469,7 @@ _DATE_META = ("article:published_time", "og:article:published_time",
 
 
 class ExtractionTooSlow(Exception):
-    """The walk over a page ran past NEWS_EXTRACT_SECONDS."""
+    """Reading a page ran past NEWS_EXTRACT_SECONDS."""
 
 
 def _clean(text):
@@ -485,105 +495,296 @@ class _Block:
         return _clean(" ".join(self.pieces))
 
 
-def _meta_date(soup):
-    """The page's published date from its metadata: the article and Open
-    Graph meta tags, itemprop datePublished, or JSON-LD datePublished."""
+def _ld_date(raw):
+    """The first datePublished of one JSON-LD block, or None. A block that
+    does not parse (or nests too deep to parse) is skipped."""
     import json as _json
     from backend.utils.news_feeds import parse_date
-    for meta in soup.find_all("meta", limit=400):
-        key = meta.get("property") or meta.get("name") or meta.get("itemprop")
-        if key in _DATE_META and meta.get("content"):
-            found = parse_date(meta["content"])
-            if found:
-                return found
-    for script in soup.find_all("script",
-                                attrs={"type": "application/ld+json"},
-                                limit=_LD_BLOCKS):
-        raw = script.string or ""
-        if not raw or len(raw) > _LD_MAX_CHARS:
-            continue
-        try:
-            data = _json.loads(raw)
-        except ValueError:
-            continue
-        todo, looked = [data], 0
-        while todo and looked < 500:
-            looked += 1
-            node = todo.pop()
-            if isinstance(node, dict):
-                value = node.get("datePublished")
-                if isinstance(value, str):
-                    found = parse_date(value)
-                    if found:
-                        return found
-                todo.extend(v for v in node.values()
-                            if isinstance(v, (dict, list)))
-            elif isinstance(node, list):
-                todo.extend(node[:100])
+    if not raw or len(raw) > _LD_MAX_CHARS:
+        return None
+    try:
+        data = _json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    todo, looked = [data], 0
+    while todo and looked < 500:
+        looked += 1
+        node = todo.pop()
+        if isinstance(node, dict):
+            value = node.get("datePublished")
+            if isinstance(value, str):
+                found = parse_date(value)
+                if found:
+                    return found
+            todo.extend(v for v in node.values()
+                        if isinstance(v, (dict, list)))
+        elif isinstance(node, list):
+            todo.extend(node[:100])
     return None
 
 
-def _walk(soup, started, seconds):
-    """One pass over the page, each node once: the paragraphs (an outer
-    <p>, with its article, main and parent element), each article's and
-    main's text outside paragraphs, the outer articles and mains in page
-    order, and the first <time datetime> inside each."""
-    from bs4.element import NavigableString, Tag
-    paragraphs, loose, times = [], {}, {}
-    articles, mains = [], []
-    stack = [(soup, None, None, None)]
-    seen = 0
-    while stack:
-        node, para, article, main = stack.pop()
-        seen += 1
-        if seen % _CLOCK_EVERY == 0 and time.monotonic() - started > seconds:
+class _Stop(Exception):
+    """The page is read no further (its node or depth limit)."""
+
+
+class _El:
+    """An open element: its name only."""
+    __slots__ = ("name",)
+
+    def __init__(self, name):
+        self.name = name
+
+
+# Elements that never hold anything (html.parser reports them as start
+# tags; they are never open).
+_VOID = frozenset((
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "keygen",
+    "link", "menuitem", "meta", "param", "source", "track", "wbr",
+    "basefont", "bgsound", "command", "frame", "image", "isindex", "nextid",
+    "spacer"))
+
+
+class _Reader(HTMLParser):
+    """One pass over a page as it is parsed: no tree is built. It keeps the
+    open elements (at most NEWS_EXTRACT_MAX_DEPTH), the outer <p>
+    paragraphs with their article, main and parent element, each outer
+    article's and main's text outside paragraphs, the outer articles and
+    mains in page order, the first <time datetime> inside each, the date
+    meta tags and up to _LD_BLOCKS JSON-LD blocks. Text inside dropped
+    elements (_DROP) is skipped. An end tag closes the nearest open element
+    of its name and those inside it, and is ignored when none is open; a
+    <p> closes an open <p>, as a browser does. It counts every event and
+    looks at the clock every _CLOCK_EVERY of them."""
+
+    def __init__(self, started, seconds):
+        super().__init__(convert_charrefs=True)
+        self.started, self.seconds = started, seconds
+        self.root = _El("[document]")
+        self.stack = []          # (element, para, article, main, dropped)
+        self.open = {}           # name -> how many are open
+        self.paragraphs, self.loose, self.times = [], {}, {}
+        self.articles, self.mains = [], []
+        self.meta_dates, self.metas_seen = [], 0
+        self.ld_blocks, self.ld_buffer, self.ld_size = [], None, 0
+        self.pending = []        # the text node being read
+        self.events = 0
+
+    # The clock and the limits.
+    def _tick(self):
+        self.events += 1
+        if self.events > NEWS_EXTRACT_MAX_NODES:
+            raise _Stop()
+        if (self.events % _CLOCK_EVERY == 0
+                and time.monotonic() - self.started > self.seconds):
             raise ExtractionTooSlow()
-        if seen > NEWS_EXTRACT_MAX_NODES:
+
+    def _top(self):
+        if self.stack:
+            return self.stack[-1]
+        return (self.root, None, None, None, False)
+
+    # Text: one text node is everything between two tags.
+    def handle_data(self, data):
+        if self.ld_buffer is not None:
+            if self.ld_size <= _LD_MAX_CHARS:
+                self.ld_buffer.append(data)
+                self.ld_size += len(data)
+            return
+        self.pending.append(data)
+
+    def _flush(self):
+        if not self.pending:
+            return
+        text = "".join(self.pending)
+        self.pending = []
+        self._tick()
+        _el, para, article, main, dropped = self._top()
+        if dropped or not text.strip():
+            return
+        if para is not None:
+            para.add(text)
+        elif article is not None or main is not None:
+            container = article if article is not None else main
+            self.loose.setdefault(id(container), _Block()).add(text)
+
+    def handle_comment(self, data):
+        self._flush()
+
+    def handle_decl(self, decl):
+        self._flush()
+
+    def unknown_decl(self, data):
+        self._flush()
+
+    def handle_pi(self, data):
+        self._flush()
+
+    # Tags.
+    def handle_starttag(self, tag, attrs):
+        self._flush()
+        self._tick()
+        if tag == "meta":
+            self._meta(attrs)
+            return
+        if tag in _VOID:
+            return
+        if tag == "p" and self.open.get("p"):
+            self._close("p")
+        parent, para, article, main, dropped = self._top()
+        el = _El(tag)
+        if tag == "script" and len(self.ld_blocks) < _LD_BLOCKS and any(
+                k == "type" and (v or "").strip().lower()
+                == "application/ld+json" for k, v in attrs):
+            self.ld_buffer, self.ld_size = [], 0
+        if not dropped:
+            if tag in _DROP:
+                dropped = True
+            else:
+                if tag == "time":
+                    when = next((v for k, v in attrs if k == "datetime"),
+                                None)
+                    if when:
+                        for container in (article, main):
+                            if container is not None:
+                                self.times.setdefault(id(container), when)
+                if tag == "article" and article is None:
+                    article = el
+                    self.articles.append(el)
+                elif tag == "main" and main is None:
+                    main = el
+                    self.mains.append(el)
+                elif tag == "p" and para is None:
+                    para = _Block()
+                    self.paragraphs.append((para, article, main, parent))
+        self.stack.append((el, para, article, main, dropped))
+        self.open[tag] = self.open.get(tag, 0) + 1
+        if len(self.stack) > NEWS_EXTRACT_MAX_DEPTH:
+            raise _Stop()
+
+    def handle_endtag(self, tag):
+        self._flush()
+        self._tick()
+        if self.open.get(tag):
+            self._close(tag)
+
+    def _close(self, tag):
+        while self.stack:
+            el = self.stack.pop()[0]
+            self.open[el.name] -= 1
+            if el.name == "script" and self.ld_buffer is not None:
+                self.ld_blocks.append("".join(self.ld_buffer))
+                self.ld_buffer = None
+            if el.name == tag:
+                return
+
+    def _meta(self, attrs):
+        self.metas_seen += 1
+        if self.metas_seen > 400:
+            return
+        values = dict(attrs)
+        key = (values.get("property") or values.get("name")
+               or values.get("itemprop"))
+        if key in _DATE_META and values.get("content"):
+            self.meta_dates.append(values["content"])
+
+    def page_date(self):
+        """The page's published date from its metadata: the article and
+        Open Graph meta tags, itemprop datePublished, or JSON-LD
+        datePublished."""
+        from backend.utils.news_feeds import parse_date
+        for value in self.meta_dates:
+            found = parse_date(value)
+            if found:
+                return found
+        for raw in self.ld_blocks:
+            found = _ld_date(raw)
+            if found:
+                return found
+        return None
+
+
+_CHARSET_RE = re.compile(rb"""<meta[^>]{0,200}?charset\s*=\s*["']?([A-Za-z0-9._:-]{1,40})""",
+                         re.IGNORECASE)
+
+
+def _decode(html, encoding=None):
+    """The page as text: by *encoding* (the response's charset), else a
+    byte-order mark, else the charset its first 4 KB declare, else UTF-8;
+    what does not decode is replaced."""
+    import codecs
+    for bom, name in ((codecs.BOM_UTF8, "utf-8-sig"),
+                      (codecs.BOM_UTF16_LE, "utf-16"),
+                      (codecs.BOM_UTF16_BE, "utf-16")):
+        if html.startswith(bom):
+            encoding = name
             break
-        if type(node) is NavigableString:  # text, not a comment or doctype
-            text = str(node)
-            if not text.strip():
-                continue
-            if para is not None:
-                para.add(text)
-            elif article is not None or main is not None:
-                container = article if article is not None else main
-                loose.setdefault(id(container), _Block()).add(text)
-            continue
-        if not isinstance(node, Tag) or node.name in _DROP:
-            continue
-        name = node.name
-        if name == "time" and node.get("datetime"):
-            for container in (article, main):
-                if container is not None:
-                    times.setdefault(id(container), node["datetime"])
-        if name == "article" and article is None:
-            article = node
-            articles.append(node)
-        elif name == "main" and main is None:
-            main = node
-            mains.append(node)
-        elif name == "p" and para is None:
-            para = _Block()
-            paragraphs.append((para, article, main, node.parent))
-        for child in reversed(node.contents):
-            stack.append((child, para, article, main))
-    return paragraphs, loose, times, articles, mains
+    if not encoding:
+        found = _CHARSET_RE.search(html[:4096])
+        encoding = found.group(1).decode("ascii") if found else "utf-8"
+    try:
+        return html.decode(encoding, "replace")
+    except LookupError:
+        return html.decode("utf-8", "replace")
 
 
-_TAG_RE = re.compile(rb"<")
+_NAME_RE = re.compile(rb"[A-Za-z][A-Za-z0-9:_-]*")
+# The rest of a start tag after its name, to its closing ">": a ">" inside
+# a quoted value does not end it (as the parser reads it). Possessive, so
+# the match never backtracks.
+_TAG_REST_RE = re.compile(
+    rb"""[^>"']*+(?:(?:"[^"]*+"|'[^']*+')[^>"']*+)*+>""")
 
 
 def _bounded(html):
     """At most NEWS_EXTRACT_MAX_BYTES of the page, cut before its
-    NEWS_EXTRACT_MAX_TAGS-th tag."""
+    NEWS_EXTRACT_MAX_TAGS-th tag, and a start tag longer than
+    NEWS_EXTRACT_MAX_TAG_BYTES kept without its attributes. Comments and
+    the insides of script and style are passed over whole, as the parser
+    reads them. One pass, before the parse."""
     if isinstance(html, str):
         html = html.encode("utf-8", "replace")
     html = html[:NEWS_EXTRACT_MAX_BYTES]
-    for count, match in enumerate(_TAG_RE.finditer(html), start=1):
-        if count >= NEWS_EXTRACT_MAX_TAGS:
-            return html[:match.start()]
-    return html
+    lower = html.lower()
+    out, pos, tags, size = [], 0, 0, len(html)
+    while pos < size:
+        lt = html.find(b"<", pos)
+        if lt < 0:
+            break
+        tags += 1
+        if tags >= NEWS_EXTRACT_MAX_TAGS:
+            out.append(html[pos:lt])
+            return b"".join(out)
+        if html.startswith(b"<!--", lt):
+            end = html.find(b"-->", lt + 4)
+            end = size if end < 0 else end + 3
+            out.append(html[pos:end])
+            pos = end
+            continue
+        name = _NAME_RE.match(html, lt + 1)
+        if name is None:
+            out.append(html[pos:lt + 1])
+            pos = lt + 1
+            continue
+        rest = _TAG_REST_RE.match(html, name.end())
+        if rest is None:
+            # The page (as cut) ends inside this tag: nothing after it.
+            out.append(html[pos:lt])
+            return b"".join(out)
+        gt = rest.end() - 1
+        if gt - lt > NEWS_EXTRACT_MAX_TAG_BYTES:
+            out.append(html[pos:lt])
+            out.append(b"<" + name.group(0) + b">")
+        else:
+            out.append(html[pos:gt + 1])
+        pos = gt + 1
+        tag = lower[name.start():name.end()]
+        if tag in (b"script", b"style"):
+            close = lower.find(b"</" + tag, pos)
+            end = size if close < 0 else close
+            out.append(html[pos:end])
+            pos = end
+    out.append(html[pos:])
+    return b"".join(out)
 
 
 def _joined(blocks):
@@ -598,25 +799,41 @@ def _joined(blocks):
     return "\n\n".join(out)
 
 
+def _read(html, encoding, started, seconds):
+    """The page read by _Reader, fed a piece at a time so the clock is
+    looked at during the parse too. Raises ExtractionTooSlow."""
+    reader = _Reader(started, seconds)
+    text = _decode(_bounded(html), encoding)
+    try:
+        for at in range(0, len(text), _FEED_CHARS):
+            if time.monotonic() - started > seconds:
+                raise ExtractionTooSlow()
+            reader.feed(text[at:at + _FEED_CHARS])
+        reader.close()
+        reader._flush()
+    except _Stop:
+        pass
+    if time.monotonic() - started > seconds:
+        raise ExtractionTooSlow()
+    return reader
+
+
 def extract(html, encoding=None, seconds=NEWS_EXTRACT_SECONDS):
-    """(text, page_date) of an article page, in one pass over it: the
-    <article> with the most paragraph text, else the <main>, else the
-    parent element holding the most <p> text; navigation, scripts, forms
-    and the like left out, whitespace collapsed, paragraphs kept apart, at
-    most NEWS_TEXT_CHARS. A paragraph or article inside another counts as
-    part of the outer one. The page date comes from the page's metadata,
-    else from the first <time datetime> inside the chosen article or main
-    (never from navigation). Raises ExtractionTooSlow past *seconds*."""
-    import warnings
-    from bs4 import BeautifulSoup
+    """(text, page_date) of an article page, read in one pass as it is
+    parsed: the <article> with the most paragraph text, else the <main>,
+    else the parent element holding the most <p> text; navigation,
+    scripts, forms and the like left out, whitespace collapsed, paragraphs
+    kept apart, at most NEWS_TEXT_CHARS. A paragraph or article inside
+    another counts as part of the outer one. The page date comes from the
+    page's metadata, else from the first <time datetime> inside the chosen
+    article or main (never from navigation). Raises ExtractionTooSlow past
+    *seconds*, the parse included."""
     from backend.utils.news_feeds import parse_date
     started = time.monotonic()
-    html = _bounded(html)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        soup = BeautifulSoup(html, "html.parser", from_encoding=encoding)
-    page_date = _meta_date(soup)
-    paragraphs, loose, times, articles, mains = _walk(soup, started, seconds)
+    reader = _read(html, encoding, started, seconds)
+    page_date = reader.page_date()
+    paragraphs, loose, times = reader.paragraphs, reader.loose, reader.times
+    articles, mains = reader.articles, reader.mains
 
     def members(index, container):
         return [e[0] for e in paragraphs if e[index] is container]

@@ -353,14 +353,67 @@ def _bounded_run(html, limit_seconds=1.0, limit_mb=40):
     "<article><p>x</p>" * 60_000,
     "<div>" * 100_000 + "<p>" + "word " * 200,
     "<b>x</b>" * 200_000,
+    "<div>" * 7_500 + "x</q>" * 7_498,
+    "<div>" * 7_500 + "x<!--c-->" * 7_498,
+    "<div>" * 7_500 + "x<br>" * 7_498,
+    "<p " + " ".join(f"a{i}=1" for i in range(120_000)) + ">hi</p>",
+    "<p " + " ".join(f'a{i}="x>y"' for i in range(60_000)) + ">hi</p>",
+    "".join(f'<span a{i}="{"v" * 40}">' for i in range(14_999)),
+    "<p>" + "&#65;" * 200_000,
+    "<!--" * 14_000 + "x" * 900_000,
 ], ids=["p-8k", "p-250k", "article-4k", "article-60k", "div-100k",
-        "flat-200k"])
+        "flat-200k", "deep-text-nodes", "deep-comments", "deep-void",
+        "attrs-120k", "attrs-quoted", "long-attrs-15k", "charrefs-1mb",
+        "comment-openers"])
 def test_deeply_nested_or_huge_pages_stay_fast_and_small(html):
     """Nested paragraphs and articles (an unclosed <p> nests the next one)
     and pages of many tags: one pass, well under a second, bounded
     memory, at most NEWS_TEXT_CHARS of text."""
     text = _bounded_run(html)
     assert len(text) <= nt.NEWS_TEXT_CHARS
+
+
+def test_a_long_tag_keeps_its_name_and_the_page_its_text():
+    page = ("<html><body><article><p " + "data-x='1' " * 2_000 + ">"
+            + "The article's paragraph, with words. " * 20
+            + "</p></article></body></html>")
+    text, _ = nt.extract(page.encode())
+    assert text.startswith("The article's paragraph")
+
+
+def test_a_script_or_comment_holding_angle_brackets_is_passed_over():
+    script = "<script>if (a<b) {" + "x = 1; " * 1_000 + "}</script>"
+    page = ("<html><body>" + script + "<!-- a<b " + "y " * 3_000 + "-->"
+            "<article>" + BODY + "</article></body></html>")
+    text, _ = nt.extract(page.encode())
+    assert text.startswith("The article's paragraph")
+    assert "x = 1" not in text and "y y" not in text
+
+
+def test_a_json_ld_block_that_cannot_be_read_is_skipped():
+    page = ('<html><head><script type="application/ld+json">'
+            + "[" * 100_000 + '</script><script type="application/ld+json">'
+            '{"datePublished": "2026-11-29T07:30:00Z"}</script></head>'
+            "<body><article>" + BODY + "</article></body></html>")
+    text, date = nt.extract(page.encode())
+    assert text.startswith("The article's paragraph")
+    assert date == datetime(2026, 11, 29, 7, 30)
+
+
+def test_the_time_limit_covers_the_parse():
+    page = ("<article>" + "<p>word</p>" * 5_000 + "</article>").encode()
+    started = time.monotonic()
+    with pytest.raises(nt.ExtractionTooSlow):
+        nt.extract(page, seconds=0)
+    assert time.monotonic() - started < 0.5
+
+
+def test_unclosed_paragraphs_are_paragraphs_each():
+    page = ("<html><body><article>"
+            + "<p>A paragraph with enough words in it to count. " * 400
+            + "</article></body></html>")
+    text, _ = nt.extract(page.encode())
+    assert text.startswith("A paragraph") and "\n\n" in text
 
 
 def test_a_nested_paragraph_counts_once():
