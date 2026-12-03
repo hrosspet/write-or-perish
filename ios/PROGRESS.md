@@ -1206,8 +1206,9 @@ On the web (#817) Glean reads one of three sources inside the experiment (server
 admins only): People (the Community Archive's tweets, Glean as before), News (the last day of news articles)
 and World risks (the Sentinel monitor's digest). The app does the same. Everything keys off the user's
 `glean_sources` / `glean_source` / `glean_source_choices`, which the server sends only inside the experiment:
-without them the app is exactly as before (People on `/api/read/from-node/<id>`, plain "Glean", no row, no
-list, no Account section, the tweet pick card unchanged). No server change.
+without them the app is as before (People on `/api/read/from-node/<id>`, plain "Glean", no row, no list, no
+Account section). One change is for every Glean user, as on the web since #817: the bookmark on every pick card,
+tweet picks included. No server change.
 
 - Models: `Core/Models/GleanSources.swift` (`GleanSourceRow`, `GleanSourceChoice`, `GleanSourcesAnswer` for
   `GET /api/read/sources`, `LooreRead` for `loore_read`, `PickSaveAnswer`; `GleanSources` holds the names, the
@@ -1215,7 +1216,7 @@ list, no Account section, the tweet pick card unchanged). No server change.
   News / World risks refusal codes). `CurrentUser` decodes the three fields; `UserCapabilities` derives
   `gleanSources` (a key the app has no route for is left out), `gleanSource` (the user's while it is offered,
   else the first), `gleanEnabled` (at least one enabled source; without the fields `glean_enabled` as before),
-  `choosesGleanSource` (two or more) and `gleanSourcesSent`. `NodeDetail`: `glean_source`, `news_window`,
+  `choosesGleanSource` (two or more). `NodeDetail`: `glean_source`, `news_window`,
   `world_risks_window` (`NewsWindow`); `QuotedExternal`: `saved`, `loore_read`; `ExternalItem`: `loore_read`.
 - Choosing: `AppState.setGleanSource` changes `user.glean_source` at once (every screen follows) and saves it
   (`PUT /api/dashboard/user {glean_source}`); an answer that comes back after a later choice is dropped.
@@ -1240,8 +1241,8 @@ list, no Account section, the tweet pick card unchanged). No server change.
   "… the outlet's description only: <why>.", "Summary by Sentinel · via Sentinel"), the text, "Open original ↗",
   "Discussion ↗" where Sentinel has one, the read toggle, `PickSaveBookmark`, and `PickVerdictView` naming "The
   article" / "The item". The bookmark (`POST` / `DELETE /api/external/items/<id>/save`, owner only) is on every
-  article pick, and on a tweet pick only inside the experiment (the web shows it on every pick; Needs Peter in
-  the PR). The reference page shows `LooreReadLine` and "Discussion ↗", and names an unsaved pick "Article from
+  gleaning's pick, tweet picks included, for every Glean user, as on the web (Peter asked for the bookmark on
+  pick cards; #817 put it outside the switch). The reference page shows `LooreReadLine` and "Discussion ↗", and names an unsaved pick "Article from
   <site>" / "Item of Sentinel's digest". Prompt tags: "Glean: News", "Glean: World risks".
 - Account: "What Glean reads" (inside the experiment, while Glean is on): a pill switch per source
   (`LoorePillToggleStyle`) with its one-line "about", the server's note under one Loore cannot offer (dimmed,
@@ -1252,7 +1253,9 @@ list, no Account section, the tweet pick card unchanged). No server change.
   sources, and its hint names what it finds. A News / World risks refusal (`news_glean_empty`, `news_glean_done`,
   `world_risks_empty`, `world_risks_done`) shows the server's words ("Nothing new to glean there yet." without
   them) and the Voice screen stays, as the web's Voice page does; it is not said aloud (the web says nothing).
-  The lock screen's Glean button keeps the label "Glean" and gleans the chosen source.
+  The lock screen's Glean button keeps the label "Glean" and gleans the chosen source; a News / World risks
+  refusal there (the app in the background) also comes as a notification, "Nothing new to glean" with the
+  server's sentence (`LocalNotice.gleanNothingNew`), since a toast is not seen on a locked phone.
 - Deviations: the thread page has no Glean group at its top (the web's), so the ⋯ menu entry is where a
   Reflect thread chooses the source; the "about" lines (the web's tooltips on the home card) are under the
   Account switches and in VoiceOver hints; the head's "N articles" / "N items" (the web still says tweets).
@@ -1261,6 +1264,11 @@ list, no Account section, the tweet pick card unchanged). No server change.
   `quote.openDiscussion`, `reference.openDiscussion`, `account.gleanSource.<key>`.
 - Tests: `GleanSourcesTests.swift` (`GleanSourcesModelTests`, `GleanSourcesReplyTests`, `GleanArticleCardTests`,
   `GleanSourcesThreadTests`, `GleanSourcesAccountTests`), `GleanSourcesRenderingTests.swift` (the card at most
-  16 pt taller; the pieces drawn in light and dark), four in `VoiceTurnTests`. Seen in simulator renders of the
+  16 pt taller; the pieces drawn in light and dark), five in `VoiceTurnTests`. Seen in simulator renders of the
   card, the list, the window lines, both article cards, a news gleaning's thread page and Account (stubbed
   answers); not run against a backend with the switch on, and not on a phone.
+- Review of #823: the lock-screen refusal's notification (above); the checked row of the list beside Glean
+  saves nothing (`ThreadModel.gleanSourceListChose`; under an older People gleaning, tapping People no longer
+  makes People the user's source); an Account save sends every ticked source the server listed, those the app
+  does not know included, and the last-source lock counts them (`AccountModel.isLastGleanSource`); the bookmark
+  on tweet picks for every Glean user. Four more tests.
