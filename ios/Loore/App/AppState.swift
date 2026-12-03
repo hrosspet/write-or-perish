@@ -397,6 +397,41 @@ final class AppState {
         _ = try? await updateUser(["craft_mode": .bool(on)])
     }
 
+    /// The source the Glean button gleans (NEWS_GLEAN_V1; web `saveGleanSource`):
+    /// chosen at once on every screen, then remembered on the server, whose answer
+    /// replaces the user unless another source was chosen meanwhile (the later
+    /// choice wins). A failed save keeps the choice until the user loads again.
+    func setGleanSource(_ key: String) {
+        user?.gleanSource = key
+        let api = api
+        Task { [weak self] in
+            let answer: UpdateUserResponse? = try? await api.put(APIPath.user, json: .object(["glean_source": .string(key)]))
+            guard let self, let answer, self.user?.gleanSource == key else { return }
+            self.replaceUser(answer.user)
+        }
+    }
+
+    /// What is waiting in each of Glean's sources ("635 articles, last day"), from
+    /// `GET /api/read/sources`: the last answer, kept for every Glean control in
+    /// the app, so a list opens with its lines at once (web GleanSourceGroup
+    /// `lastWaiting`). Nil until the first answer; a list never waits for it.
+    private(set) var gleanWaiting: [String: String]?
+    @ObservationIgnored private var gleanWaitingTask: Task<Void, Never>?
+
+    /// Asks for the lines again (when a Glean control with a choice appears, and
+    /// when its list opens). One request at a time; a failed one keeps the last answer.
+    func refreshGleanWaiting() {
+        guard gleanWaitingTask == nil else { return }
+        let api = api
+        gleanWaitingTask = Task { [weak self] in
+            let answer: GleanSourcesAnswer? = try? await api.get(APIPath.readSources)
+            // Signed out meanwhile: the reset cleared the task and the lines.
+            guard let self, !Task.isCancelled else { return }
+            if let answer { self.gleanWaiting = answer.lines }
+            self.gleanWaitingTask = nil
+        }
+    }
+
     // MARK: Navigation
 
     func open(_ route: AppRoute) {
@@ -536,6 +571,9 @@ final class AppState {
         SpendCap.liftsWithPayment = false
         pendingUpdates = nil
         updatesFetched = false
+        gleanWaitingTask?.cancel()
+        gleanWaitingTask = nil
+        gleanWaiting = nil
         pendingLandingPath = nil
         router.reset()
         toasts.clear()

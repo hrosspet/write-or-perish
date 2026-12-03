@@ -154,6 +154,9 @@ private struct AccountForm: View {
             selectRow("Default privacy", field: "default_privacy_level", helper: "Default visibility for new entries.",
                       options: [("private", "Private"), ("public", "Public")],
                       value: user.defaultPrivacyLevel.rawString) { .string($0) }
+            if let choices = model.gleanSourceChoices {
+                gleanSourcesRow(choices).id("glean")
+            }
             if user.externalContentAvailable {
                 AccountRow(label: "External references") {
                     onOffSelect(field: "external_content_enabled", isOn: user.externalContentEnabled, onTitle: "On (experimental)")
@@ -308,6 +311,48 @@ private struct AccountForm: View {
                         placeholder: "Not answered yet")
                 .accessibilityLabel("Start from your tweets")
                 .accessibilityIdentifier("account.tweetSeed")
+        }
+    }
+
+    /// "What Glean reads" (NEWS_GLEAN_V1, web AccountPage): a switch per source,
+    /// each with what it is. Off, a source is absent from every Glean menu. One
+    /// Loore cannot offer yet is dimmed, with the server's reason. The last one on
+    /// stays on while Glean is on (the server refuses an empty list).
+    private func gleanSourcesRow(_ choices: [GleanSourceChoice]) -> some View {
+        let saving = model.isSaving("glean_sources")
+        return AccountRow(label: "What Glean reads",
+                          message: model.gleanSourcesError.map { AccountModel.Message(kind: .error, text: $0) }) {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(choices, id: \.key) { choice in
+                    let last = model.isLastGleanSource(choice)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Toggle(isOn: Binding(get: { choice.ticked }, set: { on in
+                            guard on != choice.ticked else { return }
+                            Task { await model.saveGleanSources(switching: choice.key, on: on) }
+                        })) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(choice.name)
+                                    .font(LooreFont.sans(15.2, .light))
+                                    .foregroundStyle(choice.available ? LooreColor.textPrimary : LooreColor.textMuted)
+                                if let about = GleanSources.about[choice.key] {
+                                    Text(about).helperStyle()
+                                }
+                            }
+                        }
+                        .toggleStyle(.loorePill)
+                        .disabled(!choice.available || saving || last)
+                        .opacity(choice.available ? 1 : 0.5)
+                        .accessibilityHint(last ? AccountModel.lastGleanSourceHint : "")
+                        .accessibilityIdentifier("account.gleanSource.\(choice.key)")
+                        if let note = choice.note {
+                            Text(note).helperStyle()
+                        }
+                        if last {
+                            Text(AccountModel.lastGleanSourceHint).helperStyle()
+                        }
+                    }
+                }
+            }
         }
     }
 

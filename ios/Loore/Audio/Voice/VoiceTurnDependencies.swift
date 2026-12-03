@@ -23,7 +23,9 @@ protocol VoiceBackend: AnyObject {
     /// `POST /api/read/from-node/<id>` with `{}`: a glean under the node, a live
     /// call on the server's default model (the Voice screen has no picker, as on
     /// the web; the default is what `suggested-model?purpose=read` names).
-    func startGlean(nodeId: Int) async throws -> GleanStartResponse
+    /// `source` (NEWS_GLEAN_V1) "news" or "world_risks" posts to that source's
+    /// route instead; nil or "people" is the tweets' route.
+    func startGlean(nodeId: Int, source: String?) async throws -> GleanStartResponse
     /// `POST /api/nodes/<id>/tts`: `.ready(url)` for 200, `.started` for 202.
     func requestTTS(nodeId: Int) async throws -> TTSTriggerOutcome
     func ttsStatus(nodeId: Int) async throws -> TTSStatus
@@ -192,6 +194,9 @@ enum LocalNotice: String {
     case recordFailed = "org.loore.voice.record-failed"
     /// A lock-screen Glean that could not start (#475; the reason goes in the body).
     case gleanFailed = "org.loore.voice.glean-failed"
+    /// A lock-screen Glean of News or World risks (NEWS_GLEAN_V1) refused because
+    /// the source has nothing (more) to read; the server's sentence is the body.
+    case gleanNothingNew = "org.loore.voice.glean-nothing-new"
 
     var title: String {
         switch self {
@@ -201,6 +206,7 @@ enum LocalNotice: String {
         case .resumeFailed: return "The recording could not resume"
         case .recordFailed: return "Loore could not start recording"
         case .gleanFailed: return "Loore could not start the glean"
+        case .gleanNothingNew: return "Nothing new to glean"
         }
     }
 
@@ -216,6 +222,8 @@ enum LocalNotice: String {
             return "The microphone did not restart. Open Loore and press Resume; everything up to the pause is saved."
         case .recordFailed, .gleanFailed:
             return "Open Loore and try again."
+        case .gleanNothingNew:
+            return GleanSources.nothingNewText
         }
     }
 }
@@ -283,8 +291,8 @@ final class LiveVoiceBackend: VoiceBackend {
         try await api().get(APIPath.llmStatus(nodeId), poll: true)
     }
 
-    func startGlean(nodeId: Int) async throws -> GleanStartResponse {
-        try await api().post(APIPath.readFromNode(nodeId), json: GleanRequest.body(model: nil))
+    func startGlean(nodeId: Int, source: String?) async throws -> GleanStartResponse {
+        try await api().post(GleanSources.path(source, nodeId: nodeId), json: GleanRequest.body(model: nil))
     }
 
     func requestTTS(nodeId: Int) async throws -> TTSTriggerOutcome {
