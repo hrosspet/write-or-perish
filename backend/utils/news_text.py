@@ -1,0 +1,513 @@
+"""Article text for the news glean's second step (NEWS_GLEAN_V1,
+NEWS_GLEAN_STEPS = 2; experimental).
+
+The first step shortlists the day's articles from their titles and the
+feeds' descriptions; for the shortlist, this module reads each article's
+own page once and keeps its text on the shared NewsItem row (a cache: a
+second user's glean reads it from there). The text is only ever model
+input for that second step. It is never copied into a user's row and
+never shown as a copy of the article: a pick's card keeps the title, the
+outlet, the feed's description and the link, and a later turn gets the
+pick back by the same (news_glean.render_news_reply_for_model).
+
+How a page is read, all of it required:
+
+- Loore says who it is (USER_AGENT, no browser disguise), sends no
+  cookies, and reads no mirror and no paywall workaround: only the URL
+  the feed gave, and the redirects that URL answers with.
+- robots.txt is obeyed, per host, cached for the run (RobotsCache): a
+  disallowed path, a robots.txt that answers 401/403, or one that cannot
+  be read (5xx, timeout, connection refused) means the page is not
+  fetched; a robots.txt that does not exist (404 and other 4xx) allows.
+- Only http and https, only ports 80 and 443, no user names in URLs. The
+  host is resolved first and every address it resolves to must be a
+  public one: private, loopback, link-local, multicast, reserved and
+  unspecified addresses are refused, IPv4 and IPv6 (an IPv4-mapped IPv6
+  address is judged as its IPv4 address). The request is then sent to
+  the address that was checked (PinnedAdapter: TLS still checks the
+  certificate against the host name), so a second DNS answer cannot send
+  it elsewhere. Redirects are followed by hand, at most
+  NEWS_TEXT_MAX_REDIRECTS, and each hop is checked again the same way,
+  robots.txt included.
+- NEWS_TEXT_TIMEOUT_SECONDS per request, the body streamed and refused
+  past NEWS_TEXT_MAX_BYTES, and only a text/html answer is read.
+- At most NEWS_TEXT_PER_HOST requests to one host at a time, a pool of
+  NEWS_TEXT_POOL, and the whole fetch stops waiting after
+  NEWS_TEXT_DEADLINE_SECONDS: an article not read by then goes into the
+  second step with its description only.
+- One attempt per article per day (NewsItem.text_fetched_at).
+
+Extraction uses BeautifulSoup only: the <article> with the most paragraph
+text, else <main>, else the parent holding the most <p> text; script,
+style, nav, aside, footer and forms dropped; whitespace collapsed. Under
+NEWS_TEXT_MIN_CHARS is a failure ('too_short'), and the description
+stays. When the page states a published date at least a day older than
+the feed's, the page's date is kept (old news republished in a feed).
+"""
+import ipaddress
+import logging
+import re
+import socket
+import threading
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, wait
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Optional
+from urllib import robotparser
+from urllib.parse import urljoin, urlsplit, urlunsplit
+
+log = logging.getLogger(__name__)
+
+# ── Heuristics and limits (each named in the PR) ───────────────────────
+USER_AGENT = "LooreNewsReader/0.1 (+https://loore.org)"
+# The token robots.txt rules are matched against.
+ROBOTS_AGENT = "LooreNewsReader"
+NEWS_TEXT_TIMEOUT_SECONDS = 10
+NEWS_TEXT_MAX_BYTES = 2 * 1024 * 1024
+NEWS_ROBOTS_MAX_BYTES = 512 * 1024
+NEWS_TEXT_MAX_REDIRECTS = 3
+# Less extracted text than this is a menu or a teaser, not the article.
+NEWS_TEXT_MIN_CHARS = 400
+# The most of an article's text kept and shown to the model.
+NEWS_TEXT_CHARS = 6000
+NEWS_TEXT_POOL = 8
+NEWS_TEXT_PER_HOST = 2
+# The whole fetch for one glean waits at most this long (the user waits
+# for the glean): about a minute and a quarter.
+NEWS_TEXT_DEADLINE_SECONDS = 75
+# A failed page is tried again after this long, not sooner.
+NEWS_TEXT_RETRY_AFTER = timedelta(days=1)
+# A page date this much older than the feed's replaces it.
+NEWS_PAGE_DATE_OLDER_BY = timedelta(days=1)
+
+ALLOWED_PORTS = (80, 443)
+REDIRECT_CODES = (301, 302, 303, 307, 308)
+# Statuses that need no fetch: text already read, or text from the feed.
+HAVE_TEXT = ("ok", "feed")
+
+_SPACE_RE = re.compile(r"\s+")
+
+
+class Blocked(Exception):
+    """A URL Loore does not request (scheme, port, credentials, or an
+    address that is not public). Its text is a short label."""
+
+
+class TooLarge(Exception):
+    pass
+
+
+@dataclass
+class PageResult:
+    status: str
+    text: Optional[str] = None
+    page_date: Optional[datetime] = None
+
+
+# ── Where a request may go ─────────────────────────────────────────────
+
+def _address_is_public(address):
+    ip = ipaddress.ip_address(address.split("%", 1)[0])
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not (ip.is_private or ip.is_loopback or ip.is_link_local
+                or ip.is_multicast or ip.is_reserved or ip.is_unspecified
+                or not ip.is_global)
+
+
+def resolve_public(host, port):
+    """The addresses *host* resolves to, when every one of them is public;
+    raises Blocked otherwise (or when it does not resolve)."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError) as e:
+        raise Blocked("unresolved") from e
+    addresses = sorted({info[4][0] for info in infos})
+    if not addresses:
+        raise Blocked("unresolved")
+    for address in addresses:
+        try:
+            public = _address_is_public(address)
+        except ValueError as e:
+            raise Blocked("address") from e
+        if not public:
+            raise Blocked("address")
+    return addresses
+
+
+def check_url(url):
+    """(scheme, host, port, netloc, address) for a URL Loore may request:
+    http or https, port 80 or 443, no user name, a host whose every
+    address is public. Raises Blocked."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError as e:
+        raise Blocked("url") from e
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise Blocked("scheme")
+    if parts.username or parts.password:
+        raise Blocked("credentials")
+    host = parts.hostname
+    if not host:
+        raise Blocked("url")
+    port = port or (443 if scheme == "https" else 80)
+    if port not in ALLOWED_PORTS:
+        raise Blocked("port")
+    addresses = resolve_public(host, port)
+    netloc = host if (parts.port is None) else f"{host}:{port}"
+    if ":" in host:
+        netloc = f"[{host}]" if parts.port is None else f"[{host}]:{port}"
+    return scheme, host, port, netloc, addresses[0]
+
+
+# ── One request, to the checked address ───────────────────────────────
+
+def _pinned_adapter(host):
+    """A requests adapter whose TLS handshake names *host* (SNI) and checks
+    the certificate against it while the connection goes to the URL's
+    address: the request is sent to the address that was checked."""
+    from requests.adapters import HTTPAdapter
+
+    class PinnedAdapter(HTTPAdapter):
+        def build_connection_pool_key_attributes(self, request, verify,
+                                                 cert=None):
+            host_params, pool_kwargs = (
+                super().build_connection_pool_key_attributes(
+                    request, verify, cert))
+            if host_params.get("scheme") == "https":
+                pool_kwargs["server_hostname"] = host
+                pool_kwargs["assert_hostname"] = host
+            return host_params, pool_kwargs
+
+    return PinnedAdapter(max_retries=0)
+
+
+def pinned_get(url, checked, accept):
+    """GET *url* at the address *checked* (check_url's answer): no
+    redirects followed, no cookies, no proxy from the environment, the
+    honest User-Agent. Returns the streamed response."""
+    import requests
+    scheme, host, port, netloc, address = checked
+    parts = urlsplit(url)
+    target_host = f"[{address}]" if ":" in address else address
+    if parts.port is not None:
+        target_host = f"{target_host}:{port}"
+    target = urlunsplit((scheme, target_host, parts.path or "/",
+                         parts.query, ""))
+    session = requests.Session()
+    session.trust_env = False
+    session.mount("https://", _pinned_adapter(host))
+    try:
+        resp = session.get(
+            target, headers={"User-Agent": USER_AGENT, "Host": netloc,
+                             "Accept": accept,
+                             "Accept-Language": "en;q=1, *;q=0.5"},
+            timeout=NEWS_TEXT_TIMEOUT_SECONDS, stream=True,
+            allow_redirects=False)
+    except Exception:
+        session.close()
+        raise
+    # Closed with the response (close_response): the body is streamed.
+    resp.loore_session = session
+    return resp
+
+
+def close_response(resp):
+    resp.close()
+    session = getattr(resp, "loore_session", None)
+    if session is not None:
+        session.close()
+
+
+def read_capped(resp, limit):
+    declared = resp.headers.get("Content-Length")
+    if declared and declared.isdigit() and int(declared) > limit:
+        raise TooLarge()
+    chunks, size = [], 0
+    for chunk in resp.iter_content(chunk_size=65536):
+        size += len(chunk)
+        if size > limit:
+            raise TooLarge()
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+# ── robots.txt ─────────────────────────────────────────────────────────
+
+class RobotsCache:
+    """robots.txt per scheme and host, for one run. *get* is the request
+    function (pinned_get; tests pass their own)."""
+
+    def __init__(self, get=None):
+        self._get = get or pinned_get
+        self._lock = threading.Lock()
+        self._host_locks = {}
+        self._rules = {}
+
+    def allows(self, url, checked):
+        scheme, host, port, netloc, _address = checked
+        key = f"{scheme}://{netloc}"
+        with self._lock:
+            host_lock = self._host_locks.setdefault(key, threading.Lock())
+        with host_lock:
+            if key not in self._rules:
+                self._rules[key] = self._load(key, checked)
+        rules = self._rules[key]
+        if rules is None:  # unreadable or forbidden: no fetch
+            return False
+        return rules.can_fetch(ROBOTS_AGENT, url)
+
+    def _load(self, base, checked):
+        """A RobotFileParser for *base*, or None when the page may not be
+        fetched (robots.txt answered 401/403, 5xx, or could not be read).
+        Follows its redirects as a page's are followed, each hop checked."""
+        url = base + "/robots.txt"
+        try:
+            for _hop in range(NEWS_TEXT_MAX_REDIRECTS + 1):
+                resp = self._get(url, checked, "text/plain, */*;q=0.1")
+                try:
+                    if resp.status_code in REDIRECT_CODES:
+                        location = resp.headers.get("Location")
+                        if not location:
+                            return None
+                        url = urljoin(url, location)
+                        checked = check_url(url)
+                        continue
+                    status = resp.status_code
+                    if status in (401, 403) or status >= 500:
+                        return None
+                    rules = robotparser.RobotFileParser()
+                    if status >= 400:
+                        rules.parse([])  # no robots.txt: everything allowed
+                        return rules
+                    body = read_capped(resp, NEWS_ROBOTS_MAX_BYTES)
+                    rules.parse(body.decode("utf-8", "replace").splitlines())
+                    return rules
+                finally:
+                    close_response(resp)
+            return None
+        except Exception as e:  # noqa: BLE001 - unreadable: no fetch
+            log.info("robots.txt of %s unreadable (%s)", base,
+                     type(e).__name__)
+            return None
+
+
+# ── Extraction ─────────────────────────────────────────────────────────
+
+_DROP = ("script", "style", "nav", "aside", "footer", "form", "noscript",
+         "template", "svg", "iframe")
+
+
+def _clean(text):
+    return _SPACE_RE.sub(" ", text or "").strip()
+
+
+def _paragraphs_text(container):
+    paras = [_clean(p.get_text(" ")) for p in container.find_all("p")]
+    return "\n\n".join(p for p in paras if p)
+
+
+def _page_date(soup):
+    from backend.utils.news_feeds import parse_date
+    for attrs in ({"property": "article:published_time"},
+                  {"name": "article:published_time"},
+                  {"itemprop": "datePublished"}):
+        meta = soup.find("meta", attrs=attrs)
+        if meta and meta.get("content"):
+            found = parse_date(meta["content"])
+            if found:
+                return found
+    tag = soup.find("time", attrs={"datetime": True})
+    return parse_date(tag["datetime"]) if tag else None
+
+
+def extract(html, encoding=None):
+    """(text, page_date) of an article page: the <article> with the most
+    paragraph text, else <main>, else the parent element holding the
+    most <p> text; navigation, scripts, forms and the like dropped,
+    whitespace collapsed, paragraphs kept apart."""
+    import warnings
+    from bs4 import BeautifulSoup
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        soup = BeautifulSoup(html, "html.parser", from_encoding=encoding)
+    page_date = _page_date(soup)
+    for tag in soup(_DROP):
+        tag.decompose()
+    text = ""
+    articles = soup.find_all("article")
+    if articles:
+        best = max(articles, key=lambda a: len(_paragraphs_text(a)))
+        text = _paragraphs_text(best) or _clean(best.get_text(" "))
+    if not text:
+        main = soup.find("main")
+        if main is not None:
+            text = _paragraphs_text(main) or _clean(main.get_text(" "))
+    if not text:
+        totals = {}
+        for p in soup.find_all("p"):
+            parent = p.parent
+            if parent is None:
+                continue
+            entry = totals.setdefault(id(parent), [parent, 0])
+            entry[1] += len(_clean(p.get_text(" ")))
+        if totals:
+            parent = max(totals.values(), key=lambda e: e[1])[0]
+            text = _paragraphs_text(parent)
+    return text, page_date
+
+
+# ── One article ────────────────────────────────────────────────────────
+
+class HostSlots:
+    """At most NEWS_TEXT_PER_HOST requests to one host at a time."""
+
+    def __init__(self, per_host=NEWS_TEXT_PER_HOST):
+        self._per_host = per_host
+        self._lock = threading.Lock()
+        self._slots = {}
+
+    def slot(self, host):
+        with self._lock:
+            return self._slots.setdefault(
+                host, threading.BoundedSemaphore(self._per_host))
+
+
+def _failure_label(e):
+    import requests
+    if isinstance(e, Blocked):
+        return f"blocked_{e}"[:32]
+    if isinstance(e, TooLarge):
+        return "too_large"
+    if isinstance(e, requests.Timeout):
+        return "timeout"
+    if isinstance(e, requests.exceptions.SSLError):
+        return "tls"
+    if isinstance(e, requests.ConnectionError):
+        return "connect"
+    return f"error_{type(e).__name__}"[:32]
+
+
+def _answer(resp, current):
+    """What one response says: ("redirect", next URL), ("fail", status),
+    or ("page", (body, encoding)) for a 200 text/html body within the cap."""
+    if resp.status_code in REDIRECT_CODES:
+        location = resp.headers.get("Location")
+        if not location:
+            return "fail", "http_redirect"
+        return "redirect", urljoin(current, location)
+    if resp.status_code != 200:
+        return "fail", f"http_{resp.status_code}"
+    content_type = resp.headers.get("Content-Type") or ""
+    if content_type.split(";")[0].strip().lower() != "text/html":
+        return "fail", "not_html"
+    body = read_capped(resp, NEWS_TEXT_MAX_BYTES)
+    encoding = (getattr(resp, "encoding", None)
+                if "charset" in content_type.lower() else None)
+    return "page", (body, encoding)
+
+
+def fetch_article(url, robots, slots, get=None):
+    """Read one article's page by the rules in the module docstring.
+    Returns a PageResult; never raises (a failure is its status)."""
+    get = get or pinned_get
+    current = url
+    try:
+        for _hop in range(NEWS_TEXT_MAX_REDIRECTS + 1):
+            checked = check_url(current)
+            if not robots.allows(current, checked):
+                return PageResult("robots")
+            with slots.slot(checked[1]):
+                resp = get(current, checked,
+                           "text/html, application/xhtml+xml;q=0.9")
+                try:
+                    kind, value = _answer(resp, current)
+                finally:
+                    close_response(resp)
+            if kind == "redirect":
+                current = value
+                continue
+            if kind == "fail":
+                return PageResult(value)
+            text, page_date = extract(*value)
+            if len(text) < NEWS_TEXT_MIN_CHARS:
+                return PageResult("too_short", page_date=page_date)
+            return PageResult("ok", text[:NEWS_TEXT_CHARS], page_date)
+        return PageResult("too_many_redirects")
+    except Exception as e:  # noqa: BLE001 - a failure is the result
+        return PageResult(_failure_label(e))
+
+
+# ── The shortlist ──────────────────────────────────────────────────────
+
+def needs_fetch(item, now):
+    """Whether *item*'s page is to be read now: no text yet, not a source
+    whose text comes from its feed, and not tried in the last day."""
+    if item.text_status in HAVE_TEXT:
+        return False
+    if item.text_fetched_at is not None and (
+            now - item.text_fetched_at < NEWS_TEXT_RETRY_AFTER):
+        return False
+    return True
+
+
+def ensure_texts(items, now=None, deadline=NEWS_TEXT_DEADLINE_SECONDS,
+                 fetch=None, get=None, pool=NEWS_TEXT_POOL,
+                 per_host=NEWS_TEXT_PER_HOST):
+    """Read the pages of *items* (NewsItem rows) that need it, in parallel,
+    and write what was read to the rows (text, text_status,
+    text_fetched_at, and an older page date): the caller commits. Waits
+    at most *deadline* seconds; an article still being read then is
+    marked 'timeout' and goes on with its description, one not started is
+    left for the next glean. Only this thread touches the database: the
+    workers read pages and return results. Returns a Counter of the
+    outcome per article ('cached' for one that had its text already)."""
+    now = now or datetime.utcnow()
+    fetch = fetch or fetch_article
+    outcome = Counter()
+    todo = []
+    for item in items:
+        if item.text_status in HAVE_TEXT and item.text:
+            outcome["cached"] += 1
+        elif needs_fetch(item, now):
+            todo.append(item)
+        else:
+            outcome["skipped"] += 1
+    if not todo:
+        return outcome
+    robots = RobotsCache(get=get)
+    slots = HostSlots(per_host)
+    executor = ThreadPoolExecutor(max_workers=max(1, pool),
+                                  thread_name_prefix="news-text")
+    try:
+        futures = {executor.submit(fetch, item.url, robots, slots, get): item
+                   for item in todo}
+        done, pending = wait(futures, timeout=deadline)
+        for future in done:
+            _apply(futures[future], future.result(), now, outcome)
+        for future in pending:
+            item = futures[future]
+            if future.cancel():
+                outcome["not_started"] += 1
+                continue
+            item.text_status = "timeout"
+            item.text_fetched_at = now
+            outcome["timeout"] += 1
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+    log.info("News texts: %s", dict(outcome))
+    return outcome
+
+
+def _apply(item, result, now, outcome):
+    item.text_fetched_at = now
+    item.text_status = result.status[:32]
+    if result.status == "ok":
+        item.text = result.text
+    if (result.page_date is not None and item.published_at is not None
+            and item.published_at - result.page_date >= NEWS_PAGE_DATE_OLDER_BY):
+        item.published_at = result.page_date
+    outcome[result.status] += 1

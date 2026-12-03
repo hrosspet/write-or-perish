@@ -2859,6 +2859,20 @@ class NewsItem(db.Model):
     fetched_at = db.Column(db.DateTime, nullable=False,
                            default=datetime.utcnow)
     lang = db.Column(db.String(8), nullable=True)
+    # The article's own text, for the news glean's second step only (model
+    # input; never copied into a user's row, never shown as a copy of the
+    # article): read from its page by utils/news_text.py, or, for a source
+    # whose feed carries the text (an abstract, a forum post), from the
+    # feed. Public material, plaintext, cut to NEWS_TEXT_CHARS, deleted
+    # with the row. NULL: no text (yet).
+    text = db.Column(db.Text, nullable=True)
+    # 'ok' (read from the page) | 'feed' (from the feed; the page is never
+    # fetched) | 'too_short' | 'robots' | 'blocked_*' | 'http_<status>' |
+    # 'not_html' | 'too_large' | 'timeout' | another short failure label.
+    # NULL: not tried yet.
+    text_status = db.Column(db.String(32), nullable=True)
+    # When the page was last tried: one attempt per article per day.
+    text_fetched_at = db.Column(db.DateTime, nullable=True)
 
 
 class NewsFeedState(db.Model):
@@ -2906,6 +2920,18 @@ class NewsRender(db.Model):
     external_ids = db.Column(db.Text, nullable=False, default="")
     dropped_picks = db.Column(db.Integer, nullable=False, default=0,
                               server_default="0")
+    # The two-step glean (NEWS_GLEAN_STEPS = 2): the steps it ran (1 or
+    # 2), the first step's list (how many articles, and their external ids,
+    # which the next news glean in the thread leaves out too), how many it
+    # shortlisted, and how many of the shortlist the second step had the
+    # article's text for, or only the description. NULL on a one-step
+    # render's step-two fields.
+    steps = db.Column(db.Integer, nullable=True)
+    list_count = db.Column(db.Integer, nullable=True)
+    listed_external_ids = db.Column(db.Text, nullable=True)
+    shortlist_count = db.Column(db.Integer, nullable=True)
+    text_count = db.Column(db.Integer, nullable=True)
+    text_missing_count = db.Column(db.Integer, nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     node = db.relationship("Node", backref=db.backref(
