@@ -257,6 +257,12 @@ celery.conf.update(
             'task': 'backend.tasks.news.fetch_news_feeds',
             'schedule': 1800.0,  # every 30 minutes
         },
+        # The Sentinel monitor's digest (NEWS_GLEAN_V1, the World risks
+        # glean): twice a day; nothing without a stored sign-in.
+        'fetch-sentinel-digest': {
+            'task': 'backend.tasks.news.fetch_sentinel_digest',
+            'schedule': schedules.crontab(hour='7,19', minute=23),
+        },
     },
 )
 

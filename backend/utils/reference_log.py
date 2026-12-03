@@ -48,9 +48,12 @@ KIND_QUOTE = "quote"
 # A news glean's pick (NEWS_GLEAN_V1, experimental; utils/news_glean):
 # judged like a Read pick, kept apart from the tweets' in the report.
 KIND_NEWS = "news"
+# A World risks glean's pick (NEWS_GLEAN_V1; utils/world_risks): an item
+# of the Sentinel monitor's digest, judged like a news pick.
+KIND_WORLD_RISK = "world_risk"
 # The kinds that are a glean's picks: a verdict on Loore's intro, the
 # pick routes, and marks made outside any reply count for them.
-PICK_KINDS = (KIND_READ, KIND_NEWS)
+PICK_KINDS = (KIND_READ, KIND_NEWS, KIND_WORLD_RISK)
 
 ACTION_OPEN = "open"
 ACTION_READ = "read"

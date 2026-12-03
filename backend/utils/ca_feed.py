@@ -228,7 +228,7 @@ def is_feed_node(node):
     prefetches their DEKs first), never to a list of many threads.
     """
     from backend.utils.placeholders import CA_TWEETS_PATTERN
-    from backend.utils.news_glean import KIND_NEWS, NEWS_PROMPT_KEYS
+    from backend.utils.news_glean import NEWS_PICK_KINDS, NEWS_PROMPT_KEYS
     key = node.get_prompt_key() if hasattr(node, "get_prompt_key") else None
     if key in READ_PROMPT_KEYS:
         return True
@@ -237,7 +237,7 @@ def is_feed_node(node):
     # The news glean's prompt and a reply that named news picks
     # (NEWS_GLEAN_V1): third-party articles, never 'train' either.
     if key in NEWS_PROMPT_KEYS or any(
-            p.kind == KIND_NEWS
+            p.kind in NEWS_PICK_KINDS
             for p in (getattr(node, "feed_picks", None) or [])):
         return True
     return bool(CA_TWEETS_PATTERN.search(node.get_content() or ""))

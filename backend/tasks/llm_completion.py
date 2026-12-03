@@ -4524,7 +4524,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     or any(n.prompt_key in news_glean.NEWS_PROMPT_KEYS
                            for n in node_chain)):
                 news_node, news_placeholder_match = news_glean.find_news_node(
-                    node_chain, _alive)
+                    node_chain, _alive,
+                    source=news_glean.requested_source(llm_node))
             news_turn = (_ca_turn(node_chain, news_node, parent_node,
                                   news_reply_ids,
                                   requested=news_glean.news_requested(
@@ -4532,9 +4533,14 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                          if news_node is not None else None)
             needs_news = (news_turn in ("read", "read_again")
                           and not needs_ca and batch_entry is None)
+            # "news" or "world_risks" (utils/world_risks.py): the World
+            # risks glean runs on the same machinery, with its own list.
+            news_source = news_glean.source_of(news_placeholder_match)
+            from backend.utils import world_risks
+            is_world_risks = news_source == "world_risks"
             if news_turn is not None:
-                logger.info("Node %s: {news_items} turn is %r",
-                            llm_node_id, news_turn)
+                logger.info("Node %s: {%s} turn is %r", llm_node_id,
+                            news_source, news_turn)
             if needs_news:
                 from backend.utils.hidden_rows import account_on_hold
                 if account_on_hold(llm_node.human_owner_id or user_id):
@@ -4766,14 +4772,25 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 news_user = User.query.get(user_id)
                 if not news_glean.news_turn_allowed(news_user, news_node):
                     raise UserMessageError(news_glean.NEWS_DENIED_MESSAGE)
-                news_days = news_glean.parse_news_days(news_placeholder_match)
-                news_content, news_stats, news_refs = (
-                    news_glean.render_recent_news(
-                        days=news_days,
-                        exclude_external_ids=news_glean.seen_news_ids(
-                            user_id),
-                        skip_external_ids=news_glean.gleaned_news_ids(
-                            node_chain, news_reply_ids, user_id)))
+                if is_world_risks and not world_risks.available(news_user):
+                    raise UserMessageError(world_risks.DENIED_MESSAGE)
+                gleaned = news_glean.gleaned_news_ids(
+                    node_chain, news_reply_ids, user_id)
+                if is_world_risks:
+                    news_content, news_stats, news_refs = (
+                        world_risks.render_recent_items(
+                            exclude_external_ids=news_glean.seen_news_ids(
+                                user_id, kind=world_risks.PICK_KIND),
+                            skip_external_ids=gleaned))
+                else:
+                    news_days = news_glean.parse_news_days(
+                        news_placeholder_match)
+                    news_content, news_stats, news_refs = (
+                        news_glean.render_recent_news(
+                            days=news_days,
+                            exclude_external_ids=news_glean.seen_news_ids(
+                                user_id),
+                            skip_external_ids=gleaned))
                 logger.info("Rendered %s for node %s: %s (~%d tokens)",
                             news_placeholder_match, news_node.id,
                             {k: v for k, v in news_stats.items()
@@ -4788,12 +4805,18 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     # billed. Either the thread's earlier news gleans
                     # listed everything, or nothing has been collected.
                     done = bool(news_stats.get("skipped"))
-                    code = (news_glean.NEWS_DONE_CODE if done
-                            else news_glean.NEWS_NONE_CODE)
+                    if is_world_risks:
+                        code = (world_risks.DONE_CODE if done
+                                else world_risks.NONE_CODE)
+                        message = (world_risks.DONE_MESSAGE if done
+                                   else world_risks.NONE_MESSAGE)
+                    else:
+                        code = (news_glean.NEWS_DONE_CODE if done
+                                else news_glean.NEWS_NONE_CODE)
+                        message = (news_glean.NEWS_DONE_MESSAGE if done
+                                   else news_glean.NEWS_NONE_MESSAGE)
                     llm_node.llm_task_status = 'failed'
-                    llm_node.llm_task_error = (
-                        news_glean.NEWS_DONE_MESSAGE if done
-                        else news_glean.NEWS_NONE_MESSAGE)
+                    llm_node.llm_task_error = message
                     llm_node.llm_task_progress = 100
                     llm_node.streaming_content = None
                     update_tool_meta(llm_node, REFUSED_MARKER, {"code": code},
@@ -5363,7 +5386,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 failed batch count, unscored list numbers)."""
                 import math as _math
                 from backend.utils.spend import user_is_capped as _capped
-                instructions = news_glean.score_instructions(user_id)
+                instructions = news_glean.score_instructions(
+                    user_id, key=(world_risks.SCORE_KEY if is_world_risks
+                                  else news_glean.NEWS_SCORE_KEY))
                 prefix, swapped = news_glean.score_prefix(
                     messages, news_node.get_content(), instructions,
                     news_content)
@@ -5383,8 +5408,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 if _capped(user_id) or not news_glean.scoring_fits_spend_limit(
                         User.query.get(user_id), flask_app.config, estimate):
                     raise UserMessageError(
-                        "This news glean would go over your monthly AI "
-                        "spend limit.")
+                        "This glean would go over your monthly AI spend "
+                        "limit.")
                 logger.info("Node %s: news scoring, %d batches of %d, "
                             "estimated $%.4f with step 2", llm_node_id,
                             batches, batch, estimate)
@@ -5428,7 +5453,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             flask_app.config)))
                 if failed and failed >= batches:
                     raise UserMessageError(
-                        "The news could not be scored this time. Please try "
+                        ("Sentinel's items" if is_world_risks
+                         else "The news")
+                        + " could not be scored this time. Please try "
                         "again.")
                 kept = news_glean.shortlist_from_scores(scores, news_refs)
                 return kept, responses, scores, failed, unscored, reasons
@@ -5440,7 +5467,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 written before the error fails the node, as above."""
                 try:
                     return news_glean.collect_news_reply(
-                        llm_node, resp, news_refs)
+                        llm_node, resp, news_refs,
+                        kind=(world_risks.PICK_KIND if is_world_risks
+                              else news_glean.KIND_NEWS))
                 except FeedReplyError:
                     if not resp.get("cut_off"):
                         _log_api_cost(resp, llm_node)
@@ -5993,9 +6022,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # The news glean's turn note, the same way.
                 news_note = None
                 if needs_news and news_turn == "read_again":
-                    news_note = news_glean.NEWS_READ_AGAIN_TURN
+                    news_note = (world_risks.READ_AGAIN_TURN if is_world_risks
+                                 else news_glean.NEWS_READ_AGAIN_TURN)
                 elif news_turn == "chat" and not needs_ca:
-                    news_note = news_glean.NEWS_CHAT_TURN_NOTE
+                    news_note = (world_risks.CHAT_TURN_NOTE if is_world_risks
+                                 else news_glean.NEWS_CHAT_TURN_NOTE)
                 plain_notes = []
                 notes = agentic_notes if is_agentic else plain_notes
                 if reference_marks:
@@ -6128,7 +6159,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         fit.text, fit.stats, fit.refs)
                     ca_counted = fit.counted
                     news_glean.record_news_render(
-                        llm_node, news_stats, news_refs, days=news_days)
+                        llm_node, news_stats, news_refs, days=news_days,
+                        source=news_source)
 
                 # Step 3: Call LLM API
                 self.update_state(state='PROGRESS', meta={'progress': 40, 'status': 'Generating response'})
@@ -6225,9 +6257,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         "model.")
                 if needs_news and provider not in CA_BATCH_PROVIDERS:
                     raise UserMessageError(
-                        f"Glean news is not supported on {model_id} "
+                        f"This glean is not supported on {model_id} "
                         f"({provider}); pick an Anthropic or OpenAI model.")
-                if (needs_news and news_steps == 2
+                if (needs_news and (news_steps == 2 or is_world_risks)
                         and not news_step_one_done):
                     # Step 1 of a two-step news glean, on the reply's own
                     # model, over the list as fitted above (titles and
@@ -6236,7 +6268,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     # shortlists ("shortlist"). Each call is a cost row of
                     # the reply.
                     news_step_one_done = True
-                    news_step1 = news_glean.news_glean_step1(flask_app.config)
+                    # World risks always scores its first step.
+                    news_step1 = ("score" if is_world_risks else
+                                  news_glean.news_glean_step1(flask_app.config))
                     news_scores, news_unscored, news_failed = None, [], 0
                     news_reasons = {}
                     if news_step1 == "score":
@@ -6272,11 +6306,14 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         # Nothing kept: the reply is the verdict alone, no
                         # second call. The finalize logs the last call's
                         # cost, this the others'.
+                        verdict = (world_risks.NOTHING_TODAY
+                                   if is_world_risks else None)
                         if news_step1 == "score":
                             # Each scoring call wrote its own cost row: the
                             # verdict alone costs nothing more.
                             last = news_glean.nothing_today(
-                                step_ones[-1], cost_logged=True)
+                                step_ones[-1], cost_logged=True,
+                                verdict=verdict)
                         else:
                             last = news_glean.nothing_today(step_ones[-1])
                         if _read_on_hold():
@@ -6286,7 +6323,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             news_refs, days=news_days, steps=2,
                             step1=news_step1, scores=news_scores_by_id,
                             listed_external_ids=news_glean.shown_by_first_step(
-                                news_refs, (), news_unscored))
+                                news_refs, (), news_unscored),
+                            source=news_source)
                         response = _collect_news(last)
                         batch_mode = False  # read after the loop
                         break
@@ -6306,9 +6344,12 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     two_text, two_stats, two_refs = (
                         news_glean.second_step_list(
                             news_refs, news_kept, news_stats,
-                            scores=news_scores))
+                            scores=news_scores,
+                            read_pages=not is_world_risks))
                     if not news_glean.replace_list(
-                            messages, news_content, two_text):
+                            messages, news_content, two_text,
+                            note=(world_risks.STEP_TWO_NOTE
+                                  if is_world_risks else None)):
                         raise UserMessageError(
                             "The news list could not be prepared for the "
                             "second step.")
@@ -6334,7 +6375,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     news_glean.record_news_render(
                         llm_node, news_stats, news_refs, days=news_days,
                         steps=2, listed_external_ids=listed_ids,
-                        step1=news_step1, scores=news_scores_by_id)
+                        step1=news_step1, scores=news_scores_by_id,
+                        source=news_source)
                     db.session.commit()
                 batch_mode = (needs_ca and not ca_live
                               and _read_batch_requested(llm_node))
@@ -6346,9 +6388,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     from backend.utils.ca_feed import FEED_SCHEMA
                     feed_schema = FEED_SCHEMA
                 elif needs_news:
-                    # The tweet feed's fields, described for articles; a
-                    # news glean is always a live call.
-                    feed_schema = news_glean.NEWS_FEED_SCHEMA
+                    # The tweet feed's fields, described for articles (or
+                    # Sentinel's items); always a live call.
+                    feed_schema = (world_risks.FEED_SCHEMA if is_world_risks
+                                   else news_glean.NEWS_FEED_SCHEMA)
                 if prewarm_token:
                     # #187: the cache entry the finalize pre-warm writes
                     # exists only once its request has been processed. Wait

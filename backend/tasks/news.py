@@ -28,3 +28,15 @@ def fetch_news_feeds():
             "new": sum(r["new"] for r in reports),
             "pruned": result["pruned"],
         }
+
+
+@celery.task(name="backend.tasks.news.fetch_sentinel_digest")
+def fetch_sentinel_digest():
+    """The Sentinel monitor's newest digest, for the World risks glean
+    (utils/sentinel.py): twice a day, while the switch is on and a
+    sign-in is stored. Two GETs."""
+    with flask_app.app_context():
+        if not flask_app.config.get("NEWS_GLEAN_V1", False):
+            return {"status": "off"}
+        from backend.utils.sentinel import fetch
+        return fetch()

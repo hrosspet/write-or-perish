@@ -36,19 +36,36 @@ from datetime import datetime, timedelta
 
 from backend.utils.placeholders import UserExportValidationError
 # FeedPick.kind of a news glean's pick (KIND_READ is the tweets').
-from backend.utils.reference_log import KIND_NEWS
+from backend.utils.reference_log import KIND_NEWS, KIND_WORLD_RISK
 
 log = logging.getLogger(__name__)
 
 NEWS_PROMPT_KEY = "read_news"
-NEWS_PROMPT_KEYS = (NEWS_PROMPT_KEY,)
+# The World risks glean (utils/world_risks.py) runs on this module's
+# machinery with its own prompt, placeholder ({world_risks}), list (the
+# Sentinel monitor's digest), pick source and pick kind.
+WORLD_RISKS_PROMPT_KEY = "read_world_risks"
+NEWS_PROMPT_KEYS = (NEWS_PROMPT_KEY, WORLD_RISKS_PROMPT_KEY)
 # tool_calls_meta entry of a placeholder "Glean news" created inside a
 # news thread: the task reads it as a read again (not "_read", which is
 # the tweet Glean's and would make the tweets' turn a read too).
 NEWS_FURTHER_MARKER = "_news_read"
+WORLD_RISKS_FURTHER_MARKER = "_world_risks_read"
+FURTHER_MARKERS = {NEWS_FURTHER_MARKER: "news",
+                   WORLD_RISKS_FURTHER_MARKER: "world_risks"}
 
-# {news_items} or {news_items?days=N}.
-NEWS_ITEMS_PATTERN = re.compile(r"\{news_items(\?[^}]*)?\}")
+# {news_items} or {news_items?days=N}; {world_risks}.
+NEWS_ITEMS_PATTERN = re.compile(r"\{(?:news_items|world_risks)(\?[^}]*)?\}")
+
+
+# The pick kinds of this module's two gleans.
+NEWS_PICK_KINDS = (KIND_NEWS, KIND_WORLD_RISK)
+
+
+def source_of(placeholder):
+    """"world_risks" for a {world_risks} placeholder, else "news"."""
+    return ("world_risks" if (placeholder or "").startswith("{world_risks")
+            else "news")
 NEWS_ITEMS_KNOWN_KEYS = frozenset({"days"})
 NEWS_ITEMS_DEFAULT_DAYS = 1
 # Heuristic: at most three days, as {ca_tweets}; the collector keeps two
@@ -144,7 +161,11 @@ def check_news_items(text, user, from_news_prompt=False):
         if not news_glean_available(user) or not (
                 from_news_prompt or getattr(user, "is_admin", False) is True):
             raise NewsItemsValidationError(NEWS_DENIED_MESSAGE)
-        parse_news_days(match.group(0))
+        if source_of(match.group(0)) == "news":
+            parse_news_days(match.group(0))
+        elif match.group(1):
+            raise NewsItemsValidationError(
+                "{world_risks} takes no parameters.")
 
 
 # ── Who ────────────────────────────────────────────────────────────────
@@ -191,9 +212,10 @@ def news_turn_allowed(user, news_node):
         or is_news_prompt_node(news_node, user))
 
 
-def own_news_prompt_above(node, user):
-    """Whether *node* or an alive ancestor is a news prompt of *user*'s
-    own: then "Glean news" gleans again in that thread."""
+def own_news_prompt_above(node, user, key=NEWS_PROMPT_KEY):
+    """Whether *node* or an alive ancestor is a news prompt (*key*: the
+    World risks one with WORLD_RISKS_PROMPT_KEY) of *user*'s own: then
+    the glean gleans again in that thread."""
     user_id = getattr(user, "id", None)
     seen = set()
     current = node
@@ -202,7 +224,7 @@ def own_news_prompt_above(node, user):
         seen.add(current.id)
         if (current.deleted_at is None
                 and (current.human_owner_id or current.user_id) == user_id
-                and current.get_prompt_key() in NEWS_PROMPT_KEYS):
+                and current.get_prompt_key() == key):
             return True
         current = current.parent
     return False
@@ -233,25 +255,37 @@ def parse_news_days(placeholder):
     return days
 
 
-def find_news_node(node_chain, alive):
-    """(the newest alive node of *node_chain* carrying {news_items}, its
-    placeholder), or (None, None). *alive*: the task's test for a node
-    whose text it may read."""
+def find_news_node(node_chain, alive, source=None):
+    """(the newest alive node of *node_chain* carrying {news_items} or
+    {world_risks}, its placeholder), or (None, None); with *source* only
+    that source's placeholder. *alive*: the task's test for a node whose
+    text it may read."""
     found, match = None, None
     for node in node_chain:
         if not alive(node):
             continue
-        m = NEWS_ITEMS_PATTERN.search(node.get_content() or "")
-        if m:
-            found, match = node, m.group(0)
+        for m in NEWS_ITEMS_PATTERN.finditer(node.get_content() or ""):
+            if source is None or source_of(m.group(0)) == source:
+                found, match = node, m.group(0)
     return found, match
 
 
-def news_requested(node):
-    """Whether "Glean news" created this placeholder inside a news thread
-    (NEWS_FURTHER_MARKER). Entry names only, nothing decrypted."""
+def requested_source(node):
+    """The source a glean pressed inside its own thread asked for again
+    (NEWS_FURTHER_MARKER or WORLD_RISKS_FURTHER_MARKER on the
+    placeholder), or None. Entry names only, nothing decrypted."""
     from backend.utils.tool_record import entry_names
-    return NEWS_FURTHER_MARKER in entry_names(node)
+    names = entry_names(node)
+    for marker, source in FURTHER_MARKERS.items():
+        if marker in names:
+            return source
+    return None
+
+
+def news_requested(node):
+    """Whether a news or World risks glean created this placeholder inside
+    its own thread (a further marker)."""
+    return requested_source(node) is not None
 
 
 # ── The thread's news replies ──────────────────────────────────────────
@@ -277,7 +311,7 @@ def is_news_reply(node):
         return False
     if getattr(node, "news_render", None) is not None:
         return True
-    return any(p.kind == KIND_NEWS
+    return any(p.kind in NEWS_PICK_KINDS
                for p in (getattr(node, "feed_picks", None) or []))
 
 
@@ -290,16 +324,17 @@ def is_news_node(node):
     return key in NEWS_PROMPT_KEYS or is_news_reply(node)
 
 
-def seen_news_ids(user_id):
+def seen_news_ids(user_id, kind=None):
     """External ids (canonical-URL hashes) of the articles *user_id* has
-    already been shown as a news glean's pick, whatever row carries the
-    pick now (a saved clip of it included). Left out of every list."""
+    already been shown as a news glean's pick (*kind*: the World risks
+    glean's with KIND_WORLD_RISK), whatever row carries the pick now (a
+    saved clip of it included). Left out of every list."""
     from backend.extensions import db
     from backend.models import ExternalItem, FeedPick
     rows = (db.session.query(ExternalItem.external_id)
             .join(FeedPick, FeedPick.external_item_id == ExternalItem.id)
             .filter(FeedPick.user_id == user_id,
-                    FeedPick.kind == KIND_NEWS,
+                    FeedPick.kind == (kind or KIND_NEWS),
                     ExternalItem.user_id == user_id)
             .distinct().all())
     return {r[0] for r in rows if r[0]}
@@ -337,6 +372,7 @@ def _stamp(dt):
 TEXT_LABEL = "Article text:"
 DESCRIPTION_ONLY_LABEL = ("Description only (the article's text could not "
                           "be read):")
+SENTINEL_SUMMARY_LABEL = "Summary by Sentinel:"
 
 
 def format_entry(n, ref):
@@ -346,6 +382,9 @@ def format_entry(n, ref):
     was read, else the description, each marked as which it is."""
     head = f"[#{n}] {ref['feed_title']} · {_stamp(ref['published_at'])} — {ref['title']}"
     summary = (ref.get("summary") or "").strip()
+    if ref.get("via") == "sentinel":
+        return (f"{head}\n{SENTINEL_SUMMARY_LABEL} {summary}" if summary
+                else head)
     if ref.get("text_mode") == "text":
         return f"{head}\n{TEXT_LABEL}\n{ref['text']}"
     if ref.get("text_mode") == "description":
@@ -361,6 +400,12 @@ def format_list(refs, stats):
     window = "last day" if days == 1 else f"last {days} days"
     shortlisted = (f", shortlisted from {stats['list_count']}"
                    if stats.get("list_count") else "")
+    if stats.get("source") == "world_risks":
+        header = (f"# World developments, Sentinel's digest of "
+                  f"{stats.get('digest_date') or 'the latest day'}"
+                  f"{shortlisted}: {len(refs)} items")
+        parts = [header] + [format_entry(n, refs[n]) for n in sorted(refs)]
+        return "\n\n".join(parts) + "\n"
     header = (f"# News, {window}{shortlisted}: {len(refs)} articles from "
               f"{stats.get('feeds', 0)} feeds"
               + (f", {_stamp(stats.get('window_start'))} to "
@@ -459,7 +504,8 @@ def newest_news_that_fit(text, stats, refs, room, count):
 
 
 def record_news_render(node, stats, refs, days=1, steps=1,
-                       listed_external_ids=None, step1=None, scores=None):
+                       listed_external_ids=None, step1=None, scores=None,
+                       source=None):
     """Pin what this reply's list held (NewsRender). Adds to the session or
     updates the reply's row; the caller's next commit lands it, before
     the call. *listed_external_ids*: what the first step judged and did
@@ -477,6 +523,7 @@ def record_news_render(node, stats, refs, days=1, steps=1,
             pass
         row = NewsRender.query.filter_by(node_id=node.id).first()
     order = sorted(refs)
+    row.source = "world_risks" if source == "world_risks" else None
     row.days = int(days)
     row.window_start = stats.get("window_start")
     row.window_end = stats.get("window_end")
@@ -534,12 +581,14 @@ def news_window_fields(row):
 def find_article_row(user_id, external_id):
     """The user's row for the article: their saved clip of it first, else
     an earlier news pick's row. None when there is none."""
-    from backend.models import ExternalItem, NEWS_PICK_SOURCE
+    from backend.models import (
+        ExternalItem, NEWS_PICK_SOURCE, WORLD_RISK_PICK_SOURCE)
     from backend.utils.web_clip import SOURCE_WEB_CLIP
     rows = (ExternalItem.query
             .filter(ExternalItem.user_id == user_id,
                     ExternalItem.source.in_((SOURCE_WEB_CLIP,
-                                             NEWS_PICK_SOURCE)),
+                                             NEWS_PICK_SOURCE,
+                                             WORLD_RISK_PICK_SOURCE)),
                     ExternalItem.external_id == external_id)
             .order_by(ExternalItem.id.asc()).all())
     saved = [r for r in rows if r.is_saved]
@@ -548,15 +597,105 @@ def find_article_row(user_id, external_id):
     return rows[0] if rows else None
 
 
-def save_news_picks(user_id, node, picks, picked_by=None):
+def pick_read(ref):
+    """(content, pick_meta) of a pick's row: what Loore read of the article
+    (owner, 2026-12-03). The text step 2 sent, as cut for its budget, when
+    the article's text was read; else the outlet's description, with why
+    (the NewsItem's text_status; "one_step" for a glean that reads
+    descriptions only). For a World risks item, Sentinel's summary."""
+    summary = (ref.get("summary") or "").strip()
+    if ref.get("via") == "sentinel":
+        meta = {"read": "summary", "via": "sentinel", "chars": len(summary)}
+        if ref.get("discussion_url"):
+            meta["discussion_url"] = ref["discussion_url"]
+        return summary, meta
+    if ref.get("text_mode") == "text" and ref.get("text"):
+        return ref["text"], {"read": "text", "chars": len(ref["text"])}
+    reason = (ref.get("text_status") or "unread") if ref.get("text_mode") \
+        else "one_step"
+    return summary, {"read": "description", "reason": reason[:32],
+                     "chars": len(summary)}
+
+
+# Why Loore had only the outlet's description, in plain words for the
+# card and the reference page (by the NewsItem's text_status).
+DESCRIPTION_REASONS = {
+    "robots": "this site does not allow programs to read its pages",
+    "too_short": "the page had too little text to read",
+    "not_html": "the link does not lead to a web page",
+    "too_large": "the page is too large to read",
+    "timeout": "the page did not answer in time",
+    "too_many_redirects": "the page sent the reader on too many redirects",
+    "http_401": "the site does not show the page to programs",
+    "http_403": "the site does not show the page to programs",
+    "http_404": "the page was not found",
+    "http_410": "the page was not found",
+    "http_429": "the site asked programs to come back later",
+    "one_step": "this glean reads the outlets' descriptions only",
+}
+
+
+def description_reason(code):
+    """The plain words for *code* (see DESCRIPTION_REASONS)."""
+    if code in DESCRIPTION_REASONS:
+        return DESCRIPTION_REASONS[code]
+    if (code or "").startswith("http_"):
+        return "the site answered with an error"
+    return "the page could not be read"
+
+
+def loore_read_fields(item):
+    """What Loore read of a glean's pick, for its owner's card and
+    reference page: {"mode": "text" | "description" | "summary", "chars",
+    "reason" (plain words, for a description), "via" ("Sentinel"),
+    "discussion_url", "site" (Sentinel's)}. None for any other row."""
+    raw = getattr(item, "pick_meta", None)
+    if not raw:
+        return None
+    try:
+        meta = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    mode = meta.get("read") if isinstance(meta, dict) else None
+    if mode not in ("text", "description", "summary"):
+        return None
+    via = "Sentinel" if meta.get("via") == "sentinel" else None
+    where = None
+    if via:
+        try:
+            from backend.utils.sentinel import site
+            where = site()
+        except Exception:  # noqa: BLE001 - the link is optional
+            where = None
+    try:
+        chars = int(meta.get("chars") or 0)
+    except (TypeError, ValueError):
+        chars = 0
+    return {
+        "mode": mode,
+        "chars": chars,
+        "reason": (description_reason(meta.get("reason"))
+                   if mode == "description" else None),
+        "via": via,
+        "discussion_url": meta.get("discussion_url") or None,
+        "site": where,
+    }
+
+
+def save_news_picks(user_id, node, picks, picked_by=None, kind=KIND_NEWS):
     """Persist one reply's picks: an ExternalItem per article (the user's
-    own row for it, else a new NEWS_PICK_SOURCE row: not a saved
-    reference) and a FeedPick (kind 'news') per article. Idempotent per
-    reply. Refused (ReadBeforeDeletion) when the user's "Delete all my
-    content" came after the glean was asked for. Adds to the session; the
-    caller commits. Returns the FeedPick rows in rank order."""
+    own row for it, else a new pick row, NEWS_PICK_SOURCE or for *kind*
+    KIND_WORLD_RISK WORLD_RISK_PICK_SOURCE: not a saved reference) and a
+    FeedPick of *kind* per article. The pick row holds what Loore read
+    (pick_read), also an earlier pick's row the user has not saved,
+    edited or had read aloud. Idempotent per reply. Refused
+    (ReadBeforeDeletion) when the user's "Delete all my content" came
+    after the glean was asked for. Adds to the session; the caller
+    commits. Returns the FeedPick rows in rank order."""
     from backend.extensions import db
-    from backend.models import ExternalItem, FeedPick, NEWS_PICK_SOURCE
+    from backend.models import (
+        ExternalItem, FeedPick, NEWS_PICK_SOURCE, PICK_SOURCES,
+        WORLD_RISK_PICK_SOURCE)
     from backend.utils.hidden_rows import (
         ReadBeforeDeletion, read_before_deletion,
     )
@@ -564,7 +703,7 @@ def save_news_picks(user_id, node, picks, picked_by=None):
     if read_before_deletion(user_id, getattr(node, "created_at", None)):
         raise ReadBeforeDeletion(f"user {user_id}: content deleted since "
                                  "the news glean was asked for")
-    existing = (FeedPick.query.filter_by(node_id=node.id, kind=KIND_NEWS)
+    existing = (FeedPick.query.filter_by(node_id=node.id, kind=kind)
                 .order_by(FeedPick.rank.asc()).all())
     if existing:
         return existing
@@ -572,24 +711,36 @@ def save_news_picks(user_id, node, picks, picked_by=None):
     decided_at = ((render.created_at if render is not None else None)
                   or node.created_at or datetime.utcnow())
     rows = []
+    pick_source = (WORLD_RISK_PICK_SOURCE if kind == KIND_WORLD_RISK
+                   else NEWS_PICK_SOURCE)
     for pick in picks:
         ref = pick["ref"]
+        content, meta = pick_read(ref)
         item = find_article_row(user_id, ref["external_id"])
         if item is None:
             item = ExternalItem(
-                user_id=user_id, source=NEWS_PICK_SOURCE,
+                user_id=user_id, source=pick_source,
                 external_id=ref["external_id"], title=ref["title"][:512],
                 author_name=(ref.get("feed_title") or "")[:128] or None,
-                url=ref["url"][:512], posted_at=ref.get("published_at"),
-                # What a public feed published.
+                url=(ref.get("url") or ref.get("discussion_url")
+                     or "")[:512] or None,
+                posted_at=ref.get("published_at"),
+                # What a public feed (or Sentinel's digest) published.
                 public_source=True,
             )
-            item.set_content(ref.get("summary") or "")
+            item.set_content(content)
+            item.pick_meta = json.dumps(meta, sort_keys=True)
             db.session.add(item)
             db.session.flush()
+        elif (item.source in PICK_SOURCES and item.edited_at is None
+              and not item.audio_tts_url):
+            # An earlier glean's pick of it, not saved: it holds what
+            # Loore read this time.
+            item.set_content(content)
+            item.pick_meta = json.dumps(meta, sort_keys=True)
         row = FeedPick(
             user_id=user_id, node_id=node.id, external_item_id=item.id,
-            kind=KIND_NEWS, rank=pick["rank"], relevance=pick["relevance"],
+            kind=kind, rank=pick["rank"], relevance=pick["relevance"],
             recommended=pick["recommend"],
             picked_by=picked_by or getattr(node, "llm_model", None),
         )
@@ -606,7 +757,7 @@ def count_dropped(reply_text, refs):
     return len(set(pick_numbers(reply_text)) - set(refs))
 
 
-def collect_news_reply(node, resp, refs):
+def collect_news_reply(node, resp, refs, kind=KIND_NEWS):
     """The model's JSON answer → the reply's picks and its text: the
     verdict, then each pick's note over the {quote_ext:ID} marker of its
     article (ca_feed.render_feed_reply). Raises ca_feed.FeedReplyError for
@@ -626,9 +777,13 @@ def collect_news_reply(node, resp, refs):
     if render is not None:
         render.dropped_picks = count_dropped(resp["content"], refs)
     verdict, picks = parse_feed_reply(resp["content"], refs)
-    rows = save_news_picks(node.human_owner_id, node, picks[:MAX_NEWS_PICKS])
+    rows = save_news_picks(node.human_owner_id, node,
+                           picks[:MAX_NEWS_PICKS], kind=kind)
+    empty = ("Nothing in today's digest would change what you do next."
+             if kind == KIND_WORLD_RISK
+             else "Nothing in today's news would change what you do next.")
     resp["content"] = render_feed_reply(
-        verdict or "Nothing in today's news would change what you do next.",
+        verdict or empty,
         [(r.get_why(), r.external_item_id) for r in rows])
     log.info("Node %s: news reply with %d picks (%d recommended)",
              node.id, len(rows), sum(1 for r in rows if r.recommended))
@@ -812,7 +967,7 @@ def parse_shortlist(resp, refs):
     return sorted(kept)[:NEWS_SHORTLIST_MAX]
 
 
-def nothing_today(resp, cost_logged=False):
+def nothing_today(resp, cost_logged=False, verdict=None):
     """A first step that kept nothing ends the glean: its own response
     (billed, so its cost is logged by the finalize) carrying the reply the
     collect renders, the verdict alone. *cost_logged*: every call's cost
@@ -820,7 +975,8 @@ def nothing_today(resp, cost_logged=False):
     response carries no usage, and is marked like a reply whose usage is
     not logged by the finalize (cut_off)."""
     out = dict(resp)
-    out["content"] = json.dumps({"verdict": NOTHING_TODAY, "picks": []})
+    out["content"] = json.dumps({"verdict": verdict or NOTHING_TODAY,
+                                 "picks": []})
     if cost_logged:
         for key in list(out):
             if key.endswith("tokens"):
@@ -830,7 +986,7 @@ def nothing_today(resp, cost_logged=False):
 
 
 def second_step_list(refs, kept, stats, now=None, fetch_texts=None,
-                     scores=None):
+                     scores=None, read_pages=True):
     """The second step's list: the kept articles of the first step's
     *refs*, in the same order, renumbered from 1, each with its text when
     it was read (fetched now for those that need it, utils/news_text) or
@@ -842,6 +998,22 @@ def second_step_list(refs, kept, stats, now=None, fetch_texts=None,
     from backend.extensions import db
     from backend.models import NewsItem
     from backend.utils import news_text
+    if not read_pages:
+        # The World risks glean: no pages are read; Sentinel's summary is
+        # the item's text (utils/world_risks).
+        refs2 = {}
+        for n in kept:
+            ref = dict(refs[n])
+            if scores is not None:
+                ref["score"] = scores.get(n, 0)
+            refs2[len(refs2) + 1] = ref
+        stats2 = dict(stats)
+        stats2.update(_stats_for(refs2, stats.get("days") or 1,
+                                 stats.get("excluded") or 0,
+                                 stats.get("skipped") or 0))
+        stats2.update(list_count=len(refs), shortlist_count=len(refs2),
+                      old_news=0, text_count=None, text_missing_count=None)
+        return format_list(refs2, stats2), stats2, refs2
     ids = [refs[n]["item_id"] for n in kept]
     rows = {r.id: r for r in NewsItem.query.filter(NewsItem.id.in_(ids)).all()}
     (fetch_texts or news_text.ensure_texts)(
@@ -860,6 +1032,7 @@ def second_step_list(refs, kept, stats, now=None, fetch_texts=None,
             news_text.HAVE_TEXT) else None
         if row is not None:
             ref["published_at"] = row.published_at
+            ref["text_status"] = row.text_status
         if text:
             ref["text"] = text[:news_text.NEWS_TEXT_CHARS]
             ref["text_mode"] = "text"
@@ -878,7 +1051,7 @@ def second_step_list(refs, kept, stats, now=None, fetch_texts=None,
     return format_list(refs2, stats2), stats2, refs2
 
 
-def replace_list(messages, old_text, new_text):
+def replace_list(messages, old_text, new_text, note=None):
     """Put *new_text* (the second step's list) in place of *old_text* (the
     first step's) in the assembled prompt, and close it with
     NEWS_STEP_TWO_NOTE. Returns whether the list was found."""
@@ -889,7 +1062,7 @@ def replace_list(messages, old_text, new_text):
                     and old and old in (block.get("text") or "")):
                 block["text"] = block["text"].replace(old, new_text.rstrip(), 1)
                 messages.append({"role": "user", "content": [
-                    {"type": "text", "text": NEWS_STEP_TWO_NOTE}]})
+                    {"type": "text", "text": note or NEWS_STEP_TWO_NOTE}]})
                 return True
     return False
 
@@ -1078,12 +1251,12 @@ def news_score_batch(config=None):
         return 25
 
 
-def score_instructions(user_id):
-    """The scoring instructions: the user's read_news_score prompt (Loore's
-    default unless an admin saved their own), without its profile,
-    intentions and list sections."""
+def score_instructions(user_id, key=NEWS_SCORE_KEY):
+    """The scoring instructions: the user's read_news_score prompt (*key*:
+    the World risks glean's own), Loore's default unless an admin saved
+    their own, without its profile, intentions and list sections."""
     from backend.utils.prompts import get_user_prompt
-    text = get_user_prompt(user_id, NEWS_SCORE_KEY) or ""
+    text = get_user_prompt(user_id, key) or ""
     return text.split("## Profile", 1)[0].strip()
 
 
@@ -1135,9 +1308,14 @@ def score_batch_message(batch_refs, instructions=None):
     """The last message of a scoring call: its batch of articles, numbered
     from 1 (titles and descriptions only), and what to answer."""
     local = {i: ref for i, ref in enumerate(batch_refs, start=1)}
-    stats = _stats_for(local, 1, 0, 0)
-    listing = format_list(local, stats).replace(
-        "# News, last day:", "# Articles to score:", 1)
+    if any(ref.get("via") == "sentinel" for ref in local.values()):
+        listing = "\n\n".join(
+            ["# Items to score:"]
+            + [format_entry(n, local[n]) for n in sorted(local)]) + "\n"
+    else:
+        stats = _stats_for(local, 1, 0, 0)
+        listing = format_list(local, stats).replace(
+            "# News, last day:", "# Articles to score:", 1)
     note = ("Score every article of this batch as the instructions above "
             "say. For each article give, in this order: its number in this "
             "batch, then your reason in at most 12 words (what in my "

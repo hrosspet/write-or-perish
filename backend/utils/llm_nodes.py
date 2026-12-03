@@ -270,10 +270,11 @@ def _has_read_marker(node):
 
 
 def _has_news_marker(node):
-    """"Glean news" pressed inside a news thread (NEWS_FURTHER_MARKER)."""
-    from backend.utils.news_glean import NEWS_FURTHER_MARKER
+    """"Glean news" (or World risks) pressed inside its own thread (a
+    further marker)."""
+    from backend.utils.news_glean import FURTHER_MARKERS
     from backend.utils.tool_record import entry_names
-    return NEWS_FURTHER_MARKER in entry_names(node)
+    return bool(set(FURTHER_MARKERS) & set(entry_names(node)))
 
 
 class _Chain:
@@ -585,17 +586,24 @@ def reply_news_turn(parent, meta=None, chain=None):
     news prompt (by key), by the same rule (ca_feed.ca_turn) over the
     thread's news replies; None outside a news thread. "Glean news" inside
     a news thread marks its request with NEWS_FURTHER_MARKER in *meta*."""
-    from backend.utils.news_glean import NEWS_FURTHER_MARKER, NEWS_PROMPT_KEYS
+    from backend.utils.news_glean import (
+        FURTHER_MARKERS, NEWS_PROMPT_KEY, NEWS_PROMPT_KEYS,
+        WORLD_RISKS_PROMPT_KEY)
     if parent is None:
         return None
     chain = chain or _Chain(parent)
+    source = next((FURTHER_MARKERS[m.get("name")] for m in (meta or ())
+                   if isinstance(m, dict)
+                   and m.get("name") in FURTHER_MARKERS), None)
+    keys = ((WORLD_RISKS_PROMPT_KEY,) if source == "world_risks"
+            else (NEWS_PROMPT_KEY,) if source == "news"
+            else NEWS_PROMPT_KEYS)
     news_node = next((n for n in chain.nodes
                       if n.deleted_at is None
-                      and chain.keys.get(n.id) in NEWS_PROMPT_KEYS), None)
+                      and chain.keys.get(n.id) in keys), None)
     if news_node is None:
         return None
-    requested = any(isinstance(m, dict) and m.get("name") == NEWS_FURTHER_MARKER
-                    for m in (meta or ()))
+    requested = source is not None
     return ca_turn(list(reversed(chain.nodes)), news_node, chain.nodes[0],
                    chain.news_rendered, requested=requested)
 

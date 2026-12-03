@@ -1287,14 +1287,25 @@ def _focal_own_fields(node, viewer_id):
             data["read_reply"] = True
             if (node.human_owner_id or node.user_id) == viewer_id:
                 data["read_window"] = read_window_fields(node.feed_render)
+                data["glean_source"] = "people"
         elif (node.human_owner_id or node.user_id) == viewer_id:
-            # A news glean's reply (NEWS_GLEAN_V1): what it read, for the
-            # owner only (the counts follow their seen articles).
+            # A news or World risks glean's reply (NEWS_GLEAN_V1): what it
+            # read, for the owner only (the counts follow their seen
+            # items), and which source it gleaned ("Glean again" repeats
+            # it).
             from backend.utils.news_glean import news_window_fields
-            news_window = news_window_fields(
-                getattr(node, "news_render", None))
-            if news_window is not None:
-                data["news_window"] = news_window
+            render = getattr(node, "news_render", None)
+            window = news_window_fields(render)
+            if window is not None:
+                if render.source == "world_risks":
+                    from backend.utils.world_risks import (
+                        world_risks_window_fields)
+                    data["world_risks_window"] = world_risks_window_fields(
+                        render)
+                    data["glean_source"] = "world_risks"
+                else:
+                    data["news_window"] = window
+                    data["glean_source"] = "news"
     return data
 
 

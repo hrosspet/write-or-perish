@@ -9,6 +9,19 @@ backend/utils/news_feeds.py).
         were deleted and how many the table holds from the last day.
     flask news-fetch --feed KEY [--feed KEY ...]
         only those feeds, a source that is off included (to try it).
+
+The Sentinel monitor's digest, for the World risks glean
+(utils/sentinel.py):
+
+    flask news-sentinel-login
+        signs this instance in to Sentinel (SENTINEL_SITE): prints the
+        page and the code to approve there, waits, and stores the session
+        encrypted. Nothing secret is printed.
+    flask news-sentinel-logout
+        ends the session on the site and forgets it.
+    flask news-sentinel-fetch
+        fetches the newest digest and that day's kept items once, whatever
+        the switch says, and prints how many items it stored.
 """
 from datetime import datetime, timedelta
 
@@ -55,3 +68,59 @@ def news_fetch_command(feed_keys):
         f"{sum(r['new'] for r in result['feeds'])} new articles, "
         f"{result['pruned']} old ones deleted; {day} articles from the "
         "last day stored")
+
+
+@click.command("news-sentinel-login")
+@with_appcontext
+def news_sentinel_login_command():
+    """Sign this instance in to the Sentinel monitor (device sign-in)."""
+    from backend.utils.sentinel import SentinelError, sign_in, site
+    try:
+        click.echo(f"Signing in to {site()}")
+        role = sign_in(click.echo)
+    except SentinelError as e:
+        raise click.ClickException(str(e))
+    click.echo(f"Signed in{f' (role: {role})' if role else ''}. The digest "
+               "is fetched twice a day while NEWS_GLEAN_V1 is on; "
+               "`flask news-sentinel-fetch` fetches it now.")
+
+
+@click.command("news-sentinel-logout")
+@with_appcontext
+def news_sentinel_logout_command():
+    """End this instance's Sentinel session and forget it."""
+    from backend.utils.sentinel import sign_out
+    stored, ended = sign_out()
+    if not stored:
+        click.echo("No Sentinel sign-in was stored.")
+    elif ended:
+        click.echo("Signed out: the session was ended on the site and "
+                   "forgotten here.")
+    else:
+        click.echo("Forgotten here; the site did not confirm the end of "
+                   "the session.")
+
+
+@click.command("news-sentinel-fetch")
+@with_appcontext
+def news_sentinel_fetch_command():
+    """Fetch the Sentinel monitor's newest digest once."""
+    from backend.utils.sentinel import fetch, latest_items_count
+    result = fetch()
+    status = result.get("status")
+    if status == "no_sign_in":
+        raise click.ClickException(
+            "No Sentinel sign-in is stored: run flask news-sentinel-login")
+    if status == "expired":
+        raise click.ClickException(
+            "The Sentinel sign-in has expired: run flask "
+            "news-sentinel-login again")
+    if status == "failed":
+        raise click.ClickException(f"The fetch failed: {result.get('error')}")
+    click.echo(
+        f"{status}: {result.get('new', 0)} new and "
+        f"{result.get('updated', 0)} updated items "
+        f"({result.get('report_items', 0)} in the report, "
+        f"{result.get('kept_items', 0)} kept), "
+        f"{result.get('malformed', 0)} malformed left out; "
+        f"{latest_items_count()} items in the newest digest")

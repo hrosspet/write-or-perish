@@ -143,6 +143,12 @@ class User(db.Model, UserMixin):
     # (utils/glean.glean_default_on). True / False = their explicit
     # choice, which wins over the default.
     glean_enabled = db.Column(db.Boolean, nullable=True)
+    # Glean's sources (NEWS_GLEAN_V1, experimental; utils/glean_sources):
+    # which the user ticked on the Account page (a comma list of
+    # "people", "news", "world_risks"; NULL = the defaults) and the one
+    # the Glean button gleans (NULL = the first enabled one).
+    glean_sources = db.Column(db.String(64), nullable=True)
+    glean_source = db.Column(db.String(16), nullable=True)
 
     # Craft mode toggle — shows power-user features in the nav overflow menu
     craft_mode = db.Column(db.Boolean, default=False, nullable=False)
@@ -2132,9 +2138,14 @@ READ_PICK_SOURCE = "read_pick"
 # the web clip's key, so clipping the article later turns this row into
 # the saved web clip in place (routes/external.py).
 NEWS_PICK_SOURCE = "news_pick"
+# ExternalItem.source of an item of the Sentinel monitor a World risks
+# glean picked that the user has not saved (NEWS_GLEAN_V1). Keyed like a
+# news pick (the sha256 of the canonical URL); its content is Sentinel's
+# summary (pick_meta says so).
+WORLD_RISK_PICK_SOURCE = "world_risk_pick"
 # Every source of a row a glean made and the user did not save: none of
 # them is a saved reference (ExternalItem.saved()).
-PICK_SOURCES = (READ_PICK_SOURCE, NEWS_PICK_SOURCE)
+PICK_SOURCES = (READ_PICK_SOURCE, NEWS_PICK_SOURCE, WORLD_RISK_PICK_SOURCE)
 # Sources whose external_id is a tweet id: the rows of one tweet are
 # found across these.
 TWEET_SOURCES = ("twitter_bookmark", "twitter_like", "community_archive",
@@ -2242,6 +2253,13 @@ class ExternalItem(db.Model):
     tts_task_id = db.Column(db.String(255), nullable=True)
     tts_task_status = db.Column(db.String(20), nullable=True)
     tts_task_progress = db.Column(db.Integer, default=0)
+    # What a glean's pick of an article holds (NEWS_GLEAN_V1), as JSON
+    # with no user content: {"read": "text" | "description" | "summary",
+    # "reason": why only the description (a NewsItem text_status),
+    # "chars": the length of what Loore read, "via": "sentinel",
+    # "discussion_url": ...}. NULL for every other row, and cleared when
+    # the user's own text replaces the content (a clip, an edit).
+    pick_meta = db.Column(db.Text, nullable=True)
 
     user = db.relationship("User", backref="external_items")
 
@@ -2907,6 +2925,9 @@ class NewsRender(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     node_id = db.Column(db.Integer, db.ForeignKey("node.id"),
                         nullable=False, unique=True)
+    # Which glean read the list: NULL = news (NewsItem ids), "world_risks"
+    # = the Sentinel monitor's items (SentinelItem ids).
+    source = db.Column(db.String(16), nullable=True)
     days = db.Column(db.Integer, nullable=False, default=1)
     # UTC bounds of the articles listed (oldest and newest published_at).
     window_start = db.Column(db.DateTime, nullable=True)
@@ -2978,6 +2999,63 @@ class NewsRender(db.Model):
         if 1 <= n <= len(ids) and ids[n - 1]:
             return int(ids[n - 1])
         return None
+
+
+class SentinelLogin(db.Model):
+    """This Loore instance's sign-in to the Sentinel monitor (the World
+    risks glean, NEWS_GLEAN_V1, experimental): an OAuth device
+    authorization an admin approves on Sentinel's site (flask
+    news-sentinel-login). One row per site. The bearer token is
+    encrypted at rest and never logged or shown; a 401 from the site sets
+    expired_at, and the fetch stops until the next sign-in."""
+    __tablename__ = "sentinel_login"
+    id = db.Column(db.Integer, primary_key=True)
+    site = db.Column(db.String(255), nullable=False, unique=True)
+    token = db.Column(db.Text, nullable=False)
+    role = db.Column(db.String(32), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    expired_at = db.Column(db.DateTime, nullable=True)
+    last_fetch_at = db.Column(db.DateTime, nullable=True)
+    last_fetch_status = db.Column(db.String(32), nullable=True)
+    # {path: ETag} of the last answers, sent back as If-None-Match.
+    etags = db.Column(db.Text, nullable=True)
+    # The date (YYYY-MM-DD) of the newest digest fetched.
+    latest_date = db.Column(db.String(10), nullable=True)
+
+    def set_token(self, token):
+        self.token = encrypt_content(token)
+
+    def get_token(self):
+        return decrypt_content(self.token)
+
+
+class SentinelItem(db.Model):
+    """One item of the Sentinel monitor's daily digest, shared by every
+    user (the World risks glean, NEWS_GLEAN_V1): an item of the report or
+    one Sentinel kept that day without putting it in the report. Their
+    text (title, summary, reason) is third-party content and goes to a
+    model only as data. Stored once per Sentinel item id."""
+    __tablename__ = "sentinel_item"
+    id = db.Column(db.Integer, primary_key=True)
+    sentinel_id = db.Column(db.String(64), nullable=False, unique=True)
+    # sha256 of the canonical URL (the web clip's key), of the discussion
+    # URL when the item has no URL of its own.
+    external_id = db.Column(db.String(64), nullable=False, index=True)
+    kind = db.Column(db.String(32), nullable=True)
+    source_name = db.Column(db.String(128), nullable=True)
+    title = db.Column(db.String(512), nullable=False)
+    url = db.Column(db.String(512), nullable=True)
+    discussion_url = db.Column(db.String(512), nullable=True)
+    published_at = db.Column(db.DateTime, nullable=True, index=True)
+    summary = db.Column(db.Text, nullable=False, default="")
+    importance = db.Column(db.Integer, nullable=True)
+    reason = db.Column(db.Text, nullable=True)
+    # The item's scopes, by Sentinel's readable names, as a JSON list.
+    scopes = db.Column(db.Text, nullable=True)
+    digest_date = db.Column(db.String(10), nullable=False, index=True)
+    in_report = db.Column(db.Boolean, nullable=False, default=False)
+    fetched_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
 class ExternalDigestBatchJob(db.Model):

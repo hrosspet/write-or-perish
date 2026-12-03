@@ -7,9 +7,11 @@ articles' pages are read (utils/news_text, stubbed here); step 2 sends
 the read_news prompt over the shortlist, each article with its text or
 its description, marked, and the picks are saved as in the one-step
 read. Also: a first step that keeps nothing ends with the verdict and no
-second call; both calls are cost rows; the article's text never reaches
-the user's row, the card's data or a later turn; with the switch off no
-page is ever fetched.
+second call; both calls are cost rows; a picked article's row holds what
+step 2 read of it (its text, or its description and why), which its card
+and later turns use (owner, 2026-12-03), while an article that was not
+picked reaches no user's row; with the switch off no page is ever
+fetched.
 """
 import json
 
@@ -132,30 +134,73 @@ def test_shortlist_then_strict_read_over_the_texts(two_steps):
     ).text_status == "robots"
 
 
-def test_the_article_text_never_reaches_the_users_row_or_a_later_turn(two_steps):
+def test_a_picked_article_keeps_what_loore_read_of_it(two_steps):
+    """The text step 2 sent is the pick's content: the card and the
+    reference page say "What Loore read" with its length, and a later
+    turn reads it as it reads a clipped page."""
     from backend.utils.quotes import get_ext_quote_data
     boss = _boss()
     _article(1, 1, title="Battery chemistry", summary="Cells without lithium.")
+    _article(3, 3, title="Lab result replicated", summary="A replication.")
     _, reply = _glean(boss, [
-        _resp(json.dumps({"keep": [1]})),
+        _resp(json.dumps({"keep": [1, 2]})),
         _answer([{"n": 1, "qt": "For your plans.", "relevance": 60,
-                  "recommend": True}]),
+                  "recommend": True},
+                 {"n": 2, "qt": "Also this.", "relevance": 40,
+                  "recommend": False}]),
     ])
-    item = ExternalItem.query.filter_by(user_id=boss.id).one()
-    assert item.get_content() == "Cells without lithium."
-    card = get_ext_quote_data([item.id], boss.id)[item.id]
-    assert "full article says" not in json.dumps(card)
-    picks = FeedPick.query.filter_by(node_id=reply.id).all()
-    assert all("full article says" not in (p.get_why() or "") for p in picks)
-    # A chat under the reply: the pick comes back as title + description.
+    sent = FULL_TEXT[:news_text.NEWS_TEXT_CHARS]
+    read = ExternalItem.query.filter_by(user_id=boss.id,
+                                        title="Battery chemistry").one()
+    assert read.get_content() == sent
+    assert json.loads(read.pick_meta) == {"read": "text", "chars": len(sent)}
+    card = get_ext_quote_data([read.id], boss.id)[read.id]
+    assert card["loore_read"] == {
+        "mode": "text", "chars": len(sent), "reason": None, "via": None,
+        "discussion_url": None, "site": None}
+    # Robots kept Loore to the outlet's description: stored, and why.
+    described = ExternalItem.query.filter_by(
+        user_id=boss.id, title="Lab result replicated").one()
+    assert described.get_content() == "A replication."
+    data = get_ext_quote_data([described.id], boss.id)[described.id]
+    assert data["loore_read"]["mode"] == "description"
+    assert data["loore_read"]["reason"] == (
+        "this site does not allow programs to read its pages")
+    # A chat under the reply: the pick comes back with what Loore read.
     question = _entry(boss, reply.id, "why that one?", ai_usage="chat")
     chat = _pending(boss, question)
     _CapturingProvider.reset([_resp("Because.")])
     generate_llm_response(_FakeSelf(), question.id, chat.id, "gpt-5",
                           boss.id, source_mode=None)
     later = "\n".join(_texts(_CapturingProvider.calls[0]))
-    assert "Cells without lithium." in later
-    assert "full article says" not in later
+    assert "The full article says" in later
+    assert "A replication." in later
+
+
+def test_an_article_that_was_not_picked_reaches_no_users_row(two_steps):
+    boss = _boss()
+    _article(1, 1, title="Battery chemistry", summary="Cells without lithium.")
+    _article(2, 2, title="Unrelated match report", summary="A result.")
+    _glean(boss, [
+        _resp(json.dumps({"keep": [1, 2]})),
+        _answer([{"n": 2, "qt": "This one.", "relevance": 40,
+                  "recommend": False}]),
+    ])
+    rows = ExternalItem.query.filter_by(user_id=boss.id).all()
+    assert [r.title for r in rows] == ["Unrelated match report"]
+    assert all("full article says" not in r.get_content() for r in rows)
+
+
+def test_a_shortened_text_is_stored_as_step_2_sent_it():
+    """What the pick holds is the text after step 2's even cut."""
+    ref = {"text_mode": "text", "text": "Short cut text…",
+           "summary": "Desc."}
+    content, meta = news_glean.pick_read(ref)
+    assert content == "Short cut text…"
+    assert meta == {"read": "text", "chars": len("Short cut text…")}
+    content, meta = news_glean.pick_read({"summary": "Desc."})
+    assert (content, meta["read"], meta["reason"]) == (
+        "Desc.", "description", "one_step")
 
 
 def test_a_shortlist_of_nothing_ends_with_the_verdict_alone(two_steps):

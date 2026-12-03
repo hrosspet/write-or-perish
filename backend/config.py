@@ -150,6 +150,11 @@ class Config:
     # a reason that runs on cannot use the model's whole output allowance.
     NEWS_SCORE_TOKENS_PER_ARTICLE = max(
         20, int(float_from_env("NEWS_SCORE_TOKENS_PER_ARTICLE", 80)))
+    # The World risks glean (NEWS_GLEAN_V1): the Sentinel monitor's site,
+    # whose daily digest is fetched with the sign-in an admin stores with
+    # `flask news-sentinel-login` (utils/sentinel.py). https only.
+    SENTINEL_SITE = (os.environ.get("SENTINEL_SITE")
+                     or "https://monitor.sentinel-team.org").rstrip("/")
 
     # --- API spend monitoring (issue #85) ---
     # Monthly Anthropic spend cap in USD. 0 (default) disables the check.

@@ -131,6 +131,8 @@ TASK_QUEUES = {
     "backend.tasks.invites.expire_invites": _B,
     # The news collector (NEWS_GLEAN_V1, experimental): a GET per feed.
     "backend.tasks.news.fetch_news_feeds": _B,
+    # The Sentinel monitor's digest (the World risks glean): two GETs.
+    "backend.tasks.news.fetch_sentinel_digest": _B,
 }
 
 # The queues each worker reads while the split is on.
