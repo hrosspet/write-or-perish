@@ -261,3 +261,30 @@ def test_the_sign_in_command_prints_the_page_never_the_token(dash,
     assert result.exit_code == 0, result.output
     assert "device?user_code=ABCD1234" in result.output
     assert "Signed in (role: reader)" in result.output
+
+
+@pytest.mark.parametrize("path", ["news", "world-risks"])
+def test_the_news_routes_follow_the_glean_switch_and_the_ticks(
+        dash, monkeypatch, path):
+    """As the People route: Glean off refuses; a source unticked on the
+    Account page refuses too, before anything is attached."""
+    _on(dash, monkeypatch)
+    _sign_in()
+    boss = _make_user("boss", is_admin=True, glean_enabled=False)
+    entry = _make_node(boss)
+    _db.session.commit()
+    url = f"/api/read/{path}/from-node/{entry.id}"
+    r = _client(dash, boss).post(url, json={"model": "gpt-5"})
+    assert r.status_code == 403
+    assert r.get_json()["error"].startswith("Glean is off")
+    boss.glean_enabled = True
+    boss.glean_sources = "people"
+    _db.session.commit()
+    r = _client(dash, boss).post(url, json={"model": "gpt-5"})
+    assert r.status_code == 403
+    assert "is not among your Glean sources" in r.get_json()["error"]
+    assert Node.query.count() == 1
+    boss.glean_sources = "news,world_risks"
+    _db.session.commit()
+    r = _client(dash, boss).post(url, json={"model": "gpt-5"})
+    assert r.status_code == 202, r.get_json()

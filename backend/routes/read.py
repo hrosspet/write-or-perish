@@ -353,6 +353,20 @@ def _news_like_from_node(node_id, source):
         key = news_glean.NEWS_PROMPT_KEY
         if not news_glean.news_glean_available(current_user):
             return jsonify({"error": news_glean.NEWS_DENIED_MESSAGE}), 403
+    # Glean's own switch, as the People route checks it, and the source's
+    # tick on the Account page (utils/glean_sources).
+    from backend.utils import glean_sources
+    from backend.utils.glean import glean_enabled
+    if not glean_enabled(current_user):
+        return jsonify({
+            "error": "Glean is off for your account. You can turn it on "
+                     "in Account settings.",
+        }), 403
+    if source not in glean_sources.enabled(current_user):
+        return jsonify({
+            "error": f"{glean_sources.NAMES[source]} is not among your "
+                     "Glean sources. You can tick it in Account settings.",
+        }), 403
     node = Node.query.get(node_id)
     if node is None or node.deleted_at is not None:
         return jsonify({"error": "Node not found"}), 404
