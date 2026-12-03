@@ -192,7 +192,7 @@ const GleanSourceGroup = ({
       style={{
         display: 'inline-flex', alignItems: 'center', gap: '8px',
         whiteSpace: 'nowrap', ...buttonStyle,
-        ...(several ? { borderTopRightRadius: 0, borderBottomRightRadius: 0, borderRight: 'none' } : null),
+        ...(several ? { borderTopRightRadius: 0, borderBottomRightRadius: 0, borderRight: 'none', paddingRight: '6px' } : null),
         ...nameRing,
       }}
     >
@@ -222,8 +222,13 @@ const GleanSourceGroup = ({
             {...caretRingHandlers}
             style={{
               display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-              padding: '0 8px', borderLeft: 'none', borderRadius: 0,
+              padding: '0 10px 0 0', borderRadius: 0,
               ...caretStyle,
+              // After caretStyle: its `border` shorthand would otherwise bring
+              // the left border back and draw a line between the name and
+              // the arrow. The name and its arrow read as one cell, like the
+              // model picker's name and arrow.
+              borderLeft: 'none',
               ...caretRing,
             }}
           >

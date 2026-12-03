@@ -850,6 +850,7 @@ export default function AccountPage() {
                   }}>
                     <input
                       type="checkbox"
+                      style={{ accentColor: 'var(--accent)', width: '15px', height: '15px', margin: 0 }}
                       checked={!!c.ticked}
                       disabled={!c.available || gleanSourcesSaving || lastOne}
                       title={lastOne ? "At least one source stays ticked while Glean is on. To stop gleaning, turn Glean off." : undefined}
