@@ -297,6 +297,97 @@ def test_the_text_is_cut_and_the_page_date_read():
     assert result.page_date == datetime(2026, 11, 20, 8, 0)
 
 
+BODY = "<p>" + "The article's paragraph, with words. " * 20 + "</p>"
+
+
+def test_the_page_date_never_comes_from_navigation():
+    page = ("<html><body><nav><ul><li>Most read "
+            "<time datetime='2026-11-02T08:00:00Z'>Nov 2</time></li></ul></nav>"
+            "<article><time datetime='2026-12-02T09:00:00Z'>Dec 2</time>"
+            + BODY + "</article></body></html>")
+    assert nt.extract(page.encode())[1] == datetime(2026, 12, 2, 9, 0)
+    # A <time> outside the chosen article is no date at all.
+    outside = ("<html><body><div><time datetime='2026-11-02T08:00:00Z'>x"
+               "</time></div><article>" + BODY + "</article></body></html>")
+    assert nt.extract(outside.encode())[1] is None
+
+
+def test_the_page_date_from_open_graph_and_json_ld():
+    og = ("<html><head><meta property='og:published_time' "
+          "content='2026-11-30T10:00:00Z'></head><body><article>" + BODY
+          + "</article></body></html>")
+    assert nt.extract(og.encode())[1] == datetime(2026, 11, 30, 10, 0)
+    ld = ('<html><head><script type="application/ld+json">'
+          '{"@graph": [{"@type": "NewsArticle", '
+          '"datePublished": "2026-11-29T07:30:00Z"}]}</script></head><body>'
+          "<nav><time datetime='2020-01-01'>x</time></nav><article>" + BODY
+          + "</article></body></html>")
+    assert nt.extract(ld.encode())[1] == datetime(2026, 11, 29, 7, 30)
+
+
+# ── Extraction stays one pass ──────────────────────────────────────────
+
+def _bounded_run(html, limit_seconds=1.0, limit_mb=40):
+    """Timed on its own (under *limit_seconds*), then once more with
+    memory tracing on (peak under *limit_mb*)."""
+    import tracemalloc
+    page = html.encode()
+    started = time.monotonic()
+    text, _ = nt.extract(page)
+    took = time.monotonic() - started
+    assert took < limit_seconds, took
+    tracemalloc.start()
+    try:
+        nt.extract(page, seconds=60)
+        peak = tracemalloc.get_traced_memory()[1] / 1e6
+    finally:
+        tracemalloc.stop()
+    assert peak < limit_mb, peak
+    return text
+
+
+@pytest.mark.parametrize("html", [
+    "<html><body>" + "<p>x" * 8_000,
+    "<html><body>" + "<p>x" * 250_000,
+    "<article><p>x</p>" * 4_000,
+    "<article><p>x</p>" * 60_000,
+    "<div>" * 100_000 + "<p>" + "word " * 200,
+    "<b>x</b>" * 200_000,
+], ids=["p-8k", "p-250k", "article-4k", "article-60k", "div-100k",
+        "flat-200k"])
+def test_deeply_nested_or_huge_pages_stay_fast_and_small(html):
+    """Nested paragraphs and articles (an unclosed <p> nests the next one)
+    and pages of many tags: one pass, well under a second, bounded
+    memory, at most NEWS_TEXT_CHARS of text."""
+    text = _bounded_run(html)
+    assert len(text) <= nt.NEWS_TEXT_CHARS
+
+
+def test_a_nested_paragraph_counts_once():
+    text, _ = nt.extract(("<html><body>" + "<p>word " * 50).encode())
+    assert text.count("word") == 50
+
+
+def test_the_walk_stops_at_its_time_limit():
+    page = ("<article>" + "<p>word</p>" * 5_000 + "</article>").encode()
+    with pytest.raises(nt.ExtractionTooSlow):
+        nt.extract(page, seconds=0)
+
+
+def test_a_page_too_slow_to_read_is_a_failure():
+    web = Web({"https://news.example/a": Resp(200, ARTICLE)})
+
+    def slow(*a, **k):
+        raise nt.ExtractionTooSlow()
+
+    original = nt.extract
+    nt.extract = slow
+    try:
+        assert _fetch(web, "https://news.example/a").status == "extract_slow"
+    finally:
+        nt.extract = original
+
+
 # ── The shortlist's fetch ──────────────────────────────────────────────
 
 NOW = datetime(2026, 12, 3, 12, 0)
@@ -322,6 +413,26 @@ def test_results_are_written_to_the_rows_and_an_older_page_date_kept():
     assert recent.published_at == NOW
     assert (old.text_status, old.text_fetched_at) == ("ok", NOW)
     assert old.text == "x" * 500
+
+
+def test_a_page_dated_long_before_its_feed_is_old_news():
+    """More than NEWS_PAGE_DATE_MAX_SHIFT older: the row keeps its feed
+    date (so the prune does not delete it while the feed still lists it,
+    and it is not stored again as new) and is marked old news, which the
+    lists leave out."""
+    week_old = _item("https://news.example/week")
+    ancient = _item("https://news.example/ancient")
+    dates = {"https://news.example/week": NOW - timedelta(days=6),
+             "https://news.example/ancient": datetime(2019, 5, 1)}
+
+    def fetch(url, robots, slots, get, deadline=None):
+        return nt.PageResult("ok", "x" * 500, dates[url])
+
+    outcome = nt.ensure_texts([week_old, ancient], now=NOW, fetch=fetch)
+    assert week_old.published_at == NOW - timedelta(days=6)
+    assert getattr(week_old, "old_news", None) is None
+    assert ancient.published_at == NOW and ancient.old_news is True
+    assert outcome["old_news"] == 1
 
 
 def test_one_attempt_per_article_per_day():

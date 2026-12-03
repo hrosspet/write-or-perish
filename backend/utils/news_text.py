@@ -42,12 +42,16 @@ How a page is read, all of it required:
   description only.
 - One attempt per article per day (NewsItem.text_fetched_at).
 
-Extraction uses BeautifulSoup only: the <article> with the most paragraph
-text, else <main>, else the parent holding the most <p> text; script,
-style, nav, aside, footer and forms dropped; whitespace collapsed. Under
+Extraction uses BeautifulSoup only, in one pass over the page (bounded in
+size, tags, nodes and time): the <article> with the most paragraph text,
+else <main>, else the parent holding the most <p> text; script, style,
+nav, aside, footer and forms left out; whitespace collapsed. Under
 NEWS_TEXT_MIN_CHARS is a failure ('too_short'), and the description
-stays. When the page states a published date at least a day older than
-the feed's, the page's date is kept (old news republished in a feed).
+stays. When the page states a published date (its metadata, else a
+<time> inside the chosen article) at least a day older than the feed's,
+the page's date is kept; more than NEWS_PAGE_DATE_MAX_SHIFT older, the
+article is old news republished: it keeps its feed date and is marked
+old_news, which leaves it out of every list.
 """
 import ipaddress
 import logging
@@ -86,6 +90,9 @@ NEWS_TEXT_DEADLINE_SECONDS = 75
 NEWS_TEXT_RETRY_AFTER = timedelta(days=1)
 # A page date this much older than the feed's replaces it.
 NEWS_PAGE_DATE_OLDER_BY = timedelta(days=1)
+# The most a page date may move an article back. Older than that, it is
+# old news: kept at its feed date and marked, never listed (NewsItem.old_news).
+NEWS_PAGE_DATE_MAX_SHIFT = timedelta(days=7)
 
 ALLOWED_PORTS = (80, 443)
 REDIRECT_CODES = (301, 302, 303, 307, 308)
@@ -429,67 +436,218 @@ class RobotsCache:
 
 # ── Extraction ─────────────────────────────────────────────────────────
 
-_DROP = ("script", "style", "nav", "aside", "footer", "form", "noscript",
-         "template", "svg", "iframe")
+_DROP = frozenset(("script", "style", "nav", "aside", "footer", "form",
+                   "noscript", "template", "svg", "iframe"))
+# Extraction reads at most the first NEWS_EXTRACT_MAX_BYTES of a page,
+# walks at most NEWS_EXTRACT_MAX_NODES elements and text nodes, once each,
+# and stops after NEWS_EXTRACT_SECONDS: an article's text is near its
+# start.
+NEWS_EXTRACT_MAX_BYTES = 1024 * 1024
+# The page is cut before its NEWS_EXTRACT_MAX_TAGS-th tag before it is
+# parsed: the parse, which cannot stop half-way, stays bounded in time and
+# memory. A news article's page has a few thousand tags.
+NEWS_EXTRACT_MAX_TAGS = 15_000
+NEWS_EXTRACT_MAX_NODES = 50_000
+NEWS_EXTRACT_SECONDS = 2.0
+# How often (in nodes) the walk looks at the clock.
+_CLOCK_EVERY = 256
+# The most JSON-LD blocks read for a published date, and their size.
+_LD_BLOCKS = 5
+_LD_MAX_CHARS = 200_000
+_DATE_META = ("article:published_time", "og:article:published_time",
+              "og:published_time", "datePublished")
+
+
+class ExtractionTooSlow(Exception):
+    """The walk over a page ran past NEWS_EXTRACT_SECONDS."""
 
 
 def _clean(text):
     return _SPACE_RE.sub(" ", text or "").strip()
 
 
-def _paragraphs_text(container):
-    paras = [_clean(p.get_text(" ")) for p in container.find_all("p")]
-    return "\n\n".join(p for p in paras if p)
+class _Block:
+    """The text of one paragraph, or of a container's text outside
+    paragraphs: its pieces kept up to NEWS_TEXT_CHARS, and its full
+    length."""
+    __slots__ = ("pieces", "kept", "length")
+
+    def __init__(self):
+        self.pieces, self.kept, self.length = [], 0, 0
+
+    def add(self, text):
+        self.length += len(text)
+        if self.kept < NEWS_TEXT_CHARS:
+            self.pieces.append(text)
+            self.kept += len(text)
+
+    def text(self):
+        return _clean(" ".join(self.pieces))
 
 
-def _page_date(soup):
+def _meta_date(soup):
+    """The page's published date from its metadata: the article and Open
+    Graph meta tags, itemprop datePublished, or JSON-LD datePublished."""
+    import json as _json
     from backend.utils.news_feeds import parse_date
-    for attrs in ({"property": "article:published_time"},
-                  {"name": "article:published_time"},
-                  {"itemprop": "datePublished"}):
-        meta = soup.find("meta", attrs=attrs)
-        if meta and meta.get("content"):
+    for meta in soup.find_all("meta", limit=400):
+        key = meta.get("property") or meta.get("name") or meta.get("itemprop")
+        if key in _DATE_META and meta.get("content"):
             found = parse_date(meta["content"])
             if found:
                 return found
-    tag = soup.find("time", attrs={"datetime": True})
-    return parse_date(tag["datetime"]) if tag else None
+    for script in soup.find_all("script",
+                                attrs={"type": "application/ld+json"},
+                                limit=_LD_BLOCKS):
+        raw = script.string or ""
+        if not raw or len(raw) > _LD_MAX_CHARS:
+            continue
+        try:
+            data = _json.loads(raw)
+        except ValueError:
+            continue
+        todo, looked = [data], 0
+        while todo and looked < 500:
+            looked += 1
+            node = todo.pop()
+            if isinstance(node, dict):
+                value = node.get("datePublished")
+                if isinstance(value, str):
+                    found = parse_date(value)
+                    if found:
+                        return found
+                todo.extend(v for v in node.values()
+                            if isinstance(v, (dict, list)))
+            elif isinstance(node, list):
+                todo.extend(node[:100])
+    return None
 
 
-def extract(html, encoding=None):
-    """(text, page_date) of an article page: the <article> with the most
-    paragraph text, else <main>, else the parent element holding the
-    most <p> text; navigation, scripts, forms and the like dropped,
-    whitespace collapsed, paragraphs kept apart."""
+def _walk(soup, started, seconds):
+    """One pass over the page, each node once: the paragraphs (an outer
+    <p>, with its article, main and parent element), each article's and
+    main's text outside paragraphs, the outer articles and mains in page
+    order, and the first <time datetime> inside each."""
+    from bs4.element import NavigableString, Tag
+    paragraphs, loose, times = [], {}, {}
+    articles, mains = [], []
+    stack = [(soup, None, None, None)]
+    seen = 0
+    while stack:
+        node, para, article, main = stack.pop()
+        seen += 1
+        if seen % _CLOCK_EVERY == 0 and time.monotonic() - started > seconds:
+            raise ExtractionTooSlow()
+        if seen > NEWS_EXTRACT_MAX_NODES:
+            break
+        if type(node) is NavigableString:  # text, not a comment or doctype
+            text = str(node)
+            if not text.strip():
+                continue
+            if para is not None:
+                para.add(text)
+            elif article is not None or main is not None:
+                container = article if article is not None else main
+                loose.setdefault(id(container), _Block()).add(text)
+            continue
+        if not isinstance(node, Tag) or node.name in _DROP:
+            continue
+        name = node.name
+        if name == "time" and node.get("datetime"):
+            for container in (article, main):
+                if container is not None:
+                    times.setdefault(id(container), node["datetime"])
+        if name == "article" and article is None:
+            article = node
+            articles.append(node)
+        elif name == "main" and main is None:
+            main = node
+            mains.append(node)
+        elif name == "p" and para is None:
+            para = _Block()
+            paragraphs.append((para, article, main, node.parent))
+        for child in reversed(node.contents):
+            stack.append((child, para, article, main))
+    return paragraphs, loose, times, articles, mains
+
+
+_TAG_RE = re.compile(rb"<")
+
+
+def _bounded(html):
+    """At most NEWS_EXTRACT_MAX_BYTES of the page, cut before its
+    NEWS_EXTRACT_MAX_TAGS-th tag."""
+    if isinstance(html, str):
+        html = html.encode("utf-8", "replace")
+    html = html[:NEWS_EXTRACT_MAX_BYTES]
+    for count, match in enumerate(_TAG_RE.finditer(html), start=1):
+        if count >= NEWS_EXTRACT_MAX_TAGS:
+            return html[:match.start()]
+    return html
+
+
+def _joined(blocks):
+    out, size = [], 0
+    for block in blocks:
+        text = block.text()
+        if text:
+            out.append(text)
+            size += len(text) + 2
+            if size >= NEWS_TEXT_CHARS:
+                break
+    return "\n\n".join(out)
+
+
+def extract(html, encoding=None, seconds=NEWS_EXTRACT_SECONDS):
+    """(text, page_date) of an article page, in one pass over it: the
+    <article> with the most paragraph text, else the <main>, else the
+    parent element holding the most <p> text; navigation, scripts, forms
+    and the like left out, whitespace collapsed, paragraphs kept apart, at
+    most NEWS_TEXT_CHARS. A paragraph or article inside another counts as
+    part of the outer one. The page date comes from the page's metadata,
+    else from the first <time datetime> inside the chosen article or main
+    (never from navigation). Raises ExtractionTooSlow past *seconds*."""
     import warnings
     from bs4 import BeautifulSoup
+    from backend.utils.news_feeds import parse_date
+    started = time.monotonic()
+    html = _bounded(html)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         soup = BeautifulSoup(html, "html.parser", from_encoding=encoding)
-    page_date = _page_date(soup)
-    for tag in soup(_DROP):
-        tag.decompose()
-    text = ""
-    articles = soup.find_all("article")
-    if articles:
-        best = max(articles, key=lambda a: len(_paragraphs_text(a)))
-        text = _paragraphs_text(best) or _clean(best.get_text(" "))
+    page_date = _meta_date(soup)
+    paragraphs, loose, times, articles, mains = _walk(soup, started, seconds)
+
+    def members(index, container):
+        return [e[0] for e in paragraphs if e[index] is container]
+
+    text, chosen = "", None
+    for index, containers in ((1, articles), (2, mains)):
+        if not containers:
+            continue
+        totals = {id(c): 0 for c in containers}
+        for entry in paragraphs:
+            if entry[index] is not None:
+                totals[id(entry[index])] += entry[0].length
+        chosen = max(containers, key=lambda c: totals[id(c)])
+        text = _joined(members(index, chosen))
+        if not text and id(chosen) in loose:
+            text = loose[id(chosen)].text()
+        if text:
+            break
     if not text:
-        main = soup.find("main")
-        if main is not None:
-            text = _paragraphs_text(main) or _clean(main.get_text(" "))
-    if not text:
-        totals = {}
-        for p in soup.find_all("p"):
-            parent = p.parent
+        chosen = None
+        totals, parents = {}, {}
+        for block, _a, _m, parent in paragraphs:
             if parent is None:
                 continue
-            entry = totals.setdefault(id(parent), [parent, 0])
-            entry[1] += len(_clean(p.get_text(" ")))
+            totals[id(parent)] = totals.get(id(parent), 0) + block.length
+            parents.setdefault(id(parent), []).append(block)
         if totals:
-            parent = max(totals.values(), key=lambda e: e[1])[0]
-            text = _paragraphs_text(parent)
-    return text, page_date
+            text = _joined(parents[max(totals, key=totals.get)])
+    if page_date is None and chosen is not None:
+        page_date = parse_date(times.get(id(chosen)) or "")
+    return text[:NEWS_TEXT_CHARS], page_date
 
 
 # ── One article ────────────────────────────────────────────────────────
@@ -514,6 +672,8 @@ def _failure_label(e):
         return f"blocked_{e}"[:32]
     if isinstance(e, TooLarge):
         return "too_large"
+    if isinstance(e, ExtractionTooSlow):
+        return "extract_slow"
     if isinstance(e, (requests.Timeout, DeadlineExceeded)):
         return "timeout"
     if isinstance(e, requests.exceptions.SSLError):
@@ -666,7 +826,16 @@ def _apply(item, result, now, outcome):
     item.text_status = result.status[:32]
     if result.status == "ok":
         item.text = result.text
-    if (result.page_date is not None and item.published_at is not None
-            and item.published_at - result.page_date >= NEWS_PAGE_DATE_OLDER_BY):
-        item.published_at = result.page_date
+    older_by = (item.published_at - result.page_date
+                if result.page_date is not None
+                and item.published_at is not None else None)
+    if older_by is not None and older_by >= NEWS_PAGE_DATE_OLDER_BY:
+        if older_by <= NEWS_PAGE_DATE_MAX_SHIFT:
+            item.published_at = result.page_date
+        else:
+            # Old news republished: the row keeps its feed date (so it is
+            # neither deleted early nor stored again as new) and is left
+            # out of every list.
+            item.old_news = True
+            outcome["old_news"] += 1
     outcome[result.status] += 1
