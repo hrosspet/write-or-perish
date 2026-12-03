@@ -1629,14 +1629,19 @@ final class VoiceTurnController {
     /// A news or World risks glean with nothing (more) to read (NEWS_GLEAN_V1):
     /// refused before any model call. Shown, and the Voice screen stays, as the
     /// web's Voice page does; nothing is said aloud (the web says nothing either).
+    /// With the app in the background (a lock-screen Glean) the toast is not
+    /// seen, so the same sentence also comes as a notification, as every other
+    /// lock-screen Glean that does not come through does.
     private func gleanFoundNothingNew(message: String?) {
         gleanPhase = .idle
         gleanTask = nil
         gleanInactiveSince = nil
         gleaningDone = false
         audio.refreshNowPlaying()
-        let text = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        notices.toast(text.isEmpty ? GleanSources.nothingNewText : text, duration: 8)
+        let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = trimmed.isEmpty ? GleanSources.nothingNewText : trimmed
+        notices.toast(text, duration: 8)
+        if !appIsActive() { notices.notify(.gleanNothingNew, body: text) }
     }
 
     /// The thread has gleaned all of today's tweets (#717): the server refused the

@@ -283,11 +283,25 @@ final class AccountModel {
     // MARK: What Glean reads (NEWS_GLEAN_V1, web AccountPage)
 
     /// A switch per source, in the server's order; only inside the experiment
-    /// (the server sends `glean_source_choices` there) and while Glean is on.
+    /// (the server sends `glean_source_choices` there) and while Glean is on. A
+    /// source the app does not know gets no switch.
     var gleanSourceChoices: [GleanSourceChoice]? {
-        guard let user, user.gleanEnabled, let choices = user.gleanSourceChoices else { return nil }
-        let known = choices.filter { GleanSources.order.contains($0.key) }
+        let known = allGleanSourceChoices?.filter { GleanSources.order.contains($0.key) } ?? []
         return known.isEmpty ? nil : known
+    }
+
+    /// Every source the server listed, those the app does not know included: a
+    /// save sends all the ticked ones, so it never switches off a source the app
+    /// cannot show, and the last-source lock counts them as the server does.
+    private var allGleanSourceChoices: [GleanSourceChoice]? {
+        guard let user, user.gleanEnabled, let choices = user.gleanSourceChoices else { return nil }
+        let keyed = choices.filter { !$0.key.isEmpty }
+        return keyed.isEmpty ? nil : keyed
+    }
+
+    /// Whether `choice`'s switch is locked on (`isLastSource` over every listed source).
+    func isLastGleanSource(_ choice: GleanSourceChoice) -> Bool {
+        Self.isLastSource(choice, in: allGleanSourceChoices ?? [])
     }
 
     /// Why a choice did not save (the server refuses a list that leaves no source on).
@@ -310,7 +324,7 @@ final class AccountModel {
     /// `PUT /api/dashboard/user {glean_sources: [...]}`; the answer replaces the
     /// user, so every Glean control follows. A refusal shows the server's words.
     func saveGleanSources(switching key: String, on: Bool) async {
-        guard let choices = gleanSourceChoices, !isSaving("glean_sources") else { return }
+        guard let choices = allGleanSourceChoices, !isSaving("glean_sources") else { return }
         let ticked = Self.tickedSources(choices, switching: key, on: on)
         savingFields.insert("glean_sources")
         gleanSourcesError = nil

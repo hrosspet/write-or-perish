@@ -139,8 +139,8 @@ struct InlineQuoteBubble: View {
 /// the byline, the date, "What Loore read" above the text, "Open original ↗",
 /// and "Discussion ↗" where Sentinel has one; its verdicts name "the article" or
 /// "the item". A gleaning's pick card also has the bookmark that saves the pick
-/// to the references (`PickSaveBookmark`): on every article pick, and on a tweet
-/// pick for a user inside the experiment (the web shows it on every pick).
+/// to the references (`PickSaveBookmark`), tweet picks included, for every Glean
+/// user (as on the web since #817).
 struct ExternalQuoteBubble: View {
     let quote: ResolvedQuotes.QuotedExternal?
     var loaded = true
@@ -185,13 +185,10 @@ struct ExternalQuoteBubble: View {
     /// World risks items.
     static func isPickKind(_ kind: String?) -> Bool { GleanSources.pickKinds.contains(kind ?? "") }
 
-    /// Where the pick card has the bookmark: every article pick (only a glean of
-    /// News or World risks makes one), and a tweet pick for a user inside the
-    /// experiment, so nothing changes outside it.
-    static func showsSaveBookmark(kind: String?, gleanSourcesSent: Bool) -> Bool {
-        guard isPickKind(kind) else { return false }
-        return kind != "read" || gleanSourcesSent
-    }
+    /// Where the card has the bookmark: on every gleaning's pick, tweet picks
+    /// included, for every Glean user, as on the web since #817 (Peter asked for
+    /// the bookmark on pick cards; it is not behind the experiment's switch).
+    static func showsSaveBookmark(kind: String?) -> Bool { isPickKind(kind) }
 
     var body: some View {
         if !loaded {
@@ -316,8 +313,7 @@ struct ExternalQuoteBubble: View {
                         .font(LooreFont.sans(12.8, .regular))
                         .foregroundStyle(readAt != nil ? LooreColor.textMuted : LooreColor.accentDim)
                         .disabled(marking)
-                    if pick, Self.showsSaveBookmark(kind: quote.recommendationKind,
-                                                    gleanSourcesSent: app.capabilities.gleanSourcesSent) {
+                    if pick, Self.showsSaveBookmark(kind: quote.recommendationKind) {
                         // Save the pick to the references, or take it back out:
                         // its owner only, on a gleaning's pick card.
                         PickSaveBookmark(itemId: quote.id, saved: quote.saved == true) { saved in

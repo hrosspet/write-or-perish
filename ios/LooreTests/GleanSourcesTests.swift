@@ -21,7 +21,6 @@ final class GleanSourcesModelTests: XCTestCase {
         XCTAssertEqual(caps.gleanSources.map(\.key), ["people"], "People alone, as Glean always was")
         XCTAssertEqual(caps.gleanSource, "people")
         XCTAssertFalse(caps.choosesGleanSource)
-        XCTAssertFalse(caps.gleanSourcesSent)
         XCTAssertEqual(GleanSources.label(sources: caps.gleanSources, key: caps.gleanSource), "Glean")
         XCTAssertEqual(GleanSources.path(caps.gleanSource, nodeId: 20), "/api/read/from-node/20")
         XCTAssertTrue(HomeView.cardSources(caps).isEmpty, "the Glean card has no row of sources")
@@ -50,7 +49,6 @@ final class GleanSourcesModelTests: XCTestCase {
         let caps = UserCapabilities(user: user)
         XCTAssertTrue(caps.gleanEnabled)
         XCTAssertTrue(caps.choosesGleanSource)
-        XCTAssertTrue(caps.gleanSourcesSent)
         XCTAssertEqual(caps.gleanSource, "news")
         XCTAssertEqual(HomeView.cardSources(caps).map(\.name), ["People", "News", "World risks"])
     }
@@ -239,14 +237,14 @@ final class GleanArticleCardTests: XCTestCase {
         XCTAssertEqual(PickVerdict.body(.tweet, "good", marks: .init()), ["tweet": .string("good")])
     }
 
+    /// Every gleaning's pick has the bookmark, tweet picks included, for every
+    /// Glean user, as on the web since #817 (not behind the experiment's switch).
     func testWhereThePickCardHasTheBookmark() {
-        XCTAssertTrue(ExternalQuoteBubble.showsSaveBookmark(kind: "news", gleanSourcesSent: false))
-        XCTAssertTrue(ExternalQuoteBubble.showsSaveBookmark(kind: "risk", gleanSourcesSent: false))
-        XCTAssertTrue(ExternalQuoteBubble.showsSaveBookmark(kind: "read", gleanSourcesSent: true))
-        XCTAssertFalse(ExternalQuoteBubble.showsSaveBookmark(kind: "read", gleanSourcesSent: false),
-                       "outside the experiment a tweet pick's card is as before")
-        XCTAssertFalse(ExternalQuoteBubble.showsSaveBookmark(kind: "quote", gleanSourcesSent: true))
-        XCTAssertFalse(ExternalQuoteBubble.showsSaveBookmark(kind: nil, gleanSourcesSent: true))
+        XCTAssertTrue(ExternalQuoteBubble.showsSaveBookmark(kind: "news"))
+        XCTAssertTrue(ExternalQuoteBubble.showsSaveBookmark(kind: "risk"))
+        XCTAssertTrue(ExternalQuoteBubble.showsSaveBookmark(kind: "read"), "a tweet pick too, outside the experiment")
+        XCTAssertFalse(ExternalQuoteBubble.showsSaveBookmark(kind: "quote"), "a reference a reply quoted is no pick")
+        XCTAssertFalse(ExternalQuoteBubble.showsSaveBookmark(kind: nil))
     }
 
     func testTheReferencePageNamesAPicksSource() throws {
@@ -423,6 +421,37 @@ final class GleanSourcesThreadTests: StubbedAppTestCase {
         XCTAssertTrue(done)
     }
 
+    /// Review of #823: under an older People gleaning Glean reads People while the
+    /// user's source is News. Tapping the checked People row (to close the list)
+    /// changes nothing, as on the web; another row is saved as the user's source.
+    func testTheCheckedRowOfTheListSavesNothing() async throws {
+        try useUser(sources: ["people", "news", "world_risks"], chosen: "news")
+        let peopleReply = """
+        {"id":34,"content":"A quiet day.","node_type":"llm","llm_model":"gpt-5.6-luna",
+         "user":{"id":3,"username":"gpt-5.6-luna"},"parent_user_id":5,"privacy_level":"private","ai_usage":"chat",
+         "llm_task_status":"completed","tool_calls_meta":[{"name":"_live"}],"glean_source":"people","read_reply":true,
+         "child_count":0,"children":[],"ancestors":[\(Self.voiceRoot)],"glean_thread":true}
+        """
+        let model = await load(34, peopleReply)
+        XCTAssertEqual(model.groupSource, "people")
+        XCTAssertEqual(model.userSource, "news")
+        model.gleanSourceListChose("people")
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertFalse(StubURLProtocol.requests.contains { $0.httpMethod == "PUT" }, "nothing saved")
+        XCTAssertEqual(app.capabilities.gleanSource, "news", "the user's source stays News")
+        XCTAssertEqual(model.groupSource, "people")
+
+        model.gleanSourceListChose("world_risks")
+        XCTAssertEqual(model.groupSource, "world_risks")
+        XCTAssertEqual(app.capabilities.gleanSource, "world_risks")
+        var saved = false
+        for _ in 0..<40 where !saved {
+            saved = StubURLProtocol.requests.contains { $0.httpMethod == "PUT" && $0.url?.path == "/api/dashboard/user" }
+            if !saved { try await Task.sleep(nanoseconds: 50_000_000) }
+        }
+        XCTAssertEqual(body(of: "PUT /api/dashboard/user")?["glean_source"] as? String, "world_risks")
+    }
+
     func testANewsEntryIsGleansEntryOnlyWhileTheUserHasNews() async throws {
         let entry = """
         {"id":31,"content":"","node_type":"user","user":{"id":5,"username":"seowriter"},"privacy_level":"private",
@@ -525,6 +554,41 @@ final class GleanSourcesAccountTests: StubbedAppTestCase {
         let choices = try decode([GleanSourceChoice].self, Self.choices)
         XCTAssertEqual(AccountModel.tickedSources(choices, switching: "news", on: true), ["people", "news", "world_risks"])
         XCTAssertEqual(AccountModel.tickedSources(choices, switching: "people", on: false), ["world_risks"])
+    }
+
+    /// Review of #823: a source the app does not know has no switch, but a save
+    /// sends it on while it is on, so the app never switches it off; the lock
+    /// counts it as the server does.
+    func testASaveKeepsASourceTheAppDoesNotKnow() async throws {
+        try useUser(choices: #"""
+            [{"key":"people","name":"People","available":true,"ticked":true,"note":null},
+             {"key":"news","name":"News","available":true,"ticked":true,"note":null},
+             {"key":"books","name":"Books","available":true,"ticked":true,"note":null}]
+            """#)
+        let model = AccountModel(app: app)
+        XCTAssertEqual(model.gleanSourceChoices?.map(\.key), ["people", "news"], "no switch for Books")
+        StubURLProtocol.install { _ in .json(200, #"{"user":{"id":5,"username":"seowriter","glean_enabled":true}}"#) }
+        await model.saveGleanSources(switching: "news", on: false)
+        let sent = try XCTUnwrap(body(of: "PUT /api/dashboard/user"))
+        XCTAssertEqual(sent["glean_sources"] as? [String], ["people", "books"])
+    }
+
+    func testTheLockCountsASourceTheAppDoesNotKnow() throws {
+        try useUser(choices: #"""
+            [{"key":"people","name":"People","available":true,"ticked":true,"note":null},
+             {"key":"news","name":"News","available":true,"ticked":false,"note":null},
+             {"key":"books","name":"Books","available":true,"ticked":true,"note":null}]
+            """#)
+        let model = AccountModel(app: app)
+        let people = try XCTUnwrap(model.gleanSourceChoices?.first)
+        XCTAssertFalse(model.isLastGleanSource(people), "Books is on too, so People may go off")
+        try useUser(choices: #"""
+            [{"key":"people","name":"People","available":true,"ticked":true,"note":null},
+             {"key":"books","name":"Books","available":false,"ticked":true,"note":null}]
+            """#)
+        let alone = AccountModel(app: app)
+        XCTAssertTrue(alone.isLastGleanSource(try XCTUnwrap(alone.gleanSourceChoices?.first)),
+                      "a source Loore cannot offer does not count")
     }
 
     func testSavingSendsTheListAndARefusalSaysWhy() async throws {

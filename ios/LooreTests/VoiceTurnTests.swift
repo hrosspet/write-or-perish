@@ -2126,8 +2126,32 @@ final class VoiceTurnTests: XCTestCase {
             XCTAssertTrue(turn.canGlean)
             XCTAssertFalse(audio.events.contains { $0.hasPrefix("speak: ") }, "nothing said aloud")
             XCTAssertFalse(audio.events.contains("sound.error"), "a refusal, not a failure")
+            XCTAssertTrue(notices.notified.isEmpty, "the app is open: the toast is seen")
             notices.toasts = []
         }
+    }
+
+    // Review of #823: from the lock screen the toast is not seen, so the refusal
+    // also comes as a notification with the server's sentence, as every other
+    // lock-screen Glean that does not come through does.
+    func testANewsGleanWithNothingNewFromTheLockScreenNotifies() async throws {
+        turn.appIsActive = { false }
+        gleanSession(parentId: 7)
+        turn.gleanSource = { "news" }
+        var opened: [Int] = []
+        turn.onGleaningReady = { opened.append($0) }
+        let text = "There are no news articles from the last day yet. The collector fetches the feeds every 30 minutes."
+        backend.llmStatuses[900] = [try llm(900, "failed", tts: nil, error: text, errorCode: "news_glean_empty")]
+        _ = await turn.glean()
+        await wait("notified") { !notices.notified.isEmpty }
+        XCTAssertEqual(notices.notified, [.gleanNothingNew])
+        XCTAssertEqual(notices.notifiedBodies, [text])
+        XCTAssertEqual(LocalNotice.gleanNothingNew.title, "Nothing new to glean")
+        XCTAssertEqual(notices.toasts, [text], "the toast too, for when the app is opened")
+        XCTAssertTrue(opened.isEmpty)
+        XCTAssertFalse(turn.isGleaning)
+        XCTAssertTrue(turn.canGlean)
+        XCTAssertFalse(audio.events.contains { $0.hasPrefix("speak: ") })
     }
 
     func testANewsRefusalWithoutWordsSaysThereIsNothingNew() async throws {

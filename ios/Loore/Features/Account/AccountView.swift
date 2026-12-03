@@ -324,7 +324,7 @@ private struct AccountForm: View {
                           message: model.gleanSourcesError.map { AccountModel.Message(kind: .error, text: $0) }) {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(choices, id: \.key) { choice in
-                    let last = AccountModel.isLastSource(choice, in: choices)
+                    let last = model.isLastGleanSource(choice)
                     VStack(alignment: .leading, spacing: 2) {
                         Toggle(isOn: Binding(get: { choice.ticked }, set: { on in
                             guard on != choice.ticked else { return }

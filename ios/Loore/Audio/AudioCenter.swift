@@ -502,7 +502,9 @@ extension AudioCenter {
     /// Glean from the lock screen (#475): the same as the Voice screen's button.
     /// The intent waits for the request (the app may be suspended after it); the
     /// gleaning opens in text when the app runs again. A refusal or a failure
-    /// also notifies, since a toast is not seen on a locked phone.
+    /// also notifies, since a toast is not seen on a locked phone (a News or
+    /// World risks glean with nothing new is refused later, through the wait's
+    /// poll: `VoiceTurnController.gleanFoundNothingNew` notifies then).
     private func gleanFromLockScreen(_ voice: VoiceTurnController) async {
         guard voice.canGlean else { return }
         if app?.spendCapped == true {

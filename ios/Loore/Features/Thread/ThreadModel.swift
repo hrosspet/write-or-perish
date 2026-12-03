@@ -802,12 +802,21 @@ final class ThreadModel {
         return userSource
     }
 
-    /// A source chosen in the list beside Glean: Glean here gleans it, and it is
-    /// remembered for the user (the home card and the next threads show it too).
+    /// A source chosen beside Glean or in the ⋯ menu: Glean here gleans it, and it
+    /// is remembered for the user (the home card and the next threads show it too).
     func chooseGleanSource(_ key: String) {
         guard let app, gleanKeys.contains(key) else { return }
         pickedSource = key
         app.setGleanSource(key)
+    }
+
+    /// A row of the list beside Glean. The row already checked changes nothing
+    /// (web `GleanSourceGroup.choose`): under an older People gleaning, whose
+    /// Glean reads People, tapping People to close the list must not make People
+    /// the user's source.
+    func gleanSourceListChose(_ key: String) {
+        guard key != groupSource else { return }
+        chooseGleanSource(key)
     }
 
     /// The Glean entry: the prompt a glean attaches (shown as "Glean"), while its

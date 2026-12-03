@@ -469,7 +469,7 @@ private struct GleanSourceCell: View {
                 .accessibilityIdentifier("thread.gleanSource")
                 .popover(isPresented: $open, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
                     GleanSourceList(sources: sources, selected: model.groupSource, waiting: app.gleanWaiting) { key in
-                        model.chooseGleanSource(key)
+                        model.gleanSourceListChose(key)
                         open = false
                     }
                     .presentationCompactAdaptation(.popover)

@@ -207,8 +207,6 @@ struct UserCapabilities: Equatable, Sendable {
     var gleanSources: [GleanSourceRow] = []
     /// The source the Glean button gleans; nil without Glean.
     var gleanSource: String?
-    /// The server sent the experiment's fields (`glean_sources`).
-    var gleanSourcesSent = false
 
     /// More than one source: the home card's row of sources and the thread's
     /// list next to Glean. With one, Glean looks as it always did.
@@ -234,7 +232,6 @@ struct UserCapabilities: Equatable, Sendable {
         gleanSources = GleanSources.sources(sent: user.gleanSources, gleanEnabled: user.gleanEnabled)
         gleanEnabled = !gleanSources.isEmpty
         gleanSource = GleanSources.chosen(user.gleanSource, among: gleanSources)
-        gleanSourcesSent = user.gleanSources != nil
     }
 
     /// Commons tab and Share card (map A §2.1: approved and `share_v1_enabled`).

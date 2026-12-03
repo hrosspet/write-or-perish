@@ -194,6 +194,9 @@ enum LocalNotice: String {
     case recordFailed = "org.loore.voice.record-failed"
     /// A lock-screen Glean that could not start (#475; the reason goes in the body).
     case gleanFailed = "org.loore.voice.glean-failed"
+    /// A lock-screen Glean of News or World risks (NEWS_GLEAN_V1) refused because
+    /// the source has nothing (more) to read; the server's sentence is the body.
+    case gleanNothingNew = "org.loore.voice.glean-nothing-new"
 
     var title: String {
         switch self {
@@ -203,6 +206,7 @@ enum LocalNotice: String {
         case .resumeFailed: return "The recording could not resume"
         case .recordFailed: return "Loore could not start recording"
         case .gleanFailed: return "Loore could not start the glean"
+        case .gleanNothingNew: return "Nothing new to glean"
         }
     }
 
@@ -218,6 +222,8 @@ enum LocalNotice: String {
             return "The microphone did not restart. Open Loore and press Resume; everything up to the pause is saved."
         case .recordFailed, .gleanFailed:
             return "Open Loore and try again."
+        case .gleanNothingNew:
+            return GleanSources.nothingNewText
         }
     }
 }
