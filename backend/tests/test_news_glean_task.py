@@ -325,6 +325,27 @@ def test_a_chat_under_a_news_reply_gets_the_articles_not_the_list(news_on):
     assert _fresh(chat.id).get_content() == "Because of your plans."
 
 
+def test_a_change_in_how_the_reader_sees_something_counts_but_bounded():
+    """The criteria (owner, 2026-12-03): a pick changes what the reader does
+    next, answers a question they hold, or changes how they see something
+    their profile, intentions or the conversation are about; the
+    percentage counts the second kind of change too. The tweet prompts
+    keep theirs."""
+    from backend.utils.prompts import load_default_prompt
+    text = " ".join(load_default_prompt("read_news").split())
+    assert ("change how I see something that my profile, my intentions or "
+            "the conversation above are about") in text
+    assert "not merely touch the topic" in text
+    assert "Do not manufacture relevance" in text
+    assert ("the probability that reading it changes what I do this week or "
+            "how I see one of those things") in text
+    relevance = news_glean.NEWS_FEED_SCHEMA["properties"]["picks"]["items"][
+        "properties"]["relevance"]["description"]
+    assert "or how they see something" in relevance
+    for key in ("read", "read_thread"):
+        assert "how I see" not in load_default_prompt(key)
+
+
 def test_the_list_is_cut_to_the_newest_that_fit():
     from backend.utils.news_glean import (
         format_list, newest_news_that_fit, _stats_for)

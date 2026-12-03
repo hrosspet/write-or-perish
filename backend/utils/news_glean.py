@@ -108,11 +108,13 @@ def _news_schema():
                                 "for [#12].")
     item["qt"]["description"] = (
         "One or two sentences in your own voice, addressed to the reader: "
-        "why this article matters to them, which intention or open "
-        "question it bears on. Shown above the article.")
+        "why this article matters to them, which intention, open question "
+        "or part of their profile it bears on, and what it would change: "
+        "what they do, or how they see it. Shown above the article.")
     item["relevance"]["description"] = (
         "0-100: the probability that reading it changes what the reader "
-        "does this week.")
+        "does this week or how they see something their profile, their "
+        "intentions or the conversation are about.")
     item["recommend"]["description"] = (
         "True only for the articles you would actually tell the reader to "
         "open today.")
