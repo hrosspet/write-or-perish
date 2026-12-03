@@ -632,7 +632,7 @@ def update_user():
     try:
         if "glean_sources" in data:
             current_user.glean_sources = parse_glean_ticked(
-                data["glean_sources"])
+                data["glean_sources"], current_user)
         if "glean_source" in data:
             current_user.glean_source = parse_glean_source(
                 data["glean_source"])

@@ -129,12 +129,18 @@ def parse_source(value):
     return value
 
 
-def parse_ticked(value):
+def parse_ticked(value, user=None, config=None):
     """The stored form of a ticked list from a request (a comma list in
-    ORDER), or raise ValueError."""
+    ORDER), or raise ValueError. With *user*: a list that leaves no source
+    the user can be offered ticked, while Glean is on, is refused (Glean
+    with nothing to glean is Glean off)."""
     if not isinstance(value, list) or any(v not in ORDER for v in value):
         raise ValueError("glean_sources must be a list of "
                          + ", ".join(ORDER))
+    if user is not None and choice_applies(user, config):
+        offered = available(user, config)
+        if offered and not any(s in offered for s in value):
+            raise ValueError("Tick at least one source, or turn Glean off.")
     return ",".join(s for s in ORDER if s in value)
 
 

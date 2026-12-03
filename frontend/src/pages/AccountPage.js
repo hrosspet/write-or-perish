@@ -834,7 +834,13 @@ export default function AccountPage() {
           {user.glean_enabled && Array.isArray(user.glean_source_choices) && (
             <fieldset style={{ border: "none", margin: "10px 0 0", padding: 0 }}>
               <legend style={{ ...labelStyle, padding: 0 }}>What Glean reads</legend>
-              {user.glean_source_choices.map((c) => (
+              {user.glean_source_choices.map((c) => {
+                // The last ticked source Loore can offer stays ticked while
+                // Glean is on: Glean with nothing to glean is Glean off.
+                const lastOne = c.ticked && c.available
+                  && user.glean_source_choices.filter(
+                    (o) => o.ticked && o.available).length === 1;
+                return (
                 <div key={c.key} style={{ marginTop: "6px" }}>
                   <label style={{
                     display: "flex", alignItems: "center", gap: "8px",
@@ -845,7 +851,8 @@ export default function AccountPage() {
                     <input
                       type="checkbox"
                       checked={!!c.ticked}
-                      disabled={!c.available || gleanSourcesSaving}
+                      disabled={!c.available || gleanSourcesSaving || lastOne}
+                      title={lastOne ? "At least one source stays ticked while Glean is on. To stop gleaning, turn Glean off." : undefined}
                       onChange={(e) => {
                         const ticked = user.glean_source_choices
                           .filter((o) => (o.key === c.key ? e.target.checked : o.ticked))
@@ -861,7 +868,8 @@ export default function AccountPage() {
                     </div>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </fieldset>
           )}
         </div>

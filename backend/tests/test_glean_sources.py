@@ -288,3 +288,19 @@ def test_the_news_routes_follow_the_glean_switch_and_the_ticks(
     _db.session.commit()
     r = _client(dash, boss).post(url, json={"model": "gpt-5"})
     assert r.status_code == 202, r.get_json()
+
+
+def test_glean_on_with_nothing_ticked_is_refused(dash, monkeypatch):
+    """Glean with nothing to glean is Glean off: a list that leaves no
+    source Loore can offer ticked is refused; the switch turns it off."""
+    _on(dash, monkeypatch)
+    boss = _make_user("boss", is_admin=True)
+    _db.session.commit()
+    client = _client(dash, boss)
+    for ticked in ([], ["world_risks"]):   # World risks: no sign-in here
+        r = client.put("/api/dashboard/user", json={"glean_sources": ticked})
+        assert r.status_code == 400, ticked
+        assert r.get_json()["error"] == (
+            "Tick at least one source, or turn Glean off.")
+    r = client.put("/api/dashboard/user", json={"glean_sources": ["news"]})
+    assert r.status_code == 200

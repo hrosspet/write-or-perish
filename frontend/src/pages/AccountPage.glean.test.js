@@ -104,7 +104,17 @@ test('ticking one saves the whole ticked list', async () => {
 
 test('unticking one leaves it out of the list', () => {
   mockPut.mockResolvedValue({ data: {} });
-  renderPage({ glean_available: true, glean_enabled: true, glean_source_choices: CHOICES });
+  const bothTicked = CHOICES.map((c) => (c.key === 'news' ? { ...c, ticked: true } : c));
+  renderPage({ glean_available: true, glean_enabled: true, glean_source_choices: bothTicked });
   fireEvent.click(screen.getByRole('checkbox', { name: 'People' }));
-  expect(mockPut).toHaveBeenCalledWith('/dashboard/user', { glean_sources: ['world_risks'] });
+  expect(mockPut).toHaveBeenCalledWith('/dashboard/user', { glean_sources: ['news', 'world_risks'] });
+});
+
+test('the last ticked source Loore can offer cannot be unticked', () => {
+  // World risks is ticked but not offered: People is the last one.
+  renderPage({ glean_available: true, glean_enabled: true, glean_source_choices: CHOICES });
+  const people = screen.getByRole('checkbox', { name: 'People' });
+  expect(people).toBeChecked();
+  expect(people).toBeDisabled();
+  expect(screen.getByRole('checkbox', { name: 'News' })).not.toBeDisabled();
 });

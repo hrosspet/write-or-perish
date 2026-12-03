@@ -1472,9 +1472,11 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // carries Glean and its picker too (Peter, 2026-10-09), in any thread:
   // it is Glean's own entry, and after a failed gleaning it is where the
   // page lands, so it is where the user tries again. Any other system
-  // prompt has no reflection to glean from.
+  // prompt has no reflection to glean from. A news or World risks entry
+  // counts only while its source is one the user has (NEWS_GLEAN_V1): with
+  // the experiment off it is an ordinary prompt, as on main.
   const isGleanEntry = !!node.is_system_prompt
-    && !!SOURCE_OF_PROMPT_KEY[node.prompt_key];
+    && gleanKeys.includes(SOURCE_OF_PROMPT_KEY[node.prompt_key]);
   // How long the next AI reply's prompt would be (#648): "notice" from 90 %
   // of the limit, "limit" at it, where no AI reply is offered (LLM
   // Response, Try again, Glean); writing an entry still works. The server

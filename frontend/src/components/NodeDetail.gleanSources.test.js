@@ -170,6 +170,21 @@ describe('the experiment off (no source fields)', () => {
     expect(mockPost).toHaveBeenCalledWith('/read/from-node/20', { model: undefined });
   });
 
+  test('an old news entry offers no Glean button', async () => {
+    // A read_news prompt made while the experiment was on: with it off it
+    // is an ordinary prompt, as on main.
+    mockUser = { ...BASE_USER, is_admin: false };
+    routes['/nodes/31'] = {
+      ...NEWS_PROMPT, user: { id: 1, username: 'ana' }, content: 'News prompt.',
+      ancestors: [], children: [], child_count: 0,
+      in_read_thread: false, read_reply_above: false, glean_thread: false,
+    };
+    renderAt('/node/31');
+    await screen.findByText(/News prompt/);
+    expect(screen.queryByRole('button', { name: /^Glean/ })).toBeNull();
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
   test('no Glean at all with Glean off', async () => {
     mockUser = { ...BASE_USER, glean_enabled: false };
     renderAt('/node/20');
