@@ -29,8 +29,11 @@ FULL_TEXT = ("The full article says the new cells hold twice the charge "
 
 @pytest.fixture
 def two_steps(app, monkeypatch):  # noqa: F811
+    """Two steps with the shortlist first step (NEWS_GLEAN_STEP1 =
+    "shortlist"); test_news_glean_scoring covers the scoring one."""
     monkeypatch.setitem(app.config, "NEWS_GLEAN_V1", True)
     monkeypatch.setitem(app.config, "NEWS_GLEAN_STEPS", 2)
+    monkeypatch.setitem(app.config, "NEWS_GLEAN_STEP1", "shortlist")
     monkeypatch.setitem(app.config, "OPENAI_API_KEY_CHAT", "sk-chat")
     monkeypatch.setitem(app.config, "OPENAI_API_KEY_TRAIN", "sk-train")
     monkeypatch.setattr(_llm_task_mod, "LLMProvider", _CapturingProvider)
@@ -118,7 +121,10 @@ def test_shortlist_then_strict_read_over_the_texts(two_steps):
     assert (render.steps, render.list_count, render.shortlist_count,
             render.item_count, render.text_count,
             render.text_missing_count) == (2, 3, 2, 2, 1, 1)
-    assert len(render.listed_external_ids.split(",")) == 3
+    # Recorded as shown: what step 2 sent, and what step 1 did not keep.
+    assert render.external_ids.split(",") == [f"{1:064x}", f"{3:064x}"]
+    assert render.listed_external_ids == f"{2:064x}"
+    assert render.step1 == "shortlist"
     # The text is the shared row's (a cache), used as model input only.
     assert NewsItem.query.filter_by(url="https://news.example/1").one(
     ).text.startswith("The full article says")

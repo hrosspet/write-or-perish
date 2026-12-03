@@ -2873,6 +2873,10 @@ class NewsItem(db.Model):
     text_status = db.Column(db.String(32), nullable=True)
     # When the page was last tried: one attempt per article per day.
     text_fetched_at = db.Column(db.DateTime, nullable=True)
+    # The page dates the article more than a week before its feed date:
+    # old news republished. Kept at its feed date (so it is neither deleted
+    # early nor stored again as new) and left out of every list.
+    old_news = db.Column(db.Boolean, nullable=True)
 
 
 class NewsFeedState(db.Model):
@@ -2932,10 +2936,41 @@ class NewsRender(db.Model):
     shortlist_count = db.Column(db.Integer, nullable=True)
     text_count = db.Column(db.Integer, nullable=True)
     text_missing_count = db.Column(db.Integer, nullable=True)
+    # How the first step chose: 'score' (each article scored 1-10, in
+    # batches) or 'shortlist' (numbers only). Shortlisted articles step 2
+    # could not fit (cut for the budget: they stay listable for the next
+    # glean), the scoring batches that failed (their articles scored 0 and
+    # stay listable too), and the scores themselves: NewsItem id -> {score,
+    # reason}, the reason being the model's own few words on what in the
+    # reader's profile, intentions or conversation the article could bear
+    # on. Encrypted like a pick's why (it paraphrases the reader); no
+    # article text.
+    step1 = db.Column(db.String(16), nullable=True)
+    cut_count = db.Column(db.Integer, nullable=True)
+    failed_batches = db.Column(db.Integer, nullable=True)
+    scores = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     node = db.relationship("Node", backref=db.backref(
         "news_render", uselist=False, cascade="all, delete-orphan"))
+
+    def set_scores(self, scores):
+        """*scores*: {NewsItem id: score or (score, reason)}, or None."""
+        import json
+        if not scores:
+            self.scores = None
+            return
+        out = {}
+        for item_id, value in scores.items():
+            score, reason = (value if isinstance(value, tuple)
+                             else (value, None))
+            out[str(item_id)] = {"score": int(score), "reason": reason}
+        self.scores = encrypt_content(json.dumps(out, sort_keys=True))
+
+    def get_scores(self):
+        """{NewsItem id (text): {"score", "reason"}}, or {}."""
+        import json
+        return json.loads(decrypt_content(self.scores)) if self.scores else {}
 
     def item_id_for(self, n):
         """The NewsItem id the model saw as #n, or None."""

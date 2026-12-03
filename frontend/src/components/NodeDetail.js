@@ -39,7 +39,7 @@ import GleanNewsButton from "./GleanNewsButton";
 import ToolActionsTaken from "./ToolActionsTaken";
 import ToolApprovalDialog from "./ToolApprovalDialog";
 import { useToolApprovals } from "../hooks/useToolApprovals";
-import { ReadWindowLine, ReadReplyTail, ReadCancelledLine } from "./ReadReply";
+import { ReadWindowLine, ReadReplyTail, ReadCancelledLine, NewsWindowLine } from "./ReadReply";
 
 import DeleteConfirmDialog from "./DeleteConfirmDialog";
 import NotSharedNotice from "./NotSharedNotice";
@@ -1768,6 +1768,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         {isReadReply && node.read_window && (
           <ReadWindowLine window={node.read_window} />
         )}
+        {node.news_window && <NewsWindowLine window={node.news_window} />}
         {isLlmPending && partialReplyText(streamText).trim() ? (
           // #367: the reply as far as it's written, then the same pulsing
           // dots — the text is still coming.

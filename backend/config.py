@@ -139,6 +139,13 @@ class Config:
     # can be compared; any other value reads as 2.
     NEWS_GLEAN_STEPS = (
         1 if (os.environ.get("NEWS_GLEAN_STEPS") or "").strip() == "1" else 2)
+    # The two-step read's first step: "score" (default; every article of
+    # the day scored 1-10 in batches of NEWS_SCORE_BATCH, the best kept)
+    # or "shortlist" (one call that answers with the numbers to keep).
+    NEWS_GLEAN_STEP1 = (
+        "shortlist" if (os.environ.get("NEWS_GLEAN_STEP1") or "").strip()
+        == "shortlist" else "score")
+    NEWS_SCORE_BATCH = max(1, int(float_from_env("NEWS_SCORE_BATCH", 25)))
 
     # --- API spend monitoring (issue #85) ---
     # Monthly Anthropic spend cap in USD. 0 (default) disables the check.

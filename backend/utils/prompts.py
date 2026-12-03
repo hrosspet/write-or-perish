@@ -67,6 +67,14 @@ PROMPT_DEFAULTS = {
         'admin': True,
         'flag': 'NEWS_GLEAN_V1',
     },
+    # The scoring first step (NEWS_GLEAN_STEP1 = "score", the default):
+    # every article of the day scored 1-10 in batches.
+    'read_news_score': {
+        'title': 'Glean news: scores',
+        'file': 'read_news_score.txt',
+        'admin': True,
+        'flag': 'NEWS_GLEAN_V1',
+    },
 }
 
 PROMPTS_DIR = os.path.join(

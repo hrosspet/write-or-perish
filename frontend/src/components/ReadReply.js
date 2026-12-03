@@ -58,6 +58,21 @@ export const ReadWindowLine = ({ window: w }) => {
   );
 };
 
+// A news glean's reply (NEWS_GLEAN_V1, experimental): what it read. The
+// server sends `news_window` to the reply's owner only.
+export const NewsWindowLine = ({ window: w }) => {
+  if (!w || !w.articles) return null;
+  const parts = [`${count(w.articles)} articles of the last day.`];
+  if (w.steps === 2) {
+    const how = w.step1 === 'score' ? 'scored' : 'shortlisted';
+    parts.push(`${count(w.shortlisted)} kept after they were ${how};`);
+    parts.push(`${count(w.with_text)} read in full, ${count(w.description_only)} from their description only.`);
+    if (w.cut > 0) parts.push(`${count(w.cut)} left out for length (still to read next time).`);
+    if (w.failed_batches > 0) parts.push(`${count(w.failed_batches)} scoring batches failed.`);
+  }
+  return <p className="read-window">{parts.join(' ')}</p>;
+};
+
 export const ReadCancelledLine = ({ reason }) => {
   if (!reason || !reason.trim()) return null;
   return <p className="read-note">{reason}</p>;

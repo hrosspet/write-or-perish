@@ -77,6 +77,8 @@ services:
       # The news glean (experimental): off by default.
       - NEWS_GLEAN_V1=${NEWS_GLEAN_V1:-false}
       - NEWS_GLEAN_STEPS=${NEWS_GLEAN_STEPS:-2}
+      - NEWS_GLEAN_STEP1=${NEWS_GLEAN_STEP1:-score}
+      - NEWS_SCORE_BATCH=${NEWS_SCORE_BATCH:-25}
       - STREAMING_REPLIES=${STREAMING_REPLIES:-true}
       - STREAMING_VOICE_TTS=${STREAMING_VOICE_TTS:-false}
       - SEMANTIC_SEARCH_AGENTIC=${SEMANTIC_SEARCH_AGENTIC:-false}
@@ -154,6 +156,8 @@ services:
       # The news glean (experimental): off by default.
       - NEWS_GLEAN_V1=${NEWS_GLEAN_V1:-false}
       - NEWS_GLEAN_STEPS=${NEWS_GLEAN_STEPS:-2}
+      - NEWS_GLEAN_STEP1=${NEWS_GLEAN_STEP1:-score}
+      - NEWS_SCORE_BATCH=${NEWS_SCORE_BATCH:-25}
       - STREAMING_REPLIES=${STREAMING_REPLIES:-true}
       - STREAMING_VOICE_TTS=${STREAMING_VOICE_TTS:-false}
       - SEMANTIC_SEARCH_AGENTIC=${SEMANTIC_SEARCH_AGENTIC:-false}

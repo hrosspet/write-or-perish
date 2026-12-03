@@ -5345,6 +5345,73 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         _log_api_cost(resp, llm_node)
                     raise
 
+            def _news_scores_by_id(scores, reasons=None):
+                """{NewsItem id: (score, reason)} of the first step's list
+                (the model's own short reason; no article text)."""
+                if not scores:
+                    return None
+                reasons = reasons or {}
+                return {news_refs[n]["item_id"]: (score, reasons.get(n))
+                        for n, score in scores.items() if n in news_refs}
+
+            def _news_score_step():
+                """Step 1 by scoring: the day's list in batches of
+                NEWS_SCORE_BATCH, each call the same prefix and its batch
+                (utils/news_glean.score_articles). The spend limit is
+                checked first, against the estimate of every call of the
+                glean. Returns (kept list numbers, responses, scores,
+                failed batch count, unscored list numbers)."""
+                import math as _math
+                from backend.utils.spend import user_is_capped as _capped
+                instructions = news_glean.score_instructions(user_id)
+                prefix, swapped = news_glean.score_prefix(
+                    messages, news_node.get_content(), instructions,
+                    news_content)
+                if provider == "anthropic" and prefix:
+                    # The prefix is the cache's: the same bytes each call.
+                    blocks = prefix[-1].get("content")
+                    if isinstance(blocks, list) and blocks:
+                        blocks[-1]["cache_control"] = {"type": "ephemeral"}
+                batch = news_glean.news_score_batch(flask_app.config)
+                batches = _math.ceil(len(news_refs) / batch)
+                estimate = news_glean.estimate_scoring_usd(
+                    model_id, approximate_token_count(_messages_text(prefix)),
+                    approximate_token_count(news_content), batches,
+                    len(news_refs))
+                budget = glean_prompt_budget(model_id, flask_app.config)
+                from backend.utils.cost import calculate_llm_cost_microdollars
+                estimate += calculate_llm_cost_microdollars(
+                    model_id, budget or 0, 2000) / 1e6
+                if _capped(user_id) or not news_glean.scoring_fits_spend_limit(
+                        User.query.get(user_id), flask_app.config, estimate):
+                    raise UserMessageError(
+                        "This news glean would go over your monthly AI "
+                        "spend limit.")
+                logger.info("Node %s: news scoring, %d batches of %d, "
+                            "estimated $%.4f with step 2", llm_node_id,
+                            batches, batch, estimate)
+
+                def call(msgs):
+                    with flask_app.app_context():
+                        return LLMProvider.get_completion(
+                            model_id, msgs, api_keys, tools=None,
+                            prompt_cache_key=f"loore-t{thread_root_id}",
+                            output_schema=news_glean.NEWS_SCORE_SCHEMA,
+                            user_id=user_id)
+
+                scores, responses, failed, unscored, reasons = (
+                    news_glean.score_articles(
+                        prefix, news_refs, call, batch,
+                        instructions=None if swapped else instructions))
+                if failed and failed >= batches:
+                    for resp_one in responses:
+                        _log_api_cost(resp_one, llm_node)
+                    raise UserMessageError(
+                        "The news could not be scored this time. Please try "
+                        "again.")
+                kept = news_glean.shortlist_from_scores(scores, news_refs)
+                return kept, responses, scores, failed, unscored, reasons
+
             def _collect_news(resp):
                 """The news glean's collect (news_glean.collect_news_reply):
                 its picks saved, the reply's text rendered. A reply the
@@ -6141,50 +6208,79 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         f"({provider}); pick an Anthropic or OpenAI model.")
                 if (needs_news and news_steps == 2
                         and not news_step_one_done):
-                    # Step 1 of a two-step news glean: the broad shortlist,
-                    # on the reply's own model, over the list as fitted
-                    # above (titles and descriptions). Its own call, billed
-                    # and logged as a cost row of the reply.
+                    # Step 1 of a two-step news glean, on the reply's own
+                    # model, over the list as fitted above (titles and
+                    # descriptions): every article scored in batches
+                    # (NEWS_GLEAN_STEP1 = "score"), or one call that
+                    # shortlists ("shortlist"). Each call is a cost row of
+                    # the reply.
                     news_step_one_done = True
-                    step_one = LLMProvider.get_completion(
-                        model_id,
-                        news_glean.shortlist_messages(
-                            messages, news_node.get_content(),
-                            news_glean.shortlist_instructions(user_id)),
-                        api_keys, tools=None,
-                        prompt_cache_key=f"loore-t{thread_root_id}",
-                        output_schema=news_glean.NEWS_SHORTLIST_SCHEMA,
-                        user_id=user_id)
-                    try:
-                        news_kept = news_glean.parse_shortlist(
-                            step_one, news_refs)
-                    except FeedReplyError:
-                        if not step_one.get("cut_off"):
-                            _log_api_cost(step_one, llm_node)
-                        raise
-                    logger.info("Node %s: news shortlist kept %d of %d",
-                                llm_node_id, len(news_kept), len(news_refs))
+                    news_step1 = news_glean.news_glean_step1(flask_app.config)
+                    news_scores, news_unscored, news_failed = None, [], 0
+                    news_reasons = {}
+                    if news_step1 == "score":
+                        (news_kept, step_ones, news_scores, news_failed,
+                         news_unscored, news_reasons) = _news_score_step()
+                    else:
+                        step_one = LLMProvider.get_completion(
+                            model_id,
+                            news_glean.shortlist_messages(
+                                messages, news_node.get_content(),
+                                news_glean.shortlist_instructions(user_id)),
+                            api_keys, tools=None,
+                            prompt_cache_key=f"loore-t{thread_root_id}",
+                            output_schema=news_glean.NEWS_SHORTLIST_SCHEMA,
+                            user_id=user_id)
+                        try:
+                            news_kept = news_glean.parse_shortlist(
+                                step_one, news_refs)
+                        except FeedReplyError:
+                            if not step_one.get("cut_off"):
+                                _log_api_cost(step_one, llm_node)
+                            raise
+                        step_ones = [step_one]
+                    logger.info(
+                        "Node %s: news step 1 (%s) kept %d of %d (%d batches "
+                        "failed)", llm_node_id, news_step1, len(news_kept),
+                        len(news_refs), news_failed)
+                    news_stats = dict(news_stats, failed_batches=news_failed)
+                    # By NewsItem id, while news_refs is still step 1's list.
+                    news_scores_by_id = _news_scores_by_id(
+                        news_scores, news_reasons)
                     if not news_kept:
                         # Nothing kept: the reply is the verdict alone, no
-                        # second call. The finalize logs step 1's cost.
+                        # second call. The finalize logs the last call's
+                        # cost, this the others'.
+                        for resp_one in step_ones[:-1]:
+                            _log_api_cost(resp_one, llm_node)
                         if _read_on_hold():
-                            return _drop_held_read(step_one)
+                            return _drop_held_read(step_ones[-1])
                         news_glean.record_news_render(
                             llm_node, dict(news_stats, shortlist_count=0),
-                            news_refs, days=news_days, steps=2)
+                            news_refs, days=news_days, steps=2,
+                            step1=news_step1, scores=news_scores_by_id,
+                            listed_external_ids=news_glean.shown_by_first_step(
+                                news_refs, (), news_unscored))
                         response = _collect_news(
-                            news_glean.nothing_today(step_one))
+                            news_glean.nothing_today(step_ones[-1]))
                         batch_mode = False  # read after the loop
                         break
-                    _log_api_cost(step_one, llm_node)
+                    for resp_one in step_ones:
+                        _log_api_cost(resp_one, llm_node)
                     db.session.commit()
-                    # Step 2: the shortlist with each article's text when it
-                    # could be read, in place of the day's list.
-                    listed_ids = [news_refs[n]["external_id"]
-                                  for n in sorted(news_refs)]
+                    # Step 2: the kept articles with each one's text when it
+                    # could be read, in place of the day's list, fitted by
+                    # cutting the texts evenly before leaving any article
+                    # out (the lowest-scored first). What step 1 judged
+                    # and did not keep is recorded as shown, with what step
+                    # 2 sends; an article cut for the budget, or of a
+                    # failed batch, stays listable for the next glean.
+                    listed_ids = news_glean.shown_by_first_step(
+                        news_refs, news_kept, news_unscored)
                     two_text, two_stats, two_refs = (
                         news_glean.second_step_list(
-                            news_refs, news_kept, news_stats))
+                            news_refs, news_kept, news_stats,
+                            scores=news_scores))
                     if not news_glean.replace_list(
                             messages, news_content, two_text):
                         raise UserMessageError(
@@ -6197,15 +6293,22 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             list(reversed(node_chain)), user_id, model_id,
                             msgs, msg_start, nodes_end, tools=agentic_tools,
                             reads=ca_reply_ids | news_reply_ids, whole=True),
-                        fit=news_glean.newest_news_that_fit,
+                        fit=news_glean.fit_step_two,
                         prior="threads")
                     if fit.text is None:
                         return _refuse_thread_too_long(fit.rest)
                     news_content, news_stats, news_refs = (
                         fit.text, fit.stats, fit.refs)
+                    if news_stats.get("cut_count"):
+                        logger.info(
+                            "Node %s: news step 2 left out %d shortlisted "
+                            "articles for the budget (texts cut to %s)",
+                            llm_node_id, news_stats["cut_count"],
+                            news_stats.get("text_cap"))
                     news_glean.record_news_render(
                         llm_node, news_stats, news_refs, days=news_days,
-                        steps=2, listed_external_ids=listed_ids)
+                        steps=2, listed_external_ids=listed_ids,
+                        step1=news_step1, scores=news_scores_by_id)
                     db.session.commit()
                 batch_mode = (needs_ca and not ca_live
                               and _read_batch_requested(llm_node))

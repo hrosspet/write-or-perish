@@ -392,11 +392,15 @@ def render_recent_news(days=NEWS_ITEMS_DEFAULT_DAYS, now=None,
     earlier news gleans). Returns (text, stats, refs), refs being {n:
     {item_id, external_id, feed_key, feed_title, title, url, summary,
     published_at}}. One query."""
+    from backend.extensions import db
     from backend.models import NewsItem
     now = now or datetime.utcnow()
     since = now - timedelta(days=int(days))
     rows = (NewsItem.query
-            .filter(NewsItem.published_at >= since)
+            .filter(NewsItem.published_at >= since,
+                    # Old news republished (news_text) is never listed.
+                    db.or_(NewsItem.old_news.is_(None),
+                           NewsItem.old_news.is_(False)))
             .order_by(NewsItem.published_at.desc(), NewsItem.id.desc())
             .all())
     exclude = set(exclude_external_ids or ())
@@ -455,10 +459,12 @@ def newest_news_that_fit(text, stats, refs, room, count):
 
 
 def record_news_render(node, stats, refs, days=1, steps=1,
-                       listed_external_ids=None):
+                       listed_external_ids=None, step1=None, scores=None):
     """Pin what this reply's list held (NewsRender). Adds to the session or
     updates the reply's row; the caller's next commit lands it, before
-    the call."""
+    the call. *listed_external_ids*: what the first step judged and did
+    not keep (the next glean in the thread leaves those out, with the
+    list sent); *scores*: {NewsItem id: score} of a scoring first step."""
     from sqlalchemy.exc import IntegrityError
     from backend.extensions import db
     from backend.models import NewsRender
@@ -485,6 +491,10 @@ def record_news_render(node, stats, refs, days=1, steps=1,
     row.listed_external_ids = (",".join(listed_external_ids)
                                if listed_external_ids else None)
     row.shortlist_count = stats.get("shortlist_count")
+    row.step1 = step1
+    row.cut_count = stats.get("cut_count")
+    row.failed_batches = stats.get("failed_batches")
+    row.set_scores(scores)
     # Of the list as sent (after any cut to the prompt's budget).
     modes = [refs[n].get("text_mode") for n in order]
     row.text_count = (sum(1 for m in modes if m == "text")
@@ -494,6 +504,29 @@ def record_news_render(node, stats, refs, days=1, steps=1,
     row.created_at = datetime.utcnow()
     db.session.add(row)
     return row
+
+
+def news_window_fields(row):
+    """What a news reply read, for its owner's thread page (the window
+    line): the day's list, how the first step judged it, and what step 2
+    read. None without a render."""
+    if row is None:
+        return None
+    from backend.utils.timefmt import iso_utc
+    return {
+        "articles": row.list_count or row.item_count,
+        "feeds": row.feed_count,
+        "steps": row.steps or 1,
+        "step1": row.step1,
+        "shortlisted": row.shortlist_count,
+        "sent": row.item_count,
+        "with_text": row.text_count,
+        "description_only": row.text_missing_count,
+        "cut": row.cut_count,
+        "failed_batches": row.failed_batches,
+        "window_start": iso_utc(row.window_start),
+        "window_end": iso_utc(row.window_end),
+    }
 
 
 # ── The picks ──────────────────────────────────────────────────────────
@@ -788,13 +821,16 @@ def nothing_today(resp):
     return out
 
 
-def second_step_list(refs, kept, stats, now=None, fetch_texts=None):
+def second_step_list(refs, kept, stats, now=None, fetch_texts=None,
+                     scores=None):
     """The second step's list: the kept articles of the first step's
     *refs*, in the same order, renumbered from 1, each with its text when
     it was read (fetched now for those that need it, utils/news_text) or
-    its description. The text is model input only: nothing here writes it
-    to a user's row. Commits what was read to the shared rows. Returns
-    (text, stats, refs)."""
+    its description, and its first-step score (*scores*, {n: score}). An
+    article its page shows to be old news (NewsItem.old_news) is left
+    out. The text is model input only: nothing here writes it to a user's
+    row. Commits what was read to the shared rows. Returns (text, stats,
+    refs)."""
     from backend.extensions import db
     from backend.models import NewsItem
     from backend.utils import news_text
@@ -803,10 +839,15 @@ def second_step_list(refs, kept, stats, now=None, fetch_texts=None):
     (fetch_texts or news_text.ensure_texts)(
         [rows[i] for i in ids if i in rows], now=now)
     db.session.commit()
-    refs2 = {}
+    refs2, old = {}, 0
     for n in kept:
         ref = dict(refs[n])
         row = rows.get(ref["item_id"])
+        if row is not None and row.old_news:
+            old += 1
+            continue
+        if scores is not None:
+            ref["score"] = scores.get(n, 0)
         text = row.text if row is not None and row.text_status in (
             news_text.HAVE_TEXT) else None
         if row is not None:
@@ -817,11 +858,12 @@ def second_step_list(refs, kept, stats, now=None, fetch_texts=None):
         else:
             ref["text_mode"] = "description"
         refs2[len(refs2) + 1] = ref
-    stats2 = dict(_stats_for(refs2, stats.get("days") or 1,
+    stats2 = dict(stats)  # what step 1 recorded (failed batches) stays
+    stats2.update(_stats_for(refs2, stats.get("days") or 1,
                              stats.get("excluded") or 0,
                              stats.get("skipped") or 0))
     stats2.update(
-        list_count=len(refs), shortlist_count=len(refs2),
+        list_count=len(refs), shortlist_count=len(refs2), old_news=old,
         text_count=sum(1 for r in refs2.values() if r["text_mode"] == "text"),
         text_missing_count=sum(1 for r in refs2.values()
                                if r["text_mode"] == "description"))
@@ -842,3 +884,383 @@ def replace_list(messages, old_text, new_text):
                     {"type": "text", "text": NEWS_STEP_TWO_NOTE}]})
                 return True
     return False
+
+
+# ── Step 2's budget ────────────────────────────────────────────────────
+
+# A text shrinks to fit the budget down to this many characters before any
+# shortlisted article is left out of step 2.
+NEWS_TEXT_FLOOR_CHARS = 1500
+
+
+def _with_text_cap(refs, cap):
+    out = {}
+    for n, ref in refs.items():
+        if ref.get("text_mode") == "text" and len(ref.get("text") or "") > cap:
+            ref = dict(ref, text=_cut_text(ref["text"], cap))
+        out[n] = ref
+    return out
+
+
+def _cut_text(text, cap):
+    head = text[:cap]
+    if " " in head[-200:]:
+        head = head.rsplit(" ", 1)[0]
+    return head + "…"
+
+
+def _renumbered(refs, keep):
+    return {i: refs[n] for i, n in enumerate(sorted(keep), start=1)}
+
+
+def fit_step_two(text, stats, refs, room, count):
+    """Step 2's list within *room* tokens (as *count* counts): the whole
+    shortlist whenever it can fit, each article's text cut evenly (to the
+    same length, at least NEWS_TEXT_FLOOR_CHARS); only below that floor
+    are articles left out, the lowest-scored first (equal scores: the
+    older first; without scores, the oldest). Left-out articles are
+    counted (stats["cut_count"], their external ids in stats["cut_ids"])
+    and stay listable for the next glean. Same contract as
+    newest_news_that_fit."""
+    if room is None or room <= 0:
+        return None
+    if count(text) <= room:
+        return text, dict(stats, cut_count=0, cut_ids=[]), refs
+    from backend.utils.news_text import NEWS_TEXT_CHARS
+
+    def render(subset, cap):
+        capped = _with_text_cap(subset, cap)
+        sub_stats = dict(stats)
+        sub_stats.update(_stats_for(capped, stats.get("days") or 1,
+                                    stats.get("excluded") or 0,
+                                    stats.get("skipped") or 0))
+        return format_list(capped, sub_stats), sub_stats, capped
+
+    # The cap that fits, by halving the gap between the floor and the
+    # longest text (a few counts).
+    longest = max((len(r.get("text") or "") for r in refs.values()),
+                  default=0)
+    lo, hi = NEWS_TEXT_FLOOR_CHARS, max(NEWS_TEXT_FLOOR_CHARS,
+                                        min(longest, NEWS_TEXT_CHARS))
+    fitted = render(refs, lo)
+    if count(fitted[0]) <= room:
+        while hi - lo > 250:
+            mid = (lo + hi) // 2
+            trial = render(refs, mid)
+            if count(trial[0]) <= room:
+                lo, fitted = mid, trial
+            else:
+                hi = mid
+        out_text, out_stats, out_refs = fitted
+        out_stats.update(cut_count=0, cut_ids=[], text_cap=lo)
+        return out_text, out_stats, out_refs
+    # At the floor it is still too long: leave out the lowest-scored
+    # (equal scores: the older first). Each article's cost at the floor is
+    # counted once; the best that fit are kept, then the list is counted
+    # as rendered and trimmed further if the estimate was short.
+    floor_refs = _with_text_cap(refs, NEWS_TEXT_FLOOR_CHARS)
+    cost = {n: count(format_entry(n, floor_refs[n])) + 2 for n in refs}
+    header = count(format_list({}, dict(stats, feeds=10 ** 4))) + 40
+    best_first = sorted(refs, key=lambda n: (refs[n].get("score", 0),
+                                             refs[n].get("published_at")
+                                             or datetime.min), reverse=True)
+    keep, used = [], header
+    for n in best_first:
+        if used + cost[n] <= room:
+            keep.append(n)
+            used += cost[n]
+    while keep:
+        out_text, out_stats, out_refs = render(_renumbered(refs, keep),
+                                               NEWS_TEXT_FLOOR_CHARS)
+        if count(out_text) <= room:
+            cut = [refs[n]["external_id"] for n in sorted(refs)
+                   if n not in set(keep)]
+            out_stats.update(cut_count=len(cut), cut_ids=cut,
+                             text_cap=NEWS_TEXT_FLOOR_CHARS)
+            return out_text, out_stats, out_refs
+        keep = keep[:-max(1, len(keep) // 20)]  # the lowest-ranked go
+    return None
+
+
+def shown_by_first_step(refs, kept, unscored=()):
+    """External ids of the first step's list that it judged and did not
+    keep: the next glean in the thread leaves these out, with the list
+    step 2 sent. Articles of a failed scoring batch (*unscored*, list
+    numbers) were not judged and stay listable, as do shortlisted
+    articles step 2 could not fit."""
+    kept, unscored = set(kept), set(unscored)
+    return [refs[n]["external_id"] for n in sorted(refs)
+            if n not in kept and n not in unscored]
+
+
+# ── Step 1 by scoring (NEWS_GLEAN_STEP1 = "score") ─────────────────────
+#
+# The day's list goes out in batches of NEWS_SCORE_BATCH articles. Every
+# call is the same prefix (the scoring instructions, the profile, the
+# intentions and the conversation, byte for byte the same, so the
+# provider's prompt cache serves it after the first call) and its batch
+# last. The model gives each article of its batch a score from 1 to 10;
+# a number it leaves out scores 0. The first batch goes alone (it writes
+# the cache), the rest at most NEWS_SCORE_POOL at a time, all within
+# NEWS_SCORE_DEADLINE_SECONDS; a failed batch is tried once more, then its
+# articles score 0 and the render says how many batches failed. The
+# NEWS_SHORTLIST_MAX best with at least NEWS_SCORE_MIN go to step 2.
+
+NEWS_SCORE_KEY = "read_news_score"
+NEWS_SCORE_MIN = 5
+NEWS_SCORE_POOL = 8
+NEWS_SCORE_DEADLINE_SECONDS = 120
+NEWS_SCORE_LIST_STUB = ("(The articles to score are in the last message, "
+                        "a batch at a time.)")
+
+NEWS_SCORE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "scores": {
+            "type": "array",
+            "description": ("One entry per article of the batch, its "
+                            "fields in this order: its number, a short "
+                            "reason, then its score from 1 to 10."),
+            "items": {
+                "type": "object",
+                # The reason comes before the score, so the score follows
+                # from it (owner, 2026-12-03); dicts keep this order.
+                "properties": {
+                    "n": {"type": "integer",
+                          "description": "The article's number in the batch."},
+                    "reason": {"type": "string",
+                               "description": (
+                                   "At most 12 words: what in the reader's "
+                                   "profile, intentions or conversation this "
+                                   "article could bear on, or \"nothing\".")},
+                    "score": {"type": "integer",
+                              "description": (
+                                  "1-10: the chance that this article bears "
+                                  "on the reader's profile, intentions or "
+                                  "conversation (1 no connection, 5 marginal "
+                                  "but possible, 8 clearly connected, 10 "
+                                  "directly answers something they hold).")},
+                },
+                "required": ["n", "reason", "score"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["scores"],
+    "additionalProperties": False,
+}
+
+
+def news_glean_step1(config=None):
+    """NEWS_GLEAN_STEP1: "score" (default) or "shortlist"."""
+    if config is None:
+        from flask import current_app
+        config = current_app.config
+    return "shortlist" if config.get("NEWS_GLEAN_STEP1") == "shortlist" \
+        else "score"
+
+
+def news_score_batch(config=None):
+    if config is None:
+        from flask import current_app
+        config = current_app.config
+    try:
+        return max(1, int(config.get("NEWS_SCORE_BATCH") or 25))
+    except (TypeError, ValueError):
+        return 25
+
+
+def score_instructions(user_id):
+    """The scoring instructions: the user's read_news_score prompt (Loore's
+    default unless an admin saved their own), without its profile,
+    intentions and list sections."""
+    from backend.utils.prompts import get_user_prompt
+    text = get_user_prompt(user_id, NEWS_SCORE_KEY) or ""
+    return text.split("## Profile", 1)[0].strip()
+
+
+def score_prefix(messages, news_prompt_text, instructions, list_text):
+    """The fixed part of every scoring call: the assembled prompt with the
+    read_news instructions replaced by the scoring *instructions* and the
+    day's list (*list_text*) by NEWS_SCORE_LIST_STUB. The same bytes for
+    every batch. Returns (messages, swapped)."""
+    msgs = copy.deepcopy(messages)
+    old = (news_prompt_text or "").split("## Profile", 1)[0].strip()
+    listed = (list_text or "").rstrip()
+    swapped = False
+    for message in msgs:
+        for block in (message.get("content") or []):
+            if not (isinstance(block, dict) and block.get("type") == "text"):
+                continue
+            body = block.get("text") or ""
+            if listed and listed in body:
+                body = body.replace(listed, NEWS_SCORE_LIST_STUB, 1)
+            if old and old in body and not swapped:
+                body = body.replace(old, instructions, 1)
+                swapped = True
+            block["text"] = body
+    return msgs, swapped
+
+
+def score_batch_message(batch_refs, instructions=None):
+    """The last message of a scoring call: its batch of articles, numbered
+    from 1 (titles and descriptions only), and what to answer."""
+    local = {i: ref for i, ref in enumerate(batch_refs, start=1)}
+    stats = _stats_for(local, 1, 0, 0)
+    listing = format_list(local, stats).replace(
+        "# News, last day:", "# Articles to score:", 1)
+    note = ("Score every article of this batch as the instructions above "
+            "say. For each article give, in this order: its number in this "
+            "batch, then your reason in at most 12 words (what in my "
+            "profile, my intentions or the conversation it could bear on, "
+            "or \"nothing\"), then its score from 1 to 10, which follows "
+            "from that reason.")
+    if instructions:
+        note = f"{instructions}\n\n{note}"
+    return {"role": "user", "content": [
+        {"type": "text", "text": f"{listing}\n{note}"}]}
+
+
+# A reason longer than this is cut when stored.
+NEWS_SCORE_REASON_CHARS = 120
+
+
+def parse_scores(resp, size):
+    """{local number: (score, reason)} of one batch's answer; scores
+    clamped to 1-10, reasons cut to NEWS_SCORE_REASON_CHARS, numbers
+    outside 1..*size* ignored. Raises ValueError for an answer that is not
+    the promised object (the batch is tried again)."""
+    if resp.get("refused") or resp.get("truncated"):
+        raise ValueError("scoring answer refused or cut off")
+    data = json.loads(resp.get("content") or "")
+    if not isinstance(data, dict) or not isinstance(data.get("scores"), list):
+        raise ValueError("scoring answer lacks a scores list")
+    out = {}
+    for entry in data["scores"]:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            n, score = int(entry.get("n")), int(entry.get("score"))
+        except (TypeError, ValueError):
+            continue
+        if 1 <= n <= size:
+            reason = " ".join(str(entry.get("reason") or "").split())
+            out[n] = (max(1, min(10, score)),
+                      reason[:NEWS_SCORE_REASON_CHARS])
+    return out
+
+
+def score_articles(prefix, refs, call, batch_size, pool=NEWS_SCORE_POOL,
+                   deadline=NEWS_SCORE_DEADLINE_SECONDS, instructions=None):
+    """Score every article of *refs* ({n: ref}) in batches of
+    *batch_size*: each call is *prefix* plus its batch (score_batch_message)
+    through *call* (messages -> response; it runs in worker threads, so it
+    must set up what it needs, the app context included). The first batch
+    goes alone, the rest at most *pool* at a time, within *deadline*
+    seconds; a failed batch is tried once more. Returns (scores {n: score,
+    0 for a number left out or a failed batch}, responses, failed batch
+    count, unscored list numbers, reasons {n: the model's short reason})."""
+    import time as _time
+    from concurrent.futures import ThreadPoolExecutor, wait
+    order = sorted(refs)
+    batches = [order[i:i + batch_size]
+               for i in range(0, len(order), batch_size)]
+    ends_at = _time.monotonic() + deadline
+    responses, results = [], {}
+
+    def run(index):
+        numbers = batches[index]
+        msgs = list(prefix) + [score_batch_message(
+            [refs[n] for n in numbers], instructions)]
+        got = []
+        for _attempt in range(2):
+            if _time.monotonic() > ends_at:
+                break
+            try:
+                resp = call(msgs)
+            except Exception as e:  # noqa: BLE001 - tried again, then 0
+                log.warning("News scoring batch %d failed (%s)", index,
+                            type(e).__name__)
+                continue
+            got.append(resp)
+            try:
+                return index, parse_scores(resp, len(numbers)), got
+            except ValueError as e:
+                log.warning("News scoring batch %d unreadable (%s)", index, e)
+        return index, None, got
+
+    if batches:
+        first = run(0)
+        results[0] = first[1]
+        responses.extend(first[2])
+    rest = list(range(1, len(batches)))
+    if rest:
+        executor = ThreadPoolExecutor(max_workers=max(1, pool),
+                                      thread_name_prefix="news-score")
+        try:
+            futures = [executor.submit(run, i) for i in rest]
+            done, pending = wait(futures,
+                                 timeout=max(0.0, ends_at - _time.monotonic()))
+            for future in done:
+                index, found, got = future.result()
+                results[index] = found
+                responses.extend(got)
+            for future in pending:
+                future.cancel()
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+    scores, reasons, unscored, failed = {}, {}, [], 0
+    for index, numbers in enumerate(batches):
+        found = results.get(index)
+        if found is None:
+            failed += 1
+            unscored.extend(numbers)
+        missing = 0
+        for local, n in enumerate(numbers, start=1):
+            entry = (found or {}).get(local)
+            if entry is None:
+                missing += 1 if found is not None else 0
+                scores[n] = 0
+                continue
+            scores[n], reasons[n] = entry
+        if missing:
+            log.info("News scoring batch %d left out %d numbers (scored 0)",
+                     index, missing)
+    return scores, responses, failed, unscored, reasons
+
+
+def shortlist_from_scores(scores, refs, minimum=NEWS_SCORE_MIN,
+                          limit=NEWS_SHORTLIST_MAX):
+    """The list numbers to read in step 2: the *limit* best with a score of
+    at least *minimum* (equal scores: the newer first), in list order."""
+    eligible = [n for n, score in scores.items()
+                if score >= minimum and n in refs]
+    eligible.sort(key=lambda n: (-scores[n],
+                                 -(refs[n].get("published_at")
+                                   or datetime.min).timestamp()
+                                 if refs[n].get("published_at") else 0))
+    return sorted(eligible[:limit])
+
+
+def estimate_scoring_usd(model_id, prefix_tokens, list_tokens, batches,
+                         articles):
+    """What the scoring calls should cost: the prefix once per batch (at
+    the full input price: no cache discount assumed), the list once, about
+    12 output tokens an article."""
+    from backend.utils.cost import calculate_llm_cost_microdollars
+    return calculate_llm_cost_microdollars(
+        model_id, prefix_tokens * batches + list_tokens,
+        12 * articles + 20 * batches) / 1e6
+
+
+def scoring_fits_spend_limit(user, config, estimate_usd):
+    """Whether the scoring's estimated cost (with the second step after it)
+    still fits under the user's spend limit, where one applies."""
+    from backend.utils import spend
+    if user is None or not spend._per_user_cap_on(config):
+        return True
+    limit = spend.get_user_spend_limit_usd(user, config) or 0
+    if limit <= 0:
+        return True
+    spent = spend.counted_spend_microdollars(user, config) / 1e6
+    return spent + estimate_usd <= limit

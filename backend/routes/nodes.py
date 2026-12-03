@@ -1287,6 +1287,14 @@ def _focal_own_fields(node, viewer_id):
             data["read_reply"] = True
             if (node.human_owner_id or node.user_id) == viewer_id:
                 data["read_window"] = read_window_fields(node.feed_render)
+        elif (node.human_owner_id or node.user_id) == viewer_id:
+            # A news glean's reply (NEWS_GLEAN_V1): what it read, for the
+            # owner only (the counts follow their seen articles).
+            from backend.utils.news_glean import news_window_fields
+            news_window = news_window_fields(
+                getattr(node, "news_render", None))
+            if news_window is not None:
+                data["news_window"] = news_window
     return data
 
 
