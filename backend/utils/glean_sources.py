@@ -152,7 +152,16 @@ def waiting(source, now=None):
     from datetime import datetime, timedelta
     now = now or datetime.utcnow()
     if source == PEOPLE:
-        return "tweets, last day"
+        from flask import current_app
+        from backend.utils.ca_feed import day_tweet_count
+        from backend.tasks.imports import snapshot_dir_for
+        try:
+            count = day_tweet_count(snapshot_dir_for(current_app.config))
+        except Exception:  # noqa: BLE001 - the line still names the source
+            count = None
+        if count is None:
+            return "tweets, last day"
+        return f"{count:,} tweets, last day"
     if source == NEWS:
         from backend.extensions import db
         from backend.models import NewsItem

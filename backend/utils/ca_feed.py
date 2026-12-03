@@ -734,6 +734,55 @@ def export_newest_at(snapshot_dir):
     return _newest_memo[key]
 
 
+_day_count_memo = {}
+
+
+def day_tweet_count(snapshot_dir, now=None):
+    """How many tweets the day a Glean would read holds (the whole
+    archive's, before the reader's own and already-read tweets are left
+    out), or None when nothing is cached. One scan per export or fetched
+    day, then remembered in this process."""
+    from backend.utils import community_archive as ca
+    source = glean_source_dir(snapshot_dir, days=1, now=now)
+    key = (str(source), ca.snapshot_export_id(source),
+           ca.snapshot_newest_tweet_at(source) if str(source) != str(snapshot_dir)
+           else None)
+    if key[1] is None:
+        return None
+    if key not in _day_count_memo:
+        _day_count_memo.clear()
+        _day_count_memo[key] = _shared_day_count(key, source)
+    return _day_count_memo[key]
+
+
+DAY_COUNT_PREFIX = "loore:community-archive:day-tweets:"
+
+
+def _shared_day_count(key, source):
+    """The count for *key*, from Redis when another process has already
+    counted this export or day (the scan takes seconds), else counted
+    here and left there for the others."""
+    from backend.utils import community_archive as ca
+    from backend.utils.provider_alerts import _redis
+    name = DAY_COUNT_PREFIX + "|".join(str(k) for k in key)
+    client = None
+    try:
+        client = _redis(_alert_config())
+        if client is not None:
+            stored = client.get(name)
+            if stored is not None:
+                return int(stored)
+    except Exception:  # noqa: BLE001 - count here instead
+        client = None
+    count = ca.count_recent_tweets(source, days=1)
+    if client is not None and count is not None:
+        try:
+            client.set(name, count, ex=3 * 24 * 3600)
+        except Exception:  # noqa: BLE001 - the count is still returned
+            pass
+    return count
+
+
 def export_is_stale(snapshot_dir, now=None):
     """Whether the cached export's newest tweet is older than
     EXPORT_STALE_AFTER (no export cached counts as stale)."""
