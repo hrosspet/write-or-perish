@@ -58,6 +58,15 @@ PROMPT_DEFAULTS = {
         'admin': True,
         'flag': 'NEWS_GLEAN_V1',
     },
+    # The first, broad step of a two-step news glean (NEWS_GLEAN_STEPS =
+    # 2): its instructions replace read_news's for that step; the profile,
+    # intentions and list sections are read_news's own.
+    'read_news_shortlist': {
+        'title': 'Glean news: shortlist',
+        'file': 'read_news_shortlist.txt',
+        'admin': True,
+        'flag': 'NEWS_GLEAN_V1',
+    },
 }
 
 PROMPTS_DIR = os.path.join(

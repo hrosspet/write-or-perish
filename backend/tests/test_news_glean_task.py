@@ -98,7 +98,11 @@ def _answer(picks, verdict="Two things today."):
 
 @pytest.fixture
 def news_on(app, monkeypatch):  # noqa: F811
+    """The switch on, the one-step read (NEWS_GLEAN_STEPS = 1): these tests
+    are about the read itself; test_news_glean_two_steps covers the
+    two-step read."""
     monkeypatch.setitem(app.config, "NEWS_GLEAN_V1", True)
+    monkeypatch.setitem(app.config, "NEWS_GLEAN_STEPS", 1)
     # Distinct keys, so a call on the training key would show.
     monkeypatch.setitem(app.config, "OPENAI_API_KEY_CHAT", "sk-chat")
     monkeypatch.setitem(app.config, "OPENAI_API_KEY_TRAIN", "sk-train")

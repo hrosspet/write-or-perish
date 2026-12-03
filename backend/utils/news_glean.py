@@ -320,7 +320,10 @@ def gleaned_news_ids(node_chain, reply_ids, user_id):
     ids = set()
     for row in NewsRender.query.filter(
             NewsRender.node_id.in_(candidates)).all():
-        ids.update(i for i in (row.external_ids or "").split(",") if i)
+        # A two-step glean read its whole first-step list, the shortlist
+        # included.
+        for listed in (row.external_ids, row.listed_external_ids):
+            ids.update(i for i in (listed or "").split(",") if i)
     return frozenset(ids)
 
 
@@ -330,11 +333,24 @@ def _stamp(dt):
     return dt.strftime("%Y-%m-%d %H:%M UTC") if dt else "unknown time"
 
 
+# How the second step's list marks what it holds of each article.
+TEXT_LABEL = "Article text:"
+DESCRIPTION_ONLY_LABEL = ("Description only (the article's text could not "
+                          "be read):")
+
+
 def format_entry(n, ref):
     """One article as the list shows it: the number, the outlet, when, the
-    title; the feed's summary on the next line."""
+    title; the feed's summary on the next line. In the second step of a
+    two-step glean (a ref with "text_mode"), the article's text when it
+    was read, else the description, each marked as which it is."""
     head = f"[#{n}] {ref['feed_title']} · {_stamp(ref['published_at'])} — {ref['title']}"
     summary = (ref.get("summary") or "").strip()
+    if ref.get("text_mode") == "text":
+        return f"{head}\n{TEXT_LABEL}\n{ref['text']}"
+    if ref.get("text_mode") == "description":
+        return (f"{head}\n{DESCRIPTION_ONLY_LABEL}\n"
+                f"{summary or '(no description)'}")
     return f"{head}\n{summary}" if summary else head
 
 
@@ -343,7 +359,9 @@ def format_list(refs, stats):
     first)."""
     days = int(stats.get("days") or 1)
     window = "last day" if days == 1 else f"last {days} days"
-    header = (f"# News, {window}: {len(refs)} articles from "
+    shortlisted = (f", shortlisted from {stats['list_count']}"
+                   if stats.get("list_count") else "")
+    header = (f"# News, {window}{shortlisted}: {len(refs)} articles from "
               f"{stats.get('feeds', 0)} feeds"
               + (f", {_stamp(stats.get('window_start'))} to "
                  f"{_stamp(stats.get('window_end'))}" if refs else ""))
@@ -424,7 +442,8 @@ def newest_news_that_fit(text, stats, refs, room, count):
         chosen.append(n)
     while chosen:
         kept = {n: refs[n] for n in chosen}
-        kept_stats = dict(_stats_for(kept, stats.get("days") or 1,
+        kept_stats = dict(stats)
+        kept_stats.update(_stats_for(kept, stats.get("days") or 1,
                                      stats.get("excluded") or 0,
                                      stats.get("skipped") or 0),
                           window_articles=len(refs))
@@ -435,7 +454,8 @@ def newest_news_that_fit(text, stats, refs, room, count):
     return None
 
 
-def record_news_render(node, stats, refs, days=1):
+def record_news_render(node, stats, refs, days=1, steps=1,
+                       listed_external_ids=None):
     """Pin what this reply's list held (NewsRender). Adds to the session or
     updates the reply's row; the caller's next commit lands it, before
     the call."""
@@ -460,6 +480,17 @@ def record_news_render(node, stats, refs, days=1):
     row.item_ids = ",".join(str(refs[n]["item_id"]) for n in order)
     row.external_ids = ",".join(refs[n]["external_id"] for n in order)
     row.dropped_picks = 0
+    row.steps = int(steps)
+    row.list_count = int(stats.get("list_count") or len(order))
+    row.listed_external_ids = (",".join(listed_external_ids)
+                               if listed_external_ids else None)
+    row.shortlist_count = stats.get("shortlist_count")
+    # Of the list as sent (after any cut to the prompt's budget).
+    modes = [refs[n].get("text_mode") for n in order]
+    row.text_count = (sum(1 for m in modes if m == "text")
+                      if any(modes) else None)
+    row.text_missing_count = (sum(1 for m in modes if m == "description")
+                              if any(modes) else None)
     row.created_at = datetime.utcnow()
     db.session.add(row)
     return row
@@ -618,3 +649,196 @@ def render_news_reply_for_model(text, user_id):
 
 def _attr(value):
     return json.dumps(value or "")[1:-1]
+
+
+# ── Two steps (NEWS_GLEAN_STEPS = 2) ───────────────────────────────────
+#
+# One press of "Glean news" makes two calls on the same model (the reply's,
+# by Glean's rule), each logged as a cost row:
+#   1. broad: the day's list (titles and descriptions) under the
+#      'read_news_shortlist' instructions; the answer is numbers only
+#      (NEWS_SHORTLIST_SCHEMA), at most NEWS_SHORTLIST_MAX;
+#   2. strict: the read_news prompt over the shortlist, each article with
+#      up to NEWS_TEXT_CHARS of its own text when it could be read
+#      (utils/news_text.ensure_texts), else its description, each marked;
+#      NEWS_STEP_TWO_NOTE closes the prompt.
+# A first step that keeps nothing ends the glean with NOTHING_TODAY and no
+# second call.
+
+NEWS_SHORTLIST_KEY = "read_news_shortlist"
+# The most articles the first step may keep (owner, 2026-12-03).
+NEWS_SHORTLIST_MAX = 150
+
+NEWS_SHORTLIST_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "keep": {
+            "type": "array",
+            "description": (
+                f"The numbers of the articles to keep for a closer reading, "
+                f"at most {NEWS_SHORTLIST_MAX}: every article that has a "
+                "chance of bearing on the reader's profile, intentions or "
+                "conversation; when in doubt, keep it. One per story."),
+            "items": {"type": "integer"},
+        },
+    },
+    "required": ["keep"],
+    "additionalProperties": False,
+}
+
+NEWS_SHORTLIST_NOTE = (
+    "[This is the first, broad step of the gleaning: answer only with the "
+    "numbers of the articles to keep for a closer reading, as the "
+    "instructions above say. No verdict and no reasons in this step; the "
+    "next step reads the shortlisted articles' own text.]")
+
+NEWS_STEP_TWO_NOTE = (
+    "[The list above is a shortlist of today's news, kept from the day's "
+    "articles in a first, broad pass. Each article in it carries either "
+    "the start of its own text (marked \"Article text\") or only the "
+    "outlet's description (marked \"Description only\"). Base each reason "
+    "on what the article's text says, not on what its title suggests; "
+    "when an article has only its description, say so plainly in its "
+    "reason. Leave out an article that reports nothing new: old news, or a "
+    "repeat of what is already known. Answer with a verdict and the picks, "
+    "as the instructions above say.]")
+
+NOTHING_TODAY = ("Nothing in today's news looks like it bears on your "
+                 "profile, your intentions or this conversation.")
+
+
+def news_glean_steps(config=None):
+    """NEWS_GLEAN_STEPS: 1 or 2 (anything else reads as 2)."""
+    if config is None:
+        from flask import current_app
+        config = current_app.config
+    return 1 if config.get("NEWS_GLEAN_STEPS", 2) in (1, "1") else 2
+
+
+def shortlist_instructions(user_id):
+    """The first step's instructions: the user's read_news_shortlist
+    prompt (Loore's default unless an admin saved their own), without its
+    profile, intentions and list sections, which the first step shares
+    with the second."""
+    from backend.utils.prompts import get_user_prompt
+    text = get_user_prompt(user_id, NEWS_SHORTLIST_KEY) or ""
+    return text.split("## Profile", 1)[0].strip()
+
+
+def shortlist_messages(messages, news_prompt_text, instructions):
+    """The first step's messages: the assembled prompt with the read_news
+    instructions (the prompt's text before its "## Profile" section)
+    replaced by the shortlist *instructions*, and NEWS_SHORTLIST_NOTE
+    closing it. A read_news prompt edited past recognition keeps its text,
+    and the instructions go into the closing note instead."""
+    msgs = copy.deepcopy(messages)
+    old = (news_prompt_text or "").split("## Profile", 1)[0].strip()
+    swapped = False
+    if old:
+        for message in msgs:
+            for block in (message.get("content") or []):
+                if (isinstance(block, dict) and block.get("type") == "text"
+                        and old in (block.get("text") or "")):
+                    block["text"] = block["text"].replace(old, instructions, 1)
+                    swapped = True
+                    break
+            if swapped:
+                break
+    note = NEWS_SHORTLIST_NOTE if swapped else (
+        f"{NEWS_SHORTLIST_NOTE}\n\n{instructions}")
+    msgs.append({"role": "user", "content": [{"type": "text", "text": note}]})
+    return msgs
+
+
+def parse_shortlist(resp, refs):
+    """The numbers the first step kept, in list order, each once, only
+    numbers of the list, at most NEWS_SHORTLIST_MAX. Raises
+    ca_feed.FeedReplyError for a refusal, a cut-off answer or one that is
+    not the promised object."""
+    from backend.utils.ca_feed import FeedReplyError
+    if resp.get("refused"):
+        err = FeedReplyError("the model refused the news shortlist")
+        err.user_text = "The model refused this news glean. Choose another model."
+        raise err
+    if resp.get("truncated"):
+        raise FeedReplyError("news shortlist was cut off at the output limit")
+    try:
+        data = json.loads(resp.get("content") or "")
+    except (TypeError, ValueError) as e:
+        raise FeedReplyError(f"news shortlist is not JSON: {e}") from e
+    if not isinstance(data, dict) or not isinstance(data.get("keep"), list):
+        raise FeedReplyError("news shortlist lacks a keep list")
+    kept = set()
+    for raw in data["keep"]:
+        try:
+            n = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if n in refs:
+            kept.add(n)
+    return sorted(kept)[:NEWS_SHORTLIST_MAX]
+
+
+def nothing_today(resp):
+    """A first step that kept nothing ends the glean: its own response
+    (billed, so its cost is logged by the finalize) carrying the reply the
+    collect renders, the verdict alone."""
+    out = dict(resp)
+    out["content"] = json.dumps({"verdict": NOTHING_TODAY, "picks": []})
+    return out
+
+
+def second_step_list(refs, kept, stats, now=None, fetch_texts=None):
+    """The second step's list: the kept articles of the first step's
+    *refs*, in the same order, renumbered from 1, each with its text when
+    it was read (fetched now for those that need it, utils/news_text) or
+    its description. The text is model input only: nothing here writes it
+    to a user's row. Commits what was read to the shared rows. Returns
+    (text, stats, refs)."""
+    from backend.extensions import db
+    from backend.models import NewsItem
+    from backend.utils import news_text
+    ids = [refs[n]["item_id"] for n in kept]
+    rows = {r.id: r for r in NewsItem.query.filter(NewsItem.id.in_(ids)).all()}
+    (fetch_texts or news_text.ensure_texts)(
+        [rows[i] for i in ids if i in rows], now=now)
+    db.session.commit()
+    refs2 = {}
+    for n in kept:
+        ref = dict(refs[n])
+        row = rows.get(ref["item_id"])
+        text = row.text if row is not None and row.text_status in (
+            news_text.HAVE_TEXT) else None
+        if row is not None:
+            ref["published_at"] = row.published_at
+        if text:
+            ref["text"] = text[:news_text.NEWS_TEXT_CHARS]
+            ref["text_mode"] = "text"
+        else:
+            ref["text_mode"] = "description"
+        refs2[len(refs2) + 1] = ref
+    stats2 = dict(_stats_for(refs2, stats.get("days") or 1,
+                             stats.get("excluded") or 0,
+                             stats.get("skipped") or 0))
+    stats2.update(
+        list_count=len(refs), shortlist_count=len(refs2),
+        text_count=sum(1 for r in refs2.values() if r["text_mode"] == "text"),
+        text_missing_count=sum(1 for r in refs2.values()
+                               if r["text_mode"] == "description"))
+    return format_list(refs2, stats2), stats2, refs2
+
+
+def replace_list(messages, old_text, new_text):
+    """Put *new_text* (the second step's list) in place of *old_text* (the
+    first step's) in the assembled prompt, and close it with
+    NEWS_STEP_TWO_NOTE. Returns whether the list was found."""
+    old = (old_text or "").rstrip()
+    for message in messages:
+        for block in (message.get("content") or []):
+            if (isinstance(block, dict) and block.get("type") == "text"
+                    and old and old in (block.get("text") or "")):
+                block["text"] = block["text"].replace(old, new_text.rstrip(), 1)
+                messages.append({"role": "user", "content": [
+                    {"type": "text", "text": NEWS_STEP_TWO_NOTE}]})
+                return True
+    return False

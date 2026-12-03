@@ -132,6 +132,13 @@ class Config:
     # is for admins only in this experiment.
     NEWS_GLEAN_V1 = os.environ.get(
         "NEWS_GLEAN_V1", "false").lower() in ("1", "true", "yes")
+    # How a news glean reads (utils/news_glean.py): 2 (default) = a broad
+    # first pass over the day's titles and descriptions, then a strict
+    # second pass over the shortlist with each article's text; 1 = the one
+    # strict pass over titles and descriptions. Kept selectable so the two
+    # can be compared; any other value reads as 2.
+    NEWS_GLEAN_STEPS = (
+        1 if (os.environ.get("NEWS_GLEAN_STEPS") or "").strip() == "1" else 2)
 
     # --- API spend monitoring (issue #85) ---
     # Monthly Anthropic spend cap in USD. 0 (default) disables the check.

@@ -4757,6 +4757,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             news_stats = None
             news_days = news_glean.NEWS_ITEMS_DEFAULT_DAYS
             news_fit_render = False
+            # NEWS_GLEAN_STEPS: 2 = a broad shortlist over the day's list,
+            # then the strict read over the shortlist's texts; done once
+            # per run (news_step_one_done), before the reply's own call.
+            news_steps = news_glean.news_glean_steps(flask_app.config)
+            news_step_one_done = False
             if needs_news:
                 news_user = User.query.get(user_id)
                 if not news_glean.news_turn_allowed(news_user, news_node):
@@ -6134,6 +6139,74 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     raise UserMessageError(
                         f"Glean news is not supported on {model_id} "
                         f"({provider}); pick an Anthropic or OpenAI model.")
+                if (needs_news and news_steps == 2
+                        and not news_step_one_done):
+                    # Step 1 of a two-step news glean: the broad shortlist,
+                    # on the reply's own model, over the list as fitted
+                    # above (titles and descriptions). Its own call, billed
+                    # and logged as a cost row of the reply.
+                    news_step_one_done = True
+                    step_one = LLMProvider.get_completion(
+                        model_id,
+                        news_glean.shortlist_messages(
+                            messages, news_node.get_content(),
+                            news_glean.shortlist_instructions(user_id)),
+                        api_keys, tools=None,
+                        prompt_cache_key=f"loore-t{thread_root_id}",
+                        output_schema=news_glean.NEWS_SHORTLIST_SCHEMA,
+                        user_id=user_id)
+                    try:
+                        news_kept = news_glean.parse_shortlist(
+                            step_one, news_refs)
+                    except FeedReplyError:
+                        if not step_one.get("cut_off"):
+                            _log_api_cost(step_one, llm_node)
+                        raise
+                    logger.info("Node %s: news shortlist kept %d of %d",
+                                llm_node_id, len(news_kept), len(news_refs))
+                    if not news_kept:
+                        # Nothing kept: the reply is the verdict alone, no
+                        # second call. The finalize logs step 1's cost.
+                        if _read_on_hold():
+                            return _drop_held_read(step_one)
+                        news_glean.record_news_render(
+                            llm_node, dict(news_stats, shortlist_count=0),
+                            news_refs, days=news_days, steps=2)
+                        response = _collect_news(
+                            news_glean.nothing_today(step_one))
+                        batch_mode = False  # read after the loop
+                        break
+                    _log_api_cost(step_one, llm_node)
+                    db.session.commit()
+                    # Step 2: the shortlist with each article's text when it
+                    # could be read, in place of the day's list.
+                    listed_ids = [news_refs[n]["external_id"]
+                                  for n in sorted(news_refs)]
+                    two_text, two_stats, two_refs = (
+                        news_glean.second_step_list(
+                            news_refs, news_kept, news_stats))
+                    if not news_glean.replace_list(
+                            messages, news_content, two_text):
+                        raise UserMessageError(
+                            "The news list could not be prepared for the "
+                            "second step.")
+                    fit = _fit_read_list(
+                        messages, two_text, two_stats, two_refs,
+                        model_id, flask_app.config,
+                        estimate=lambda msgs: assembled_prompt_size(
+                            list(reversed(node_chain)), user_id, model_id,
+                            msgs, msg_start, nodes_end, tools=agentic_tools,
+                            reads=ca_reply_ids | news_reply_ids, whole=True),
+                        fit=news_glean.newest_news_that_fit,
+                        prior="threads")
+                    if fit.text is None:
+                        return _refuse_thread_too_long(fit.rest)
+                    news_content, news_stats, news_refs = (
+                        fit.text, fit.stats, fit.refs)
+                    news_glean.record_news_render(
+                        llm_node, news_stats, news_refs, days=news_days,
+                        steps=2, listed_external_ids=listed_ids)
+                    db.session.commit()
                 batch_mode = (needs_ca and not ca_live
                               and _read_batch_requested(llm_node))
                 if batch_mode or batch_resp is not None:
