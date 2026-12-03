@@ -8,7 +8,7 @@ backend/utils/news_feeds.py).
         in the feed, or the failure's label. Then how many old articles
         were deleted and how many the table holds from the last day.
     flask news-fetch --feed KEY [--feed KEY ...]
-        only those feeds.
+        only those feeds, a source that is off included (to try it).
 """
 from datetime import datetime, timedelta
 
@@ -24,9 +24,10 @@ from flask.cli import with_appcontext
 def news_fetch_command(feed_keys):
     """Fetch the news feeds once and print per-feed counts."""
     from backend.models import NewsItem
-    from backend.news_feeds import NEWS_FEEDS
+    from backend.news_feeds import NEWS_FEEDS, enabled_feeds
     from backend.utils.news_feeds import collect
-    feeds = NEWS_FEEDS
+    # Every source that is on; a source named with --feed even when off.
+    feeds = enabled_feeds()
     if feed_keys:
         known = {f["key"]: f for f in NEWS_FEEDS}
         unknown = [k for k in feed_keys if k not in known]

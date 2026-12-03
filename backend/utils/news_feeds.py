@@ -303,13 +303,14 @@ def clean_article(raw, feed, now):
     published = parse_date(raw.get("date"), feed.get("utc_offset_hours", 0))
     if published is None or published > now + NEWS_FUTURE_SKEW:
         published = now
-    summary = cut(strip_html(raw.get("summary")), NEWS_SUMMARY_CHARS)
+    full = strip_html(raw.get("summary"))
+    summary = cut(full, NEWS_SUMMARY_CHARS)
     if summary and (title_key(summary) == title_key(title)
                     or len(summary.split()) < NEWS_MIN_SUMMARY_WORDS):
         # A description that only repeats the title, or a link label
         # (Hacker News's "Comments"): no summary.
         summary = ""
-    return {
+    article = {
         "title": title,
         "title_key": title_key(title),
         "url": url[0],
@@ -319,6 +320,14 @@ def clean_article(raw, feed, now):
         "published_at": published,
         "lang": feed.get("lang", "en"),
     }
+    if feed.get("text_from_feed"):
+        # A source whose feed carries the text itself (an abstract, a
+        # forum post): that is the article's text for the news glean's
+        # second step, and its page is never fetched (news_text).
+        from backend.utils.news_text import NEWS_TEXT_CHARS
+        article["text"] = full[:NEWS_TEXT_CHARS] or None
+        article["text_status"] = "feed"
+    return article
 
 
 # ── Fetching ───────────────────────────────────────────────────────────
@@ -380,7 +389,7 @@ def store_articles(feed, raws, now):
         if article is not None and now - article["published_at"] <= NEWS_RETENTION:
             articles.append(article)
     articles.sort(key=lambda a: a["published_at"], reverse=True)
-    articles = articles[:NEWS_MAX_ITEMS_PER_FEED]
+    articles = articles[:feed.get("max_items", NEWS_MAX_ITEMS_PER_FEED)]
     if not articles:
         return 0
     ids = {a["external_id"] for a in articles}
@@ -402,6 +411,122 @@ def store_articles(feed, raws, now):
             **a))
         stored += 1
     return stored
+
+
+# ── Sources that are not RSS / Atom feeds ──────────────────────────────
+
+def read_hn_algolia(feed, now, get=None):
+    """Hacker News stories of the last day with at least
+    feed["min_points"] points, from the public Algolia search API (one
+    request; stories only, no comments). An article's link is the story's
+    URL, or its Hacker News page for an Ask / Show HN without one; its
+    description names the points and comments, and the post's own text
+    for a text post."""
+    import json
+    since = int((now - timedelta(days=1)).replace(
+        tzinfo=timezone.utc).timestamp())
+    url = (f"{feed['url']}?tags=story&hitsPerPage=1000&numericFilters="
+           f"points%3E%3D{int(feed.get('min_points', 10))},"
+           f"created_at_i%3E{since}")
+    status, body, _etag, _modified = fetch_feed(url, get=get)
+    raws = []
+    for hit in (json.loads(body).get("hits") or []):
+        if not isinstance(hit, dict) or not hit.get("title"):
+            continue
+        item_page = f"https://news.ycombinator.com/item?id={hit.get('objectID')}"
+        about = (f"{int(hit.get('points') or 0)} points and "
+                 f"{int(hit.get('num_comments') or 0)} comments on Hacker News.")
+        story_text = hit.get("story_text") or ""
+        raws.append({
+            "title": hit["title"], "link": hit.get("url") or item_page,
+            "summary": f"{about} {story_text}".strip(),
+            "author": hit.get("author") or "",
+            "date": hit.get("created_at") or "",
+        })
+    return status, raws
+
+
+def _current_events_page(day):
+    return f"Portal:Current_events/{day.year}_{day:%B}_{day.day}"
+
+
+def _is_category_heading(tag):
+    """A category heading of a Current events day ("Armed conflicts and
+    attacks"): a heading div, or a paragraph holding only bold text."""
+    if "current-events-content-heading" in (tag.get("class") or []):
+        return True
+    if tag.name != "p":
+        return False
+    bold = tag.find("b")
+    return bold is not None and bold.get_text(strip=True) == tag.get_text(
+        strip=True)
+
+
+def parse_current_events(html, day):
+    """The events of one Wikipedia "Current events" day page: one article
+    per bullet that cites a news source. Its link is the first source
+    cited (the bullet's own page does not exist), its title the bullet's
+    first sentence with its topic, its description the category, topic
+    and bullet."""
+    import warnings
+    from bs4 import BeautifulSoup
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        soup = BeautifulSoup(html or "", "html.parser")
+    raws = []
+    for li in soup.find_all("li"):
+        if li.find("ul") is not None:
+            continue
+        links = li.find_all("a", class_="external")
+        if not links:
+            continue
+        href = links[0].get("href") or ""
+        for a in links:
+            a.extract()
+        bullet = _SPACE_RE.sub(" ", li.get_text(" ")).strip(" ()")
+        if not bullet:
+            continue
+        topics = []
+        for parent in li.find_parents("li"):
+            first = parent.find("a")
+            if first is not None and first.get_text(strip=True):
+                topics.insert(0, first.get_text(" ", strip=True))
+        heading = li.find_previous(_is_category_heading)
+        category = (cut(heading.get_text(" ", strip=True), 80)
+                    if heading is not None else "")
+        sentence = re.split(r"(?<=[.!?])\s", bullet, maxsplit=1)[0]
+        topic = topics[-1] if topics else ""
+        raws.append({
+            "title": f"{topic}: {sentence}" if topic else sentence,
+            "link": href,
+            "summary": " — ".join(x for x in (
+                category, " › ".join(topics), bullet) if x),
+            "author": "",
+            "date": f"{day:%Y-%m-%d}T23:59:00Z",
+        })
+    return raws
+
+
+def read_wikipedia_current_events(feed, now, get=None):
+    """Wikipedia's "Current events" portal, today's and yesterday's day
+    pages, through the public MediaWiki API (two requests)."""
+    import json
+    raws = []
+    for day in (now, now - timedelta(days=1)):
+        url = (f"{feed['url']}?action=parse&format=json&formatversion=2&"
+               f"prop=text&page={_current_events_page(day)}")
+        status, body, _etag, _modified = fetch_feed(url, get=get)
+        data = json.loads(body)
+        if "parse" not in data:
+            continue  # the day's page does not exist yet
+        raws.extend(parse_current_events(data["parse"].get("text"), day))
+    return "ok", raws
+
+
+SOURCE_READERS = {
+    "hn_algolia": read_hn_algolia,
+    "wikipedia_current_events": read_wikipedia_current_events,
+}
 
 
 def prune(now):
@@ -429,11 +554,16 @@ def collect_feed(feed, now, get=None):
         if state is None:
             state = NewsFeedState(feed_key=feed["key"])
             db.session.add(state)
-        status, body, etag, modified = fetch_feed(
-            feed["url"], etag=state.etag, last_modified=state.last_modified,
-            get=get)
+        kind = feed.get("kind", "feed")
+        if kind == "feed":
+            status, body, etag, modified = fetch_feed(
+                feed["url"], etag=state.etag,
+                last_modified=state.last_modified, get=get)
+            raws = parse_feed(body) if status == "ok" else []
+        else:
+            status, raws = SOURCE_READERS[kind](feed, now, get)
+            etag = modified = None
         if status == "ok":
-            raws = parse_feed(body)
             report["listed"] = len(raws)
             report["new"] = store_articles(feed, raws, now)
         state.last_fetched_at = now
@@ -491,8 +621,8 @@ def collect(feeds=None, now=None, get=None):
 def _collect(feeds, now, get):
     from backend.extensions import db
     if feeds is None:
-        from backend.news_feeds import NEWS_FEEDS
-        feeds = NEWS_FEEDS
+        from backend.news_feeds import enabled_feeds
+        feeds = enabled_feeds()
     now = now or datetime.utcnow()
     reports = [collect_feed(feed, now, get=get) for feed in feeds]
     try:

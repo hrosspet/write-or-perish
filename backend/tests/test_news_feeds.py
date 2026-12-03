@@ -203,6 +203,29 @@ def test_the_feed_list_is_well_formed():
     # No Google Alerts feed and no state-run outlet from Sentinel's list.
     assert not any("google.com/alerts" in f["url"] for f in NEWS_FEEDS)
     assert not {"rt", "rt-russia", "ecns"} & set(keys)
+    from backend.utils.news_feeds import SOURCE_READERS
+    for f in NEWS_FEEDS:
+        assert f.get("kind", "feed") in ("feed", *SOURCE_READERS)
+
+
+def test_the_added_sources_and_their_switches():
+    from backend.news_feeds import (
+        NEWS_FEEDS, TEXT_FROM_FEED_KEYS, enabled_feeds)
+    by_key = {f["key"]: f for f in NEWS_FEEDS}
+    # Hacker News: stories with at least 10 points, through Algolia; the
+    # front page feed it replaced is gone.
+    assert by_key["hacker-news"]["kind"] == "hn_algolia"
+    assert by_key["hacker-news"]["min_points"] == 10
+    assert not any("news.ycombinator.com/rss" in f["url"] for f in NEWS_FEEDS)
+    assert by_key["wikipedia-current-events"]["kind"] == (
+        "wikipedia_current_events")
+    # Forum posts and arXiv: their feed is their text; arXiv is off.
+    assert {"lesswrong", "ea-forum", "arxiv-ai"} <= TEXT_FROM_FEED_KEYS
+    assert by_key["arxiv-ai"]["enabled"] is False
+    on = {f["key"] for f in enabled_feeds()}
+    assert "arxiv-ai" not in on and {"lesswrong", "ea-forum",
+                                     "wikipedia-current-events",
+                                     "hacker-news"} <= on
 
 
 # ── Fetching ───────────────────────────────────────────────────────────
@@ -360,6 +383,113 @@ def test_an_article_older_than_the_retention_is_not_stored(app):
                       b"Mon, 02 Nov 2026 10:30:00 +0000")
     nf.collect([FEED], now=NOW, get=_getter({FEED["url"]: old}))
     assert [r.title for r in NewsItem.query.all()] == ["Second story"]
+
+
+def _prefix_getter(bodies):
+    """requests.get stand-in matching a URL by its start (the API URLs
+    carry a time)."""
+    seen = []
+
+    def get(url, headers=None, **kw):
+        seen.append(url)
+        for prefix, body in bodies.items():
+            if url.startswith(prefix):
+                return _Resp(200, body)
+        return _Resp(404, b"")
+    get.seen = seen
+    return get
+
+
+def test_hacker_news_stories_with_points_from_the_api(app):
+    import json
+    feed = {"key": "hacker-news", "title": "Hacker News",
+            "url": "https://hn.algolia.com/api/v1/search_by_date",
+            "kind": "hn_algolia", "min_points": 10}
+    body = json.dumps({"hits": [
+        {"objectID": "1", "title": "A new compiler", "points": 120,
+         "num_comments": 40, "url": "https://blog.example/compiler",
+         "created_at": "2026-12-02T10:00:00Z", "author": "pg"},
+        {"objectID": "2", "title": "Ask HN: How do you plan?", "points": 33,
+         "num_comments": 12, "url": None, "story_text": "<p>I keep lists.</p>",
+         "created_at": "2026-12-02T09:00:00Z"},
+        {"objectID": "3", "title": "", "points": 50},
+    ]}).encode()
+    get = _prefix_getter({feed["url"]: body})
+    report = nf.collect([feed], now=NOW, get=get)["feeds"][0]
+    assert (report["status"], report["new"]) == ("ok", 2)
+    assert "points%3E%3D10" in get.seen[0] and "tags=story" in get.seen[0]
+    rows = {r.title: r for r in NewsItem.query.all()}
+    assert rows["A new compiler"].url == "https://blog.example/compiler"
+    assert rows["A new compiler"].summary == (
+        "120 points and 40 comments on Hacker News.")
+    ask = rows["Ask HN: How do you plan?"]
+    assert ask.url == "https://news.ycombinator.com/item?id=2"
+    assert ask.summary == "33 points and 12 comments on Hacker News. I keep lists."
+
+
+WIKI_DAY = """
+<div class="current-events-content description">
+<p><b>Armed conflicts and attacks</b></p>
+<ul><li><a href="/wiki/Some_war">Some war</a>
+  <ul><li>Forces cross the river near the city. Officials confirm it.
+    <a rel="nofollow" class="external text"
+       href="https://news.example/river">(Example News)</a></li></ul></li></ul>
+<p><b>Science and technology</b></p>
+<ul><li>A probe lands on a comet.
+  <a class="external text" href="https://space.example/probe">(Space)</a>
+  <a class="external text" href="https://other.example/probe">(Other)</a></li>
+  <li>An event with no source cited.</li></ul>
+</div>"""
+
+
+def test_wikipedia_current_events_one_article_per_cited_event(app):
+    import json
+    feed = {"key": "wikipedia-current-events",
+            "title": "Wikipedia Current events",
+            "url": "https://en.wikipedia.org/w/api.php",
+            "kind": "wikipedia_current_events"}
+    get = _prefix_getter({feed["url"]: json.dumps(
+        {"parse": {"text": WIKI_DAY}}).encode()})
+    report = nf.collect([feed], now=NOW, get=get)["feeds"][0]
+    assert report["status"] == "ok"
+    assert any("Portal:Current_events/2026_December_2" in u for u in get.seen)
+    assert any("Portal:Current_events/2026_December_1" in u for u in get.seen)
+    rows = {r.url: r for r in NewsItem.query.all()}
+    assert set(rows) == {"https://news.example/river",
+                         "https://space.example/probe"}
+    river = rows["https://news.example/river"]
+    assert river.title == "Some war: Forces cross the river near the city."
+    assert river.summary == ("Armed conflicts and attacks — Some war — Forces "
+                             "cross the river near the city. Officials "
+                             "confirm it.")
+    assert rows["https://space.example/probe"].title == (
+        "A probe lands on a comet.")
+
+
+def test_a_forum_feed_carries_its_text(app):
+    long_post = "<p>" + "A long forum post about planning. " * 400 + "</p>"
+    rss = ("<?xml version='1.0'?><rss version='2.0'><channel><item>"
+           "<title>On planning</title><link>https://forum.example/p/1</link>"
+           f"<description><![CDATA[{long_post}]]></description>"
+           "<pubDate>Wed, 02 Dec 2026 10:30:00 +0000</pubDate>"
+           "</item></channel></rss>").encode()
+    feed = {"key": "lesswrong", "title": "LessWrong",
+            "url": "https://forum.example/feed.xml", "text_from_feed": True}
+    nf.collect([feed], now=NOW, get=_getter({feed["url"]: rss}))
+    row = NewsItem.query.one()
+    assert row.text_status == "feed"
+    assert len(row.text) == 6000 and row.text.startswith("A long forum post")
+    assert len(row.summary) <= nf.NEWS_SUMMARY_CHARS
+
+
+def test_a_source_that_is_off_is_not_read(app, monkeypatch):
+    from backend import news_feeds as listed
+    seen = []
+    monkeypatch.setattr(listed, "NEWS_FEEDS", [
+        dict(FEED, enabled=False), OTHER])
+    nf.collect(now=NOW, get=lambda url, **k: seen.append(url) or _Resp(
+        200, ATOM))
+    assert seen == [OTHER["url"]]
 
 
 def test_a_link_with_a_bad_port_skips_that_article_only(app):

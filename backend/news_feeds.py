@@ -36,11 +36,24 @@ general world news, science, technology and AI research.
 
 Each entry: ``key`` (stable, stored on NewsItem.feed_key), ``title``
 (shown as the article card's byline and in the prompt's list), ``url``,
-``source`` ("sentinel" or "loore"), and optionally ``lang`` (default
-"en") and ``utc_offset_hours`` (for a feed that writes dates without a
-time zone). Every feed was fetched once when it was added; a feed that
-did not answer with a feed, or whose newest article was months old, is
-not listed.
+``source`` ("sentinel" or "loore"), and optionally:
+
+- ``enabled`` (default True): False keeps the source out of every run
+  (`flask news-fetch --feed KEY` still reads it, to try it);
+- ``kind`` (default "feed", an RSS or Atom document): "hn_algolia" (Hacker
+  News stories through the public Algolia API, with ``min_points``) or
+  "wikipedia_current_events" (Wikipedia's Current events portal through
+  the public MediaWiki API);
+- ``text_from_feed``: the feed carries the text itself (an abstract, a
+  forum post); it is the article's text for the news glean's second
+  step, and the page is never fetched;
+- ``max_items`` (default NEWS_MAX_ITEMS_PER_FEED): the most articles taken
+  from one run;
+- ``lang`` (default "en") and ``utc_offset_hours`` (for a feed that writes
+  dates without a time zone).
+
+Every source was fetched once when it was added; one that did not answer,
+or whose newest article was months old, is not listed.
 """
 
 NEWS_FEEDS = [
@@ -84,8 +97,22 @@ NEWS_FEEDS = [
      "source": "loore"},
     {"key": "the-register", "title": "The Register",
      "url": "https://www.theregister.com/headlines.atom", "source": "loore"},
+    # The stories of the last day with at least 10 points (the front page
+    # feed it replaces held only the 30 on the page at the time).
     {"key": "hacker-news", "title": "Hacker News",
-     "url": "https://news.ycombinator.com/rss", "source": "loore"},
+     "url": "https://hn.algolia.com/api/v1/search_by_date",
+     "kind": "hn_algolia", "min_points": 10, "max_items": 300,
+     "source": "loore"},
+    # Forum posts: the frontpage posts with at least 30 karma; the feed
+    # carries each post, which is its text.
+    {"key": "lesswrong", "title": "LessWrong",
+     "url": "https://www.lesswrong.com/feed.xml?view=frontpage-rss"
+            "&karmaThreshold=30",
+     "text_from_feed": True, "source": "loore"},
+    {"key": "ea-forum", "title": "EA Forum",
+     "url": "https://forum.effectivealtruism.org/feed.xml?view=frontpage-rss"
+            "&karmaThreshold=30",
+     "text_from_feed": True, "source": "loore"},
 
     # ── Science ─────────────────────────────────────────────────────────
     {"key": "nature", "title": "Nature",
@@ -119,6 +146,11 @@ NEWS_FEEDS = [
      "source": "loore"},
     {"key": "dw", "title": "DW",
      "url": "https://rss.dw.com/rdf/rss-en-all", "source": "loore"},
+    # Wikipedia's Current events portal, today and yesterday: one article
+    # per event, linked to the news source it cites.
+    {"key": "wikipedia-current-events", "title": "Wikipedia Current events",
+     "url": "https://en.wikipedia.org/w/api.php",
+     "kind": "wikipedia_current_events", "source": "loore"},
     {"key": "un-news", "title": "UN News",
      "url": "https://news.un.org/feed/subscribe/en/news/all/rss.xml",
      "source": "sentinel"},
@@ -150,4 +182,24 @@ NEWS_FEEDS = [
     {"key": "bbc-cyber", "title": "BBC cyber attacks",
      "url": "https://www.bbc.com/news/topics/cp3mvpdp1r2t/rss.xml",
      "source": "sentinel"},
+
+    # ── Off by default ──────────────────────────────────────────────────
+    # arXiv's new submissions in AI, machine learning, language and
+    # statistical learning: about 750 a day. One request per run (arXiv
+    # asks for at most one every 3 seconds); the abstract is the text, and
+    # the paper's page is never fetched.
+    {"key": "arxiv-ai", "title": "arXiv (AI, ML, NLP)",
+     "url": "https://rss.arxiv.org/rss/cs.AI+cs.LG+cs.CL+stat.ML",
+     "text_from_feed": True, "max_items": 200, "enabled": False,
+     "source": "loore"},
 ]
+
+
+def enabled_feeds():
+    """The sources a run reads: those not switched off."""
+    return [feed for feed in NEWS_FEEDS if feed.get("enabled", True)]
+
+
+# Sources whose feed is their text: their pages are never fetched.
+TEXT_FROM_FEED_KEYS = frozenset(
+    feed["key"] for feed in NEWS_FEEDS if feed.get("text_from_feed"))
