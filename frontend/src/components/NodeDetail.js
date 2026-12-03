@@ -1665,17 +1665,21 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // subscription ended) still plays its own recordings; no new speech.
   const ownRecording = !!(currentUser?.payments_enabled && node.has_original_audio
     && node.user && node.user.id === currentUser.id);
+  // With several sources the Glean group is wider than 172px, so the
+  // other two controls take its width: all three share both edges.
+  const topWide = !!topGleanButton && topSeveral;
+  const topWideStyle = topWide ? { width: '100%', minWidth: '172px' } : null;
   const topRightControls = isOwner && !isPublicThread && (
     <div style={{
       display: 'flex',
       flexDirection: 'column',
-      alignItems: 'flex-end',
+      alignItems: topWide ? 'stretch' : 'flex-end',
       gap: '6px',
     }}>
       <button
         onClick={() => handleSessionFromNode('voice')}
         disabled={voiceLoading}
-        style={{ ...topRightButtonStyle, justifyContent: 'space-between' }}
+        style={{ ...topRightButtonStyle, justifyContent: 'space-between', ...topWideStyle }}
         title="Continue this conversation by voice"
       >
         <span>{voiceLoading ? 'Starting…' : 'Voice Mode'}</span>
@@ -1699,7 +1703,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           title={autoGenerateLocked ? AUTO_GENERATE_OFF_HINT
             : autoGenerate ? 'Auto-generate is on — click to turn off' : 'Auto-generate is off — click to turn on'}
           style={{
-            ...topRightButtonStyle, justifyContent: 'space-between',
+            ...topRightButtonStyle, justifyContent: 'space-between', ...topWideStyle,
             ...(autoGenerateLocked && { opacity: 0.5, cursor: 'not-allowed' }),
           }}
         >
