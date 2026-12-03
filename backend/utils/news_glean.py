@@ -1131,6 +1131,68 @@ def score_batch_message(batch_refs, instructions=None):
 
 # A reason longer than this is cut when stored.
 NEWS_SCORE_REASON_CHARS = 120
+# A scoring call's output cap: NEWS_SCORE_TOKENS_PER_ARTICLE (config, 80)
+# for each article of its batch, plus this margin. A reason that runs on
+# ends the answer at the cap instead of using the model's whole output
+# allowance; the complete entries before the cut are kept.
+NEWS_SCORE_TOKENS_MARGIN = 200
+
+
+def news_score_tokens_per_article(config=None):
+    if config is None:
+        from flask import current_app
+        config = current_app.config
+    try:
+        return max(20, int(config.get("NEWS_SCORE_TOKENS_PER_ARTICLE") or 80))
+    except (TypeError, ValueError):
+        return 80
+
+
+def score_output_cap(articles, per_article):
+    """The output cap of a scoring call over *articles* articles."""
+    return int(articles) * int(per_article) + NEWS_SCORE_TOKENS_MARGIN
+
+
+def _entry_value(entry, size):
+    """(n, (score, reason)) of one complete scoring entry, or None."""
+    if not isinstance(entry, dict):
+        return None
+    try:
+        n, score = int(entry.get("n")), int(entry.get("score"))
+    except (TypeError, ValueError):
+        return None
+    if not 1 <= n <= size:
+        return None
+    reason = " ".join(str(entry.get("reason") or "").split())
+    return n, (max(1, min(10, score)), reason[:NEWS_SCORE_REASON_CHARS])
+
+
+def salvage_scores(text, size):
+    """The entries of a scoring answer that are complete, read in order
+    up to the first one that is not ({n, reason, score} each): what an
+    answer cut off at its output cap still says."""
+    out = {}
+    text = text or ""
+    start = text.find("[", text.find('"scores"'))
+    if start < 0:
+        return out
+    decoder = json.JSONDecoder()
+    pos = start + 1
+    while pos < len(text):
+        while pos < len(text) and text[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= len(text) or text[pos] != "{":
+            break
+        try:
+            entry, pos = decoder.raw_decode(text, pos)
+        except ValueError:
+            break
+        if not isinstance(entry, dict) or not {"n", "reason", "score"} <= set(entry):
+            break
+        found = _entry_value(entry, size)
+        if found is not None:
+            out[found[0]] = found[1]
+    return out
 
 
 def parse_scores(resp, size):
@@ -1145,32 +1207,30 @@ def parse_scores(resp, size):
         raise ValueError("scoring answer lacks a scores list")
     out = {}
     for entry in data["scores"]:
-        if not isinstance(entry, dict):
-            continue
-        try:
-            n, score = int(entry.get("n")), int(entry.get("score"))
-        except (TypeError, ValueError):
-            continue
-        if 1 <= n <= size:
-            reason = " ".join(str(entry.get("reason") or "").split())
-            out[n] = (max(1, min(10, score)),
-                      reason[:NEWS_SCORE_REASON_CHARS])
+        found = _entry_value(entry, size)
+        if found is not None:
+            out[found[0]] = found[1]
     return out
 
 
 def score_articles(prefix, refs, call, batch_size, pool=NEWS_SCORE_POOL,
-                   deadline=NEWS_SCORE_DEADLINE_SECONDS, instructions=None):
+                   deadline=NEWS_SCORE_DEADLINE_SECONDS, instructions=None,
+                   per_article=80):
     """Score every article of *refs* ({n: ref}) in batches of
     *batch_size*: each call is *prefix* plus its batch (score_batch_message)
-    through *call* ((messages, seconds left) -> response; it runs in
-    worker threads, so it sets up what it needs, the app context included,
-    and logs its own cost row the moment its response arrives, also one
-    that arrives after the deadline). The first batch goes alone, the rest
-    at most *pool* at a time, within *deadline* seconds; a failed batch is
-    tried once more, never once the deadline has passed. Returns (scores
-    {n: score, 0 for a number left out or a failed batch}, responses
-    collected in time, failed batch count, unscored list numbers, reasons
-    {n: the model's short reason})."""
+    through *call* ((messages, seconds left, output cap) -> response; it
+    runs in worker threads, so it sets up what it needs, the app context
+    included, and logs its own cost row the moment its response arrives,
+    also one that arrives after the deadline). Each call's output is
+    capped at score_output_cap(batch, *per_article*). The first batch goes
+    alone, the rest at most *pool* at a time, within *deadline* seconds.
+    An answer that fails, is cut off at the cap or does not parse fails
+    the attempt, and the batch is tried once more, never once the deadline
+    has passed; when both fail, the complete entries an attempt did give
+    (salvage_scores, the better of the two) are kept and only the rest of
+    the batch is unscored. Returns (scores {n: score, 0 for a number left
+    out or unscored}, responses collected in time, failed batch count,
+    unscored list numbers, reasons {n: the model's short reason})."""
     import time as _time
     from concurrent.futures import ThreadPoolExecutor, wait
     order = sorted(refs)
@@ -1183,23 +1243,28 @@ def score_articles(prefix, refs, call, batch_size, pool=NEWS_SCORE_POOL,
         numbers = batches[index]
         msgs = list(prefix) + [score_batch_message(
             [refs[n] for n in numbers], instructions)]
-        got = []
+        got, salvaged = [], {}
+        cap = score_output_cap(len(numbers), per_article)
         for _attempt in range(2):
             left = ends_at - _time.monotonic()
             if left <= 0:
                 break
             try:
-                resp = call(msgs, left)
+                resp = call(msgs, left, cap)
             except Exception as e:  # noqa: BLE001 - tried again, then 0
                 log.warning("News scoring batch %d failed (%s)", index,
                             type(e).__name__)
                 continue
             got.append(resp)
             try:
-                return index, parse_scores(resp, len(numbers)), got
-            except ValueError as e:
-                log.warning("News scoring batch %d unreadable (%s)", index, e)
-        return index, None, got
+                return index, (parse_scores(resp, len(numbers)), True), got
+            except (TypeError, ValueError) as e:
+                log.warning("News scoring batch %d unreadable or cut off "
+                            "(%s)", index, type(e).__name__)
+                partial = salvage_scores(resp.get("content"), len(numbers))
+                if len(partial) > len(salvaged):
+                    salvaged = partial
+        return index, (salvaged, False), got
 
     if batches:
         first = run(0)
@@ -1223,15 +1288,17 @@ def score_articles(prefix, refs, call, batch_size, pool=NEWS_SCORE_POOL,
             executor.shutdown(wait=False, cancel_futures=True)
     scores, reasons, unscored, failed = {}, {}, [], 0
     for index, numbers in enumerate(batches):
-        found = results.get(index)
-        if found is None:
+        found, complete = results.get(index) or ({}, False)
+        if not complete:
             failed += 1
-            unscored.extend(numbers)
         missing = 0
         for local, n in enumerate(numbers, start=1):
-            entry = (found or {}).get(local)
+            entry = found.get(local)
             if entry is None:
-                missing += 1 if found is not None else 0
+                if complete:
+                    missing += 1  # the model left it out: judged, 0
+                else:
+                    unscored.append(n)  # never judged: stays listable
                 scores[n] = 0
                 continue
             scores[n], reasons[n] = entry

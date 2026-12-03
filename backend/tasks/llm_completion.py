@@ -5391,7 +5391,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             "estimated $%.4f with step 2", llm_node_id,
                             batches, batch, estimate)
 
-                def call(msgs, seconds_left):
+                def call(msgs, seconds_left, max_tokens):
                     """One scoring call, in a worker thread: its request
                     ends within the time left, and its cost row is written
                     here, in the worker's own app context and session, as
@@ -5402,7 +5402,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             model_id, msgs, api_keys, tools=None,
                             prompt_cache_key=f"loore-t{thread_root_id}",
                             output_schema=news_glean.NEWS_SCORE_SCHEMA,
-                            user_id=user_id,
+                            user_id=user_id, max_tokens=max_tokens,
                             request_timeout=max(1.0, seconds_left))
                         try:
                             db.session.add(APICostLog(
@@ -5424,7 +5424,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     news_glean.score_articles(
                         prefix, news_refs, call, batch,
                         deadline=news_glean.NEWS_SCORE_DEADLINE_SECONDS,
-                        instructions=None if swapped else instructions))
+                        instructions=None if swapped else instructions,
+                        per_article=news_glean.news_score_tokens_per_article(
+                            flask_app.config)))
                 if failed and failed >= batches:
                     raise UserMessageError(
                         "The news could not be scored this time. Please try "

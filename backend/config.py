@@ -146,6 +146,10 @@ class Config:
         "shortlist" if (os.environ.get("NEWS_GLEAN_STEP1") or "").strip()
         == "shortlist" else "score")
     NEWS_SCORE_BATCH = max(1, int(float_from_env("NEWS_SCORE_BATCH", 25)))
+    # A scoring call's output cap per article of its batch (plus a margin):
+    # a reason that runs on cannot use the model's whole output allowance.
+    NEWS_SCORE_TOKENS_PER_ARTICLE = max(
+        20, int(float_from_env("NEWS_SCORE_TOKENS_PER_ARTICLE", 80)))
 
     # --- API spend monitoring (issue #85) ---
     # Monthly Anthropic spend cap in USD. 0 (default) disables the check.

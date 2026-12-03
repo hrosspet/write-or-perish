@@ -55,7 +55,8 @@ class _ScoringProvider:
             cls.calls.append({"schema": output_schema, "texts": texts,
                               "messages": json.loads(json.dumps(messages)),
                               "model_id": model_id,
-                              "timeout": kwargs.get("request_timeout")})
+                              "timeout": kwargs.get("request_timeout"),
+                              "max_tokens": kwargs.get("max_tokens")})
         if output_schema == news_glean.NEWS_SCORE_SCHEMA:
             batch = texts[-1]
             if any(t in batch for t in cls.fail_titles):
@@ -139,6 +140,10 @@ def test_scores_in_batches_with_one_prefix_then_reads_the_best(scoring):
     # Each scoring request ends within the time the step has left.
     assert all(0 < c["timeout"] <= news_glean.NEWS_SCORE_DEADLINE_SECONDS
                for c in calls)
+    # And its output within the batch's cap (80 an article and a margin).
+    assert sorted(c["max_tokens"] for c in calls) == [
+        1 * 80 + news_glean.NEWS_SCORE_TOKENS_MARGIN,
+        2 * 80 + news_glean.NEWS_SCORE_TOKENS_MARGIN]
     assert news_glean.NEWS_SCORE_LIST_STUB in prefix
     assert "Battery chemistry" not in prefix
     batches = sorted(c["texts"][-1] for c in calls)
@@ -352,3 +357,55 @@ def test_a_request_timeout_means_no_sdk_retries():
     assert providers._timeout_kwargs(None) == {}
     assert providers._timeout_kwargs(12.5) == {"timeout": 12.5,
                                                "max_retries": 0}
+
+
+# ── An answer cut off at its output cap ────────────────────────────────
+
+def test_complete_entries_before_a_cut_are_read():
+    cut = ('{"scores": [{"n": 1, "reason": "your battery plans", "score": 8},'
+           ' {"n": 2, "reason": "nothing", "score": 1},'
+           ' {"n": 3, "reason": "the reason ran on and on and on')
+    assert news_glean.salvage_scores(cut, 4) == {
+        1: (8, "your battery plans"), 2: (1, "nothing")}
+    assert news_glean.salvage_scores("", 4) == {}
+    # An entry without its reason is not complete.
+    assert news_glean.salvage_scores('{"scores": [{"n": 1, "score": 8}', 4) == {}
+
+
+def test_a_cut_off_batch_keeps_its_complete_entries_and_marks_the_rest():
+    """Both attempts end at the output cap: the better one's complete
+    entries are kept, the rest of the batch is unscored (listable), the
+    batch counts as failed, and every call asked for the batch's cap."""
+    refs = _refs(4)
+    caps = []
+    answers = [
+        '{"scores": [{"n": 1, "reason": "a", "score": 9}, '
+        '{"n": 2, "reason": "b", "score": 6}, {"n": 3, "reason": "loop loop',
+        '{"scores": [{"n": 1, "reason": "a", "score": 9}, {"n": 2, "rea',
+    ]
+
+    def call(msgs, seconds_left, max_tokens):
+        caps.append(max_tokens)
+        return {"content": answers[len(caps) - 1], "truncated": True,
+                "input_tokens": 10, "output_tokens": max_tokens}
+
+    scores, responses, failed, unscored, reasons = news_glean.score_articles(
+        [], refs, call, batch_size=4, per_article=80)
+    assert caps == [4 * 80 + news_glean.NEWS_SCORE_TOKENS_MARGIN] * 2
+    assert len(responses) == 2 and failed == 1
+    assert scores == {1: 9, 2: 6, 3: 0, 4: 0}
+    assert reasons == {1: "a", 2: "b"}
+    assert unscored == [3, 4]
+
+
+def test_a_complete_answer_that_leaves_a_number_out_is_no_failure():
+    refs = _refs(3)
+
+    def call(msgs, seconds_left, max_tokens):
+        return {"content": json.dumps({"scores": [
+            {"n": 1, "reason": "a", "score": 7}]}), "truncated": False}
+
+    scores, _, failed, unscored, _ = news_glean.score_articles(
+        [], refs, call, batch_size=3)
+    assert (failed, unscored) == (0, [])
+    assert scores == {1: 7, 2: 0, 3: 0}
