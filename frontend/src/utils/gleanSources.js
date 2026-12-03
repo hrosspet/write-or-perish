@@ -17,6 +17,15 @@ export const SOURCE_NAMES = {
   [WORLD_RISKS]: 'World risks',
 };
 
+// What each source is, in one line (the tooltip of its name on the home
+// page's Glean card).
+export const SOURCE_ABOUT = {
+  [PEOPLE]: "Today's tweets from the Community Archive, where people share their Twitter archives.",
+  [NEWS]: 'The last day of articles from news sites, blogs and forums.',
+  [WORLD_RISKS]: "The Sentinel monitor's selection: the news its forecasters flag as bearing "
+    + 'on large-scale risks.',
+};
+
 // The prompt a glean of each source attaches: its entry offers the Glean
 // controls, set to that source.
 export const SOURCE_OF_PROMPT_KEY = {

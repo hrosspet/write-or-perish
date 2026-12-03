@@ -2,7 +2,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useUser } from '../contexts/UserContext';
 import { entryQuestion } from '../utils/entryPrompt';
-import { chosenSource, gleanSourcesOf, saveGleanSource } from '../utils/gleanSources';
+import {
+  chosenSource, gleanSourcesOf, saveGleanSource, SOURCE_ABOUT,
+} from '../utils/gleanSources';
 
 function useOnScreen(ref, threshold = 0.1) {
   const [isVisible, setIsVisible] = useState(false);
@@ -351,6 +353,7 @@ function SourceSwitch({ sources, source, onChange }) {
             aria-checked={checked}
             tabIndex={checked ? 0 : -1}
             className="home-source-option"
+            title={SOURCE_ABOUT[s.key]}
             onClick={() => onChange(s.key)}
           >
             {s.name}
