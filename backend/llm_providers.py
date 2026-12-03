@@ -1016,9 +1016,15 @@ class LLMProvider:
             ) as http_client:
                 client = OpenAI(api_key=api_key, http_client=http_client,
                                 **_timeout_kwargs(request_timeout))
+                # A call without a deadline is collected as before.
+                def collect():
+                    if deadline is None:
+                        return _openai_final_response(client, kwargs,
+                                                      listener)
+                    return _openai_final_response(client, kwargs, listener,
+                                                  deadline=deadline)
                 return _retry_mid_stream(
-                    lambda: _openai_final_response(client, kwargs, listener,
-                                                   deadline),
+                    collect,
                     "OpenAI", listener, model=model, api_key=api_key,
                     deadline=deadline)
 
