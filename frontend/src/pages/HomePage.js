@@ -317,8 +317,8 @@ function ModeSwitch({ title, mode, onChange }) {
 
 // What the Glean card gleans (NEWS_GLEAN_V1): the enabled sources as one
 // row of small words under the Voice | Text switch, the chosen one in the
-// accent. It is deliberately the lesser control, and it sits in the
-// card's bottom padding, so the card is no taller for it. Choosing one
+// accent. It is deliberately the lesser control, and it takes most of the
+// card's bottom padding, so the card is only a little taller for it. Choosing one
 // saves it for the user and never starts the card; the thread the card
 // starts then gleans it. Shown only with two or more sources.
 function SourceSwitch({ sources, source, onChange }) {
@@ -389,7 +389,7 @@ function ModeCard({ card, delay, sources = [], source = null, onSourceChange }) 
       aria-labelledby={titleId}
       style={{
         ...cardSurfaceStyle({ isVisible, hasAnimated, hovered, delay }),
-        padding: "2.2rem 1.6rem 1.9rem",
+        padding: sources.length > 1 ? "2.2rem 1.6rem 0.75rem" : "2.2rem 1.6rem 1.9rem",
         display: "flex",
         flexDirection: "column",
         alignItems: "center",

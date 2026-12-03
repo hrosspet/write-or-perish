@@ -386,15 +386,14 @@ code {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-/* What the Glean card gleans: a row of small words in the card's bottom
-   padding (so the card keeps its height), the chosen one in the accent.
+/* What the Glean card gleans: a row of small words under the switch, the
+   chosen one in the accent. The card gives up most of its bottom padding
+   to it, so the cards are only about 12px taller.
    Smaller and quieter than Voice | Text; above the card's start button. */
 .home-source-row {
-  position: absolute;
+  position: relative;
   z-index: 2;
-  left: 0;
-  right: 0;
-  bottom: 4px;
+  margin-top: -4px;
   display: flex;
   justify-content: center;
   gap: 2px;
