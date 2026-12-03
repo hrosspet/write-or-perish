@@ -40,3 +40,18 @@ def fetch_sentinel_digest():
             return {"status": "off"}
         from backend.utils.sentinel import fetch
         return fetch()
+
+
+@celery.task(name="backend.tasks.news.count_people_day")
+def count_people_day():
+    """Count the tweets of the day a Glean would read and leave the number
+    for the Glean menu's People line (ca_feed.store_day_tweet_count). One
+    scan of the cached export; queued by the menu when its number is
+    missing or old, at most once per ten minutes."""
+    with flask_app.app_context():
+        if not flask_app.config.get("NEWS_GLEAN_V1", False):
+            return {"status": "off"}
+        from backend.tasks.imports import snapshot_dir_for
+        from backend.utils.ca_feed import store_day_tweet_count
+        count = store_day_tweet_count(snapshot_dir_for(flask_app.config))
+        return {"status": "ok", "tweets": count}

@@ -147,18 +147,22 @@ def parse_ticked(value, user=None, config=None):
 # What is waiting in each source, for the Glean menu. A count only where
 # it is one cheap query.
 
-def waiting(source, now=None):
+def _ask_people_count():
+    from backend.tasks.news import count_people_day
+    count_people_day.delay()
+
+
+def waiting(source, now=None, user=None):
     """The menu's line for *source*: what a glean of it would read."""
     from datetime import datetime, timedelta
     now = now or datetime.utcnow()
     if source == PEOPLE:
-        from flask import current_app
-        from backend.utils.ca_feed import day_tweet_count
-        from backend.tasks.imports import snapshot_dir_for
-        try:
-            count = day_tweet_count(snapshot_dir_for(current_app.config))
-        except Exception:  # noqa: BLE001 - the line still names the source
-            count = None
+        # The count is the experiment's (and never counted in a request:
+        # ca_feed.stored_day_tweet_count).
+        if user is None or not choice_applies(user):
+            return "tweets, last day"
+        from backend.utils.ca_feed import stored_day_tweet_count
+        count = stored_day_tweet_count(request_count=_ask_people_count)
         if count is None:
             return "tweets, last day"
         return f"{count:,} tweets, last day"

@@ -299,7 +299,7 @@ def glean_sources_route():
     rows = []
     for key in glean_sources.enabled(current_user):
         try:
-            line = glean_sources.waiting(key)
+            line = glean_sources.waiting(key, user=current_user)
         except Exception:  # noqa: BLE001 - a count is optional
             current_app.logger.warning("glean sources: no count for %s", key)
             line = ""
