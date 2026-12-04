@@ -21,6 +21,7 @@ import {
 } from "../utils/dataDeletion";
 // Where Connect X (#311) comes back to: /account?x_login=<outcome>#x.
 import { X_LOGIN_MESSAGES } from "../utils/xLogin";
+import Switch from "../components/Switch";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL || "";
 
@@ -281,6 +282,7 @@ export default function AccountPage() {
   const [publicSideSaving, setPublicSideSaving] = useState(false);
   const [externalContentSaving, setExternalContentSaving] = useState(false);
   const [gleanSaving, setGleanSaving] = useState(false);
+  const [gleanSourcesSaving, setGleanSourcesSaving] = useState(false);
   const [aiUsageSaving, setAiUsageSaving] = useState(false);
   const [craftSaving, setCraftSaving] = useState(false);
   const [providersSaving, setProvidersSaving] = useState(false);
@@ -826,6 +828,50 @@ export default function AccountPage() {
             Archive against what you said and shows you the few worth
             your time. With Glean off, Loore shows no Glean card or button.
           </div>
+          {/* What Glean reads (NEWS_GLEAN_V1, experimental): one switch
+              per source, sent only inside the experiment. A source that
+              is off is absent from the Glean menus; one Loore cannot
+              offer yet is shown greyed with the reason. */}
+          {user.glean_enabled && Array.isArray(user.glean_source_choices) && (
+            <fieldset style={{ border: "none", margin: "10px 0 0", padding: 0 }}>
+              <legend style={{ ...labelStyle, padding: 0 }}>What Glean reads</legend>
+              {user.glean_source_choices.map((c) => {
+                // The last source that is on and that Loore can offer stays on while
+                // Glean is on: Glean with nothing to glean is Glean off.
+                const lastOne = c.ticked && c.available
+                  && user.glean_source_choices.filter(
+                    (o) => o.ticked && o.available).length === 1;
+                return (
+                <div key={c.key} style={{ marginTop: "6px" }}>
+                  <div style={{
+                    fontFamily: "var(--sans)", fontSize: "0.85rem", fontWeight: 300,
+                    color: c.available ? "var(--text-secondary)" : "var(--text-muted)",
+                  }}>
+                    <Switch
+                      checked={!!c.ticked}
+                      disabled={!c.available || gleanSourcesSaving || lastOne}
+                      dimmed={!c.available}
+                      title={lastOne ? "At least one source stays on while Glean is on. To stop gleaning, turn Glean off." : undefined}
+                      onChange={(on) => {
+                        const ticked = user.glean_source_choices
+                          .filter((o) => (o.key === c.key ? on : o.ticked))
+                          .map((o) => o.key);
+                        saveField("glean_sources", ticked, setGleanSourcesSaving);
+                      }}
+                    >
+                      {c.name}
+                    </Switch>
+                  </div>
+                  {c.note && (
+                    <div style={{ ...helperStyle, marginLeft: "40px", marginTop: "2px" }}>
+                      {c.note}
+                    </div>
+                  )}
+                </div>
+                );
+              })}
+            </fieldset>
+          )}
         </div>
       )}
 

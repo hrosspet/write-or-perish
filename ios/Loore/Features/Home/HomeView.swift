@@ -5,6 +5,8 @@ import SwiftUI
 /// Glean, each opening the Voice or Text its switch remembers, and Share (flag)
 /// in its own row below; a user without Glean keeps the mode cards: Voice,
 /// Text, Share (flag). The admin-only Read card is gone, as on the web (#474).
+/// With more than one Glean source (NEWS_GLEAN_V1) the Glean card has a row of
+/// small words under its switch that chooses what Glean reads (`HomeSourceRow`).
 struct HomeView: View {
     @Environment(AppState.self) private var app
     @State private var greeting = LooreDateFormat.greeting()
@@ -91,11 +93,23 @@ struct HomeView: View {
     }
 
     @ViewBuilder private var purposeCardViews: some View {
+        let caps = app.capabilities
         ForEach(Array(HomePurpose.allCases.enumerated()), id: \.element) { index, purpose in
-            PurposeCard(purpose: purpose, delay: 0.3 + Double(index) * 0.12) { mode in
+            // The Glean card names what it gleans when the user has more than one
+            // source (NEWS_GLEAN_V1); choosing one only remembers it.
+            let sources = purpose == .glean ? Self.cardSources(caps) : []
+            PurposeCard(purpose: purpose, delay: 0.3 + Double(index) * 0.12,
+                        sources: sources, source: caps.gleanSource,
+                        onSourceChange: { key in app.setGleanSource(key) }) { mode in
                 app.open(purpose.route(mode))
             }
         }
+    }
+
+    /// The Glean card's row of sources: shown only with two or more, so the card
+    /// is as it was for everyone else.
+    static func cardSources(_ caps: UserCapabilities) -> [GleanSourceRow] {
+        caps.choosesGleanSource ? caps.gleanSources : []
     }
 }
 
@@ -153,14 +167,29 @@ enum HomePurpose: String, CaseIterable, Hashable {
 struct PurposeCard: View {
     let purpose: HomePurpose
     var delay: Double = 0
+    /// Glean's sources (NEWS_GLEAN_V1), two or more: a row of small words under
+    /// the switch; empty: no row.
+    var sources: [GleanSourceRow] = []
+    var source: String?
+    var onSourceChange: (String) -> Void = { _ in }
     let open: (HomePurpose.Mode) -> Void
     @AppStorage private var mode: HomePurpose.Mode
     @State private var pressed = false
 
+    /// The card's bottom padding; with the row of sources most of it goes to the
+    /// row, so the card is only a little taller (web `.home-source-row`).
+    static let bottomPadding: CGFloat = 30.4
+    static let bottomPaddingWithSources: CGFloat = 8
+
     init(purpose: HomePurpose, delay: Double = 0, store: UserDefaults? = nil,
+         sources: [GleanSourceRow] = [], source: String? = nil,
+         onSourceChange: @escaping (String) -> Void = { _ in },
          open: @escaping (HomePurpose.Mode) -> Void) {
         self.purpose = purpose
         self.delay = delay
+        self.sources = sources
+        self.source = source
+        self.onSourceChange = onSourceChange
         self.open = open
         _mode = purpose.modeStorage(store: store)
     }
@@ -187,9 +216,15 @@ struct PurposeCard: View {
             .accessibilityHidden(true)
             HomeModeSwitch(purpose: purpose, selection: $mode)
                 .padding(.top, 8)
+            if sources.count > 1 {
+                HomeSourceRow(sources: sources, selection: source, onChange: onSourceChange)
+                    .padding(.top, -4)
+            }
         }
         .frame(maxWidth: .infinity)
-        .padding(EdgeInsets(top: 35.2, leading: 25.6, bottom: 30.4, trailing: 25.6))
+        .padding(EdgeInsets(top: 35.2, leading: 25.6,
+                            bottom: sources.count > 1 ? Self.bottomPaddingWithSources : Self.bottomPadding,
+                            trailing: 25.6))
         .background {
             Button { open(mode) } label: {
                 RoundedRectangle(cornerRadius: LooreRadius.large)
@@ -270,6 +305,61 @@ struct HomeModeSwitch: View {
             .frame(width: size.width, height: size.height)
         }
         .accessibilityIdentifier("home.\(purpose.rawValue).mode")
+    }
+}
+
+/// What the Glean card gleans (NEWS_GLEAN_V1; web `SourceSwitch`): the enabled
+/// sources as one row of small words under the Voice | Text switch, the chosen one
+/// in the accent. It is the lesser control, smaller and quieter than the switch,
+/// and takes most of the card's bottom padding, so the card is only a little
+/// taller. A tap only chooses the source (remembered for the user); the card
+/// still opens Voice or Text, and the thread it starts gleans the chosen source.
+/// One row; stacked when the words do not fit (large text).
+struct HomeSourceRow: View {
+    let sources: [GleanSourceRow]
+    let selection: String?
+    let onChange: (String) -> Void
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 2) { options }
+            VStack(spacing: 0) { options }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("What Glean reads")
+        .accessibilityIdentifier("home.glean.sources")
+    }
+
+    @ViewBuilder private var options: some View {
+        ForEach(sources, id: \.key) { source in
+            let chosen = source.key == selection
+            Button { if !chosen { onChange(source.key) } } label: {
+                Text(source.name)
+                    .font(LooreFont.sans(11.8, .light))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 7)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(HomeSourceOptionStyle(selected: chosen))
+            .accessibilityHint(GleanSources.about[source.key] ?? "")
+            .accessibilityAddTraits(chosen ? .isSelected : [])
+            .accessibilityIdentifier("home.glean.source.\(source.key)")
+        }
+    }
+}
+
+/// A word of `HomeSourceRow`: the accent when chosen, muted otherwise, primary
+/// while a finger is on it (the web's hover).
+private struct HomeSourceOptionStyle: ButtonStyle {
+    let selected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(selected ? LooreColor.accent
+                             : configuration.isPressed ? LooreColor.textPrimary : LooreColor.textMuted)
+            .animation(.easeOut(duration: 0.15), value: selected)
     }
 }
 

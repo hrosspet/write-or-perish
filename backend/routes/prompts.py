@@ -1,4 +1,4 @@
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 from flask_login import login_required, current_user
 from backend.models import UserPrompt
 from backend.extensions import db
@@ -68,6 +68,10 @@ def list_prompts():
         if meta.get('hidden'):
             continue
         if meta.get('admin') and not getattr(current_user, "is_admin", False):
+            continue
+        # A prompt behind a switch (the news glean's, NEWS_GLEAN_V1) is
+        # listed only while its switch is on.
+        if meta.get('flag') and not current_app.config.get(meta['flag']):
             continue
         latest = UserPrompt.query.filter_by(
             user_id=current_user.id, prompt_key=key

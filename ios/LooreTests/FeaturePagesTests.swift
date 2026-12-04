@@ -123,6 +123,147 @@ final class AccountModelTests: StubbedAppTestCase {
         XCTAssertFalse(AccountModel(app: app).showsDisconnectX, "an X-only account cannot disconnect")
     }
 
+    // #815: Disconnect X as on the web (AccountPage.test.js "Disconnect X …",
+    // #494): an account whose X bookmarks sync to Loore is asked whether that
+    // ends too, and the answer is sent as `end_bookmark_sync`.
+
+    private static let accountData = "GET /api/account/data"
+    private static let disconnect = "DELETE /api/dashboard/x"
+
+    /// An email account that signs in with X; `xConnected` is the bookmarks
+    /// connection as the app loaded it.
+    private func signInWithX(xConnected: Bool) throws {
+        try signIn(["email": "a@example.com", "twitter_login": true, "twitter_handle": "sw",
+                    "data_deletion": ["status": NSNull(), "x_connected": xConnected],
+                    "account_deletion": ["grace_days": 30, "x_sign_in": true, "x_sign_in_revocable": true]])
+    }
+
+    /// The bookmarks connection as the server has it now, and its answer to the disconnect.
+    private func stubDisconnect(xConnected: Bool, answer: String, accountDataStatus: Int = 200) {
+        StubURLProtocol.install { request in
+            switch "\(request.httpMethod ?? "") \(request.url?.path(percentEncoded: true) ?? "")" {
+            case Self.accountData:
+                return .json(accountDataStatus, #"{"status":null,"x_connected":\#(xConnected)}"#)
+            case Self.disconnect:
+                return .json(200, answer)
+            default:
+                return .json(404, #"{"error":"unexpected"}"#)
+            }
+        }
+    }
+
+    private var disconnectRequest: URLRequest? {
+        StubURLProtocol.requests.last { "\($0.httpMethod ?? "") \($0.url?.path(percentEncoded: true) ?? "")" == Self.disconnect }
+    }
+
+    func testWithoutABookmarkConnectionDisconnectXAsksNothingAndSendsNoBody() async throws {
+        try signInWithX(xConnected: false)
+        stubDisconnect(xConnected: false, answer: #"{"twitter_login":false,"x_access_removed":true,"bookmark_sync":null}"#)
+        let model = AccountModel(app: app)
+        await model.startDisconnectX()
+        XCTAssertFalse(model.disconnectXAsked)
+        XCTAssertEqual(calls, [Self.accountData, Self.disconnect])
+        XCTAssertNil(disconnectRequest?.httpBody, "the web sends no body without the yes")
+        XCTAssertNil(disconnectRequest?.value(forHTTPHeaderField: "Content-Type"))
+        XCTAssertEqual(model.xMessage, AccountModel.Message(kind: .success,
+                                                            text: "X disconnected. You sign in with email. Loore has removed its access on X."))
+        XCTAssertEqual(app.user?.twitterLogin, false)
+        XCTAssertNil(app.user?.twitterHandle)
+        XCTAssertFalse(model.xSaving)
+    }
+
+    /// The connection is read again at the tap: one made on Import (or the web)
+    /// after the app loaded the user is asked about, not kept without asking.
+    func testABookmarkConnectionIsAskedAboutAndNothingIsSentUntilTheAnswer() async throws {
+        try signInWithX(xConnected: false)
+        stubDisconnect(xConnected: true, answer: "{}")
+        let model = AccountModel(app: app)
+        await model.startDisconnectX()
+        XCTAssertTrue(model.disconnectXAsked)
+        XCTAssertEqual(calls, [Self.accountData], "nothing is disconnected until the user answers")
+        XCTAssertEqual(app.user?.dataDeletion?.xConnected, true)
+        XCTAssertEqual(app.user?.twitterLogin, true)
+        XCTAssertNil(model.xMessage)
+        XCTAssertFalse(model.xSaving, "the dialog's choices are enabled")
+    }
+
+    func testWhenTheConnectionCannotBeReadTheUserLoadedWithTheAppDecides() async throws {
+        try signInWithX(xConnected: true)
+        stubDisconnect(xConnected: false, answer: "{}", accountDataStatus: 500)
+        let model = AccountModel(app: app)
+        await model.startDisconnectX()
+        XCTAssertTrue(model.disconnectXAsked)
+        XCTAssertEqual(calls, [Self.accountData])
+    }
+
+    func testStoppingTheBookmarkSyncTooSendsTheFlag() async throws {
+        try signInWithX(xConnected: true)
+        stubDisconnect(xConnected: true, answer: #"{"message":"X disconnected.","twitter_login":false,"twitter_handle":null,"x_access_removed":true,"bookmark_sync":"ended"}"#)
+        let model = AccountModel(app: app)
+        await model.startDisconnectX()
+        XCTAssertTrue(model.disconnectXAsked)
+        let importRefreshes = app.signals.xBookmarksChanged
+        await model.disconnectX(endBookmarkSync: true)
+        XCTAssertEqual(calls, [Self.accountData, Self.disconnect])
+        XCTAssertEqual(disconnectRequest?.httpBody.flatMap { String(data: $0, encoding: .utf8) },
+                       #"{"end_bookmark_sync":true}"#, "the web's body, and nothing else")
+        XCTAssertEqual(disconnectRequest?.value(forHTTPHeaderField: "Content-Type"), "application/json")
+        XCTAssertFalse(model.disconnectXAsked)
+        XCTAssertEqual(model.xMessage?.text,
+                       "X disconnected. You sign in with email. Bookmark sync has stopped; bookmarks already in Loore stay. "
+                        + "Loore has removed its access on X.")
+        XCTAssertEqual(model.xMessage?.kind, .success)
+        XCTAssertEqual(app.user?.dataDeletion?.xConnected, false, "the deletion dialogs' X note")
+        XCTAssertEqual(app.user?.accountDeletion?.xSignIn, false)
+        XCTAssertEqual(app.signals.xBookmarksChanged, importRefreshes + 1, "Import's X Bookmarks card reads its status again")
+    }
+
+    func testKeepingTheBookmarkSyncSendsNoFlag() async throws {
+        try signInWithX(xConnected: true)
+        stubDisconnect(xConnected: true, answer: #"{"twitter_login":false,"x_access_removed":false,"bookmark_sync":"kept"}"#)
+        let model = AccountModel(app: app)
+        await model.startDisconnectX()
+        await model.disconnectX(endBookmarkSync: false)
+        XCTAssertEqual(calls, [Self.accountData, Self.disconnect])
+        XCTAssertNil(disconnectRequest?.httpBody)
+        XCTAssertFalse(model.disconnectXAsked)
+        XCTAssertEqual(model.xMessage?.text,
+                       "X disconnected. You sign in with email. Your X bookmarks keep syncing, so X still lists Loore "
+                        + "as an app with access to your account.")
+        XCTAssertEqual(app.user?.dataDeletion?.xConnected, true, "the connection stays")
+        XCTAssertEqual(app.user?.twitterLogin, false)
+    }
+
+    /// The web's `disconnectXMessage` for every answer, including a server from before #494.
+    func testTheMessageSaysWhatBecameOfTheSyncAndGivesTheStepsWhenXDidNotConfirm() throws {
+        let steps = "on X, open Settings and privacy, then Security and account access, Apps and sessions, "
+            + "Connected apps, choose Loore and revoke its permissions."
+        XCTAssertEqual(AccountModel.disconnectXMessage(DisconnectXAnswer(xAccessRemoved: false)),
+                       "X disconnected. You sign in with email. X may still list Loore as an app with access to "
+                        + "your account. To remove it: " + steps)
+        XCTAssertEqual(AccountModel.disconnectXMessage(DisconnectXAnswer(xAccessRemoved: false, bookmarkSync: .ended)),
+                       "X disconnected. You sign in with email. Bookmark sync has stopped; bookmarks already in Loore "
+                        + "stay. X may still list Loore as an app with access to your account. To remove it: " + steps)
+        XCTAssertEqual(AccountModel.disconnectXMessage(DisconnectXAnswer(xAccessRemoved: true, bookmarkSync: .kept)),
+                       "X disconnected. You sign in with email. Your X bookmarks keep syncing, so X still lists Loore "
+                        + "as an app with access to your account.", "kept: no steps, the sync needs the access")
+        let older = try decode(DisconnectXAnswer.self, #"{"message":"X disconnected.","twitter_login":false,"twitter_handle":null}"#)
+        XCTAssertEqual(older, DisconnectXAnswer(xAccessRemoved: false, bookmarkSync: nil))
+        XCTAssertNil(try decode(DisconnectXAnswer.self, #"{"bookmark_sync":"later"}"#).bookmarkSync, "an unknown value is none")
+    }
+
+    func testAFailedDisconnectClosesTheQuestionAndSaysWhy() async throws {
+        try signInWithX(xConnected: true)
+        StubURLProtocol.install { _ in .json(400, #"{"error":"X is your only way to sign in. Add an email first."}"#) }
+        let model = AccountModel(app: app)
+        model.disconnectXAsked = true
+        await model.disconnectX(endBookmarkSync: true)
+        XCTAssertFalse(model.disconnectXAsked)
+        XCTAssertEqual(model.xMessage, AccountModel.Message(kind: .error, text: "X is your only way to sign in. Add an email first."))
+        XCTAssertEqual(app.user?.twitterLogin, true)
+        XCTAssertEqual(app.user?.dataDeletion?.xConnected, true)
+    }
+
     // #662: "Start from your tweets" (AccountPage.tweetSeed.test.js).
 
     func testTweetSeedRowShowsWhereTheQuestionApplies() throws {
@@ -208,14 +349,17 @@ final class AccountModelTests: StubbedAppTestCase {
                        "Connect X was started many times from this network. Please wait a few minutes, then try again.")
     }
 
+    /// A server from before #494 says nothing about X's access: the steps are given (web parity).
     func testDisconnectXCallsTheServerAndForgetsTheHandle() async throws {
         try signIn(["email": "a@example.com", "twitter_login": true, "twitter_handle": "sw"])
         let model = AccountModel(app: app)
         StubURLProtocol.install { _ in .json(200, #"{"twitter_login":false,"twitter_handle":null}"#) }
-        await model.disconnectX()
-        XCTAssertEqual(calls, ["DELETE /api/dashboard/x"])
+        await model.startDisconnectX()
+        XCTAssertEqual(calls, ["GET /api/account/data", "DELETE /api/dashboard/x"])
         XCTAssertEqual(app.user?.twitterLogin, false)
-        XCTAssertEqual(model.xMessage?.text, "X disconnected. You sign in with email.")
+        XCTAssertEqual(model.xMessage?.text,
+                       "X disconnected. You sign in with email. X may still list Loore as an app with access to your "
+                        + "account. To remove it: " + AccountDeletion.xRemoveAccessSteps)
     }
 
     func testUsernameValidation() {

@@ -82,7 +82,8 @@ ios/Loore/App/                  LooreApp, AppState, RootView (gating), MainTabVi
 ios/Loore/Core/Networking/      APIClient (+APIRequest, MultipartFormData), APIError, APIPaths, SSE, Poller
 ios/Loore/Core/Auth/            AuthService, CookieVault, KeychainStore, MagicLink, WebLoginView (X)
 ios/Loore/Core/Models/          LooreDate, JSONValue, OpenEnum (+enums), User, Nodes, Replies, Drafts,
-                                Updates, StreamEvents, DecodingHelpers, Workspace, References, ShareCommons
+                                Updates, StreamEvents, DecodingHelpers, Workspace, References, ShareCommons,
+                                GleanSources (NEWS_GLEAN_V1 sources, `loore_read`, the bookmark answer)
 ios/Loore/Core/Util/            DateFormatting (date.js port), SpendCap (spendCap.js port), LineDiff
                                 (+VersionDiff; diff.js port), VersionLabels
 ios/Loore/DesignSystem/         Tokens (colours, spacing, radii, motion, FadeIn), Typography, Theme,
@@ -121,7 +122,8 @@ ios/Loore/Features/Workspace/   WorkspaceView (Artifacts tab root; document swit
 ios/Loore/Features/{Profile,Todo,Artifacts}/  ProfilePage (+SourceMix), TodoPage + TodoModel (+TodoSections),
                                 ArtifactsPage + IntentionsView (+IntentionsParser, ArtifactKinds)
 ios/Loore/Features/References/  ReferencesView, ReferenceDetailView (+edit sheet), Embeds (tweet, YouTube),
-                                ReadReplyViews (FeedPicks, ReadWindowLine, ReadReplyTail), ReferenceUtils
+                                ReadReplyViews (FeedPicks, ReadWindowLine, ReadReplyTail, News/WorldRisksWindowLine),
+                                GleanPickViews (LooreReadLine, PickSaveBookmark), ReferenceUtils
 ios/Loore/Features/Prompts/     PromptsView, PromptDetailView
 ios/Loore/Features/Account/     AccountView, AccountModel (Debug environment switcher, Voice section)
 ios/Loore/Features/Import/      ImportView (+ExternalImportSection, NewTokenDialog), ImportDataSection,
@@ -397,7 +399,8 @@ reached by routes that never push (admin, waitlist, web pages).
   banner (view / accept / dismiss), history.
 - **Account**: username (validation), email (one request in flight, pending notice, resend / new link, cancel,
   remove with X, "Paste the link" for the confirmation), X (Connect in a signed-in web view with the outcome
-  messages, Disconnect), plan, settings that save on change (model, privacy, external references, public sharing,
+  messages, Disconnect; since #815 it asks, as the web does, whether an X bookmarks connection ends too, sends
+  `end_bookmark_sync`, says what the server did and refreshes Import's X Bookmarks card), plan, settings that save on change (model, privacy, external references, public sharing,
   AI usage, craft mode), AI Preferences link, M3's Voice section, version line with the Debug switcher, anchors.
 - **Confirm email** (pasted link, from Account or the waitlist) with every outcome; **Welcome** (hero, first
   entry → Write New Entry, prefill consent card, import sheet, How-to link, closing lines).
@@ -515,7 +518,7 @@ doc §6. **parity** = same behaviour (a web view where §6 says so); **deviation
 
 | # | Web route | App screen | Status | Note |
 |---|---|---|---|---|
-| 1 | `/` Home | Home tab, `HomeView` | parity | with Glean (#475): Reflect and Glean cards, each with a Voice / Text switch that only picks the mode (remembered per card on the device, `home.reflectMode` / `home.gleanMode`, Voice by default) while the card opens it (2026-10-13); Share (flag) below; without: Voice, Text, Share (flag); cards stack on a phone |
+| 1 | `/` Home | Home tab, `HomeView` | parity | with Glean (#475): Reflect and Glean cards, each with a Voice / Text switch that only picks the mode (remembered per card on the device, `home.reflectMode` / `home.gleanMode`, Voice by default) while the card opens it (2026-10-13); Share (flag) below; without: Voice, Text, Share (flag); cards stack on a phone; with two or more Glean sources (NEWS_GLEAN_V1) a row of sources under the Glean card's switch (2026-12-03) |
 | 2 | `/landing` | signed out: native sign-in; links: Safari view | deviation | no marketing page before sign-in (design §6: web view when linked) |
 | 3 | `/login` | `SignInView` | deviation | link pasted back (design §4); default landing is Reflect, not `/profile`; a link's `next_url` is followed (M5) |
 | 4–6 | `/vision`, `/why-loore`, `/how-to` | Safari view (More → About, sign-in screen, waitlist ⋯) | parity | checked M5 |
@@ -757,6 +760,8 @@ Sign-out does not warn about unsent chunks (the review's optional logout warning
 - Glean (#475): built against #473/#474's API and seen in the simulator against canned answers only (the
   local backend runs `main`); the Voice glean, the Live Activity's Glean button and the ⋯ menu entry need
   the device and staging checklists.
+- Glean's sources (A.146): unit tests and simulator renders against stubbed answers only; never run against a
+  backend with `NEWS_GLEAN_V1` on (an admin account), and not on a phone.
 
 **Not run against the backend** (billed, or would send mail / file issues)
 - Audio file upload and chunked upload, recovered-audio drafts, the todo apply *success* path (a billed merge),
@@ -1194,3 +1199,76 @@ transcribed by the server, which skips only the reply.
   finalized nothing. The server no longer asks for liveness there; `VoiceTurnTests.
   testALongPauseThenStopFinalizesTheWholeRecording` pins that the app finalizes the whole recording after
   a pause.
+
+## Glean's sources (NEWS_GLEAN_V1, experimental; the iPhone side of #817, 2026-12-03, A.146)
+
+On the web (#817) Glean reads one of three sources inside the experiment (server switch `NEWS_GLEAN_V1`,
+admins only): People (the Community Archive's tweets, Glean as before), News (the last day of news articles)
+and World risks (the Sentinel monitor's digest). The app does the same. Everything keys off the user's
+`glean_sources` / `glean_source` / `glean_source_choices`, which the server sends only inside the experiment:
+without them the app is as before (People on `/api/read/from-node/<id>`, plain "Glean", no row, no list, no
+Account section). One change is for every Glean user, as on the web since #817: the bookmark on every pick card,
+tweet picks included. No server change.
+
+- Models: `Core/Models/GleanSources.swift` (`GleanSourceRow`, `GleanSourceChoice`, `GleanSourcesAnswer` for
+  `GET /api/read/sources`, `LooreRead` for `loore_read`, `PickSaveAnswer`; `GleanSources` holds the names, the
+  one-line "about" texts, the web's `GLEAN_TITLES` and Voice hints, the routes, the prompt keys' sources and the
+  News / World risks refusal codes). `CurrentUser` decodes the three fields; `UserCapabilities` derives
+  `gleanSources` (a key the app has no route for is left out), `gleanSource` (the user's while it is offered,
+  else the first), `gleanEnabled` (at least one enabled source; without the fields `glean_enabled` as before),
+  `choosesGleanSource` (two or more). `NodeDetail`: `glean_source`, `news_window`,
+  `world_risks_window` (`NewsWindow`); `QuotedExternal`: `saved`, `loore_read`; `ExternalItem`: `loore_read`.
+- Choosing: `AppState.setGleanSource` changes `user.glean_source` at once (every screen follows) and saves it
+  (`PUT /api/dashboard/user {glean_source}`); an answer that comes back after a later choice is dropped.
+  `AppState.gleanWaiting` keeps the last `/read/sources` answer ("635 articles, last day") for every Glean
+  control; `refreshGleanWaiting()` asks again (one request at a time, a failure keeps the last answer) when a
+  thread page with a choice opens and when the list opens. No list waits for it.
+- Home: with two or more sources the Glean card has `HomeSourceRow` under Voice / Text: small words (11.8 pt,
+  muted, the chosen one in the accent), stacked when they do not fit. A tap only chooses; the card still opens
+  Voice or Text. The card gives most of its bottom padding to the row (30.4 → 8 pt): 13 pt taller (197 → 210 pt).
+- Thread: Glean in the action row is `GleanSourceCell`: "Glean" with one source; "Glean: News" and a small
+  arrow with two or more, the arrow opening `GleanSourceList` (the model picker's list look: name, the waiting
+  line, a check). Its source (`ThreadModel.groupSource`): one picked on this page, else the reply's
+  (`glean_source`) or the entry's (by its prompt key) so "Glean again" repeats it, else the user's. Each source
+  posts to its route (`GleanSources.path`). The ⋯ menu's "Glean for this reflection" gleans the user's source;
+  with two or more it is a submenu, one entry per source with its waiting line and a check on the user's, and
+  an entry gleans that source and makes it the user's choice (`BubbleAction.children`, `subtitle`, `checked`).
+  A `read_news` / `read_world_risks` prompt is a Glean entry only while its source is one of the user's.
+- Replies: `NewsWindowLine` and `WorldRisksWindowLine` ("via Sentinel" linked to its site) under the head;
+  the head's line names the picks by their source ("2 articles from today, …", "1 item from today, …").
+  Article pick cards (`recommendation_kind` "news" / "risk"; sources `news_pick` / `world_risk_pick`): the title,
+  the outlet (`author_name`, else the site), the date, `LooreReadLine` ("What Loore read · 4,812 characters",
+  "… the outlet's description only: <why>.", "Summary by Sentinel · via Sentinel"), the text, "Open original ↗",
+  "Discussion ↗" where Sentinel has one, the read toggle, `PickSaveBookmark`, and `PickVerdictView` naming "The
+  article" / "The item". The bookmark (`POST` / `DELETE /api/external/items/<id>/save`, owner only) is on every
+  gleaning's pick, tweet picks included, for every Glean user, as on the web (Peter asked for the bookmark on
+  pick cards; #817 put it outside the switch). The reference page shows `LooreReadLine` and "Discussion ↗", and names an unsaved pick "Article from
+  <site>" / "Item of Sentinel's digest". Prompt tags: "Glean: News", "Glean: World risks".
+- Account: "What Glean reads" (inside the experiment, while Glean is on): a pill switch per source
+  (`LoorePillToggleStyle`) with its one-line "about", the server's note under one Loore cannot offer (dimmed,
+  inert), and the last available source on locked, with "At least one source stays on while Glean is on. To stop
+  gleaning, turn Glean off in Settings on the Loore website." A refused save shows the server's words.
+- Voice: `VoiceBackend.startGlean(nodeId:source:)` posts to the chosen source's route
+  (`VoiceTurnController.gleanSource`, from `AudioCenter`); the button reads "Glean: News" with two or more
+  sources, and its hint names what it finds. A News / World risks refusal (`news_glean_empty`, `news_glean_done`,
+  `world_risks_empty`, `world_risks_done`) shows the server's words ("Nothing new to glean there yet." without
+  them) and the Voice screen stays, as the web's Voice page does; it is not said aloud (the web says nothing).
+  The lock screen's Glean button keeps the label "Glean" and gleans the chosen source; a News / World risks
+  refusal there (the app in the background) also comes as a notification, "Nothing new to glean" with the
+  server's sentence (`LocalNotice.gleanNothingNew`), since a toast is not seen on a locked phone.
+- Deviations: the thread page has no Glean group at its top (the web's), so the ⋯ menu entry is where a
+  Reflect thread chooses the source; the "about" lines (the web's tooltips on the home card) are under the
+  Account switches and in VoiceOver hints; the head's "N articles" / "N items" (the web still says tweets).
+- Test identifiers: `home.glean.sources`, `home.glean.source.<key>`, `thread.gleanSource`,
+  `thread.gleanSource.<key>`, `thread.newsWindow`, `thread.worldRisksWindow`, `pick.looreRead`, `pick.save`,
+  `quote.openDiscussion`, `reference.openDiscussion`, `account.gleanSource.<key>`.
+- Tests: `GleanSourcesTests.swift` (`GleanSourcesModelTests`, `GleanSourcesReplyTests`, `GleanArticleCardTests`,
+  `GleanSourcesThreadTests`, `GleanSourcesAccountTests`), `GleanSourcesRenderingTests.swift` (the card at most
+  16 pt taller; the pieces drawn in light and dark), five in `VoiceTurnTests`. Seen in simulator renders of the
+  card, the list, the window lines, both article cards, a news gleaning's thread page and Account (stubbed
+  answers); not run against a backend with the switch on, and not on a phone.
+- Review of #823: the lock-screen refusal's notification (above); the checked row of the list beside Glean
+  saves nothing (`ThreadModel.gleanSourceListChose`; under an older People gleaning, tapping People no longer
+  makes People the user's source); an Account save sends every ticked source the server listed, those the app
+  does not know included, and the last-source lock counts them (`AccountModel.isLastGleanSource`); the bookmark
+  on tweet picks for every Glean user. Four more tests.

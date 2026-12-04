@@ -284,3 +284,42 @@ test('the kebab keeps Open source, Edit and Delete', async () => {
   // The menu entry logs no further mark (the page open already did).
   expect(api.post).not.toHaveBeenCalled();
 });
+
+
+test('a news pick’s page says what Loore read, above the text', async () => {
+  show({
+    ...page,
+    id: 45,
+    source: 'news_pick',
+    author_handle: null,
+    author_name: 'Nature',
+    title: 'Battery chemistry',
+    content: 'The text Loore read of the article.',
+    url: 'https://news.example/battery',
+    loore_read: { mode: 'text', chars: 35, reason: null, via: null,
+      discussion_url: null, site: null },
+  });
+  expect(await screen.findByTestId('loore-read'))
+    .toHaveTextContent('What Loore read · 35 characters');
+  expect(screen.getByText('Article from news.example')).toBeInTheDocument();
+  expect(screen.getByText('The text Loore read of the article.')).toBeInTheDocument();
+});
+
+test('a World risks item’s page names Sentinel and links its discussion', async () => {
+  show({
+    ...page,
+    id: 46,
+    source: 'world_risk_pick',
+    author_handle: null,
+    author_name: 'reuters.com',
+    title: 'Strait closed to shipping',
+    content: 'Shipping through the strait stopped on Tuesday.',
+    url: 'https://news.example/strait',
+    loore_read: { mode: 'summary', chars: 47, reason: null, via: 'Sentinel',
+      discussion_url: 'https://forum.example/t/9', site: 'https://monitor.example' },
+  });
+  expect(await screen.findByTestId('loore-read')).toHaveTextContent('Summary by Sentinel');
+  expect(screen.getByText("Item of Sentinel's digest")).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Discussion ↗' }))
+    .toHaveAttribute('href', 'https://forum.example/t/9');
+});

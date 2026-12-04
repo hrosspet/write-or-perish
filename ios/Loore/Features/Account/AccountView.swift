@@ -154,6 +154,9 @@ private struct AccountForm: View {
             selectRow("Default privacy", field: "default_privacy_level", helper: "Default visibility for new entries.",
                       options: [("private", "Private"), ("public", "Public")],
                       value: user.defaultPrivacyLevel.rawString) { .string($0) }
+            if let choices = model.gleanSourceChoices {
+                gleanSourcesRow(choices).id("glean")
+            }
             if user.externalContentAvailable {
                 AccountRow(label: "External references") {
                     onOffSelect(field: "external_content_enabled", isOn: user.externalContentEnabled, onTitle: "On (experimental)")
@@ -278,11 +281,17 @@ private struct AccountForm: View {
             FlowLayout(spacing: 4, lineSpacing: 2) {
                 Text(model.xHelper)
                 if model.showsDisconnectX {
-                    inlineAction("Disconnect X") { Task { await model.disconnectX() } }
+                    inlineAction("Disconnect X") { Task { await model.startDisconnectX() } }
                         .disabled(model.xSaving)
+                        .accessibilityIdentifier("account.disconnectX")
                 }
             }
             .helperStyle()
+        }
+        .looreDialog(isPresented: $model.disconnectXAsked) {
+            DisconnectXDialog(busy: model.xSaving,
+                              onChoose: { end in Task { await model.disconnectX(endBookmarkSync: end) } },
+                              onCancel: { model.disconnectXAsked = false })
         }
     }
 
@@ -302,6 +311,48 @@ private struct AccountForm: View {
                         placeholder: "Not answered yet")
                 .accessibilityLabel("Start from your tweets")
                 .accessibilityIdentifier("account.tweetSeed")
+        }
+    }
+
+    /// "What Glean reads" (NEWS_GLEAN_V1, web AccountPage): a switch per source,
+    /// each with what it is. Off, a source is absent from every Glean menu. One
+    /// Loore cannot offer yet is dimmed, with the server's reason. The last one on
+    /// stays on while Glean is on (the server refuses an empty list).
+    private func gleanSourcesRow(_ choices: [GleanSourceChoice]) -> some View {
+        let saving = model.isSaving("glean_sources")
+        return AccountRow(label: "What Glean reads",
+                          message: model.gleanSourcesError.map { AccountModel.Message(kind: .error, text: $0) }) {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(choices, id: \.key) { choice in
+                    let last = model.isLastGleanSource(choice)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Toggle(isOn: Binding(get: { choice.ticked }, set: { on in
+                            guard on != choice.ticked else { return }
+                            Task { await model.saveGleanSources(switching: choice.key, on: on) }
+                        })) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(choice.name)
+                                    .font(LooreFont.sans(15.2, .light))
+                                    .foregroundStyle(choice.available ? LooreColor.textPrimary : LooreColor.textMuted)
+                                if let about = GleanSources.about[choice.key] {
+                                    Text(about).helperStyle()
+                                }
+                            }
+                        }
+                        .toggleStyle(.loorePill)
+                        .disabled(!choice.available || saving || last)
+                        .opacity(choice.available ? 1 : 0.5)
+                        .accessibilityHint(last ? AccountModel.lastGleanSourceHint : "")
+                        .accessibilityIdentifier("account.gleanSource.\(choice.key)")
+                        if let note = choice.note {
+                            Text(note).helperStyle()
+                        }
+                        if last {
+                            Text(AccountModel.lastGleanSourceHint).helperStyle()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -338,6 +389,39 @@ private struct AccountForm: View {
             .buttonStyle(.plain)
             .foregroundStyle(LooreColor.accent)
             .disabled(model.emailSaving)
+    }
+}
+
+/// Disconnect X's question for an account whose X bookmarks also sync to Loore
+/// (web `DisconnectXDialog`, #494): that connection is separate and Loore can't
+/// know whether it should end too, so both choices are shown, stopping the sync
+/// first in the accent colour. `onChoose(endBookmarkSync)` disconnects; the X row
+/// says what happened. Cancel and a tap outside change nothing.
+struct DisconnectXDialog: View {
+    let busy: Bool
+    let onChoose: (Bool) -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        LooreDialogCard(title: "Disconnect X?") {
+            DialogBodyText(text: "Sign in with X will no longer open this account. You sign in with email.")
+            DialogBodyText(text: "Your X bookmarks also sync to Loore. Stop that too? Bookmarks already in Loore stay either way.")
+            VStack(spacing: 8) {
+                ChoiceButton(title: busy ? "One moment…" : "Disconnect X and stop bookmark sync",
+                             subtitle: "Loore removes all its access on X.", tone: .accent) { onChoose(true) }
+                    .disabled(busy)
+                    .opacity(busy ? 0.45 : 1)
+                    .accessibilityIdentifier("disconnectX.stopSync")
+                ChoiceButton(title: "Disconnect X, keep bookmark sync",
+                             subtitle: "New bookmarks keep arriving every night, so X still lists Loore as an app with access to your account.",
+                             tone: .primary) { onChoose(false) }
+                    .disabled(busy)
+                    .opacity(busy ? 0.45 : 1)
+                    .accessibilityIdentifier("disconnectX.keepSync")
+                ChoiceButton(title: "Cancel", action: onCancel)
+                    .accessibilityIdentifier("disconnectX.cancel")
+            }
+        }
     }
 }
 

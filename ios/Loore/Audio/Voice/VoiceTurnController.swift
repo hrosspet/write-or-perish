@@ -192,6 +192,10 @@ final class VoiceTurnController {
 
     @ObservationIgnored var model: () -> String? = { nil }
     @ObservationIgnored var aiUsage: () -> String = { "none" }
+    /// The source a glean reads (NEWS_GLEAN_V1): the user's chosen one, as the
+    /// web's Voice page gleans it; nil is People, the only source outside the
+    /// experiment.
+    @ObservationIgnored var gleanSource: () -> String? = { nil }
     /// Whether the app is in the foreground (live: `UIApplication`); the glean
     /// wait counts its limits only then.
     @ObservationIgnored var appIsActive: () -> Bool = { true }
@@ -1536,7 +1540,7 @@ final class VoiceTurnController {
         stopReplyForGlean()
         audio.refreshNowPlaying()
         do {
-            let answer = try await backend.startGlean(nodeId: anchor)
+            let answer = try await backend.startGlean(nodeId: anchor, source: gleanSource())
             guard gleanPhase == .starting else { return true }  // a new conversation meanwhile
             guard let id = answer.llmNodeId else {
                 gleanPhase = .idle
@@ -1614,8 +1618,30 @@ final class VoiceTurnController {
                 self.gleanRefused(refusal, message: answer?.error)
                 return
             }
+            if outcome == .failed, GleanSources.otherSourceRefusals.contains(answer?.errorCode ?? "") {
+                self.gleanFoundNothingNew(message: answer?.error)
+                return
+            }
             self.gleaningLanded(id, outcome)
         }
+    }
+
+    /// A news or World risks glean with nothing (more) to read (NEWS_GLEAN_V1):
+    /// refused before any model call. Shown, and the Voice screen stays, as the
+    /// web's Voice page does; nothing is said aloud (the web says nothing either).
+    /// With the app in the background (a lock-screen Glean) the toast is not
+    /// seen, so the same sentence also comes as a notification, as every other
+    /// lock-screen Glean that does not come through does.
+    private func gleanFoundNothingNew(message: String?) {
+        gleanPhase = .idle
+        gleanTask = nil
+        gleanInactiveSince = nil
+        gleaningDone = false
+        audio.refreshNowPlaying()
+        let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = trimmed.isEmpty ? GleanSources.nothingNewText : trimmed
+        notices.toast(text, duration: 8)
+        if !appIsActive() { notices.notify(.gleanNothingNew, body: text) }
     }
 
     /// The thread has gleaned all of today's tweets (#717): the server refused the

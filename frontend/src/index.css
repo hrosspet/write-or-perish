@@ -211,6 +211,17 @@ button:disabled:active {
   color: var(--text-secondary);
 }
 
+/* Glean and its source arrow (GleanSourceGroup) are one cell: pointing
+   at either part highlights both. */
+.glean-cell:has(.glean-cell-part:hover) .glean-cell-part:not(:disabled) {
+  background-color: var(--accent-subtle);
+  border-color: var(--border-hover);
+  color: var(--text-primary);
+}
+.glean-cell:has(.glean-cell-part:active) .glean-cell-part:not(:disabled) {
+  background-color: var(--accent-glow);
+}
+
 /* Search highlight */
 mark {
   background-color: var(--accent-glow);
@@ -386,6 +397,46 @@ code {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+/* What the Glean card gleans: a row of small words under the switch, the
+   chosen one in the accent. The card gives up most of its bottom padding
+   to it, so the cards are only about 12px taller.
+   Smaller and quieter than Voice | Text; above the card's start button. */
+.home-source-row {
+  position: relative;
+  z-index: 2;
+  margin-top: -4px;
+  display: flex;
+  justify-content: center;
+  gap: 2px;
+  cursor: default;
+}
+.home-source-option {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--sans);
+  font-size: 0.74rem;
+  font-weight: 300;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+.home-source-option:hover,
+.home-source-option:active {
+  background: transparent;
+  color: var(--text-primary);
+}
+.home-source-option[aria-checked="true"],
+.home-source-option[aria-checked="true"]:hover {
+  color: var(--accent);
+}
+.home-source-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 @media (prefers-reduced-motion: reduce) {
   .home-mode-switch-thumb {
     transition: none;
@@ -557,6 +608,13 @@ code {
 .ref-feedback-glyph:disabled:hover {
   background: none;
   border: 0;
+}
+/* The bookmark on a glean's pick card (PickSaveBookmark): the verdict
+   glyphs' look, and a ring for keyboard focus. */
+.pick-save:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -8px;
+  border-radius: 6px;
 }
 
 /* A gleaning pick's verdicts (PickVerdict, #502, option B): under the
@@ -1075,4 +1133,11 @@ code {
   display: inline-flex;
   align-items: baseline;
   gap: 10px;
+}
+
+/* Visible keyboard focus for the shared on/off switch (components/Switch.js). */
+.loore-switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 4px;
 }

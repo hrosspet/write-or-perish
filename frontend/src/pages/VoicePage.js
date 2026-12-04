@@ -4,6 +4,9 @@ import { FaPlay, FaPause, FaUndo, FaRedo, FaKeyboard } from 'react-icons/fa';
 import { useVoiceSession } from '../hooks/useVoiceSession';
 import { useAsyncTaskPolling } from '../hooks/useAsyncTaskPolling';
 import { useUser } from '../contexts/UserContext';
+import {
+  NEWS, WORLD_RISKS, chosenSource, gleanLabel, gleanPath, gleanSourcesOf,
+} from '../utils/gleanSources';
 import { useInterruptedRecovery } from '../hooks/useInterruptedRecovery';
 import RecoveryBanner from '../components/RecoveryBanner';
 import OfflineBanner from '../components/OfflineBanner';
@@ -208,6 +211,19 @@ const containerStyle = {
 
 // The Glean button under the record button (#435): a labeled pill, so
 // it never reads as a second record button.
+// What the Glean button does, for screen readers, by source.
+const GLEAN_WHAT = {
+  people: "Find today's tweets worth your time, from what you have said so far",
+  [NEWS]: "Find today's news worth your time, from what you have said so far",
+  [WORLD_RISKS]: "Find what in the Sentinel monitor's latest digest is worth your time, "
+    + 'from what you have said so far',
+};
+// A news or World risks glean refused before any model call: nothing in
+// the source yet, or the thread has read all of it.
+const OTHER_SOURCE_REFUSALS = [
+  'news_glean_empty', 'news_glean_done', 'world_risks_empty', 'world_risks_done',
+];
+
 const gleanButtonStyle = (enabled) => ({
   display: 'inline-flex',
   alignItems: 'center',
@@ -590,7 +606,12 @@ function VoiceSession({
   // once the thread has a recorded message. A glean is a live call; the
   // page waits for it ("Gleaning") and then opens the gleaning in text
   // mode. It is never read aloud.
-  const gleanMode = searchParams.get('glean') === '1' && !!user?.glean_enabled;
+  // It gleans the user's chosen source (NEWS_GLEAN_V1): People (the
+  // tweets) unless they chose another; named on the button when they
+  // have more than one.
+  const gleanSources = gleanSourcesOf(user);
+  const gleanSource = chosenSource(user, gleanSources);
+  const gleanMode = searchParams.get('glean') === '1' && gleanSources.length > 0;
   // A continued thread has its messages already; a fresh one gets its
   // first when the server saves the recording.
   const [hasMessage, setHasMessage] = useState(!!threadId);
@@ -733,6 +754,13 @@ function VoiceSession({
       setGleanNodeId(null);
       return;
     }
+    if (gleanStatus === 'failed' && OTHER_SOURCE_REFUSALS.includes(gleanData?.error_code)) {
+      // A news or World risks glean with nothing (more) to read: refused
+      // before any model call, shown, and the Voice screen stays.
+      addToast(gleanData.error || 'Nothing new to glean there yet.', 8000);
+      setGleanNodeId(null);
+      return;
+    }
     if (gleanPollError
         || ['completed', 'failed', 'cancelled'].includes(gleanStatus)) {
       navigate(`/node/${gleanNodeId}`);
@@ -758,7 +786,7 @@ function VoiceSession({
     // Inside the tap, so a refusal can be said when it comes (#717).
     primeSpeech();
     setGleanStarting(true);
-    api.post(`/read/from-node/${gleanAnchor}`, {})
+    api.post(gleanPath(gleanSource, gleanAnchor), {})
       .then((res) => {
         setGleanNodeId(res.data.llm_node_id || null);
         if (!res.data.llm_node_id && res.data.prompt_node_id) {
@@ -786,10 +814,10 @@ function VoiceSession({
         aria-describedby={gleanDescId}
         style={gleanButtonStyle(gleanReady)}
       >
-        {gleaning ? (<><Spinner /><span>Gleaning</span></>) : 'Glean'}
+        {gleaning ? (<><Spinner /><span>Gleaning</span></>) : gleanLabel(gleanSources, gleanSource)}
       </button>
       <span id={gleanDescId} className="sr-only">
-        {gleanAnchor || gleaning ? "Find today's tweets worth your time, from what you have said so far"
+        {gleanAnchor || gleaning ? GLEAN_WHAT[gleanSource] || GLEAN_WHAT.people
           : lastEntryNoText ? "Glean needs a transcribed message. This one has no text."
           : "Glean waits for Loore's reply to your last message"}
       </span>

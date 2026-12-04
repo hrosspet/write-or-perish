@@ -92,6 +92,7 @@ def get_ext_quote_data(item_ids: List[int], user_id: int) -> Dict[int, Optional[
     """
     from backend.models import ExternalItem
     from backend.utils import document_reference
+    from backend.utils.news_glean import loore_read_fields
     from backend.utils.timefmt import iso_utc
 
     result = {}
@@ -123,6 +124,13 @@ def get_ext_quote_data(item_ids: List[int], user_id: int) -> Dict[int, Optional[
             "user_id": item.user_id,
             "read_at": iso_utc(item.read_at) if item.read_at else None,
             "feedback": item.feedback,
+            # A saved reference, or a glean's pick the user has not saved:
+            # the pick card's bookmark shows which.
+            "saved": item.is_saved,
+            # A glean's pick of an article (NEWS_GLEAN_V1): what Loore
+            # read of it (utils/news_glean.loore_read_fields). Only the
+            # owner's own rows reach here.
+            "loore_read": loore_read_fields(item),
         }
     return result
 

@@ -129,6 +129,14 @@ TASK_QUEUES = {
     "backend.tasks.anthropic_batch_deletion.sweep_anthropic_batches": _B,
     # An unused invite's end (#439).
     "backend.tasks.invites.expire_invites": _B,
+    # The news collector (NEWS_GLEAN_V1, experimental): a GET per feed.
+    "backend.tasks.news.fetch_news_feeds": _B,
+    # The Sentinel monitor's digest (the World risks glean): two GETs.
+    "backend.tasks.news.fetch_sentinel_digest": _B,
+    # The Glean menu's tweet count: one scan of the cached export.
+    "backend.tasks.news.count_people_day": _B,
+    # Daily: the locked packages looked up in the OSV advisory database.
+    "backend.tasks.dependency_check.check_dependencies": _B,
 }
 
 # The queues each worker reads while the split is on.

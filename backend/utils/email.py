@@ -502,6 +502,24 @@ def send_disk_alert_email(to_email, percent, used_gb, total_gb, free_gb,
           "Failed to send disk alert email")
 
 
+def send_dependency_advisory_email(to_email, subject, heading, paragraphs,
+                                   environment=None):
+    """Tell the admin which of the server's locked Python packages have
+    published advisories, or that the earlier ones are gone
+    (backend/utils/dependency_check.py, which writes the text: each
+    paragraph is plain text with lines separated by newlines). Package
+    names, versions and advisory ids only; no user's data."""
+    text_body = heading + "\n\n" + "\n\n".join(paragraphs) + "\n"
+    html_body = _card(
+        escape(heading),
+        [escape(p).replace("\n", "<br>") for p in paragraphs])
+    prefix = f"[{environment}] " if environment else ""
+    _send(to_email, f"{prefix}Loore: {subject}",
+          text_body, html_body,
+          "Dependency advisory email sent",
+          "Failed to send dependency advisory email")
+
+
 def send_provider_account_alert_email(to_email, provider, kind, model,
                                       detail, window_seconds,
                                       key_role="unknown", environment=None,

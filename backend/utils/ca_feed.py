@@ -64,6 +64,7 @@ earlier read's list for the prompt cache): a read again now reads other
 tweets, so only the part before the list (the thread, the instructions,
 the profile and the intentions) can come from the cache.
 """
+import time
 import json
 import logging
 import re
@@ -228,10 +229,17 @@ def is_feed_node(node):
     prefetches their DEKs first), never to a list of many threads.
     """
     from backend.utils.placeholders import CA_TWEETS_PATTERN
+    from backend.utils.news_glean import NEWS_PICK_KINDS, NEWS_PROMPT_KEYS
     key = node.get_prompt_key() if hasattr(node, "get_prompt_key") else None
     if key in READ_PROMPT_KEYS:
         return True
     if has_read_picks(node):
+        return True
+    # The news glean's prompt and a reply that named news picks
+    # (NEWS_GLEAN_V1): third-party articles, never 'train' either.
+    if key in NEWS_PROMPT_KEYS or any(
+            p.kind in NEWS_PICK_KINDS
+            for p in (getattr(node, "feed_picks", None) or [])):
         return True
     return bool(CA_TWEETS_PATTERN.search(node.get_content() or ""))
 
@@ -725,6 +733,70 @@ def export_newest_at(snapshot_dir):
         _newest_memo[key] = (datetime.strptime(newest, "%Y-%m-%d %H:%M:%S")
                              if newest else None)
     return _newest_memo[key]
+
+
+# How many tweets the day a Glean would read holds, for the Glean menu's
+# People line. The count is a scan of the export (seconds, and it stops a
+# web worker while it runs), so a web request never counts: a background
+# task counts and leaves the number in Redis, and the request only reads
+# it. Without Redis there is no count.
+DAY_COUNT_KEY = "loore:community-archive:day-tweets:current"
+DAY_COUNT_ASKED_KEY = "loore:community-archive:day-tweets:asked"
+# A stored count older than this is counted again (a new export or day
+# may have arrived); one count is asked for per this long. Heuristics.
+DAY_COUNT_FRESH_SECONDS = 30 * 60
+DAY_COUNT_ASK_SECONDS = 10 * 60
+
+
+def day_tweet_count(snapshot_dir, now=None):
+    """Count the day's tweets (the whole archive's, before the reader's
+    own and already-read tweets are left out), or None when nothing is
+    cached. A scan: background tasks only."""
+    from backend.utils import community_archive as ca
+    source = glean_source_dir(snapshot_dir, days=1, now=now)
+    return ca.count_recent_tweets(source, days=1)
+
+
+def store_day_tweet_count(snapshot_dir):
+    """Count and leave the number for the web processes (the task's body).
+    Returns the count."""
+    from backend.utils.provider_alerts import _redis
+    count = day_tweet_count(snapshot_dir)
+    client = _redis(_alert_config())
+    if client is not None and count is not None:
+        client.set(DAY_COUNT_KEY, f"{int(count)}|{int(time.time())}",
+                   ex=3 * 24 * 3600)
+    return count
+
+
+def stored_day_tweet_count(request_count=None):
+    """The last stored count, or None. When there is none, or it is older
+    than DAY_COUNT_FRESH_SECONDS, *request_count* (a callable that queues
+    the background count) is called, at most once per
+    DAY_COUNT_ASK_SECONDS across processes. Never scans."""
+    from backend.utils.provider_alerts import _redis
+    try:
+        client = _redis(_alert_config())
+        if client is None:
+            return None
+        raw = client.get(DAY_COUNT_KEY)
+        count = None
+        age = None
+        if raw is not None:
+            text = raw.decode() if isinstance(raw, bytes) else str(raw)
+            number, _, at = text.partition("|")
+            count = int(number)
+            age = time.time() - int(at or 0)
+        if request_count is not None and (
+                count is None or age > DAY_COUNT_FRESH_SECONDS):
+            if client.set(DAY_COUNT_ASKED_KEY, "1", nx=True,
+                          ex=DAY_COUNT_ASK_SECONDS):
+                request_count()
+        return count
+    except Exception:  # noqa: BLE001 - the menu line is optional
+        log.warning("Glean menu: the day's tweet count could not be read",
+                    exc_info=True)
+        return None
 
 
 def export_is_stale(snapshot_dir, now=None):

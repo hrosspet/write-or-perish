@@ -95,6 +95,23 @@ struct ReferenceDetailView: View {
             sourceRow(item)
             byline(item)
             titleLine(item)
+            // A glean's pick of an article (NEWS_GLEAN_V1): what Loore read of it,
+            // the text below; for a Sentinel item its discussion.
+            if let looreRead = item.looreRead {
+                LooreReadLine(info: looreRead)
+                if let discussion = looreRead.discussionURL {
+                    Button { app.open(.external(discussion)) } label: {
+                        Text("Discussion ↗")
+                            .font(LooreFont.sans(12.5, .light))
+                            .foregroundStyle(LooreColor.textMuted)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the discussion of it")
+                    .accessibilityIdentifier("reference.openDiscussion")
+                }
+            }
             if let video = item.youtubeVideo {
                 // A video's stored text is its description (with the chapter
                 // list): under the player, behind the toggle.

@@ -307,12 +307,16 @@ struct VoiceView: View {
     @ViewBuilder private var gleanButton: some View {
         if voice.showsGleanButton {
             let enabled = voice.canGlean && online
+            // It gleans the user's chosen source (NEWS_GLEAN_V1), named on the
+            // button when they have more than one, as on the web's Voice page.
+            let caps = app.capabilities
             Button(action: gleanPressed) {
                 HStack(spacing: 8) {
                     if voice.isGleaning {
                         ProgressView().controlSize(.small).tint(LooreColor.accent)
                     }
-                    Text(voice.isGleaning ? "Gleaning" : "Glean")
+                    Text(voice.isGleaning ? "Gleaning" : GleanSources.label(sources: caps.gleanSources,
+                                                                            key: caps.gleanSource))
                 }
                 .font(LooreFont.sans(15.2, .regular))
                 .foregroundStyle(LooreColor.accent)
@@ -327,7 +331,8 @@ struct VoiceView: View {
             .opacity(enabled ? 1 : 0.5)
             .padding(.top, 22)
             .accessibilityHint(voice.gleanAnchor != nil || voice.isGleaning
-                               ? "Find today's tweets worth your time, from what you have said so far"
+                               ? GleanSources.voiceHints[caps.gleanSource ?? GleanSources.people]
+                                   ?? GleanSources.voiceHints[GleanSources.people] ?? ""
                                : voice.lastEntryHasNoText ? "Glean needs a transcribed message. This one has no text."
                                : "Glean waits for Loore's reply to your last message")
             .accessibilityIdentifier("voice.glean")

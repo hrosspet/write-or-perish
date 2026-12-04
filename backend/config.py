@@ -124,6 +124,42 @@ class Config:
                              or "gpt-5.6-luna")
     GLEAN_MODEL_OPENAI = (os.environ.get("GLEAN_MODEL_OPENAI")
                           or "gpt-5.6-luna")
+    # News glean (experimental): a shared collector stores articles from
+    # public RSS / Atom feeds (backend/news_feeds.py) and a "Glean news"
+    # reads the last day of them against the user's profile and
+    # intentions (utils/news_glean.py). Off by default: off, the beat job
+    # fetches nothing, the routes answer 404 and no page shows it. On, it
+    # is for admins only in this experiment.
+    NEWS_GLEAN_V1 = os.environ.get(
+        "NEWS_GLEAN_V1", "false").lower() in ("1", "true", "yes")
+    # How a news glean reads (utils/news_glean.py): 2 (default) = a broad
+    # first pass over the day's titles and descriptions, then a strict
+    # second pass over the shortlist with each article's text; 1 = the one
+    # strict pass over titles and descriptions. Kept selectable so the two
+    # can be compared; any other value reads as 2.
+    NEWS_GLEAN_STEPS = (
+        1 if (os.environ.get("NEWS_GLEAN_STEPS") or "").strip() == "1" else 2)
+    # The two-step read's first step: "score" (default; every article of
+    # the day scored 1-10 in batches of NEWS_SCORE_BATCH, the best kept)
+    # or "shortlist" (one call that answers with the numbers to keep).
+    NEWS_GLEAN_STEP1 = (
+        "shortlist" if (os.environ.get("NEWS_GLEAN_STEP1") or "").strip()
+        == "shortlist" else "score")
+    NEWS_SCORE_BATCH = max(1, int(float_from_env("NEWS_SCORE_BATCH", 25)))
+    # A scoring call's output cap per article of its batch (plus a margin):
+    # a reason that runs on cannot use the model's whole output allowance.
+    NEWS_SCORE_TOKENS_PER_ARTICLE = max(
+        20, int(float_from_env("NEWS_SCORE_TOKENS_PER_ARTICLE", 80)))
+    # Room in a scoring call's cap for a model that thinks or reasons
+    # before it answers (at its lowest effort, the model entry's
+    # "lowest_effort"): thinking counts against the same cap.
+    NEWS_SCORE_THINKING_TOKENS = max(
+        0, int(float_from_env("NEWS_SCORE_THINKING_TOKENS", 4000)))
+    # The World risks glean (NEWS_GLEAN_V1): the Sentinel monitor's site,
+    # whose daily digest is fetched with the sign-in an admin stores with
+    # `flask news-sentinel-login` (utils/sentinel.py). https only.
+    SENTINEL_SITE = (os.environ.get("SENTINEL_SITE")
+                     or "https://monitor.sentinel-team.org").rstrip("/")
 
     # --- API spend monitoring (issue #85) ---
     # Monthly Anthropic spend cap in USD. 0 (default) disables the check.
@@ -153,6 +189,18 @@ class Config:
     DISK_ALERT_ENABLED = os.environ.get(
         "DISK_ALERT_ENABLED", "false").lower() in ("1", "true", "yes")
     DISK_ALERT_PERCENT = float_from_env("DISK_ALERT_PERCENT", 90.0)
+
+    # The daily check of the server's locked Python packages against the
+    # OSV advisory database (backend/utils/dependency_check.py): emails
+    # SPEND_ALERT_EMAIL when the findings change, and once a week while
+    # any remain. On by default, but it works only on the production
+    # deployment (FRONTEND_URL), so local development, the tests and
+    # staging make no outside request. DEPENDENCY_CHECK_ENABLED=false
+    # turns it off. (`or "true"`: compose passes an unset variable as an
+    # empty string.)
+    DEPENDENCY_CHECK_ENABLED = (
+        os.environ.get("DEPENDENCY_CHECK_ENABLED") or "true"
+    ).lower() in ("1", "true", "yes")
 
     # Pre-filled accounts nobody claimed (#685, backend/utils/
     # unclaimed_accounts.py). Decided by Peter (2026-11-13: "90 days makes
@@ -434,6 +482,8 @@ class Config:
     # so it bounds the build's memory too: 15 MB (100 MB before
     # 2026-11-07, when a multi-million-unit build ran the server out of
     # memory). Same default as profile_windows.DEFAULT_BATCH_MAX_BYTES.
+    # The hourly seeder (profile_batch._seed_profile_batches) sends its
+    # pass's requests in slices of this size too.
     PROFILE_BATCH_MAX_BYTES = int(
         os.environ.get("PROFILE_BATCH_MAX_BYTES") or "15000000")
     # Rendering time one advance task spends before it submits what it
@@ -653,6 +703,10 @@ class Config:
             # is measured.
             "tokenizer_family": "o200k",
             "provider": "openai",
+            # The lowest effort it takes (OpenAI reasoning.effort,
+            # Anthropic output_config.effort): the news glean's scoring
+            # calls run at it (thinking counts against max_tokens).
+            "lowest_effort": "low",
             "api_model": "gpt-6.2-astra",
             # OpenAI's diagnostics guide: "GPT-5.6 and later" (2026-11-23).
             "cache_diagnostics": True,
@@ -685,6 +739,7 @@ class Config:
             # ASSUMED o200k, as for gpt-6-sol: OpenAI names no tokenizer.
             "tokenizer_family": "o200k",
             "provider": "openai",
+            "lowest_effort": "low",
             "api_model": "gpt-6.2-sol",
             # OpenAI's diagnostics guide: "GPT-5.6 and later" (2026-11-24).
             "cache_diagnostics": True,
@@ -715,6 +770,7 @@ class Config:
             # ASSUMED o200k, as for gpt-6-sol.
             "tokenizer_family": "o200k",
             "provider": "openai",
+            "lowest_effort": "low",
             "api_model": "gpt-6.1-sol",
             "cache_diagnostics": True,
             "max_input_tokens": 922000,
@@ -795,6 +851,7 @@ class Config:
             # ASSUMED o200k, as for gpt-6-sol.
             "tokenizer_family": "o200k",
             "provider": "openai",
+            "lowest_effort": "low",
             "api_model": "gpt-6-luna",
             "cache_diagnostics": True,
             "max_input_tokens": 922000,
@@ -815,6 +872,7 @@ class Config:
         "gpt-5.6-sol": {
             "tokenizer_family": "o200k",
             "provider": "openai",
+            "lowest_effort": "low",
             "api_model": "gpt-5.6-sol",
             "cache_diagnostics": True,
             "max_input_tokens": 922000,
@@ -834,6 +892,7 @@ class Config:
         "gpt-5.6-luna": {
             "tokenizer_family": "o200k",
             "provider": "openai",
+            "lowest_effort": "low",
             "api_model": "gpt-5.6-luna",
             "cache_diagnostics": True,
             "max_input_tokens": 922000,
@@ -913,6 +972,7 @@ class Config:
         "claude-sonnet-5.5": {
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
+            "lowest_effort": "low",
             "api_model": "claude-sonnet-5-5",
             "display_name": "Sonnet 5.5",
             # Read only (Peter, 2026-10-02): "for Read (not for normal
@@ -934,6 +994,7 @@ class Config:
             # the newer tokenizer (~30% more tokens than Haiku 4.5).
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
+            "lowest_effort": "low",
             "api_model": "claude-haiku-5-5",
             "display_name": "Haiku 5.5",
             # Read only (Peter, 2026-10-08): "yes pls, add it to the list
@@ -981,6 +1042,7 @@ class Config:
         "claude-opus-5.5": {
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
+            "lowest_effort": "low",
             "api_model": "claude-opus-5-5",
             "display_name": "Opus 5.5",
             "featured": True,
@@ -997,6 +1059,7 @@ class Config:
         "claude-fable-5.1": {
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
+            "lowest_effort": "low",
             "api_model": "claude-fable-5-1",
             "display_name": "Fable 5.1",
             "context_window": 1000000,
@@ -1010,6 +1073,7 @@ class Config:
         "claude-fable-5.2": {
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
+            "lowest_effort": "low",
             "api_model": "claude-fable-5-2",
             "display_name": "Fable 5.2",
             "context_window": 1000000,

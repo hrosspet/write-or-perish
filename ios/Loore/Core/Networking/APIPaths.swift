@@ -34,6 +34,8 @@ enum APIPath {
     static let accountDeleteConfirm = "/api/account/delete/confirm"
     static let accountRestore = "/api/account/restore"
     static let accountRestoreDecline = "/api/account/restore/decline"
+    /// `user.data_deletion` on its own (the web's Account page reads it again on open).
+    static let accountData = "/api/account/data"
 
     // MARK: Updates channel
     static let updates = "/api/updates"
@@ -86,6 +88,8 @@ enum APIPath {
     // MARK: Saved references quoted in replies (`{quote_ext:N}`)
     static func externalItemRead(_ id: Int) -> String { "/api/external/items/\(id)/read" }
     static func externalItemFeedback(_ id: Int) -> String { "/api/external/items/\(id)/feedback" }
+    /// The bookmark on a glean's pick: POST saves it to the references, DELETE takes it back out.
+    static func externalItemSave(_ id: Int) -> String { "/api/external/items/\(id)/save" }
 
     // MARK: Proposal accepts
     static let todoApplyDraft = "/api/todo/apply-draft"
@@ -96,6 +100,11 @@ enum APIPath {
     // MARK: Read (admin feature)
     static let readStart = "/api/read/start"
     static func readFromNode(_ id: Int) -> String { "/api/read/from-node/\(id)" }
+    /// Glean's sources (NEWS_GLEAN_V1): a glean of News or World risks, and what
+    /// is waiting in each enabled source.
+    static func readNewsFromNode(_ id: Int) -> String { "/api/read/news/from-node/\(id)" }
+    static func readWorldRisksFromNode(_ id: Int) -> String { "/api/read/world-risks/from-node/\(id)" }
+    static let readSources = "/api/read/sources"
     static func readRerun(_ id: Int) -> String { "/api/read/\(id)/rerun" }
 
     // MARK: Log and search

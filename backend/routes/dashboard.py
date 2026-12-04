@@ -30,6 +30,10 @@ from backend.utils.own_entries import has_own_entries
 from backend.utils.user_purge import deletion_status
 from backend.utils.account_deletion import account_deletion_info
 from backend.utils.glean import glean_user_fields
+from backend.utils.news_glean import news_glean_available
+from backend.utils.glean_sources import (
+    parse_source as parse_glean_source, parse_ticked as parse_glean_ticked,
+    user_fields as glean_source_fields)
 from backend.utils.profile_providers import (
     both_providers_answer, both_providers_ask, profile_provider,
     search_kept_to_provider, set_both_providers)
@@ -154,6 +158,13 @@ def _serialize_current_user():
         # shows the switch); enabled = the switch's effective value,
         # which every Glean card and button keys off.
         **glean_user_fields(current_user),
+        # The news glean (NEWS_GLEAN_V1, experimental): true where the
+        # switch is on and, in this experiment, for an admin.
+        "news_glean_available": news_glean_available(current_user),
+        # Glean's sources (NEWS_GLEAN_V1): the enabled ones, the chosen
+        # one and the Account page's tick boxes; none of it with the
+        # experiment off (utils/glean_sources.py).
+        **glean_source_fields(current_user),
         # Both providers for background tasks (#599): the user's answer
         # (null: never answered), the provider a no keeps them to, and
         # where the client asks now (profile_providers.both_providers_ask).
@@ -614,6 +625,19 @@ def update_user():
     # over the default from their X / Community Archive data.
     if "glean_enabled" in data:
         current_user.glean_enabled = bool(data["glean_enabled"])
+
+    # Glean's sources (NEWS_GLEAN_V1): the ticked ones (Account) and the
+    # one the Glean button gleans (its menu). Stored for anyone; read only
+    # where the experiment gives the user a choice.
+    try:
+        if "glean_sources" in data:
+            current_user.glean_sources = parse_glean_ticked(
+                data["glean_sources"], current_user)
+        if "glean_source" in data:
+            current_user.glean_source = parse_glean_source(
+                data["glean_source"])
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
 
     if "preferred_model" in data:
         model_id = data["preferred_model"]

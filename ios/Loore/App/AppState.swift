@@ -21,6 +21,9 @@ final class AppSignals {
         case logChanged
         /// Saved references were added, edited or deleted: the References list refetches.
         case referencesChanged
+        /// Disconnect X may have ended the X bookmarks connection (#815): the
+        /// Import page's X Bookmarks card reads its status again.
+        case xBookmarksChanged
     }
 
     private(set) var todoChanged = 0
@@ -30,6 +33,7 @@ final class AppSignals {
     private(set) var nodeCreated = 0
     private(set) var logChanged = 0
     private(set) var referencesChanged = 0
+    private(set) var xBookmarksChanged = 0
 
     func post(_ signal: Signal) {
         switch signal {
@@ -43,6 +47,8 @@ final class AppSignals {
             logChanged += 1
         case .referencesChanged:
             referencesChanged += 1
+        case .xBookmarksChanged:
+            xBookmarksChanged += 1
         }
     }
 }
@@ -303,10 +309,22 @@ final class AppState {
         user?.apply(state)
     }
 
-    /// After `DELETE /api/dashboard/x` (the web's `setUser({twitter_login:false, twitter_handle:null})`).
-    func markXDisconnected() {
+    /// `GET /api/account/data`, read again (the web's `setUser({...prev, data_deletion})`).
+    func applyDataDeletion(_ status: DataDeletionStatus) {
+        user?.dataDeletion = status
+    }
+
+    /// After `DELETE /api/dashboard/x` (the web's `setUser({twitter_login:false, twitter_handle:null})`
+    /// and its `reloadUser`, for the fields the Account page reads): the account no longer signs
+    /// in with X, and it has an X bookmarks connection only when that was kept (#494). The
+    /// Import page's X Bookmarks card reads its status again (#815).
+    func markXDisconnected(bookmarkSync: DisconnectXAnswer.BookmarkSync?) {
         user?.twitterLogin = false
         user?.twitterHandle = nil
+        user?.accountDeletion?.xSignIn = false
+        user?.accountDeletion?.xSignInRevocable = false
+        user?.dataDeletion?.xConnected = bookmarkSync == .kept
+        signals.post(.xBookmarksChanged)
     }
 
     /// `PATCH /api/dashboard/timezone` when the device zone differs (approved users only:
@@ -377,6 +395,41 @@ final class AppState {
         defaults.set(on, forKey: DefaultsKey.craftMode)
         user?.craftMode = on
         _ = try? await updateUser(["craft_mode": .bool(on)])
+    }
+
+    /// The source the Glean button gleans (NEWS_GLEAN_V1; web `saveGleanSource`):
+    /// chosen at once on every screen, then remembered on the server, whose answer
+    /// replaces the user unless another source was chosen meanwhile (the later
+    /// choice wins). A failed save keeps the choice until the user loads again.
+    func setGleanSource(_ key: String) {
+        user?.gleanSource = key
+        let api = api
+        Task { [weak self] in
+            let answer: UpdateUserResponse? = try? await api.put(APIPath.user, json: .object(["glean_source": .string(key)]))
+            guard let self, let answer, self.user?.gleanSource == key else { return }
+            self.replaceUser(answer.user)
+        }
+    }
+
+    /// What is waiting in each of Glean's sources ("635 articles, last day"), from
+    /// `GET /api/read/sources`: the last answer, kept for every Glean control in
+    /// the app, so a list opens with its lines at once (web GleanSourceGroup
+    /// `lastWaiting`). Nil until the first answer; a list never waits for it.
+    private(set) var gleanWaiting: [String: String]?
+    @ObservationIgnored private var gleanWaitingTask: Task<Void, Never>?
+
+    /// Asks for the lines again (when a Glean control with a choice appears, and
+    /// when its list opens). One request at a time; a failed one keeps the last answer.
+    func refreshGleanWaiting() {
+        guard gleanWaitingTask == nil else { return }
+        let api = api
+        gleanWaitingTask = Task { [weak self] in
+            let answer: GleanSourcesAnswer? = try? await api.get(APIPath.readSources)
+            // Signed out meanwhile: the reset cleared the task and the lines.
+            guard let self, !Task.isCancelled else { return }
+            if let answer { self.gleanWaiting = answer.lines }
+            self.gleanWaitingTask = nil
+        }
     }
 
     // MARK: Navigation
@@ -518,6 +571,9 @@ final class AppState {
         SpendCap.liftsWithPayment = false
         pendingUpdates = nil
         updatesFetched = false
+        gleanWaitingTask?.cancel()
+        gleanWaitingTask = nil
+        gleanWaiting = nil
         pendingLandingPath = nil
         router.reset()
         toasts.clear()
