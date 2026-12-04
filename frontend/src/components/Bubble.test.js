@@ -72,3 +72,17 @@ test("a reply's quote markers are left out of its card (#435: a gleaning above a
   expect(body.textContent).not.toMatch(/\{quote/);
   expect(body.textContent).toMatch(/And this one\./);
 });
+
+test('a glean prompt wears the iPhone tags: Glean, Glean: News, Glean: World risks', () => {
+  const tag = (prompt_key) => {
+    const { unmount } = render(<Bubble node={card({ is_system_prompt: true, prompt_key })} />);
+    const found = ['Glean', 'Glean: News', 'Glean: World risks', 'Read news', 'Read world risks']
+      .filter((t) => screen.queryByText(t));
+    unmount();
+    return found;
+  };
+  expect(tag('read')).toEqual(['Glean']);
+  expect(tag('read_thread')).toEqual(['Glean']);
+  expect(tag('read_news')).toEqual(['Glean: News']);
+  expect(tag('read_world_risks')).toEqual(['Glean: World risks']);
+});
