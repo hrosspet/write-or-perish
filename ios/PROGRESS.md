@@ -1272,3 +1272,81 @@ tweet picks included. No server change.
   makes People the user's source); an Account save sends every ticked source the server listed, those the app
   does not know included, and the last-source lock counts them (`AccountModel.isLastGleanSource`); the bookmark
   on tweet picks for every Glean user. Four more tests.
+
+## Glean's own switch in Account (Peter, 2026-12-04, A.147)
+
+Peter: "add the switch to iPhone pls". Until now the app had no Glean on/off switch, so the line under the last
+source in "What Glean reads" sent the user to the website. The app now has the web Account page's Glean row. No
+server change.
+
+- Who sees it: the web's rule, accounts inside Glean's rollout (`glean_available`, `AccountModel.showsGlean`). Its
+  value is `glean_enabled` (`gleanOn`): the user's choice, else the server's default from their X data.
+- Account: `AccountView.gleanRow`, after Default privacy as on the web: the pill switch of the source switches
+  (`LoorePillToggleStyle`), the label "Glean" beside it (the web has a label above an Off/On select), and the web's
+  helper text unchanged. "What Glean reads" sits under it and shows only while Glean is on. The last-source line is
+  the web's: "At least one source stays on while Glean is on. To stop gleaning, turn Glean off."
+- Saving: `saveGlean(on:)` sends `PUT /api/dashboard/user {glean_enabled}` and the answer replaces the user, as for
+  the source switches: the switch is disabled while it saves and shows the saved value; a refusal shows the
+  server's words ("Couldn't save your choice. Please try again." without them) under it. The web's save is silent;
+  the app does as its source switches do. While the Glean switch or a source switch saves, the others wait
+  (`gleanSaving`), so an earlier answer arriving last cannot undo a later change.
+- Every Glean control follows at once, without a restart. The home cards, the thread's Glean (and its model picker
+  and source list) and "Glean for this reflection" already read `app.capabilities`. New:
+  - Voice: a conversation started from the Glean card kept its Glean button whatever the switch said.
+    `VoiceTurnController.userGleans` (set by `AudioCenter` from the user) now gates `showsGleanButton`, so the Voice
+    screen's button and the lock screen's go when Glean is turned off and come back when it is turned on; a glean
+    already running keeps its "Gleaning" until the gleaning is in. A new thread recorded with Glean off is not sent
+    as a Glean thread (`entry`), as the server would not mark it either.
+  - Lock screen: it is not a view, so `AppState.replaceUser` / `didLoad` call `AudioCenter.gleanSettingChanged()`
+    when `capabilities.gleanEnabled` changes, which refreshes a Glean conversation's Live Activity.
+  - Text mode opened from the Glean card reads Glean when the entry is sent (`TextModeView.submit`), not when the
+    screen opened.
+- Test identifier: `account.glean`.
+- Tests: `GleanSwitchTests.swift` (`GleanSwitchAccountTests`: who sees it, the save and every control following it
+  on screens already open, a refused save, the switches waiting for each other, the lines, Text mode;
+  `GleanSwitchRenderingTests`: the Account screen drawn with Glean on and off, light and dark), four in
+  `VoiceTurnTests`. Seen in simulator renders of the Account screen (stubbed user); not run against a backend and not
+  on a phone.
+
+## One on/off control: the pill switch everywhere (Peter, 2026-12-04, A.149)
+
+Peter: "you added the glean on/off switch to iphone, it uses the toggle design. Now the UI is inconsistent, could you
+change the old on/off switches also to this toggle? Both iPhone and web". This is the iPhone half. No server change.
+
+- Changed (Account): External references, Public sharing and Craft mode were `SelectField`s with Off / On ("On
+  (experimental)" for the first two). They are now pill switches like Glean's: `AccountView.SettingSwitch`, one view for
+  Glean and the three (`LoorePillToggleStyle`; the name in the row-label style on the left, the switch on the right, the
+  name wraps at large text sizes and the switch keeps its size; VoiceOver reads the name and On / Off).
+- Kept for each: the field and request (`PUT /api/dashboard/user {external_content_enabled | public_sharing_enabled |
+  craft_mode}`, `AccountModel.saveSwitch`), who sees it (`external_content_available`, `share_v1_available`, everyone;
+  `AccountModel.shows`), disabled while saving, no confirmation (none of the selects asked; the More menu's craft
+  dialog stays in More), the web's helper texts unchanged ("Experimental." stays in the helpers of the first two; the
+  web words it there too, so "On (experimental)" has no other place). Craft mode shows `capabilities.craftMode`, as the
+  More menu does, and the device mirror follows the server's answer as before.
+- New, as the Glean switch does: a refused save shows a line under its switch (the server's words, else "Couldn't save
+  your choice. Please try again."; `AccountModel.switchErrors`) and the switch shows the saved value. The selects failed
+  silently, as the web's still do.
+- Glean and its sources (Peter, after seeing the web's version: "great"): while "What Glean reads" shows (Glean on,
+  inside the sources experiment), the Glean row, its failed-save line, its helper, a hairline with the caption "What
+  Glean reads" at its left end, the source rows with their notes and last-source line, and the sources' failed-save line
+  stand in one panel with the input boxes' look (`bgInput`, 1 pt `border`, `LooreRadius.control`, 14 × 12 pt inside;
+  `AccountForm.gleanPanel`). Otherwise Glean is a plain row like the other switches. Every switch outside the panel
+  keeps the panel's 14 pt inset on its right (`AccountLayout.panelInset`, the select fields' inner padding), so all the
+  switches stand in one column, under the selects' chevrons.
+- Already the pill switch, left as they are: the More menu's Light mode and Craft mode, the thread's Auto-generate, the
+  writing form's Agentic Reply and Auto-generate (`LabeledPillToggle`).
+- Left as they are, not on/off settings: the Voice section's "Sound while Loore thinks" (Soft / Very soft / Off),
+  Default privacy (Private / Public: two values, not on and off), Default AI usage, the home card's Voice / Text,
+  Search's Semantic / Keyword and Dates chips, "Show stored text", "Mark as read". "Start from your tweets" stays a
+  select: it has a third state, "Not answered yet", which a switch would show as No (the web keeps the select too). The
+  check boxes "Don't show this again" (public-reply dialog) and "Include replies" (Twitter import dialog) stay: each is
+  an option of its dialog, applied when its button is pressed, not a setting that saves on change.
+- `AccountView(anchor:model:)`: a test can draw a given model (the refused saves). `AccountRow` lost `labelView`, which
+  only the craft select used.
+- Test identifiers: `account.externalReferences`, `account.publicSharing`, `account.craftMode`, `account.gleanSources`
+  (the caption).
+- Tests: `AccountSwitchesTests.swift` (`AccountSwitchesTests`: who sees each switch, the value shown, the field and
+  request, nothing sent for no change or while saving, craft mode everywhere at once, a refused save's line and the
+  saved value, the panel's condition, the words; `AccountSwitchesRenderingTests`: the Account screen light and dark
+  with the panel, without it (Glean off; Glean on outside the experiment), with a refused Glean, source and External
+  references save, and at accessibility size 3). Seen in those renders; not run against a backend and not on a phone.

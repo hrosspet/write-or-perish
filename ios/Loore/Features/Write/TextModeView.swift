@@ -11,10 +11,6 @@ struct TextModeView: View {
     @Environment(AppState.self) private var app
     @State private var formToken = 0
 
-    /// A Glean session: the card's flag and the user's Glean (a copied link does
-    /// nothing for a user without it).
-    private var gleanEntry: Bool { glean && app.capabilities.gleanEnabled }
-
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
@@ -52,17 +48,23 @@ struct TextModeView: View {
         var config = NodeFormConfig(parentId: nil, hidePowerFeatures: !craft, hideAudioUpload: !craft,
                                     placeholder: "Type what's on your mind…")
         config.aiUsageFromGlobalDefault = true
-        let glean = gleanEntry
-        config.submitOverride = { [app] submission in try await Self.submit(submission, app: app, glean: glean) }
+        let fromGleanCard = glean
+        config.submitOverride = { [app] submission in
+            try await Self.submit(submission, app: app, glean: fromGleanCard)
+        }
         return config
     }
 
-    /// The page's own submit (web `WritePage.handleSubmit`). `glean` sends
-    /// `entry: "glean"` with the entry that starts the thread (typed or dictated).
+    /// The page's own submit (web `WritePage.handleSubmit`). `glean` (the Glean
+    /// card's flag) sends `entry: "glean"` with the entry that starts the thread
+    /// (typed or dictated) while the user gleans, read when it is sent: a copied
+    /// link does nothing for a user without Glean, and Glean turned off in Account
+    /// after the screen opened sends a plain entry.
     /// A public or circles entry asks for no automatic reply, whatever the stored
     /// auto-generate choice (which stays as it is).
     static func submit(_ s: NodeFormSubmission, app: AppState, glean: Bool = false,
                        defaults: UserDefaults = .standard) async throws -> NodeFormResult {
+        let glean = glean && app.capabilities.gleanEnabled
         if !s.aiUsage.allowsAI {
             app.toasts.show("Turning off auto-generate. AI usage on some nodes is turned off.", duration: 8)
             if let sid = s.streamingSessionId {

@@ -42,7 +42,7 @@ import {
   ReadWindowLine, ReadReplyTail, ReadCancelledLine, NewsWindowLine, WorldRisksWindowLine,
 } from "./ReadReply";
 import {
-  GLEAN_TITLES, PEOPLE, SOURCE_OF_PROMPT_KEY, chosenSource, gleanPath, gleanSourcesOf,
+  GLEAN_TITLES, PEOPLE, gleaningsSubline, SOURCE_OF_PROMPT_KEY, chosenSource, gleanPath, gleanSourcesOf,
   saveGleanSource,
 } from "../utils/gleanSources";
 
@@ -1785,7 +1785,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
             <h3 className="gleanings-title">{GLEANINGS_TITLE}</h3>
             {gleaningDone && pickIds.length > 0 && (
               <p className="gleanings-sub">
-                {`${pickIds.length} ${pickIds.length === 1 ? 'tweet' : 'tweets'} from today, chosen for what you said.`}
+                {gleaningsSubline(pickIds.length, node.glean_source)}
               </p>
             )}
           </div>

@@ -45,8 +45,16 @@ NEWS_FETCH_TIMEOUT_SECONDS = 15
 # The largest feed document read; a bigger one is refused. Ordinary
 # feeds are 20-500 KB.
 NEWS_MAX_BYTES = 2 * 1024 * 1024
+# A feed may set its own "max_bytes" in backend/news_feeds.py (LessWrong:
+# 8 MB, whole forum posts); every other feed keeps this limit.
 # The feed's description is cut here (a word boundary, then "…").
 NEWS_SUMMARY_CHARS = 600
+# A description longer than this (characters of raw markup) is cut here
+# before its markup is stripped. Stripping builds a tree of the whole
+# markup, about 60 times its size in memory, and only NEWS_TEXT_CHARS
+# (6000) characters of text are kept afterwards; 200,000 characters of
+# markup hold several times that much text even when it is dense in tags.
+NEWS_RAW_SUMMARY_CHARS = 200_000
 # A title is cut here (the column holds 512).
 NEWS_TITLE_CHARS = 300
 # A description of fewer words is a link label ("Comments", "Read more"),
@@ -265,12 +273,12 @@ def _refuse_declarations(body):
         raise FeedRefused("not XML") from e
 
 
-def parse_feed(body):
+def parse_feed(body, max_bytes=None):
     """The articles of a feed document (bytes), in the feed's order, as
     dicts of raw text: title, link, summary, author, date. Raises
     FeedRefused for a document Loore does not read (see the module
     docstring)."""
-    if len(body) > NEWS_MAX_BYTES:
+    if len(body) > (max_bytes or NEWS_MAX_BYTES):
         raise FeedRefused("too large")
     if _DECLARATION_RE.search(body):
         raise FeedRefused("DOCTYPE or ENTITY declaration")
@@ -303,7 +311,7 @@ def clean_article(raw, feed, now):
     published = parse_date(raw.get("date"), feed.get("utc_offset_hours", 0))
     if published is None or published > now + NEWS_FUTURE_SKEW:
         published = now
-    full = strip_html(raw.get("summary"))
+    full = strip_html((raw.get("summary") or "")[:NEWS_RAW_SUMMARY_CHARS])
     summary = cut(full, NEWS_SUMMARY_CHARS)
     if summary and (title_key(summary) == title_key(title)
                     or len(summary.split()) < NEWS_MIN_SUMMARY_WORDS):
@@ -332,12 +340,15 @@ def clean_article(raw, feed, now):
 
 # ── Fetching ───────────────────────────────────────────────────────────
 
-def fetch_feed(url, etag=None, last_modified=None, get=None):
+def fetch_feed(url, etag=None, last_modified=None, get=None,
+               max_bytes=None):
     """GET one feed. Returns (status, body, etag, last_modified): status
     "not_modified" (304, body None) or "ok". Raises for an HTTP error, a
-    timeout, or a body over NEWS_MAX_BYTES (FeedRefused)."""
+    timeout, or a body over max_bytes (NEWS_MAX_BYTES unless the feed
+    sets its own; FeedRefused)."""
     import requests
     get = get or requests.get
+    max_bytes = max_bytes or NEWS_MAX_BYTES
     headers = {"User-Agent": USER_AGENT, "Accept": ACCEPT}
     if etag:
         headers["If-None-Match"] = etag
@@ -350,12 +361,12 @@ def fetch_feed(url, etag=None, last_modified=None, get=None):
             return "not_modified", None, etag, last_modified
         resp.raise_for_status()
         declared = resp.headers.get("Content-Length")
-        if declared and declared.isdigit() and int(declared) > NEWS_MAX_BYTES:
+        if declared and declared.isdigit() and int(declared) > max_bytes:
             raise FeedRefused("too large")
         chunks, size = [], 0
         for chunk in resp.iter_content(chunk_size=65536):
             size += len(chunk)
-            if size > NEWS_MAX_BYTES:
+            if size > max_bytes:
                 raise FeedRefused("too large")
             chunks.append(chunk)
         return ("ok", b"".join(chunks), resp.headers.get("ETag"),
@@ -548,7 +559,7 @@ def collect_feed(feed, now, get=None):
     from backend.extensions import db
     from backend.models import NewsFeedState
     report = {"key": feed["key"], "title": feed["title"], "status": "error",
-              "new": 0, "listed": 0, "error": None}
+              "new": 0, "listed": 0, "error": None, "failing_since": None}
     try:
         state = db.session.get(NewsFeedState, feed["key"])
         if state is None:
@@ -558,8 +569,10 @@ def collect_feed(feed, now, get=None):
         if kind == "feed":
             status, body, etag, modified = fetch_feed(
                 feed["url"], etag=state.etag,
-                last_modified=state.last_modified, get=get)
-            raws = parse_feed(body) if status == "ok" else []
+                last_modified=state.last_modified, get=get,
+                max_bytes=feed.get("max_bytes"))
+            raws = (parse_feed(body, feed.get("max_bytes"))
+                    if status == "ok" else [])
         else:
             status, raws = SOURCE_READERS[kind](feed, now, get)
             etag = modified = None
@@ -572,6 +585,7 @@ def collect_feed(feed, now, get=None):
         state.etag = (etag or "")[:256] or None
         state.last_modified = (modified or "")[:64] or None
         state.last_ok_at = now
+        state.first_failed_at = None
         state.last_new_items = report["new"]
         db.session.commit()
         report["status"] = status
@@ -590,7 +604,11 @@ def collect_feed(feed, now, get=None):
         state.last_fetched_at = now
         state.last_status = "error"
         state.last_error = report["error"]
+        if state.first_failed_at is None:
+            state.first_failed_at = now
+        since = state.last_ok_at or state.first_failed_at
         db.session.commit()
+        report["failing_since"] = since
     except Exception as e:  # noqa: BLE001 - the report still says it
         from backend.utils import soft_limit
         soft_limit.reraise(e)
@@ -598,6 +616,67 @@ def collect_feed(feed, now, get=None):
         log.warning("News feed %s: its failure was not recorded (%s)",
                     feed["key"], type(e).__name__)
     return report
+
+
+# A source with no successful fetch for this long is reported to Sentry
+# (alert_failing_feeds), once per feed per FEED_ALERT_REPEAT_SECONDS.
+# Heuristic: a feed that fails a few runs in a row is usually a passing
+# outage; a day is long enough to skip those and short enough to notice
+# a source that was removed, moved or grew past its size limit.
+FEED_FAILING_AFTER = timedelta(hours=24)
+FEED_ALERT_REPEAT_SECONDS = 24 * 3600
+FEED_ALERT_PREFIX = "loore:news-feed-failing:"
+FEED_ALERT_FINGERPRINT = "news-feed-failing"
+
+
+def describe_duration(delta):
+    """"3 hours", "1 day", "2 days": the whole units of a timedelta."""
+    hours = int(delta.total_seconds() // 3600)
+    if hours >= 48 or (hours >= 24 and hours % 24 == 0):
+        n, unit = hours // 24, "day"
+    else:
+        n, unit = hours, "hour"
+    return f"{n} {unit}{'' if n == 1 else 's'}"
+
+
+def alert_failing_feeds(reports, now=None, config=None):
+    """Send one Sentry message for each feed in *reports* (collect's) that
+    has had no success for FEED_FAILING_AFTER, at most one per feed per
+    FEED_ALERT_REPEAT_SECONDS (claimed in Redis through
+    provider_alerts.claim, as the other alerts; without Redis, per
+    process). The message holds only the feed's key, its short error
+    label and the duration; the fingerprint makes one issue per feed.
+    Never raises. Returns the keys reported."""
+    now = now or datetime.utcnow()
+    reported = []
+    try:
+        if config is None:
+            from flask import current_app
+            config = current_app.config
+        from backend.utils.provider_alerts import claim
+        import sentry_sdk
+        for r in reports:
+            since = r.get("failing_since")
+            if r.get("status") != "error" or since is None:
+                continue
+            if now - since < FEED_FAILING_AFTER:
+                continue
+            if not claim((r["key"],), FEED_ALERT_REPEAT_SECONDS, config,
+                         prefix=FEED_ALERT_PREFIX):
+                continue
+            with sentry_sdk.new_scope() as scope:
+                scope.fingerprint = [FEED_ALERT_FINGERPRINT, r["key"]]
+                scope.set_tag("news_feed", r["key"])
+                sentry_sdk.capture_message(
+                    f"News feed {r['key']} is failing: {r['error']}, "
+                    f"no success for {describe_duration(now - since)}",
+                    level="warning")
+            reported.append(r["key"])
+    except Exception as e:  # noqa: BLE001 - an alert never fails a fetch
+        from backend.utils import soft_limit
+        soft_limit.reraise(e)
+        log.warning("News feed alert failed: %s", type(e).__name__)
+    return reported
 
 
 def collect(feeds=None, now=None, get=None):

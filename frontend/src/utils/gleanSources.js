@@ -45,6 +45,29 @@ export const GLEAN_TITLES = {
     + 'profile and your intentions',
 };
 
+// What a gleaning's picks are called by the source it read (the iPhone's
+// `GleanSources.pickNoun(source:)`): a tweet, an article, an item.
+const PICK_NOUN_OF_SOURCE = { [NEWS]: 'article', [WORLD_RISKS]: 'item' };
+export const pickNounOfSource = (source) => PICK_NOUN_OF_SOURCE[source] || 'tweet';
+
+/** "2 articles from today, chosen for what you said." */
+export const gleaningsSubline = (picks, source) => {
+  const noun = pickNounOfSource(source);
+  return `${picks} ${picks === 1 ? noun : `${noun}s`} from today, chosen for what you said.`;
+};
+
+/** The tag a glean's prompt card wears: "Glean: News", "Glean: World
+ * risks", and for People "Glean: People" when the viewer has several
+ * sources (*several*), else plain "Glean": with one source there is
+ * nothing to tell apart, and "People" is a name they have not met.
+ * Null for any other prompt. */
+export const gleanPromptTag = (promptKey, several = false) => {
+  const source = SOURCE_OF_PROMPT_KEY[promptKey];
+  if (!source) return null;
+  if (source === PEOPLE && !several) return 'Glean';
+  return `Glean: ${SOURCE_NAMES[source]}`;
+};
+
 /** The sources the Glean menus offer *user*: [{key, name}]. */
 export const gleanSourcesOf = (user) => {
   if (!user) return [];

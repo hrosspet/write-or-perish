@@ -482,6 +482,37 @@ def test_a_forum_feed_carries_its_text(app):
     assert len(row.summary) <= nf.NEWS_SUMMARY_CHARS
 
 
+def _big_feed(item_bytes):
+    return ("<?xml version='1.0'?><rss version='2.0'><channel><item>"
+            "<title>A very long post</title>"
+            "<link>https://forum.example/p/long</link>"
+            f"<description>{'word ' * (item_bytes // 5)}</description>"
+            "<pubDate>Wed, 02 Dec 2026 10:30:00 +0000</pubDate>"
+            "</item></channel></rss>").encode()
+
+
+def test_a_feed_over_the_default_limit_is_refused_unless_it_sets_its_own(app):
+    big = _big_feed(3 * 1024 * 1024)
+    feed = {"key": "long", "title": "Long", "url": "https://forum.example/f"}
+    report = nf.collect([feed], now=NOW,
+                        get=_getter({feed["url"]: big}))["feeds"]
+    assert report[0]["error"] and "too large" in report[0]["error"]
+    own = dict(feed, max_bytes=8 * 1024 * 1024)
+    report = nf.collect([own], now=NOW,
+                        get=_getter({feed["url"]: big}))["feeds"]
+    assert report[0]["new"] == 1
+    # also when only the declared length is over the default
+    resp = _Resp(200, big, {"Content-Length": str(len(big))})
+    assert nf.fetch_feed(feed["url"], get=lambda *a, **k: resp,
+                         max_bytes=8 * 1024 * 1024)[0] == "ok"
+
+
+def test_the_lesswrong_feed_has_a_larger_limit_and_no_other_does():
+    from backend.news_feeds import NEWS_FEEDS
+    own = {f["key"]: f["max_bytes"] for f in NEWS_FEEDS if "max_bytes" in f}
+    assert own == {"lesswrong": 8 * 1024 * 1024}
+
+
 def test_a_source_that_is_off_is_not_read(app, monkeypatch):
     from backend import news_feeds as listed
     seen = []
@@ -592,7 +623,8 @@ def test_the_beat_job_collects_while_the_switch_is_on(app, monkeypatch):
         "pruned": 1})
     app.config["NEWS_GLEAN_V1"] = True
     assert mod.fetch_news_feeds() == {
-        "status": "ok", "feeds": 2, "failed": ["b"], "new": 3, "pruned": 1}
+        "status": "ok", "feeds": 2, "failed": ["b"], "new": 3, "pruned": 1,
+        "alerted": []}
 
 
 def test_the_beat_job_says_when_another_run_holds_the_lock(app, monkeypatch):
@@ -620,3 +652,163 @@ def test_the_beat_entry_runs_every_30_minutes():
                 assert values["schedule"].value == 1800.0
                 return
     raise AssertionError("no fetch-news-feeds beat entry")
+
+
+def test_a_huge_description_is_cut_before_its_markup_is_stripped(monkeypatch):
+    """A forum post of several MB: only the first NEWS_RAW_SUMMARY_CHARS
+    of its markup reach strip_html, and the stored text is as before."""
+    seen = []
+    real = nf.strip_html
+
+    def spy(text):
+        seen.append(len(text or ""))
+        return real(text)
+
+    monkeypatch.setattr(nf, "strip_html", spy)
+    body = "<p>" + ("word " * 20) + "</p>"
+    raw = {"title": "A long post", "link": "https://example.org/p/1",
+           "summary": body * 30000, "date": None}
+    article = nf.clean_article(
+        raw, {"key": "forum", "text_from_feed": True}, datetime(2026, 12, 4))
+    assert max(seen) <= nf.NEWS_RAW_SUMMARY_CHARS
+    assert len(article["text"]) == 6000
+    assert article["text"].startswith("word word")
+
+
+def test_a_body_over_a_feeds_own_limit_is_refused():
+    """A feed with its own max_bytes is still refused above it."""
+    with pytest.raises(nf.FeedRefused):
+        nf.parse_feed(b"<rss>" + b" " * 2048 + b"</rss>", max_bytes=1024)
+
+
+# --- a source that keeps failing is reported to Sentry, once a day ---------
+
+class _FakeSentry:
+    """Stands in for sentry_sdk: records the messages and fingerprints."""
+    def __init__(self):
+        self.messages = []
+        self.fingerprints = []
+
+    def new_scope(self):
+        fake = self
+
+        class Scope:
+            fingerprint = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def set_tag(self, *a):
+                pass
+        scope = Scope()
+        fake._scope = scope
+        return scope
+
+    def capture_message(self, message, level=None):
+        self.messages.append(message)
+        self.fingerprints.append(self._scope.fingerprint)
+
+
+@pytest.fixture
+def sentry(monkeypatch):
+    from backend.utils import provider_alerts
+    provider_alerts._local_claims.clear()
+    fake = _FakeSentry()
+    monkeypatch.setitem(sys.modules, "sentry_sdk", fake)
+    yield fake
+    provider_alerts._local_claims.clear()
+
+
+def _fail_run(now, key_feed=FEED):
+    get = _getter({key_feed["url"]: _Resp(403, b"secret body")})
+    return nf.collect([key_feed], now=now, get=get)["feeds"]
+
+
+def test_a_feed_failing_under_24_hours_is_not_reported(app, sentry):
+    nf.collect([FEED], now=NOW, get=_getter({FEED["url"]: RSS}))
+    reports = _fail_run(NOW + timedelta(hours=23, minutes=30))
+    assert nf.alert_failing_feeds(
+        reports, NOW + timedelta(hours=23, minutes=30)) == []
+    assert sentry.messages == []
+
+
+def test_a_feed_failing_over_24_hours_is_reported_once_a_day(app, sentry):
+    nf.collect([FEED], now=NOW, get=_getter({FEED["url"]: RSS}))
+    later = NOW + timedelta(hours=26)
+    reports = _fail_run(later)
+    assert nf.alert_failing_feeds(reports, later) == ["example"]
+    assert sentry.messages == [
+        "News feed example is failing: HTTPError 403, "
+        "no success for 26 hours"]
+    assert sentry.fingerprints == [["news-feed-failing", "example"]]
+    assert "secret" not in sentry.messages[0]
+    # The next run, 30 minutes later: the claim holds.
+    again = later + timedelta(minutes=30)
+    assert nf.alert_failing_feeds(_fail_run(again), again) == []
+    assert len(sentry.messages) == 1
+
+
+def test_a_feed_that_never_worked_counts_from_its_first_failure(app, sentry):
+    nf.collect([FEED], now=NOW, get=_getter({FEED["url"]: _Resp(403, b"")}))
+    assert _db.session.get(NewsFeedState, "example").first_failed_at == NOW
+    later = NOW + timedelta(days=2, hours=1)
+    reports = _fail_run(later)
+    # The streak began at the first failure, not at the latest one.
+    assert _db.session.get(NewsFeedState, "example").first_failed_at == NOW
+    assert nf.alert_failing_feeds(reports, later) == ["example"]
+    assert sentry.messages[0].endswith("no success for 2 days")
+
+
+def test_a_recovered_feed_is_not_reported_and_clears_its_streak(app, sentry):
+    _fail_run(NOW)
+    later = NOW + timedelta(days=2)
+    reports = nf.collect([FEED], now=later,
+                         get=_getter({FEED["url"]: RSS}))["feeds"]
+    assert reports[0]["status"] == "ok"
+    assert nf.alert_failing_feeds(reports, later) == []
+    assert _db.session.get(NewsFeedState, "example").first_failed_at is None
+    assert sentry.messages == []
+
+
+def test_redis_down_does_not_fail_the_alert_or_the_fetch(app, sentry,
+                                                         monkeypatch):
+    from backend.utils import provider_alerts
+
+    def down(config):
+        raise ConnectionError("redis down")
+    monkeypatch.setattr(provider_alerts, "_redis", down)
+    nf.collect([FEED], now=NOW, get=_getter({FEED["url"]: RSS}))
+    later = NOW + timedelta(hours=30)
+    reports = _fail_run(later)
+    assert nf.alert_failing_feeds(reports, later) == ["example"]
+    # Sentry itself failing is swallowed too.
+    monkeypatch.setattr(provider_alerts, "claim", down)
+    assert nf.alert_failing_feeds(reports, later) == []
+
+
+def test_the_beat_job_reports_a_failing_feed_while_the_switch_is_on(
+        app, sentry, monkeypatch):
+    mod = _news_task_module(app)
+    nf.collect([FEED], now=NOW, get=_getter({FEED["url"]: RSS}))
+    stale = datetime.utcnow() - timedelta(days=3)
+    state = _db.session.get(NewsFeedState, "example")
+    state.last_ok_at = stale
+    _db.session.commit()
+    monkeypatch.setattr(
+        "backend.news_feeds.enabled_feeds", lambda: [FEED])
+    monkeypatch.setattr(nf, "fetch_feed", MagicMock(
+        side_effect=ConnectionError("x")))
+    app.config["NEWS_GLEAN_V1"] = True
+    result = mod.fetch_news_feeds()
+    assert result["alerted"] == ["example"]
+    app.config["NEWS_GLEAN_V1"] = False
+    assert mod.fetch_news_feeds() == {"status": "off"}
+
+
+def test_describe_duration():
+    assert nf.describe_duration(timedelta(hours=25)) == "25 hours"
+    assert nf.describe_duration(timedelta(hours=24)) == "1 day"
+    assert nf.describe_duration(timedelta(hours=50)) == "2 days"

@@ -9,7 +9,8 @@ a single user's rebuild can't be parallel-batched. Instead:
 - ``poll_profile_batches`` (~60s) collects finished batches, saves each result
   (advancing that user's chain via the same ``_save_profile`` the sync path
   uses), enqueues the next step (next chunk → integration → done), and submits
-  the next cohort batch.
+  the next cohort batch (in several batches when the next steps pass
+  PROFILE_BATCH_MAX_BYTES).
 
 State = ProfileBatchJob (the batch envelope + per-item metadata to route
 results back) + the per-chunk UserProfile rows (the resume cursor) + the
@@ -838,6 +839,26 @@ def _apply_merge(user, item, response, submitted_at):
         chunk_num=item.get("chunk_num") or 1)
 
 
+def _keep_first_step(b, seen_users, seen_ids):
+    """Invariant: ONE in-flight step per user on the chained path. False
+    for a duplicate custom_id (OpenAI rejects the whole batch) and for an
+    extra step of a user already seen (they'd race each other on the
+    chain): the first built is kept. A window set's items (meta "set",
+    #545) are independent of each other: one user's windows, groups and
+    final go out together. ``seen_users`` and ``seen_ids`` are the
+    caller's, updated here: one submission's, or a whole pass's when it
+    sends in slices (_RequestSlices)."""
+    uid, cid = b["meta"]["user_id"], b["request"]["custom_id"]
+    chained = "set" not in b["meta"]
+    if cid in seen_ids or (chained and uid in seen_users):
+        logger.warning(f"Dropping duplicate batch request {cid} for user {uid}")
+        return False
+    if chained:
+        seen_users.add(uid)
+    seen_ids.add(cid)
+    return True
+
+
 def _submit_requests(built, keys):
     """Group built requests by provider, submit one batch per provider/model,
     persist a ProfileBatchJob per returned batch id, and set guards.
@@ -849,22 +870,8 @@ def _submit_requests(built, keys):
     account reason (#369): a spend limit or a revoked key says nothing about
     the requests, and an outage spanning three hourly seeds would otherwise
     move every unpinned batch user to the full-price path for good."""
-    # Invariant: ONE in-flight step per user on the chained path. Drop
-    # duplicate custom_ids (OpenAI rejects the whole batch) and extra steps
-    # for the same user (they'd race each other on the chain); keep the
-    # first built. A window set's items (meta "set", #545) are independent
-    # of each other: one user's windows, groups and final go out together.
-    seen_users, seen_ids, unique = set(), set(), []
-    for b in built:
-        uid, cid = b["meta"]["user_id"], b["request"]["custom_id"]
-        chained = "set" not in b["meta"]
-        if cid in seen_ids or (chained and uid in seen_users):
-            logger.warning(f"Dropping duplicate batch request {cid} for user {uid}")
-            continue
-        if chained:
-            seen_users.add(uid)
-        seen_ids.add(cid); unique.append(b)
-    built = unique
+    seen_users, seen_ids = set(), set()
+    built = [b for b in built if _keep_first_step(b, seen_users, seen_ids)]
     if not built:
         return 0
     # The users whose writing these requests read: a user whose entries
@@ -1005,6 +1012,103 @@ def _hold_unsent(items):
             u.profile_batch_pending = False
     db.session.commit()
     _hold_work(i["user_id"] for i in items if i.get("kind") != "intentions")
+
+
+class _RequestSlices:
+    """Built requests of one seeder or poller pass, sent in slices of
+    PROFILE_BATCH_MAX_BYTES (15 MB), as a window build sends its windows
+    (profile_windows._Submission): the pass holds the requests of one
+    slice at a time, not those of every user it builds for.
+
+    A request joins the slice being filled. When it would take the slice
+    past the limit, the slice goes out first and the request starts the
+    next one; a slice that reaches the limit goes out at once, so a
+    request larger than the limit by itself goes out alone. Each slice is
+    one _submit_requests call: its own batch per provider and model, its
+    own ProfileBatchJob, and its own handling of a failed submission
+    (users not in flight, an attempt counted unless the refusal was for
+    an account reason or a full queue, the work held for the hourly
+    seeder). The slices sent before a failed one stay in flight and the
+    ones after it go out as usual. The one-step-per-user rule
+    (_keep_first_step) spans the slices, as it spanned the one
+    submission before.
+
+    When a slice's submission raises (the task's soft time limit; the
+    batches created before it are recorded and _submit_requests holds
+    the rest of that slice), the pass sends nothing more: ``finish``
+    holds what was built and not sent (_hold_unsent)."""
+
+    def __init__(self, keys):
+        from backend.tasks import profile_windows
+        self.keys = keys
+        self.max_bytes = int(profile_windows._setting(
+            "PROFILE_BATCH_MAX_BYTES", profile_windows.DEFAULT_BATCH_MAX_BYTES))
+        # The size measure a window build's slices use.
+        self._bytes = profile_windows._request_bytes
+        self.built, self.size = [], 0    # the slice being filled
+        self.sent = 0                    # requests put in flight
+        self.stopped = False             # a slice's submission raised
+        self._users, self._ids = set(), set()
+
+    def add(self, req):
+        if not _keep_first_step(req, self._users, self._ids):
+            return
+        size = self._bytes(req["request"])
+        if self.built and self.size + size > self.max_bytes:
+            # The request is kept before the full slice goes out, so
+            # ``finish`` holds it if that submission raises.
+            full, self.built, self.size = self.built, [req], size
+            self._submit(full)
+        else:
+            self.built.append(req)
+            self.size += size
+        if self.size >= self.max_bytes:
+            self.send()
+
+    def add_all(self, reqs):
+        """Add ``reqs`` in order, taking each out of the caller's list as
+        it is added: what a raised submission leaves there is unsent."""
+        while reqs and not self.stopped:
+            self.add(reqs.pop(0))
+
+    def send(self):
+        """Send the slice being filled (also an empty one: _submit_requests
+        returns 0 for it, as the single submission did); returns the
+        requests the pass has put in flight."""
+        built, self.built, self.size = self.built, [], 0
+        self._submit(built)
+        return self.sent
+
+    def _submit(self, built):
+        try:
+            self.sent += _submit_requests(built, self.keys)
+        except Exception:
+            self.stopped = True
+            raise
+
+    def finish(self, rest=None):
+        """The end of the pass: ``rest`` (built, not yet added; emptied
+        here) joins the slices and the last slice goes out. After a
+        slice's submission raised, nothing more goes out: the requests
+        built and not sent are held for a later pass, with no attempt
+        counted, as _submit_requests holds what the soft time limit kept
+        from going out."""
+        rest = rest if rest is not None else []
+        try:
+            self.add_all(rest)
+            if not self.stopped:
+                self.send()
+        finally:
+            if self.stopped:
+                unsent = self.built + rest
+                self.built, self.size = [], 0
+                del rest[:]
+                # A submission that raised for another reason than the
+                # soft limit (which commits before it raises) may have
+                # left the session failed.
+                db.session.rollback()
+                _hold_unsent([b["meta"] for b in unsent])
+        return self.sent
 
 
 def _notify_prefill_complete(user):
@@ -1216,11 +1320,12 @@ def _seed_profile_batches(users=None, ignore_backoff=False,
     import_settling); an immediate seed the admin sends (Build profile,
     pre-fill) does not wait for them.
 
-    The requests go out in slices of PROFILE_BATCH_MAX_BYTES, as a window
-    build's do (profile_windows._Submission): a slice is submitted as soon
-    as the requests built since the last one reach that size, so the pass
-    holds the prompts of one slice at a time, not those of every user it
-    builds for. A pass below that size submits once, at its end."""
+    The requests go out in slices of PROFILE_BATCH_MAX_BYTES
+    (_RequestSlices), as a window build's do (profile_windows._Submission):
+    a slice is submitted as soon as the next request would take it past
+    that size, so the pass holds the prompts of one slice at a time, not
+    those of every user it builds for. A pass below that size submits
+    once, at its end."""
     from backend.tasks import profile_windows
     from backend.utils.spend import refresh_spend_carry, user_is_capped
     config = current_app.config
@@ -1229,9 +1334,7 @@ def _seed_profile_batches(users=None, ignore_backoff=False,
         return 0
     keys = apply_batch_key_override(
         get_api_keys_for_usage(config, 'chat'), config)
-    max_bytes = int(profile_windows._setting(
-        "PROFILE_BATCH_MAX_BYTES", profile_windows.DEFAULT_BATCH_MAX_BYTES))
-    built, built_bytes, submitted = [], 0, 0
+    slices = _RequestSlices(keys)
     # The hourly pass and an import's seed wait for the imports to stop.
     wait_for_imports = users is None or after_import
     if users is None:
@@ -1323,17 +1426,13 @@ def _seed_profile_batches(users=None, ignore_backoff=False,
             user.profile_seed_error = None
             db.session.commit()
         if req:
-            built.append(req)   # a submitted step releases the hold
-            built_bytes += profile_windows._request_bytes(req["request"])
-            if built_bytes >= max_bytes:
-                submitted += _submit_requests(built, keys)
-                built, built_bytes = [], 0
+            slices.add(req)   # a submitted step releases the hold
         elif user_is_capped(user):
             _hold_for_cap(user)   # the builder's own check blocked them
         else:
             _release_cap_hold(user)
             _release_work_hold(user)
-    return submitted + _submit_requests(built, keys)
+    return slices.finish()
 
 
 @celery.task(bind=True, max_retries=20, default_retry_delay=30)
@@ -1393,12 +1492,27 @@ def poll_profile_batches():
 
 
 def _poll_profile_batches():
-    """Impl — runs inside an active app context (testable directly)."""
+    """Impl — runs inside an active app context (testable directly).
+
+    The next steps go out in slices of PROFILE_BATCH_MAX_BYTES
+    (_RequestSlices), as the seeder's requests do: a job's next steps
+    join the slices once the job is handled (collected, failed or left
+    pending, and committed), and a slice goes out as soon as the next
+    step would take it past that size. So the pass holds one slice and
+    the next steps of the job being handled, not those of every job it
+    collects. A slice is never sent while a job is being handled: the
+    job's row is still pending then, and _submit_requests reads the
+    pending jobs (_queue_holds_others, _hold_unsent). Whatever ends the
+    pass, what is built goes out at its end, as before; after a slice's
+    submission raised (the soft time limit), nothing more goes out, the
+    rest is held for a later pass, and the jobs not reached wait for the
+    next poll."""
     from backend.utils.spend import user_is_capped
     config = current_app.config
     keys = apply_batch_key_override(
         get_api_keys_for_usage(config, 'chat'), config)
-    next_built = []
+    slices = _RequestSlices(keys)
+    next_built = []   # the next steps of the job being handled
     jobs = ProfileBatchJob.query.filter_by(status="pending").all()
     now = datetime.utcnow()
     live = [j for j in jobs if now - j.submitted_at <= BATCH_STALE_AFTER]
@@ -1412,6 +1526,9 @@ def _poll_profile_batches():
         if live else {}
     try:
         for job in jobs:
+            # The job before this one is handled: its next steps join the
+            # slices, and a full slice goes out.
+            slices.add_all(next_built)
             try:
                 if datetime.utcnow() - job.submitted_at > BATCH_STALE_AFTER:
                     _fail_job(job, "stale")
@@ -1592,7 +1709,8 @@ def _poll_profile_batches():
                         db.session.commit()
                         continue
                     if nxt:
-                        next_built.append(nxt)   # stays pending; re-submitted below
+                        # Stays pending; submitted once this job is handled.
+                        next_built.append(nxt)
                     else:
                         user.profile_batch_pending = False
                         if (item.get("kind") in ("chunk", "merge")
@@ -1667,4 +1785,4 @@ def _poll_profile_batches():
                 logger.error(f"Profile batch {job.batch_id}: handling it "
                              f"failed: {describe_exception(e)}")
     finally:
-        _submit_requests(next_built, keys)
+        slices.finish(next_built)

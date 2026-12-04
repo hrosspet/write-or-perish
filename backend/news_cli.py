@@ -38,7 +38,8 @@ def news_fetch_command(feed_keys):
     """Fetch the news feeds once and print per-feed counts."""
     from backend.models import NewsItem
     from backend.news_feeds import NEWS_FEEDS, enabled_feeds
-    from backend.utils.news_feeds import collect
+    from backend.utils.news_feeds import (
+        FEED_FAILING_AFTER, collect, describe_duration)
     # Every source that is on; a source named with --feed even when off.
     feeds = enabled_feeds()
     if feed_keys:
@@ -55,7 +56,12 @@ def news_fetch_command(feed_keys):
             "news-fetch); try again when it has finished")
     for r in result["feeds"]:
         if r["status"] == "error":
-            click.echo(f"{r['key']:24s} FAILED  {r['error']}")
+            line = f"{r['key']:24s} FAILED  {r['error']}"
+            since = r.get("failing_since")
+            if since and datetime.utcnow() - since >= FEED_FAILING_AFTER:
+                line += ("  (no success for "
+                         f"{describe_duration(datetime.utcnow() - since)})")
+            click.echo(line)
         elif r["status"] == "not_modified":
             click.echo(f"{r['key']:24s} not modified")
         else:

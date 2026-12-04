@@ -2907,6 +2907,10 @@ class NewsFeedState(db.Model):
     last_modified = db.Column(db.String(64), nullable=True)
     last_fetched_at = db.Column(db.DateTime, nullable=True)
     last_ok_at = db.Column(db.DateTime, nullable=True)
+    # When the current streak of failed runs began; cleared by a success.
+    # Only the alert for a source that keeps failing reads it, and only
+    # for a feed that never succeeded (else last_ok_at starts the streak).
+    first_failed_at = db.Column(db.DateTime, nullable=True)
     # 'ok' | 'not_modified' | 'error'; the error is a short label
     # (exception type or HTTP status), never a response body.
     last_status = db.Column(db.String(16), nullable=True)

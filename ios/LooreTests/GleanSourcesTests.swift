@@ -118,6 +118,9 @@ final class GleanSourcesModelTests: XCTestCase {
         XCTAssertEqual(BubblePreview.promptLabel("read"), "Glean")
         XCTAssertEqual(BubblePreview.promptLabel("read_thread"), "Glean")
         XCTAssertEqual(BubblePreview.promptLabel("read_news"), "Glean: News")
+        XCTAssertEqual(BubblePreview.promptLabel("read", severalSources: true), "Glean: People")
+        XCTAssertEqual(BubblePreview.promptLabel("read_thread", severalSources: true), "Glean: People")
+        XCTAssertEqual(BubblePreview.promptLabel("read_news", severalSources: true), "Glean: News")
         XCTAssertEqual(BubblePreview.promptLabel("read_world_risks"), "Glean: World risks")
         XCTAssertEqual(BubblePreview.promptLabel("voice"), "Voice")
     }

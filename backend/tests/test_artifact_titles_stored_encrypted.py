@@ -259,9 +259,21 @@ def test_the_models_index_is_the_same_text_as_with_plain_columns(app):
                for line in encrypted.splitlines())
 
 
-def test_the_export_names_the_artifact_the_same_for_a_row_from_before(app):
+def test_the_export_names_the_artifact_the_same_for_a_row_from_before(
+        app, monkeypatch):
+    from datetime import datetime as real_datetime
     from backend.models import Node, NodeContextArtifact
+    from backend.routes import export_data
     from backend.routes.export_data import build_user_export_content
+
+    # The export prints its own date to the second. The two exports below
+    # are compared whole, so the clock is held still for them: built a
+    # second apart they would differ in that line only.
+    class _HeldClock(real_datetime):
+        @classmethod
+        def utcnow(cls):
+            return real_datetime(2026, 12, 4, 9, 39, 7)
+    monkeypatch.setattr(export_data, "datetime", _HeldClock)
     user = User.query.first()
     art = _artifact()
     node = Node(user_id=user.id, human_owner_id=user.id, node_type="user",
