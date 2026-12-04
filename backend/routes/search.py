@@ -1,17 +1,29 @@
 import html
+import logging
+import time
 import unicodedata
 from datetime import datetime
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 from flask_login import login_required, current_user
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_
+from sqlalchemy.orm import selectinload
+from backend.config import Config
 from backend.models import (
     ExternalItem, Node, NodeContextArtifact,
 )
 from backend.extensions import db
+from backend.utils.encryption import (
+    DEK_PREFETCH_CONCURRENCY, key_service_unavailable, prefetch_deks,
+)
 from backend.utils.timefmt import iso_utc
 
 search_bp = Blueprint("search_bp", __name__)
+logger = logging.getLogger(__name__)
+
+# The clock the keyword scan's time budget is measured with (a test
+# replaces it with a fake one).
+_clock = time.monotonic
 
 # Search by meaning sends the search words to an embedding model, so an
 # account whose Default AI usage is None has no search (Peter, 2026-11-13:
@@ -166,13 +178,228 @@ def _external_result(item, content, score, snippet=None):
     }
 
 
-def _external_keyword_search(q, dt_from, dt_to, page, per_page):
+# ---------------------------------------------------------------------------
+# Keyword scan (GET /api/search with q)
+#
+# Each entry has its own data key, and unwrapping one is a key-service
+# call (~80 ms). The scan reads the caller's rows newest first, a batch
+# of KEYWORD_SEARCH_BATCH_ROWS at a time (keyset on the sort date and id,
+# never all rows at once), unwraps each key group's data keys together
+# with the batched helper (encryption.prefetch_deks, 8 in flight), then
+# decrypts and matches row by row exactly as before. It stops at a full
+# page, when KEYWORD_SEARCH_BUDGET_SECONDS have passed since the request
+# started, or at the end of the rows, and answers with a cursor the
+# client continues from ("Search further"). Nothing is stored between
+# requests: no index, no cache of results, no task.
+#
+# Order: the sort date descending with rows without a date after all
+# dated rows, then id descending. The cursor names the last row the scan
+# covered, "<sort date ISO>|<id>", or "null|<id>" for a row without a
+# date; the next request starts after it, so rows that share a date are
+# neither repeated nor skipped.
+# ---------------------------------------------------------------------------
+
+KEYWORD_SEARCH_REFUSED_KEY_SERVICE = (
+    "Search could not read your entries just now. Try again in a minute.")
+
+
+class _KeyServiceUnavailable(Exception):
+    """The key service did not answer: the search ends with a 503."""
+
+
+def _setting(key):
+    """A keyword-search setting of the app's config, else its default in
+    config.py (an app built without it, as in some tests)."""
+    value = current_app.config.get(key)
+    return getattr(Config, key) if value in (None, "") else value
+
+
+def _normalized(text):
+    """What a keyword is matched against: case- and diacritics-folded."""
+    return _strip_diacritics(text).lower()
+
+
+def _encode_cursor(key):
+    sort_date, row_id = key
+    return f"{sort_date.isoformat() if sort_date else 'null'}|{row_id}"
+
+
+def _decode_cursor(raw):
+    """(sort date or None, id) from a cursor; ValueError if malformed."""
+    sort_date, sep, row_id = raw.rpartition("|")
+    if not sep:
+        raise ValueError("no separator")
+    return (None if sort_date == "null"
+            else datetime.fromisoformat(sort_date)), int(row_id)
+
+
+def _scan_order(sort, ident):
+    """Newest first, rows without a date last (the same in Postgres and
+    sqlite, whose defaults for NULL differ), then by id."""
+    return (sort.is_(None), sort.desc(), ident.desc())
+
+
+def _after(sort, ident, key):
+    """Rows after *key* in _scan_order."""
+    sort_date, row_id = key
+    if sort_date is None:
+        return and_(sort.is_(None), ident < row_id)
+    return or_(sort < sort_date,
+               and_(sort == sort_date, ident < row_id),
+               sort.is_(None))
+
+
+class _Scan:
+    """What one request's scan found and how far it got."""
+
+    def __init__(self, start_key, q, date_of, haystack_of, kind):
+        self.wanted = _normalized(q)
+        self.date_of = date_of
+        self.haystack_of = haystack_of
+        self.kind = kind
+        self.found = []            # (row, decrypted text)
+        self.key = start_key       # the last row covered, as a cursor key
+        self.covered = 0
+        self.unreadable = 0
+        self.exhausted = False
+        self.back_to = start_key[0] if start_key else None
+        self.undated_seen = bool(start_key) and start_key[0] is None
+
+    def read(self, row):
+        """Decrypt *row*, keep it if it matches, and move past it."""
+        try:
+            text = row.get_content() or ""
+        except Exception as exc:  # noqa: BLE001 - sorted below
+            if key_service_unavailable(exc):
+                raise _KeyServiceUnavailable() from exc
+            self.unreadable += 1
+            # The id and the error's type only: never text or the query.
+            logger.warning("Keyword search skipped an unreadable %s %s (%s)",
+                           self.kind, row.id, type(exc).__name__)
+        else:
+            if self.wanted in _normalized(self.haystack_of(row, text)):
+                self.found.append((row, text))
+        row_date = self.date_of(row)
+        self.key = (row_date, row.id)
+        self.covered += 1
+        if row_date is not None:
+            self.back_to = row_date
+        else:
+            self.undated_seen = True
+
+
+def _keyword_scan(base_query, sort, ident, date_of, haystack_of, q,
+                  per_page, start_key, started, kind, load_options=()):
+    """Scan *base_query* (filtered in SQL, unordered) after *start_key* for
+    rows whose haystack_of(row, text) contains *q*; see the block comment
+    above. *date_of(row)* is the row's value of *sort*. Raises
+    _KeyServiceUnavailable when the key service is out of reach; a row
+    whose text does not decrypt for any other reason is skipped and
+    counted in `unreadable`. *load_options* go on each batch's query
+    (eager loads that keep the per-row reads free of queries)."""
+    deadline = started + float(_setting("KEYWORD_SEARCH_BUDGET_SECONDS"))
+    batch_rows = int(_setting("KEYWORD_SEARCH_BATCH_ROWS"))
+    group_rows = int(_setting("KEYWORD_SEARCH_KEY_GROUP_ROWS"))
+    pause = float(_setting("KEYWORD_SEARCH_PAUSE_SECONDS"))
+    scan = _Scan(start_key, q, date_of, haystack_of, kind)
+
+    def done():
+        # A full page, or the budget used up. At least one row is read
+        # per request, so every answer that is not the last one moves the
+        # cursor.
+        return len(scan.found) >= per_page or (
+            scan.covered > 0 and _clock() >= deadline)
+
+    while not done():
+        query = base_query
+        if scan.key is not None:
+            query = query.filter(_after(sort, ident, scan.key))
+        rows = query.options(*load_options).order_by(
+            *_scan_order(sort, ident)).limit(batch_rows).all()
+        i = 0
+        while i < len(rows) and not done():
+            # The request's first key group is one round of the unwrap
+            # pool, so a key service that is down costs one round of
+            # retries, not eight; then KEYWORD_SEARCH_KEY_GROUP_ROWS.
+            size = DEK_PREFETCH_CONCURRENCY if not scan.covered else group_rows
+            chunk = rows[i:i + size]
+            prefetch_deks(row.content for row in chunk)
+            for row in chunk:
+                if done():
+                    break
+                scan.read(row)
+                i += 1
+            # Give the gevent worker's other requests a turn.
+            time.sleep(pause)
+        if i < len(rows):
+            break               # stopped inside the batch
+        if len(rows) < batch_rows:
+            scan.exhausted = True
+            break
+
+    if scan.back_to is None and scan.undated_seen:
+        # Only rows without a date in this answer: every dated row was
+        # covered before them, so the scan reaches back to the oldest one.
+        scan.back_to = base_query.with_entities(func.min(sort)).scalar()
+    return scan
+
+
+def _scan_answer(scan, results, page, per_page, **extra):
+    """The keyword scan's answer. `total` is the results in this answer
+    and `has_more` is "not exhausted": an older iPhone build shows "Show
+    more" only while total is above the results it holds, so it shows
+    this answer and loads nothing more."""
+    body = {
+        "results": results,
+        "page": page,
+        "per_page": per_page,
+        "total": len(results),
+        "has_more": not scan.exhausted,
+        "next_cursor": (None if scan.exhausted or scan.key is None
+                        else _encode_cursor(scan.key)),
+        "searched_back_to": iso_utc(scan.back_to),
+        "exhausted": scan.exhausted,
+        "search_type": "keyword",
+    }
+    if scan.unreadable:
+        body["unreadable"] = scan.unreadable
+    body.update(extra)
+    return jsonify(body)
+
+
+def _old_client_page(page, per_page, **extra):
+    """An older client's "page 2" (no cursor): the scan has no pages, so
+    an empty, final one."""
+    return jsonify({
+        "results": [], "page": page, "per_page": per_page, "total": 0,
+        "has_more": False, "next_cursor": None, "searched_back_to": None,
+        "exhausted": True, "search_type": "keyword", **extra,
+    })
+
+
+def _key_service_down():
+    logger.error("Keyword search stopped: the key service is unavailable")
+    return jsonify({"error": KEYWORD_SEARCH_REFUSED_KEY_SERVICE}), 503
+
+
+# A reference's place in the keyword scan: when it was saved (saved_at,
+# else fetched_at for rows from before saved_at existed), as the
+# References page's "newest saved" lists it.
+_EXTERNAL_SAVED = func.coalesce(ExternalItem.saved_at, ExternalItem.fetched_at)
+
+
+def _external_saved_of(item):
+    return item.saved_at if item.saved_at is not None else item.fetched_at
+
+
+def _external_keyword_search(q, dt_from, dt_to, page, per_page, cursor_key,
+                             started):
     """Keyword search over the user's saved references (scope=external).
 
-    Same shape as the archive keyword search: decrypt, match
-    diacritics-insensitively in memory (title counts too — a clip's
-    title is often the only place its subject is named), paginate.
-    Ordered newest-saved first, as the References page is.
+    With a keyword: the keyword scan, matching diacritics-insensitively
+    (title counts too — a clip's title is often the only place its
+    subject is named), newest saved first. Without one (dates only): one
+    page of the references in the range, newest saved first, as before.
     """
     query = ExternalItem.query.filter(
         ExternalItem.user_id == current_user.id,
@@ -181,44 +408,46 @@ def _external_keyword_search(q, dt_from, dt_to, page, per_page):
         query = query.filter(_EXTERNAL_DATE >= dt_from)
     if dt_to is not None:
         query = query.filter(_EXTERNAL_DATE <= dt_to)
-    items = query.order_by(ExternalItem.id.desc()).all()
 
-    start = (page - 1) * per_page
     if not q:
+        items = query.order_by(ExternalItem.id.desc()).all()
+        start = (page - 1) * per_page
         total = len(items)
-        page_items = [(i, i.get_content() or "")
-                      for i in items[start:start + per_page]]
-    else:
-        q_normalized = _strip_diacritics(q).lower()
-        matches = []
-        for item in items:
-            content = item.get_content() or ""
-            haystack = f"{item.title or ''}\n{content}"
-            if q_normalized in _strip_diacritics(haystack).lower():
-                matches.append((item, content))
-        total = len(matches)
-        page_items = matches[start:start + per_page]
+        results = [
+            _external_result(item, item.get_content() or "", 1.0)
+            for item in items[start:start + per_page]
+        ]
+        return jsonify({
+            "results": results,
+            "page": page,
+            "per_page": per_page,
+            "total": total,
+            "has_more": (start + per_page) < total,
+            "search_type": "keyword",
+            "scope": "external",
+        })
 
+    if cursor_key is None and page > 1:
+        return _old_client_page(page, per_page, scope="external")
+    try:
+        scan = _keyword_scan(
+            query, _EXTERNAL_SAVED, ExternalItem.id, _external_saved_of,
+            lambda item, text: f"{item.title or ''}\n{text}",
+            q, per_page, cursor_key, started, "reference")
+    except _KeyServiceUnavailable:
+        return _key_service_down()
     results = [
-        _external_result(item, content, 1.0,
-                         snippet=_snippet(content, q) if q else None)
-        for item, content in page_items
+        _external_result(item, content, 1.0, snippet=_snippet(content, q))
+        for item, content in scan.found
     ]
-    return jsonify({
-        "results": results,
-        "page": page,
-        "per_page": per_page,
-        "total": total,
-        "has_more": (start + per_page) < total,
-        "search_type": "keyword",
-        "scope": "external",
-    })
+    return _scan_answer(scan, results, page, per_page, scope="external")
 
 
 @search_bp.route("/search", methods=["GET"])
 @login_required
 def search():
-    # Keyword search decrypts every entry (or reference) of the caller on
+    started = _clock()
+    # Keyword search decrypts the caller's entries (or references) on
     # each request, so it is the admins' tool only (Peter, 2026-11-13:
     # "keyword search is costly because of KMS, and is allowed only for
     # admins"); the clients offer everyone else search by meaning. Refused
@@ -232,8 +461,10 @@ def search():
     date_to = request.args.get("to")
     node_type = request.args.get("node_type")
     page = request.args.get("page", 1, type=int)
-    per_page = request.args.get("per_page", 20, type=int)
-    per_page = min(per_page, 100)
+    per_page = request.args.get(
+        "per_page", int(_setting("KEYWORD_SEARCH_PAGE_SIZE")), type=int)
+    per_page = max(1, min(per_page,
+                          int(_setting("KEYWORD_SEARCH_MAX_PAGE_SIZE"))))
 
     if not q and not date_from and not date_to:
         return jsonify({"error": "Provide at least a keyword (q) or date range (from/to)."}), 400
@@ -243,10 +474,19 @@ def search():
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
 
+    # A keyword search continues from the previous answer's next_cursor.
+    cursor_key = None
+    if q and request.args.get("cursor"):
+        try:
+            cursor_key = _decode_cursor(request.args["cursor"])
+        except ValueError:
+            return jsonify({"error": "Invalid cursor"}), 400
+
     # scope=external searches saved references instead of the archive
     # (the References page's search button); default is the archive.
     if request.args.get("scope") == "external":
-        return _external_keyword_search(q, dt_from, dt_to, page, per_page)
+        return _external_keyword_search(q, dt_from, dt_to, page, per_page,
+                                        cursor_key, started)
 
     # Base query: user's own nodes + nodes where they are the human owner
     # Exclude system prompt nodes (content resolved from UserPrompt)
@@ -266,7 +506,7 @@ def search():
         Node.prompt_key.is_(None),
     )
 
-    # Date filters (SQL-level, fast)
+    # Date filters and the type (SQL-level, before anything is decrypted)
     if dt_from is not None:
         query = query.filter(Node.created_at >= dt_from)
     if dt_to is not None:
@@ -275,11 +515,9 @@ def search():
     if node_type:
         query = query.filter(Node.node_type == node_type)
 
-    query = query.order_by(Node.created_at.desc())
-
     if not q:
         # No keyword — paginate at SQL level
-        all_nodes = query.all()
+        all_nodes = query.order_by(Node.created_at.desc()).all()
         total = len(all_nodes)
         start = (page - 1) * per_page
         page_nodes = all_nodes[start:start + per_page]
@@ -306,22 +544,37 @@ def search():
             "search_type": "keyword",
         })
 
-    # Keyword search: decrypt all matching nodes, filter in-memory
-    # Diacritics-insensitive: "stedra" matches "štědrá"
-    q_normalized = _strip_diacritics(q).lower()
-    all_nodes = query.all()
-    matches = []
-    for node in all_nodes:
-        content = node.get_content()
-        if q_normalized in _strip_diacritics(content).lower():
-            matches.append((node, content))
+    return _archive_keyword_search(query, q, page, per_page, cursor_key,
+                                   started)
 
-    total = len(matches)
-    start = (page - 1) * per_page
-    page_matches = matches[start:start + per_page]
 
+def _archive_keyword_search(query, q, page, per_page, cursor_key, started):
+    """The keyword scan over the entries *query* selects (see "Keyword
+    scan" above). Diacritics-insensitive: "stedra" matches "štědrá"."""
+    if cursor_key is None and page > 1:
+        return _old_client_page(page, per_page)
+    try:
+        # get_content() looks for a prompt link on each row
+        # (context_artifacts, a lazy SELECT per row). The query already
+        # leaves out every node that has one, so it is never found; each
+        # batch's links are loaded with the batch in one query instead,
+        # and get_content() stays the one way an entry's text is read.
+        scan = _keyword_scan(
+            query, Node.created_at, Node.id, lambda node: node.created_at,
+            lambda node, text: text, q, per_page, cursor_key, started,
+            "entry", load_options=(selectinload(Node.context_artifacts),))
+    except _KeyServiceUnavailable:
+        return _key_service_down()
+
+    # The results' replies, counted in one query (len(node.children) was
+    # a query per result).
+    ids = [node.id for node, _ in scan.found]
+    replies = dict(
+        db.session.query(Node.parent_id, func.count(Node.id))
+        .filter(Node.parent_id.in_(ids))
+        .group_by(Node.parent_id).all()) if ids else {}
     results = []
-    for node, content in page_matches:
+    for node, content in scan.found:
         results.append({
             "id": node.id,
             "preview": _preview(content),
@@ -329,19 +582,11 @@ def search():
             "node_type": node.node_type,
             "created_at": iso_utc(node.created_at),
             "username": node.user.username if node.user else "Unknown",
-            "child_count": len(node.children),
+            "child_count": replies.get(node.id, 0),
             "parent_id": node.parent_id,
             "score": 1.0,
         })
-
-    return jsonify({
-        "results": results,
-        "page": page,
-        "per_page": per_page,
-        "total": total,
-        "has_more": (start + per_page) < total,
-        "search_type": "keyword",
-    })
+    return _scan_answer(scan, results, page, per_page)
 
 
 @search_bp.route("/search/semantic", methods=["GET"])

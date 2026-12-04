@@ -4,9 +4,12 @@ Follows the same pattern as test_log_dashboard_privacy.py:
 ENCRYPTION_DISABLED=true, sqlite in-memory, minimal Flask app.
 """
 
+import logging
 import os
 import sys
+import threading
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 # ── Environment ──────────────────────────────────────────────────────────
@@ -253,18 +256,37 @@ class TestSearch:
             assert r["node_type"] == "llm"
 
     def test_pagination(self, app, data):
+        """Keyword search pages by cursor: each answer continues from the
+        last one's next_cursor; `total` is the answer's own results (no
+        count of all matches) and `has_more` is "not exhausted"."""
         client = app.test_client()
         _login(client, data["alice_id"])
-        # 3 "winter" matches: dec_node, llm_reply, llm_reply2
-        resp = client.get("/api/search?q=winter&per_page=1&page=1")
+        # 3 "winter" matches, newest first: llm_reply2, llm_reply, dec_node
+        resp = client.get("/api/search?q=winter&per_page=1")
         assert resp.status_code == 200
-        assert len(resp.json["results"]) == 1
-        assert resp.json["total"] == 3
+        assert [r["id"] for r in resp.json["results"]] == [
+            data["llm_reply2_id"]]
+        assert resp.json["total"] == 1
         assert resp.json["has_more"] is True
+        assert resp.json["exhausted"] is False
 
-        resp2 = client.get("/api/search?q=winter&per_page=1&page=3")
-        assert len(resp2.json["results"]) == 1
-        assert resp2.json["has_more"] is False
+        seen = [data["llm_reply2_id"]]
+        cursor = resp.json["next_cursor"]
+        while cursor:
+            resp = client.get("/api/search", query_string={
+                "q": "winter", "per_page": 1, "cursor": cursor})
+            assert resp.status_code == 200
+            seen += [r["id"] for r in resp.json["results"]]
+            cursor = resp.json["next_cursor"]
+        assert seen == [data["llm_reply2_id"], data["llm_reply_id"],
+                        data["dec_node_id"]]
+        assert resp.json["has_more"] is False
+        assert resp.json["exhausted"] is True
+
+        # An older client's page 3 (no cursor): an empty, final page.
+        resp = client.get("/api/search?q=winter&per_page=1&page=3")
+        assert resp.json["results"] == []
+        assert resp.json["has_more"] is False
 
     def test_response_shape(self, app, data):
         client = app.test_client()
@@ -277,6 +299,11 @@ class TestSearch:
         assert "total" in body
         assert "has_more" in body
         assert body["search_type"] == "keyword"
+        assert body["exhausted"] is True
+        assert body["next_cursor"] is None
+        # The oldest entry the scan covered: dec_node, Dec 15.
+        assert body["searched_back_to"] == "2025-12-15T00:00:00Z"
+        assert "unreadable" not in body
 
         r = body["results"][0]
         for key in ["id", "preview", "snippet", "node_type",
@@ -361,7 +388,9 @@ class TestAdminsOnly:
 
     @pytest.mark.parametrize("query", [
         "q=winter", "q=winter&scope=external", "from=2025-12-01",
-        "scope=external&to=2026-02-01", "q=winter&page=2", ""])
+        "scope=external&to=2026-02-01", "q=winter&page=2", "",
+        "q=winter&cursor=2026-01-01T00:00:00|9",
+        "q=winter&scope=external&cursor=null|9"])
     def test_refused_for_anyone_but_an_admin(self, app, carol, reads, query):
         client = app.test_client()
         _login(client, carol)
@@ -567,3 +596,502 @@ class TestSnippetHelper:
         # Folds to "": used to loop forever appending empty <mark>s.
         from backend.routes.search import _snippet
         assert _snippet("café <b>", "́") == "café &lt;b&gt;"
+
+
+# ── The keyword scan: batches, cursor, time budget ──────────────────────
+#
+# Keyword search reads the caller's rows newest first, a batch at a time,
+# unwraps each key group's data keys with the batched helper, and stops at
+# a full page, at the time budget or at the end of the rows; the answer's
+# next_cursor continues it. These tests count what was decrypted (Node /
+# ExternalItem.get_content), what the key service was asked and the SQL
+# statements, so "nothing past the stopping point" is checked directly.
+
+T0 = datetime(2026, 2, 1)
+
+
+def _admin(name):
+    user = User(username=name, approved=True, is_admin=True)
+    _db.session.add(user)
+    _db.session.commit()
+    return user
+
+
+def _entries(user, texts, dates=None):
+    """Entries of *user*, the i-th written at T0 + i hours (the last is
+    the newest) unless *dates* gives each its own (None: no date).
+    Returns their ids."""
+    nodes = [Node(user_id=user.id, human_owner_id=user.id, content=text,
+                  privacy_level="private", node_type="user",
+                  created_at=T0 + timedelta(hours=i))
+             for i, text in enumerate(texts)]
+    _db.session.add_all(nodes)
+    _db.session.commit()
+    ids = [n.id for n in nodes]
+    if dates is not None:
+        # An UPDATE, so a None is stored as NULL (the column has a default).
+        for node_id, when in zip(ids, dates):
+            _db.session.execute(
+                Node.__table__.update().where(Node.__table__.c.id == node_id)
+                .values(created_at=when))
+        _db.session.commit()
+        _db.session.expire_all()
+    return ids
+
+
+def _scan_order(ids, dates):
+    """*ids* in the scan's order: newest first, undated last, then id."""
+    return [i for _, i in sorted(
+        zip(dates, ids),
+        key=lambda p: (p[0] is None, -(p[0] or T0).timestamp(), -p[1]))]
+
+
+def _client(app, user):
+    # The requests share the fixture's app context, where Flask-Login
+    # keeps the last request's user (g._login_user): drop it.
+    from flask import g
+    g.pop("_login_user", None)
+    client = app.test_client()
+    _login(client, user.id)
+    return client
+
+
+def _get(client, **params):
+    resp = client.get("/api/search", query_string=params)
+    assert resp.status_code == 200, resp.json
+    return resp.json
+
+
+@pytest.fixture
+def decrypted(monkeypatch):
+    """Ids of the entries whose text a request decrypts, in order."""
+    seen = []
+    real = Node.get_content
+
+    def record(node):
+        seen.append(node.id)
+        return real(node)
+    monkeypatch.setattr(Node, "get_content", record)
+    return seen
+
+
+class TestKeywordScan:
+
+    def test_a_full_page_stops_the_scan(self, app, decrypted):
+        """The page fills from the newest rows; no older row is
+        decrypted, and the cursor names the last one read."""
+        dora = _admin("dora")
+        ids = _entries(dora, [f"needle {i}" for i in range(30)])
+        app.config["KEYWORD_SEARCH_BATCH_ROWS"] = 10
+        newest = ids[::-1]
+        body = _get(_client(app, dora), q="needle", per_page=3)
+        assert [r["id"] for r in body["results"]] == newest[:3]
+        assert decrypted == newest[:3]
+        assert body["total"] == 3
+        assert body["exhausted"] is False
+        assert body["has_more"] is True
+        third = T0 + timedelta(hours=27)
+        assert body["next_cursor"] == f"{third.isoformat()}|{newest[2]}"
+        assert body["searched_back_to"] == third.isoformat() + "Z"
+
+    def test_default_page_is_twenty(self, app, decrypted):
+        dora = _admin("dora")
+        _entries(dora, [f"needle {i}" for i in range(25)])
+        body = _get(_client(app, dora), q="needle")
+        assert len(body["results"]) == 20
+        assert len(decrypted) == 20
+        assert body["per_page"] == 20
+
+    def test_cursor_walk_with_shared_dates_and_no_dates(self, app, decrypted):
+        """Following next_cursor covers every match once, in order: rows
+        that share a date (an import) and rows without a date (after all
+        dated rows, by id) included; every row is decrypted once."""
+        dora = _admin("dora")
+        h = timedelta(hours=1)
+        dates = [T0, T0, T0 + h, T0, None, T0 + 2 * h, None, T0 - h,
+                 T0 + h, None, T0, T0 - h]
+        texts = ["needle", "hay", "needle", "needle", "needle", "needle",
+                 "hay", "needle", "needle", "needle", "needle", "hay"]
+        ids = _entries(dora, texts, dates=dates)
+        order = _scan_order(ids, dates)
+        matching = [i for i in order if texts[ids.index(i)] == "needle"]
+        app.config["KEYWORD_SEARCH_BATCH_ROWS"] = 3
+
+        client = _client(app, dora)
+        found, back_to, cursor = [], [], None
+        for _ in range(20):
+            params = {"q": "needle", "per_page": 2}
+            if cursor:
+                params["cursor"] = cursor
+            body = _get(client, **params)
+            found += [r["id"] for r in body["results"]]
+            back_to.append(body["searched_back_to"])
+            cursor = body["next_cursor"]
+            assert body["has_more"] is (cursor is not None)
+            if body["exhausted"]:
+                assert cursor is None
+                break
+        assert found == matching
+        assert decrypted == order
+        # Undated rows come last; while the scan is among them it has
+        # reached back to the oldest dated row.
+        assert order[-3:] == sorted(
+            [i for i, d in zip(ids, dates) if d is None], reverse=True)
+        assert back_to == sorted(back_to, reverse=True)
+        assert back_to[-1] == (T0 - h).isoformat() + "Z"
+
+    def test_the_cursor_keeps_microseconds(self, app, decrypted):
+        """Rows a microsecond apart (writes stamped by utcnow) and rows
+        sharing one are each read once."""
+        dora = _admin("dora")
+        us = timedelta(microseconds=1)
+        dates = [T0 + us, T0 + 2 * us, T0 + us, T0 + 3 * us, T0]
+        ids = _entries(dora, ["needle"] * 5, dates=dates)
+        client = _client(app, dora)
+        found, cursor = [], None
+        for _ in range(10):
+            params = {"q": "needle", "per_page": 1}
+            if cursor:
+                params["cursor"] = cursor
+            body = _get(client, **params)
+            found += [r["id"] for r in body["results"]]
+            cursor = body["next_cursor"]
+            if body["exhausted"]:
+                break
+        assert found == _scan_order(ids, dates)
+        assert decrypted == found
+
+    def test_the_time_budget_stops_a_slow_scan(self, app, monkeypatch):
+        """Each decrypt takes a second of a fake clock; the budget is
+        checked row by row inside the batch, so the scan stops after the
+        row that used it up and answers with what it found and a cursor.
+        The next request has a budget of its own and goes on from there."""
+        import backend.routes.search as search
+        dora = _admin("dora")
+        texts = ["needle" if i % 4 == 0 else "hay" for i in range(30)]
+        ids = _entries(dora, texts)
+        newest = ids[::-1]
+        now = [100.0]
+        monkeypatch.setattr(search, "_clock", lambda: now[0])
+        read = []
+        real = Node.get_content
+
+        def slow(node):
+            now[0] += 1.0
+            read.append(node.id)
+            return real(node)
+        monkeypatch.setattr(Node, "get_content", slow)
+        app.config["KEYWORD_SEARCH_BUDGET_SECONDS"] = 5
+        client = _client(app, dora)
+
+        body = _get(client, q="needle")
+        assert read == newest[:5]
+        expected = [i for i in newest[:5] if texts[ids.index(i)] == "needle"]
+        assert expected and [r["id"] for r in body["results"]] == expected
+        assert body["exhausted"] is False
+        assert body["next_cursor"].endswith(f"|{newest[4]}")
+        assert body["searched_back_to"] == (
+            T0 + timedelta(hours=25)).isoformat() + "Z"
+
+        body = _get(client, q="needle", cursor=body["next_cursor"])
+        assert read == newest[:10]
+        assert body["next_cursor"].endswith(f"|{newest[9]}")
+
+    def test_a_scan_with_no_match_before_the_budget_is_not_no_results(
+            self, app, monkeypatch):
+        import backend.routes.search as search
+        dora = _admin("dora")
+        _entries(dora, ["hay"] * 12)
+        now = [0.0]
+        monkeypatch.setattr(search, "_clock", lambda: now[0])
+        real = Node.get_content
+
+        def slow(node):
+            now[0] += 3.0
+            return real(node)
+        monkeypatch.setattr(Node, "get_content", slow)
+        app.config["KEYWORD_SEARCH_BUDGET_SECONDS"] = 5
+        body = _get(_client(app, dora), q="needle")
+        assert body["results"] == []
+        assert body["exhausted"] is False
+        assert body["next_cursor"]
+        assert body["searched_back_to"]
+
+    def test_an_exhausted_scan(self, app, decrypted):
+        dora = _admin("dora")
+        ids = _entries(dora, ["needle one", "hay", "needle two"])
+        body = _get(_client(app, dora), q="needle")
+        assert [r["id"] for r in body["results"]] == [ids[2], ids[0]]
+        assert body["exhausted"] is True
+        assert body["has_more"] is False
+        assert body["next_cursor"] is None
+        assert body["searched_back_to"] == T0.isoformat() + "Z"
+        assert sorted(decrypted) == sorted(ids)
+
+    def test_a_cursor_at_the_end_answers_exhausted(self, app):
+        dora = _admin("dora")
+        _entries(dora, ["needle"] * 4)
+        app.config["KEYWORD_SEARCH_BATCH_ROWS"] = 4
+        client = _client(app, dora)
+        body = _get(client, q="needle", per_page=4)
+        # A full batch: whether more rows follow is not known yet.
+        assert len(body["results"]) == 4 and body["exhausted"] is False
+        body = _get(client, q="needle", per_page=4,
+                    cursor=body["next_cursor"])
+        assert body["results"] == [] and body["exhausted"] is True
+        assert body["next_cursor"] is None
+        # Back to the oldest row, which the previous answer covered.
+        assert body["searched_back_to"] == T0.isoformat() + "Z"
+
+    def test_an_unreadable_row_is_skipped_and_counted(
+            self, app, monkeypatch, caplog):
+        dora = _admin("dora")
+        ids = _entries(dora, ["needle a", "needle b", "needle c"])
+        bad = ids[1]
+        real = Node.get_content
+
+        def flaky(node):
+            if node.id == bad:
+                raise ValueError("stored value does not decrypt")
+            return real(node)
+        monkeypatch.setattr(Node, "get_content", flaky)
+        with caplog.at_level(logging.WARNING, logger="backend.routes.search"):
+            body = _get(_client(app, dora), q="needle")
+        assert [r["id"] for r in body["results"]] == [ids[2], ids[0]]
+        assert body["unreadable"] == 1
+        assert body["exhausted"] is True
+        logged = [r.getMessage() for r in caplog.records
+                  if r.name == "backend.routes.search"]
+        assert logged == [f"Keyword search skipped an unreadable entry "
+                          f"{bad} (ValueError)"]
+
+    def test_a_key_service_outage_ends_the_search(self, app, monkeypatch):
+        dora = _admin("dora")
+        _entries(dora, ["needle"] * 5)
+        tried = []
+
+        def down(node):
+            tried.append(node.id)
+            raise ConnectionResetError("connection reset")
+        monkeypatch.setattr(Node, "get_content", down)
+        resp = _client(app, dora).get("/api/search?q=needle")
+        assert resp.status_code == 503
+        assert resp.json == {"error": (
+            "Search could not read your entries just now. "
+            "Try again in a minute.")}
+        assert len(tried) == 1
+
+    def test_an_old_clients_page_two_is_empty(self, app, decrypted):
+        dora = _admin("dora")
+        _entries(dora, ["needle"] * 30)
+        body = _get(_client(app, dora), q="needle", page=2)
+        assert body["results"] == []
+        assert body["has_more"] is False
+        assert body["total"] == 0
+        assert decrypted == []
+
+    def test_an_invalid_cursor_is_refused(self, app, decrypted):
+        dora = _admin("dora")
+        _entries(dora, ["needle"])
+        client = _client(app, dora)
+        for bad in ("nonsense", "2026-13-01T00:00:00|4", "null|x"):
+            resp = client.get("/api/search", query_string={
+                "q": "needle", "cursor": bad})
+            assert resp.status_code == 400
+            assert resp.json == {"error": "Invalid cursor"}
+        assert decrypted == []
+
+    def test_filters_apply_before_anything_is_decrypted(
+            self, app, data, decrypted):
+        client = app.test_client()
+        _login(client, data["alice_id"])
+        body = _get(client, q="winter", **{"from": "2025-12-01",
+                                           "to": "2025-12-16"})
+        assert [r["id"] for r in body["results"]] == [data["dec_node_id"]]
+        assert decrypted == [data["dec_node_id"]]
+        del decrypted[:]
+        _get(client, q="winter", node_type="llm")
+        assert decrypted == [data["llm_reply2_id"], data["llm_reply_id"]]
+
+    def test_only_the_callers_rows_are_read(self, app, data, decrypted):
+        client = app.test_client()
+        _login(client, data["alice_id"])
+        _get(client, q="winter")
+        assert decrypted
+        assert data["bob_node_id"] not in decrypted
+        assert data["bob_llm_id"] not in decrypted
+
+    def test_statements_do_not_grow_with_the_rows_read(self, app):
+        """No per-row query: the prompt-link check that get_content()
+        makes is loaded with each batch, and the results' reply counts in
+        one query. Ten rows and forty rows (one batch each) cost the same
+        statements."""
+        from sqlalchemy import event
+
+        def statements(user):
+            seen = []
+
+            def record(conn, cursor, statement, *args):
+                seen.append(statement)
+            event.listen(_db.engine, "before_cursor_execute", record)
+            try:
+                body = _get(_client(app, user), q="needle", per_page=100)
+            finally:
+                event.remove(_db.engine, "before_cursor_execute", record)
+            return body, seen
+
+        dora, erin = _admin("dora"), _admin("erin")
+        _entries(dora, ["needle"] * 10)
+        _entries(erin, ["needle"] * 40)
+        small, few = statements(dora)
+        large, many = statements(erin)
+        assert (len(small["results"]), len(large["results"])) == (10, 40)
+        assert len(few) == len(many)
+        # The batch's prompt links: one query for the batch.
+        assert sum(s.lstrip().startswith("SELECT node_context_artifact.")
+                   for s in many) == 1, many
+
+    def test_child_counts_match_the_replies(self, app, data):
+        client = app.test_client()
+        _login(client, data["alice_id"])
+        body = _get(client, q="winter")
+        counts = {r["id"]: r["child_count"] for r in body["results"]}
+        assert counts == {data["llm_reply2_id"]: 0, data["llm_reply_id"]: 1,
+                          data["dec_node_id"]: 1}
+
+
+@pytest.fixture
+def key_service(monkeypatch):
+    """Encryption on, the key service a local stand-in that records the
+    thread of each unwrap call; the key cache empty."""
+    from backend.utils import encryption
+    monkeypatch.setenv("ENCRYPTION_DISABLED", "false")
+    monkeypatch.setenv("GCP_KMS_KEY_NAME",
+                       "projects/t/locations/l/keyRings/r/cryptoKeys/k")
+    monkeypatch.setattr(encryption, "_wrap_dek",
+                        lambda dek: b"wrapped:" + dek)
+    calls = []
+
+    def decrypt(request):
+        calls.append(threading.current_thread().name)
+        return SimpleNamespace(
+            plaintext=request["ciphertext"][len(b"wrapped:"):])
+    monkeypatch.setattr(encryption, "_kms_decrypt", decrypt)
+    monkeypatch.setattr(encryption, "_dek_cache", {})
+    monkeypatch.setattr(encryption, "_dek_cache_order", [])
+
+    def cold():
+        encryption._dek_cache.clear()
+        encryption._dek_cache_order.clear()
+        calls.clear()
+    return SimpleNamespace(calls=calls, cold=cold, module=encryption)
+
+
+class TestKeywordScanUnwrapsKeysTogether:
+
+    def _encrypted_entries(self, user, texts):
+        nodes = []
+        for i, text in enumerate(texts):
+            node = Node(user_id=user.id, human_owner_id=user.id,
+                        privacy_level="private", node_type="user",
+                        created_at=T0 + timedelta(hours=i))
+            node.set_content(text)   # a data key of its own
+            nodes.append(node)
+        _db.session.add_all(nodes)
+        _db.session.commit()
+        return nodes
+
+    def test_every_key_through_the_batched_helper_once(
+            self, app, key_service):
+        dora = _admin("dora")
+        texts = [f"entry {i}" + (" needle" if i % 3 == 0 else "")
+                 for i in range(40)]
+        nodes = self._encrypted_entries(dora, texts)
+        wrapped = {key_service.module.wrapped_dek_of(n.content)
+                   for n in nodes}
+        assert len(wrapped) == 40 and None not in wrapped
+        key_service.cold()
+
+        body = _get(_client(app, dora), q="needle", per_page=100)
+        assert len(body["results"]) == 14 and body["exhausted"] is True
+        assert len(key_service.calls) == 40
+        assert all(name.startswith("dek-unwrap")
+                   for name in key_service.calls)
+
+        # The keys are cached now: the same search asks for none.
+        key_service.calls.clear()
+        _get(_client(app, dora), q="needle", per_page=100)
+        assert key_service.calls == []
+
+    def test_a_full_page_unwraps_one_round_ahead_at_most(
+            self, app, key_service):
+        """The first key group of a request is one round of the pool (8):
+        a page that fills within it unwraps no more keys than that."""
+        dora = _admin("dora")
+        texts = [f"entry {i}" + (" needle" if i % 3 == 0 else "")
+                 for i in range(40)]
+        self._encrypted_entries(dora, texts)
+        key_service.cold()
+        body = _get(_client(app, dora), q="needle", per_page=2)
+        assert len(body["results"]) == 2
+        assert len(key_service.calls) == (
+            key_service.module.DEK_PREFETCH_CONCURRENCY)
+
+
+class TestReferencesKeywordScan:
+    """scope=external: the same scan over saved references, newest saved
+    first (saved_at, else fetched_at)."""
+
+    def _refs(self, user, texts, saved):
+        items = []
+        for i, (text, when) in enumerate(zip(texts, saved)):
+            item = ExternalItem(user_id=user.id, source="web_clip",
+                                external_id=f"{user.id}-{i}".ljust(64, "x"),
+                                title=f"Page {i}", fetched_at=T0,
+                                saved_at=when)
+            item.set_content(text)
+            items.append(item)
+        _db.session.add_all(items)
+        _db.session.commit()
+        return [i.id for i in items]
+
+    def test_cursor_walk_in_saved_order(self, app, monkeypatch):
+        dora = _admin("dora")
+        h = timedelta(hours=1)
+        saved = [T0 + 3 * h, T0 + h, T0 + 5 * h, T0 + h, T0 + 2 * h,
+                 T0 + 4 * h, T0]
+        texts = ["needle", "needle", "hay", "needle", "needle", "needle",
+                 "needle"]
+        ids = self._refs(dora, texts, saved)
+        order = _scan_order(ids, saved)
+        matching = [i for i in order if texts[ids.index(i)] == "needle"]
+        read = []
+        real = ExternalItem.get_content
+        monkeypatch.setattr(ExternalItem, "get_content",
+                            lambda item: read.append(item.id) or real(item))
+        app.config["KEYWORD_SEARCH_BATCH_ROWS"] = 2
+        client = _client(app, dora)
+        found, cursor = [], None
+        for _ in range(20):
+            params = {"q": "needle", "per_page": 2, "scope": "external"}
+            if cursor:
+                params["cursor"] = cursor
+            body = _get(client, **params)
+            assert body["scope"] == "external"
+            assert all(r["kind"] == "external" for r in body["results"])
+            found += [r["id"] for r in body["results"]]
+            cursor = body["next_cursor"]
+            if body["exhausted"]:
+                break
+        assert found == matching
+        assert read == order
+        assert body["searched_back_to"] == T0.isoformat() + "Z"
+
+    def test_old_clients_page_two_and_a_title_match(self, app):
+        dora = _admin("dora")
+        ids = self._refs(dora, ["text"], [T0])
+        client = _client(app, dora)
+        body = _get(client, q="page 0", scope="external")
+        assert [r["id"] for r in body["results"]] == ids
+        body = _get(client, q="page 0", scope="external", page=2)
+        assert body["results"] == [] and body["has_more"] is False
