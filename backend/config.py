@@ -17,6 +17,21 @@ def float_from_env(name, default):
         return default
 
 
+def positive_float_from_env(name, default):
+    """float_from_env for a setting that must be a finite number above
+    zero: zero, a negative value or an infinite one also falls back to
+    *default* (with a warning)."""
+    value = float_from_env(name, default)
+    import math
+    if value > 0 and math.isfinite(value):
+        return value
+    import logging
+    logging.getLogger(__name__).warning(
+        "%s=%r is not a finite number above zero; using %s",
+        name, value, default)
+    return default
+
+
 def stripe_key_from_env(name, sandbox_name, environ=None):
     """A Stripe key (#438): *name*, or in development and testing only
     (FLASK_ENV) the local sandbox key *sandbox_name*. Staging and
@@ -56,6 +71,23 @@ class Config:
     # backend/utils/error_privacy.py for how that is kept out of
     # responses, logs and Sentry.
     SQLALCHEMY_ENGINE_OPTIONS = {"hide_parameters": True}
+
+    # --- Unwrapped data keys kept in memory (utils/encryption) ---
+    # Each process keeps the data keys it has unwrapped with the key
+    # service, so that reading a value stored under the same key again
+    # needs no second call (~80 ms each). Seconds; zero, a negative value
+    # or one that is not a number means the default.
+    # DEK_CACHE_IDLE_SECONDS: a key is forgotten this long after it was
+    # last used (fetched from the key service, or read from the cache);
+    # every use starts the time again. Peter, 2026-12-04: 60 minutes.
+    DEK_CACHE_IDLE_SECONDS = positive_float_from_env(
+        "DEK_CACHE_IDLE_SECONDS", 3600.0)
+    # DEK_CACHE_MAX_AGE_SECONDS: a key is also forgotten this long after it
+    # was fetched from the key service, however often it was used in
+    # between, so a key read at least once an hour is still fetched again
+    # once a day. INTRODUCED: 24 hours.
+    DEK_CACHE_MAX_AGE_SECONDS = positive_float_from_env(
+        "DEK_CACHE_MAX_AGE_SECONDS", 86400.0)
 
     # Twitter OAuth configuration
     TWITTER_API_KEY = os.environ.get("TWITTER_API_KEY")

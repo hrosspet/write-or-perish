@@ -636,14 +636,13 @@ def key_service(monkeypatch):
         return SimpleNamespace(
             plaintext=request["ciphertext"][len(b"wrapped:"):])
     monkeypatch.setattr(encryption, "_kms_decrypt", decrypt)
-    monkeypatch.setattr(encryption, "_dek_cache", {})
-    monkeypatch.setattr(encryption, "_dek_cache_order", [])
+    encryption._clear_dek_cache()
 
     def cold():
-        encryption._dek_cache.clear()
-        encryption._dek_cache_order.clear()
+        encryption._clear_dek_cache()
         calls.clear()
-    return SimpleNamespace(calls=calls, cold=cold)
+    yield SimpleNamespace(calls=calls, cold=cold)
+    encryption._clear_dek_cache()
 
 
 def _bookmarks(user, texts):

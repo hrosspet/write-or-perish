@@ -19,6 +19,13 @@ from backend.tests import network_guard
 # test module is imported, so it covers collection too.
 network_guard.install()
 
+# The data-key cache's sweeping thread never runs in the test process: a
+# real thread waking while a test holds a replaced clock would sweep with
+# that clock. The tests of the thread itself switch it on with their own
+# stand-ins for the thread and its waits.
+from backend.utils import encryption as _encryption  # noqa: E402
+_encryption._DEK_SWEEPER_ON = False
+
 # The Community Archive's API key (#688) is one too: with a key from a
 # developer's .env, the archive code takes the API v1 path in tests that
 # expect the keyless one.

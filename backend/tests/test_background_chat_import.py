@@ -127,12 +127,10 @@ def kms(monkeypatch):
         return _Resp(plaintext=request["ciphertext"][len(b"wrapped:"):])
 
     monkeypatch.setattr(encryption, "_kms_call", fake_kms_call)
-    encryption._dek_cache.clear()
-    encryption._dek_cache_order.clear()
+    encryption._clear_dek_cache()
     assert encryption.is_encryption_enabled()
     yield calls
-    encryption._dek_cache.clear()
-    encryption._dek_cache_order.clear()
+    encryption._clear_dek_cache()
 
 
 # ── token → job → nodes ──────────────────────────────────────────────────
@@ -505,8 +503,7 @@ def test_kms_calls_do_not_scale_with_nodes(app, kms, monkeypatch):
     assert kms == {"encrypt": 1, "decrypt": 0}  # the stash's data key
 
     # A worker process: nothing cached.
-    encryption._dek_cache.clear()
-    encryption._dek_cache_order.clear()
+    encryption._clear_dek_cache()
     result = run_conversation_import(alice.id, token, "t1", OPTIONS)
     assert result["created"] == 1200
     # One wrap per committed chunk of >= 500 nodes (3 here), one unwrap
@@ -529,8 +526,7 @@ def test_a_node_written_with_the_shared_key_decrypts_normally(app, kms):
     assert len({encryption.wrapped_dek_of(r) for r in raws}) == 1
     assert not any("message" in r for r in raws)
     # Another process (empty cache) reads them through the normal path.
-    encryption._dek_cache.clear()
-    encryption._dek_cache_order.clear()
+    encryption._clear_dek_cache()
     before = kms["decrypt"]
     texts = sorted(encryption.decrypt_content(r) for r in raws)
     assert "c0 message 1" in texts and "# c1\n\nc1 message 0" in texts
@@ -541,8 +537,7 @@ def test_set_content_with_a_shared_key_matches_the_normal_envelope(kms):
     dek = encryption.new_dek()
     n = Node(privacy_level="private")
     n.set_content("hello", dek=dek)
-    encryption._dek_cache.clear()
-    encryption._dek_cache_order.clear()
+    encryption._clear_dek_cache()
     assert n.content.startswith(encryption.ENCRYPTED_PREFIX_V2)
     assert encryption.decrypt_content(n.content) == "hello"
     public = Node(privacy_level="public")
