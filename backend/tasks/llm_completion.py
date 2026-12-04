@@ -3764,6 +3764,13 @@ def _close_batch_entry(node, batch_id):
     node.tool_calls_meta = json.dumps(meta)
 
 
+def _other_batch(entry, resp):
+    """Whether the live "_batch" entry belongs to another batch than the
+    result *resp* came from (as _close_batch_entry checks)."""
+    batch_id = resp.get("batch_id")
+    return bool(batch_id) and entry.get("batch_id") != batch_id
+
+
 def _claim_failed_feed_cost(node, resp):
     """Whether this run logs the cost of a feed reply whose collect
     failed: one the collect could not use (FeedReplyError), one dropped
@@ -3781,7 +3788,11 @@ def _claim_failed_feed_cost(node, resp):
     if not resp.get("batch"):
         return True
     meta, entry = _batch_meta(node)
-    if entry is None:
+    if entry is None or _other_batch(entry, resp):
+        # No live entry, or the live entry is a newer batch's (the node
+        # was rerun while this result was being collected): this result
+        # is logged, and the newer batch's entry is left unstamped so
+        # its own cost is still logged.
         return True
     if entry.get("failed_cost_logged_at"):
         logger.info("Node %s: cost of batch %s already logged; not "
@@ -3802,7 +3813,8 @@ def _feed_cost_already_logged(node, resp):
     if not resp.get("batch"):
         return False
     _, entry = _batch_meta(node)
-    if entry is None or not entry.get("failed_cost_logged_at"):
+    if (entry is None or _other_batch(entry, resp)
+            or not entry.get("failed_cost_logged_at")):
         return False
     logger.info("Node %s: cost of batch %s logged by an earlier collect; "
                 "not logging it again", node.id, entry.get("batch_id"))

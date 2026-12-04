@@ -1663,3 +1663,34 @@ def test_an_anthropic_read_submit_registers_its_batch(app, monkeypatch, tmp_path
     assert (row.batch_id, row.source, row.node_id, row.key_type) == (
         "msgbatch_9", "read", llm_node.id, "train")
     assert _entry(_reload(llm_node.id))["batch_id"] == "msgbatch_9"
+
+
+def test_the_cost_stamp_belongs_to_the_batch_the_result_came_from():
+    """A node rerun while an earlier batch's result is being collected:
+    the live entry is the newer batch's. The earlier result's cost is
+    logged without stamping the newer entry, and a stamp on an entry is
+    never read as covering another batch's result."""
+    import json as _json
+    from types import SimpleNamespace
+    from backend.tasks import llm_completion as lc
+
+    def node(stamped):
+        entry = {"name": "_batch", "batch_id": "batch_2",
+                 "status": "submitted"}
+        if stamped:
+            entry["failed_cost_logged_at"] = "2026-12-04T00:00:00"
+        return SimpleNamespace(id=1, tool_calls_meta=_json.dumps([entry]))
+
+    older = {"batch": True, "batch_id": "batch_1"}
+    own = {"batch": True, "batch_id": "batch_2"}
+
+    n = node(stamped=False)
+    assert lc._claim_failed_feed_cost(n, older) is True
+    assert "failed_cost_logged_at" not in _json.loads(n.tool_calls_meta)[0]
+    assert lc._claim_failed_feed_cost(n, own) is True
+    assert "failed_cost_logged_at" in _json.loads(n.tool_calls_meta)[0]
+    assert lc._claim_failed_feed_cost(n, own) is False
+
+    n = node(stamped=True)
+    assert lc._feed_cost_already_logged(n, older) is False
+    assert lc._feed_cost_already_logged(n, own) is True
