@@ -49,6 +49,11 @@ export function disconnectXMessage(data) {
 // ("External references", about 7.5rem) plus a gap and the track, and no
 // wider, so a short name ("News") does not stand far from its switch.
 const SWITCH_ROW_WIDTH = "12rem";
+// Glean and its sources stand in one bordered panel, set in by this much
+// (plus the 1px border); their rows are that much narrower, so their
+// tracks stand in the same column as every other switch on the page.
+const GROUP_INSET = "0.875rem";
+const GROUPED_SWITCH_WIDTH = `calc(${SWITCH_ROW_WIDTH} - ${GROUP_INSET} - 1px)`;
 
 export default function AccountPage() {
   const { user, setUser } = useUser();
@@ -452,6 +457,9 @@ export default function AccountPage() {
   };
 
   if (!user) return null;
+  // The Glean sources list is shown (NEWS_GLEAN_V1, Glean on).
+  const gleanGrouped = !!user.glean_enabled
+    && Array.isArray(user.glean_source_choices);
 
   return (
     <div
@@ -820,12 +828,21 @@ export default function AccountPage() {
           gate. Without a choice it is on for accounts with Community
           Archive or X data; the server says which (glean_enabled). */}
       {user.glean_available && (
-        <div id="glean" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
+        <div id="glean" style={{
+          ...rowStyle, scrollMarginTop: "72px",
+          // With its sources shown, Glean and "What Glean reads" are one
+          // setting in two parts: both stand in one panel (the look of
+          // the page's input boxes), the sources below a hairline.
+          ...(gleanGrouped ? {
+            background: "var(--bg-input)", border: "1px solid var(--border)",
+            borderRadius: "6px", padding: `0.75rem ${GROUP_INSET}`,
+          } : null),
+        }}>
           <Switch
             checked={!!user.glean_enabled}
             disabled={gleanSaving}
             labelFirst
-            width={SWITCH_ROW_WIDTH}
+            width={gleanGrouped ? GROUPED_SWITCH_WIDTH : SWITCH_ROW_WIDTH}
             onChange={(on) => saveField("glean_enabled", on, setGleanSaving)}
           >
             <span style={switchNameStyle}>Glean</span>
@@ -840,8 +857,14 @@ export default function AccountPage() {
               is off is absent from the Glean menus; one Loore cannot
               offer yet is shown greyed with the reason. */}
           {user.glean_enabled && Array.isArray(user.glean_source_choices) && (
-            <fieldset style={{ border: "none", margin: "10px 0 0", padding: 0 }}>
-              <legend style={{ ...labelStyle, padding: 0 }}>What Glean reads</legend>
+            <fieldset style={{
+              border: "none", borderTop: "1px solid var(--border)",
+              margin: "0.75rem 0 0", padding: "0.6rem 0 0", minWidth: 0,
+            }}>
+              <legend style={{
+                ...labelStyle, padding: "0 0.5rem 0 0", marginBottom: 0,
+                fontSize: "0.78rem", color: "var(--text-muted)",
+              }}>What Glean reads</legend>
               {user.glean_source_choices.map((c) => {
                 // The last source that is on and that Loore can offer stays on while
                 // Glean is on: Glean with nothing to glean is Glean off.
@@ -859,7 +882,7 @@ export default function AccountPage() {
                       disabled={!c.available || gleanSourcesSaving || lastOne}
                       dimmed={!c.available}
                       labelFirst
-                      width={SWITCH_ROW_WIDTH}
+                      width={GROUPED_SWITCH_WIDTH}
                       title={lastOne ? "At least one source stays on while Glean is on. To stop gleaning, turn Glean off." : undefined}
                       onChange={(on) => {
                         const ticked = user.glean_source_choices
