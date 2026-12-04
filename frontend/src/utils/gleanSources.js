@@ -56,12 +56,16 @@ export const gleaningsSubline = (picks, source) => {
   return `${picks} ${picks === 1 ? noun : `${noun}s`} from today, chosen for what you said.`;
 };
 
-/** The tag a glean's prompt card wears: "Glean" for People, "Glean: News"
- * or "Glean: World risks"; null for any other prompt. */
-export const gleanPromptTag = (promptKey) => {
+/** The tag a glean's prompt card wears: "Glean: News", "Glean: World
+ * risks", and for People "Glean: People" when the viewer has several
+ * sources (*several*), else plain "Glean": with one source there is
+ * nothing to tell apart, and "People" is a name they have not met.
+ * Null for any other prompt. */
+export const gleanPromptTag = (promptKey, several = false) => {
   const source = SOURCE_OF_PROMPT_KEY[promptKey];
   if (!source) return null;
-  return source === PEOPLE ? 'Glean' : `Glean: ${SOURCE_NAMES[source]}`;
+  if (source === PEOPLE && !several) return 'Glean';
+  return `Glean: ${SOURCE_NAMES[source]}`;
 };
 
 /** The sources the Glean menus offer *user*: [{key, name}]. */
