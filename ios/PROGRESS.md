@@ -1272,3 +1272,38 @@ tweet picks included. No server change.
   makes People the user's source); an Account save sends every ticked source the server listed, those the app
   does not know included, and the last-source lock counts them (`AccountModel.isLastGleanSource`); the bookmark
   on tweet picks for every Glean user. Four more tests.
+
+## Glean's own switch in Account (Peter, 2026-12-04, A.147)
+
+Peter: "add the switch to iPhone pls". Until now the app had no Glean on/off switch, so the line under the last
+source in "What Glean reads" sent the user to the website. The app now has the web Account page's Glean row. No
+server change.
+
+- Who sees it: the web's rule, accounts inside Glean's rollout (`glean_available`, `AccountModel.showsGlean`). Its
+  value is `glean_enabled` (`gleanOn`): the user's choice, else the server's default from their X data.
+- Account: `AccountView.gleanRow`, after Default privacy as on the web: the pill switch of the source switches
+  (`LoorePillToggleStyle`), the label "Glean" beside it (the web has a label above an Off/On select), and the web's
+  helper text unchanged. "What Glean reads" sits under it and shows only while Glean is on. The last-source line is
+  the web's: "At least one source stays on while Glean is on. To stop gleaning, turn Glean off."
+- Saving: `saveGlean(on:)` sends `PUT /api/dashboard/user {glean_enabled}` and the answer replaces the user, as for
+  the source switches: the switch is disabled while it saves and shows the saved value; a refusal shows the
+  server's words ("Couldn't save your choice. Please try again." without them) under it. The web's save is silent;
+  the app does as its source switches do. While the Glean switch or a source switch saves, the others wait
+  (`gleanSaving`), so an earlier answer arriving last cannot undo a later change.
+- Every Glean control follows at once, without a restart. The home cards, the thread's Glean (and its model picker
+  and source list) and "Glean for this reflection" already read `app.capabilities`. New:
+  - Voice: a conversation started from the Glean card kept its Glean button whatever the switch said.
+    `VoiceTurnController.userGleans` (set by `AudioCenter` from the user) now gates `showsGleanButton`, so the Voice
+    screen's button and the lock screen's go when Glean is turned off and come back when it is turned on; a glean
+    already running keeps its "Gleaning" until the gleaning is in. A new thread recorded with Glean off is not sent
+    as a Glean thread (`entry`), as the server would not mark it either.
+  - Lock screen: it is not a view, so `AppState.replaceUser` / `didLoad` call `AudioCenter.gleanSettingChanged()`
+    when `capabilities.gleanEnabled` changes, which refreshes a Glean conversation's Live Activity.
+  - Text mode opened from the Glean card reads Glean when the entry is sent (`TextModeView.submit`), not when the
+    screen opened.
+- Test identifier: `account.glean`.
+- Tests: `GleanSwitchTests.swift` (`GleanSwitchAccountTests`: who sees it, the save and every control following it
+  on screens already open, a refused save, the switches waiting for each other, the lines, Text mode;
+  `GleanSwitchRenderingTests`: the Account screen drawn with Glean on and off, light and dark), four in
+  `VoiceTurnTests`. Seen in simulator renders of the Account screen (stubbed user); not run against a backend and not
+  on a phone.
