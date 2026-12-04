@@ -253,7 +253,9 @@ final class AppState {
     func didLoad(_ newUser: CurrentUser) {
         // Before any form reads them: remembered choices stay with their account.
         DeviceChoices.signedIn(userId: newUser.id, defaults: defaults)
+        let gleaned = capabilities.gleanEnabled
         user = newUser
+        gleanMayHaveChanged(from: gleaned)
         phase = .signedIn
         // Waiting for approval, the account cannot open the page its
         // sign-in link pointed to: dropped, as on the web (#704).
@@ -275,9 +277,18 @@ final class AppState {
 
     /// Replaces the user after a `PUT /api/dashboard/user` (the web's `setUser(res.data.user)`).
     func replaceUser(_ newUser: CurrentUser) {
+        let gleaned = capabilities.gleanEnabled
         user = newUser
+        gleanMayHaveChanged(from: gleaned)
         if let craft = newUser.craftMode { defaults.set(craft, forKey: DefaultsKey.craftMode) }
         applyPayments(newUser)
+    }
+
+    /// Glean turned on or off (Account's switch, or the web's, seen at a reload):
+    /// every screen reads `capabilities` and follows by itself; the lock screen of a
+    /// Glean conversation is told, since it is not a view.
+    private func gleanMayHaveChanged(from gleaned: Bool) {
+        if capabilities.gleanEnabled != gleaned { audio.gleanSettingChanged() }
     }
 
     /// Payments (#438): the texts and the reply gate follow the server's state.

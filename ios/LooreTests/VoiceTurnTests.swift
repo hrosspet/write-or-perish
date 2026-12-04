@@ -326,7 +326,9 @@ final class FakeAudio: VoiceAudio {
     }
     func playInterruptionAlert() { events.append("sound.interruption") }
     func playLongRecordingWarning() { events.append("sound.59") }
-    func refreshNowPlaying() {}
+    /// How often the lock screen was told something changed.
+    var nowPlayingRefreshes = 0
+    func refreshNowPlaying() { nowPlayingRefreshes += 1 }
     func voiceConversationEnded() { events.append("conversation.ended") }
     func announcementQueued(nodeId: Int, url: String) { events.append("announcement \(nodeId) \(url)") }
 }
@@ -1975,6 +1977,62 @@ final class VoiceTurnTests: XCTestCase {
         try await runToDone()
         XCTAssertFalse(turn.showsGleanButton)
         XCTAssertFalse(backend.log.contains { $0.contains("entry=") })
+    }
+
+    // Glean's switch on the iPhone's Account screen (Peter, 2026-12-04): a Glean
+    // conversation follows it without a new conversation or a restart.
+
+    func testGleanTurnedOffTakesTheButtonAwayAtOnceAndOnBringsItBack() async {
+        var gleans = true
+        turn.userGleans = { gleans }
+        gleanSession(parentId: 7)
+        XCTAssertTrue(turn.showsGleanButton)
+        XCTAssertEqual(turn.lockScreenGlean, .ready)
+
+        gleans = false
+        let refreshes = audio.nowPlayingRefreshes
+        turn.gleanSettingChanged()
+        XCTAssertEqual(audio.nowPlayingRefreshes, refreshes + 1, "the lock screen is told at once")
+        XCTAssertFalse(turn.showsGleanButton)
+        XCTAssertFalse(turn.canGlean)
+        XCTAssertNil(turn.lockScreenGlean, "no Glean button on the lock screen")
+        let started = await turn.glean()
+        XCTAssertFalse(started, "a stale lock-screen tap gleans nothing")
+        XCTAssertFalse(backend.log.contains { $0.hasPrefix("glean") })
+
+        gleans = true
+        turn.gleanSettingChanged()
+        XCTAssertTrue(turn.canGlean)
+        XCTAssertEqual(turn.lockScreenGlean, .ready)
+    }
+
+    func testAReflectConversationIgnoresTheSwitch() {
+        gleanSession(parentId: 7, glean: false)
+        let refreshes = audio.nowPlayingRefreshes
+        turn.gleanSettingChanged()
+        XCTAssertEqual(audio.nowPlayingRefreshes, refreshes, "nothing Glean on its lock screen to change")
+        XCTAssertFalse(turn.showsGleanButton)
+    }
+
+    func testAGleanAlreadyRunningKeepsItsGleaningWhenGleanIsTurnedOff() async throws {
+        var gleans = true
+        turn.userGleans = { gleans }
+        gleanSession(parentId: 7)
+        backend.llmStatuses[900] = [try llm(900, "processing", tts: nil)]
+        let started = await turn.glean()
+        XCTAssertTrue(started)
+        gleans = false
+        XCTAssertTrue(turn.isGleaning)
+        XCTAssertTrue(turn.showsGleanButton, "its \"Gleaning\" stays until the gleaning is in")
+        XCTAssertFalse(turn.canGlean)
+    }
+
+    func testWithGleanTurnedOffANewThreadIsNotMarked() async throws {
+        turn.userGleans = { false }
+        gleanSession()
+        try await runToDone()
+        XCTAssertFalse(turn.showsGleanButton)
+        XCTAssertFalse(backend.log.contains { $0.contains("entry=") }, "\(backend.log)")
     }
 
     func testGleanShowsAfterTheFirstRecordingAndWaitsForTheReply() async throws {
