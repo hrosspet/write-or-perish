@@ -4,6 +4,7 @@ import NodeFooter from './NodeFooter';
 import { ONLY_YOU_SEE_REPLY } from "../utils/sharedThread";
 import MarkdownBody from './MarkdownBody';
 import BubbleKebabMenu from './BubbleKebabMenu';
+import { gleanPromptTag } from '../utils/gleanSources';
 
 /**
  * Split preview/content text into the card's title (first line, leading
@@ -44,7 +45,7 @@ export const stripQuoteMarkers = (text) => (text || '')
   .replace(/\n{3,}/g, '\n\n')
   .trim();
 
-const promptLabel = (key) => PROMPT_LABELS[key]
+const promptLabel = (key) => gleanPromptTag(key) || PROMPT_LABELS[key]
   || (key.charAt(0).toUpperCase() + key.slice(1)).replace(/_/g, ' ');
 
 const Bubble = ({

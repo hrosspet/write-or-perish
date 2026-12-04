@@ -452,6 +452,18 @@ describe('the gleaning', () => {
     expect(screen.queryByText('Nothing worth your time today.')).toBeNull();
   });
 
+  test('a News or World risks gleaning names its picks as the iPhone does', async () => {
+    routes['/nodes/32'] = gleaning(2, { glean_source: 'news' });
+    renderAt('/node/32');
+    expect(await screen.findByText('2 articles from today, chosen for what you said.')).toBeInTheDocument();
+  });
+
+  test('a World risks gleaning of one pick says "1 item"', async () => {
+    routes['/nodes/32'] = gleaning(1, { glean_source: 'world_risks' });
+    renderAt('/node/32');
+    expect(await screen.findByText('1 item from today, chosen for what you said.')).toBeInTheDocument();
+  });
+
   test('an empty day says so, with the count of tweets read', async () => {
     routes['/nodes/32'] = gleaning(0);
     renderAt('/node/32');
