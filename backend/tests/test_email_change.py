@@ -867,3 +867,20 @@ class TestMailTlsVerification:
 
     def test_no_tls_skips_starttls(self, app):
         assert self._send(app, MAIL_USE_TLS=False) == []
+
+
+@pytest.mark.parametrize("value,expected", [
+    (None, True), ("", True), ("true", True), ("TRUE ", True),
+    ("on", True), ("y", True), ("anything", True),
+    ("false", False), ("False", False), (" 0 ", False),
+    ("no", False), ("off", False),
+])
+def test_mail_tls_settings_are_on_unless_turned_off(monkeypatch, value, expected):
+    """MAIL_USE_TLS and MAIL_TLS_VERIFY: only an explicit off value
+    turns them off; unset, empty or mistyped means on."""
+    from backend.config import _on_unless_off
+    if value is None:
+        monkeypatch.delenv("MAIL_TLS_VERIFY", raising=False)
+    else:
+        monkeypatch.setenv("MAIL_TLS_VERIFY", value)
+    assert _on_unless_off("MAIL_TLS_VERIFY") is expected
