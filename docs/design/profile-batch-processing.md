@@ -31,10 +31,10 @@ Consequence: the batchable unit is **one LLM call per user**, accumulated
 **across the eligible cohort**. Many users' "current step" calls go into one
 provider batch; we route results back by `custom_id`. This is exactly the
 shape `batch_submit` already supports (one Anthropic batch for all requests;
-one OpenAI batch per model). The hourly seeder submits the requests in
-slices of `PROFILE_BATCH_MAX_BYTES` (15 MB), as a window build does, so a
-pass holds one slice of prompts at a time: a pass whose requests are larger
-goes out as several batches.
+one OpenAI batch per model). The hourly seeder and the poller submit the
+requests in slices of `PROFILE_BATCH_MAX_BYTES` (15 MB), as a window build
+does, so a pass holds one slice of prompts at a time: a pass whose requests
+are larger goes out as several batches (see "Slices" under the poller).
 
 Naively advancing one chunk per *hourly* beat would stretch a 47-chunk user
 across 47 cycles. Instead we drive the chain with a **frequent poller** — in
@@ -186,14 +186,51 @@ for job in ProfileBatchJob where status == "pending":
         commit()
 
     job.status = "collected"; job.collected_at = now()
-    if next_requests:
-        batch_ids = batch_submit(group_by_provider(next_requests), keys, "profile")
-        persist ProfileBatchJob(s); keep users' profile_batch_pending = True
+    for request in next_requests:          # once the job is handled
+        slices.add(request)                # a full slice is submitted
+slices.finish()                            # the last slice
+# each slice: batch_ids = batch_submit(group_by_provider(slice), keys, "profile")
+#             persist ProfileBatchJob(s); keep users' profile_batch_pending = True
 ```
 
 Key properties:
 - **Cohort batching**: all users' next steps in one tick go into one
-  `batch_submit` call → one Anthropic batch (+ one OpenAI batch per model).
+  `batch_submit` call → one Anthropic batch (+ one OpenAI batch per model),
+  as long as they stay under `PROFILE_BATCH_MAX_BYTES`; above it, one call
+  per slice (below).
+- **Slices (2026-12-04).** The seeder (#824) and the poller send what a
+  pass builds in slices of `PROFILE_BATCH_MAX_BYTES` (15 MB, the limit a
+  window build's slices use), through one helper,
+  `profile_batch._RequestSlices`. Before, each held every request of the
+  pass (a whole prompt each: a window of new writing with the current
+  profile, or a chain of versions to integrate) until its end and then
+  serialized them all into one request body, so a pass's memory grew with
+  the number of users it built for. A request joins the slice being
+  filled; when it would take the slice past the limit, the slice is
+  submitted first; a request larger than the limit by itself goes out
+  alone. The poller adds a job's next steps only once that job is handled
+  (collected, failed or left pending, and committed), never while a job's
+  row is still pending, since `_submit_requests` reads the pending jobs
+  (`_queue_holds_others`, `_hold_unsent`). A pass therefore holds one
+  slice plus the next steps of the job being handled. Each slice is one
+  `_submit_requests` call with its own jobs and its own failure handling:
+  a slice the provider refuses leaves its users out of flight (an attempt
+  counted unless the refusal was for an account reason or a full queue,
+  their work held for the hourly seeder), the slices before it stay in
+  flight, and those after it are sent as usual. The one-step-per-user rule
+  (`_keep_first_step`) spans the slices. When a slice's submission raises
+  (the soft time limit), the batches created before it are recorded,
+  nothing more is sent, and the steps built and not sent are held for a
+  later pass with no attempt counted (`_hold_unsent`); the poller's jobs
+  not reached in that pass stay pending for the next poll. One effect of
+  sending before the pass ends: a slice refused because the provider's
+  queue is full finds the pass's earlier slices, and in the poller the
+  pending jobs it has not reached yet, among the batches of ours in that
+  queue (`_queue_holds_others`), so its users are held for the hourly
+  seeder with no attempt counted, where a single submission refused with
+  nothing else of ours queued counted one. A pass below 15 MB submits once
+  at its end, as before. The requests, their content, the providers, the
+  models and each user's order of steps are unchanged.
 - **Resumable for free**: a crash/timeout between ticks loses nothing — the
   last saved `UserProfile` is the cursor; on restart the poller just re-checks
   pending `ProfileBatchJob`s.

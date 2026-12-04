@@ -125,9 +125,10 @@ class Provider:
 
 def test_the_seeder_sends_its_requests_in_slices(app, monkeypatch):
     """Seven due users at about 1 MB of prompt each and a 2.5 MB slice:
-    the requests go out as they reach the slice size, every user's once,
-    each submission no larger than the slice plus the request that
-    filled it, and each slice is its own job with its users in flight."""
+    a slice goes out when the next request would take it past the slice
+    size (the shared _RequestSlices, since the poller's slices), every
+    user's request once, each submission within the slice size, and
+    each slice is its own job with its users in flight."""
     app.config["PROFILE_BATCH_MAX_BYTES"] = 2_500_000
     provider = Provider()
     monkeypatch.setattr(pb, "batch_submit", provider)
@@ -137,10 +138,10 @@ def test_the_seeder_sends_its_requests_in_slices(app, monkeypatch):
 
     sent = [cid for call in provider.calls for cid in call["custom_ids"]]
     assert sorted(sent) == sorted(f"profile_{u.id}_0_chunk" for u in users)
-    assert [len(c["custom_ids"]) for c in provider.calls] == [3, 3, 1]
-    assert all(c["bytes"] < 2_500_000 + 1_100_000 for c in provider.calls)
+    assert [len(c["custom_ids"]) for c in provider.calls] == [2, 2, 2, 1]
+    assert all(c["bytes"] < 2_500_000 for c in provider.calls)
     jobs = ProfileBatchJob.query.order_by(ProfileBatchJob.id).all()
-    assert [len(j.items) for j in jobs] == [3, 3, 1]
+    assert [len(j.items) for j in jobs] == [2, 2, 2, 1]
     assert all(User.query.get(u.id).profile_batch_pending for u in users)
 
 
