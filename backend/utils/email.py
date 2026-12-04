@@ -1,5 +1,6 @@
 import re
 import smtplib
+import ssl
 import logging
 from datetime import datetime
 from html import escape
@@ -21,6 +22,18 @@ def is_valid_email(address):
         and bool(EMAIL_RE.match(address))
 
 
+def _tls_context(verify=True):
+    """The TLS context for the relay. By default the system trust store
+    and the host name (MAIL_SERVER) are checked; MAIL_TLS_VERIFY=false is
+    only for a local relay with a self-signed certificate."""
+    if verify:
+        return ssl.create_default_context()
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
+
+
 def _deliver(to_email, subject, text_body, html_body):
     """Send one multipart mail through the configured SMTP relay."""
     config = current_app.config
@@ -37,9 +50,10 @@ def _deliver(to_email, subject, text_body, html_body):
     username = config.get("MAIL_USERNAME")
     password = config.get("MAIL_PASSWORD")
     timeout = config.get("MAIL_TIMEOUT_SECONDS", 10)
+    verify = config.get("MAIL_TLS_VERIFY", True)
     with smtplib.SMTP(server, port, timeout=timeout) as smtp:
         if use_tls:
-            smtp.starttls()
+            smtp.starttls(context=_tls_context(verify))
         if username and password:
             smtp.login(username, password)
         smtp.sendmail(sender, to_email, msg.as_string())
