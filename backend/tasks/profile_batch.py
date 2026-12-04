@@ -1043,16 +1043,17 @@ class _RequestSlices:
         self.keys = keys
         self.max_bytes = int(profile_windows._setting(
             "PROFILE_BATCH_MAX_BYTES", profile_windows.DEFAULT_BATCH_MAX_BYTES))
+        # The size measure a window build's slices use.
+        self._bytes = profile_windows._request_bytes
         self.built, self.size = [], 0    # the slice being filled
         self.sent = 0                    # requests put in flight
         self.stopped = False             # a slice's submission raised
         self._users, self._ids = set(), set()
 
     def add(self, req):
-        from backend.tasks import profile_windows
         if not _keep_first_step(req, self._users, self._ids):
             return
-        size = profile_windows._request_bytes(req["request"])
+        size = self._bytes(req["request"])
         if self.built and self.size + size > self.max_bytes:
             # The request is kept before the full slice goes out, so
             # ``finish`` holds it if that submission raises.
