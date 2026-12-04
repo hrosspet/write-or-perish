@@ -280,6 +280,104 @@ final class AccountModel {
 
     func isSaving(_ field: String) -> Bool { savingFields.contains(field) }
 
+    /// The line under a switch whose change did not save, when the server gives no words.
+    static let saveFailed = "Couldn't save your choice. Please try again."
+
+    // MARK: On/off settings (Peter, 2026-12-04: one switch design for every on/off)
+
+    /// The Account screen's on/off settings besides Glean, in the web's order. Each
+    /// is a pill switch like Glean's (until 2026-12-04 an Off / On select, as on the
+    /// web): the same field, saved through the same request, to the same accounts.
+    enum Switch: String, CaseIterable {
+        case externalReferences = "external_content_enabled"
+        case publicSharing = "public_sharing_enabled"
+        case craftMode = "craft_mode"
+
+        /// The field `PUT /api/dashboard/user` sends.
+        var field: String { rawValue }
+
+        /// The setting's name, the web's row label (the switch's accessibility label).
+        var name: String {
+            switch self {
+            case .externalReferences: return "External references"
+            case .publicSharing: return "Public sharing"
+            case .craftMode: return "Craft mode"
+            }
+        }
+
+        /// The web's helper text under the row, unchanged. External references' has a
+        /// link to the Import page, so the view writes it (`AccountForm.externalHelper`).
+        /// "Experimental" stays in the helper, as the web has it; the select's
+        /// "On (experimental)" option has no place on a switch.
+        var helper: String? {
+            switch self {
+            case .externalReferences:
+                return nil
+            case .publicSharing:
+                return "The public side of Loore: publish shares to your public page and the Commons, and respond in "
+                    + "public threads. Experimental. Off takes your public pieces and replies off the open web and the "
+                    + "Commons. A note set to Public stays readable by signed-in members until you set it to Private."
+            case .craftMode:
+                return "Shows extra controls for people who want to steer the details: privacy and AI usage on each "
+                    + "entry, the auto-generate switch and model picker on threads, audio upload, prompt editing and "
+                    + "data export. Off is the simpler Loore. Menu items and controls added by craft mode carry the "
+                    + "sliders icon."
+            }
+        }
+
+        /// The switch's test identifier (`account.<…>`).
+        var identifier: String {
+            switch self {
+            case .externalReferences: return "account.externalReferences"
+            case .publicSharing: return "account.publicSharing"
+            case .craftMode: return "account.craftMode"
+            }
+        }
+    }
+
+    /// Who is offered each switch (the web's flags): External references and Public
+    /// sharing where the server makes them available, Craft mode for everyone.
+    func shows(_ setting: Switch) -> Bool {
+        guard let user else { return false }
+        switch setting {
+        case .externalReferences: return user.externalContentAvailable
+        case .publicSharing: return user.shareV1Available
+        case .craftMode: return true
+        }
+    }
+
+    /// The saved value the switch shows.
+    func isOn(_ setting: Switch) -> Bool {
+        switch setting {
+        case .externalReferences: return user?.externalContentEnabled == true
+        case .publicSharing: return user?.publicSharingEnabled == true
+        case .craftMode: return app.capabilities.craftMode
+        }
+    }
+
+    /// Why a switch's last change did not save (shown under it until the next try).
+    private(set) var switchErrors: [Switch: String] = [:]
+
+    func switchError(_ setting: Switch) -> String? { switchErrors[setting] }
+
+    /// `PUT /api/dashboard/user {field: on}`, as the select sent it. The switch is
+    /// disabled while it saves and shows the saved value: the answer replaces the
+    /// user, and a refusal leaves the user as it was and says why under the switch
+    /// (the server's words, else `saveFailed`), as the Glean switch does.
+    func saveSwitch(_ setting: Switch, on: Bool) async {
+        guard on != isOn(setting), !isSaving(setting.field) else { return }
+        savingFields.insert(setting.field)
+        switchErrors[setting] = nil
+        defer { savingFields.remove(setting.field) }
+        do {
+            _ = try await app.updateUser([setting.field: .bool(on)])
+        } catch let error as APIError {
+            switchErrors[setting] = error.userMessage(fallback: Self.saveFailed)
+        } catch {
+            switchErrors[setting] = Self.saveFailed
+        }
+    }
+
     // MARK: Glean (#435, web AccountPage "Glean")
 
     /// The Glean switch is offered inside Glean's rollout gate only
@@ -298,7 +396,7 @@ final class AccountModel {
         + "against what you said and shows you the few worth your time. "
         + "With Glean off, Loore shows no Glean card or button."
 
-    static let gleanSaveFailed = "Couldn't save your choice. Please try again."
+    static let gleanSaveFailed = saveFailed
 
     /// The Glean switch or a source switch is saving: every Glean switch waits, so
     /// an earlier answer cannot undo a later change.
