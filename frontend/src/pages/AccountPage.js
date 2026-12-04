@@ -46,8 +46,9 @@ export function disconnectXMessage(data) {
 // Width of every on/off row on this page (the settings and the "What
 // Glean reads" sources): the name on the left, the track on the right, so
 // all tracks stand in one column. Wide enough for the longest name
-// ("External references") plus the track.
-const SWITCH_ROW_WIDTH = "18rem";
+// ("External references", about 7.5rem) plus a gap and the track, and no
+// wider, so a short name ("News") does not stand far from its switch.
+const SWITCH_ROW_WIDTH = "12rem";
 
 export default function AccountPage() {
   const { user, setUser } = useUser();
