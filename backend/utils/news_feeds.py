@@ -49,6 +49,12 @@ NEWS_MAX_BYTES = 2 * 1024 * 1024
 # 8 MB, whole forum posts); every other feed keeps this limit.
 # The feed's description is cut here (a word boundary, then "…").
 NEWS_SUMMARY_CHARS = 600
+# A description longer than this (characters of raw markup) is cut here
+# before its markup is stripped. Stripping builds a tree of the whole
+# markup, about 60 times its size in memory, and only NEWS_TEXT_CHARS
+# (6000) characters of text are kept afterwards; 200,000 characters of
+# markup hold several times that much text even when it is dense in tags.
+NEWS_RAW_SUMMARY_CHARS = 200_000
 # A title is cut here (the column holds 512).
 NEWS_TITLE_CHARS = 300
 # A description of fewer words is a link label ("Comments", "Read more"),
@@ -305,7 +311,7 @@ def clean_article(raw, feed, now):
     published = parse_date(raw.get("date"), feed.get("utc_offset_hours", 0))
     if published is None or published > now + NEWS_FUTURE_SKEW:
         published = now
-    full = strip_html(raw.get("summary"))
+    full = strip_html((raw.get("summary") or "")[:NEWS_RAW_SUMMARY_CHARS])
     summary = cut(full, NEWS_SUMMARY_CHARS)
     if summary and (title_key(summary) == title_key(title)
                     or len(summary.split()) < NEWS_MIN_SUMMARY_WORDS):

@@ -651,3 +651,30 @@ def test_the_beat_entry_runs_every_30_minutes():
                 assert values["schedule"].value == 1800.0
                 return
     raise AssertionError("no fetch-news-feeds beat entry")
+
+
+def test_a_huge_description_is_cut_before_its_markup_is_stripped(monkeypatch):
+    """A forum post of several MB: only the first NEWS_RAW_SUMMARY_CHARS
+    of its markup reach strip_html, and the stored text is as before."""
+    seen = []
+    real = nf.strip_html
+
+    def spy(text):
+        seen.append(len(text or ""))
+        return real(text)
+
+    monkeypatch.setattr(nf, "strip_html", spy)
+    body = "<p>" + ("word " * 20) + "</p>"
+    raw = {"title": "A long post", "link": "https://example.org/p/1",
+           "summary": body * 30000, "date": None}
+    article = nf.clean_article(
+        raw, {"key": "forum", "text_from_feed": True}, datetime(2026, 12, 4))
+    assert max(seen) <= nf.NEWS_RAW_SUMMARY_CHARS
+    assert len(article["text"]) == 6000
+    assert article["text"].startswith("word word")
+
+
+def test_a_body_over_a_feeds_own_limit_is_refused():
+    """A feed with its own max_bytes is still refused above it."""
+    with pytest.raises(nf.FeedRefused):
+        nf.parse_feed(b"<rss>" + b" " * 2048 + b"</rss>", max_bytes=1024)
