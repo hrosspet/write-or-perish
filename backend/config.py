@@ -18,14 +18,17 @@ def float_from_env(name, default):
 
 
 def positive_float_from_env(name, default):
-    """float_from_env for a setting that must be above zero: zero or a
-    negative value also falls back to *default* (with a warning)."""
+    """float_from_env for a setting that must be a finite number above
+    zero: zero, a negative value or an infinite one also falls back to
+    *default* (with a warning)."""
     value = float_from_env(name, default)
-    if value > 0:
+    import math
+    if value > 0 and math.isfinite(value):
         return value
     import logging
     logging.getLogger(__name__).warning(
-        "%s=%r is not above zero; using %s", name, value, default)
+        "%s=%r is not a finite number above zero; using %s",
+        name, value, default)
     return default
 
 
