@@ -162,8 +162,11 @@ final class VoiceTurnController {
         if case .waiting = gleanPhase { return true }
         return false
     }
-    /// The labeled Glean button under the record button (and on the lock screen).
-    var showsGleanButton: Bool { gleanSession && hasRecordedMessage }
+    /// The labeled Glean button under the record button (and on the lock screen),
+    /// while the user gleans (`userGleans`, read live: Glean turned off in Account
+    /// takes it away at once, turned on again brings it back). A glean already
+    /// running keeps its "Gleaning" until the gleaning is in.
+    var showsGleanButton: Bool { gleanSession && hasRecordedMessage && (userGleans() || isGleaning) }
     /// Glean may be pressed: its node is known, no glean runs, and no recording
     /// or reply wait is on (the button sits under Record or Continue).
     var canGlean: Bool {
@@ -196,6 +199,10 @@ final class VoiceTurnController {
     /// web's Voice page gleans it; nil is People, the only source outside the
     /// experiment.
     @ObservationIgnored var gleanSource: () -> String? = { nil }
+    /// Whether the user gleans now (the rollout gate and Account's Glean switch;
+    /// `AudioCenter` reads the signed-in user). A session that started as a Glean
+    /// session offers Glean only while this is true.
+    @ObservationIgnored var userGleans: () -> Bool = { true }
     /// Whether the app is in the foreground (live: `UIApplication`); the glean
     /// wait counts its limits only then.
     @ObservationIgnored var appIsActive: () -> Bool = { true }
@@ -1504,8 +1511,16 @@ final class VoiceTurnController {
 
     // MARK: Glean (#435, #475)
 
-    /// `entry` for the request that starts a fresh thread from the Glean card.
-    private var entry: String? { gleanSession && threadParentId == nil ? "glean" : nil }
+    /// `entry` for the request that starts a fresh thread from the Glean card
+    /// (not once Glean is off: the server would not mark it either).
+    private var entry: String? { gleanSession && threadParentId == nil && userGleans() ? "glean" : nil }
+
+    /// Glean was turned on or off: the lock screen's Glean button follows now.
+    /// The Voice screen follows by itself (`showsGleanButton` reads `userGleans`).
+    func gleanSettingChanged() {
+        guard gleanSession else { return }
+        audio.refreshNowPlaying()
+    }
 
     /// The server saved the recording as an entry (web `onEntrySaved`): the
     /// thread has a message, and Glean waits for this turn's reply.

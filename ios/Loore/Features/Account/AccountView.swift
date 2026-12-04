@@ -4,8 +4,8 @@ import SwiftUI
 /// pasted confirmation link), X, plan, the settings that save on change,
 /// Voice (M3), "Delete my account" (#269), the app version and, in Debug
 /// builds, the hidden environment switcher (long-press the version line).
-/// `anchor` is the web hash (`email`, `x`, `model`, `references`, `tweets`, `craft`,
-/// `delete-account`).
+/// `anchor` is the web hash (`email`, `x`, `model`, `glean`, `references`, `tweets`,
+/// `craft`, `delete-account`).
 struct AccountView: View {
     var anchor: String?
 
@@ -154,8 +154,14 @@ private struct AccountForm: View {
             selectRow("Default privacy", field: "default_privacy_level", helper: "Default visibility for new entries.",
                       options: [("private", "Private"), ("public", "Public")],
                       value: user.defaultPrivacyLevel.rawString) { .string($0) }
-            if let choices = model.gleanSourceChoices {
-                gleanSourcesRow(choices).id("glean")
+            if model.showsGlean {
+                VStack(alignment: .leading, spacing: 0) {
+                    gleanRow
+                    if let choices = model.gleanSourceChoices {
+                        gleanSourcesRow(choices)
+                    }
+                }
+                .id("glean")
             }
             if user.externalContentAvailable {
                 AccountRow(label: "External references") {
@@ -314,12 +320,34 @@ private struct AccountForm: View {
         }
     }
 
+    /// Glean (#435, web AccountPage "Glean"): the user's own switch, for accounts
+    /// inside Glean's rollout gate. Off, the app shows no Glean card, button or menu
+    /// entry and no "What Glean reads". It saves on change and says why a save
+    /// failed, as the source switches below do; the label sits beside the switch.
+    private var gleanRow: some View {
+        AccountRow(helper: AccountModel.gleanHelper,
+                   message: model.gleanError.map { AccountModel.Message(kind: .error, text: $0) }) {
+            Toggle(isOn: Binding(get: { model.gleanOn }, set: { on in
+                guard on != model.gleanOn else { return }
+                Task { await model.saveGlean(on: on) }
+            })) {
+                Text("Glean")
+                    .font(LooreFont.sans(13.6, .regular))
+                    .foregroundStyle(LooreColor.textSecondary)
+            }
+            .toggleStyle(.loorePill)
+            .disabled(model.gleanSaving)
+            .accessibilityIdentifier("account.glean")
+        }
+    }
+
     /// "What Glean reads" (NEWS_GLEAN_V1, web AccountPage): a switch per source,
     /// each with what it is. Off, a source is absent from every Glean menu. One
     /// Loore cannot offer yet is dimmed, with the server's reason. The last one on
-    /// stays on while Glean is on (the server refuses an empty list).
+    /// stays on while Glean is on (the server refuses an empty list); its line
+    /// points to the Glean switch above.
     private func gleanSourcesRow(_ choices: [GleanSourceChoice]) -> some View {
-        let saving = model.isSaving("glean_sources")
+        let saving = model.gleanSaving
         return AccountRow(label: "What Glean reads",
                           message: model.gleanSourcesError.map { AccountModel.Message(kind: .error, text: $0) }) {
             VStack(alignment: .leading, spacing: 10) {
@@ -426,6 +454,7 @@ struct DisconnectXDialog: View {
 }
 
 /// Label, control, optional message and helper (web `rowStyle`, 1.25rem apart).
+/// Without a label the control carries its own (the Glean switch).
 private struct AccountRow<Content: View, Footer: View>: View {
     var label: String = ""
     var labelView: AnyView?
@@ -436,11 +465,13 @@ private struct AccountRow<Content: View, Footer: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Group {
-                if let labelView { labelView } else { Text(label) }
+            if labelView != nil || !label.isEmpty {
+                Group {
+                    if let labelView { labelView } else { Text(label) }
+                }
+                .font(LooreFont.sans(13.6, .regular))
+                .foregroundStyle(LooreColor.textSecondary)
             }
-            .font(LooreFont.sans(13.6, .regular))
-            .foregroundStyle(LooreColor.textSecondary)
             content()
             if let message {
                 Text(message.text)

@@ -177,6 +177,8 @@ final class AudioCenter {
         controller.aiUsage = { [weak self] in self?.app?.user?.defaultAIUsage.rawString ?? "none" }
         // The user's chosen Glean source (NEWS_GLEAN_V1), as the web's Voice page.
         controller.gleanSource = { [weak self] in self?.app?.capabilities.gleanSource }
+        // Account's Glean switch, read live: Glean off takes the button away.
+        controller.userGleans = { [weak self] in self?.app?.capabilities.gleanEnabled ?? false }
         controller.onGleaningReady = { [weak self] id in self?.openGleaning(id) }
         controller.appIsActive = { UIApplication.shared.applicationState == .active }
         controller.onApprovalsListed = { [weak self] node, items in
@@ -299,6 +301,12 @@ final class AudioCenter {
     }
 
     var hasVoiceController: Bool { voiceController != nil }
+
+    /// Glean was turned on or off (Account, or a user loaded again): a Glean
+    /// conversation's lock-screen button follows at once.
+    func gleanSettingChanged() {
+        voiceController?.gleanSettingChanged()
+    }
 
     /// Debug builds with `-LooreDebugAudioFile`: the recorder reads a file, not the mic.
     var usesDebugAudioFile: Bool {

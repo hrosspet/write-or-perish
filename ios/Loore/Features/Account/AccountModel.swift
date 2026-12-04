@@ -280,6 +280,49 @@ final class AccountModel {
 
     func isSaving(_ field: String) -> Bool { savingFields.contains(field) }
 
+    // MARK: Glean (#435, web AccountPage "Glean")
+
+    /// The Glean switch is offered inside Glean's rollout gate only
+    /// (`glean_available`), as on the web.
+    var showsGlean: Bool { user?.gleanAvailable == true }
+
+    /// The switch's value: the user's own setting as the server sends it
+    /// (`glean_enabled`, their choice or the default from their X data).
+    var gleanOn: Bool { user?.gleanEnabled == true }
+
+    /// Why turning Glean on or off did not save.
+    var gleanError: String?
+
+    /// The web's helper text under the Glean row.
+    static let gleanHelper = "When you ask, Loore reads the day's tweets in the Community Archive "
+        + "against what you said and shows you the few worth your time. "
+        + "With Glean off, Loore shows no Glean card or button."
+
+    static let gleanSaveFailed = "Couldn't save your choice. Please try again."
+
+    /// The Glean switch or a source switch is saving: every Glean switch waits, so
+    /// an earlier answer cannot undo a later change.
+    var gleanSaving: Bool { isSaving("glean_enabled") || isSaving("glean_sources") }
+
+    /// `PUT /api/dashboard/user {glean_enabled}`, saved on change as the source
+    /// switches are. The answer replaces the user, so the home cards, the Glean
+    /// buttons and menu entries, Voice and "What Glean reads" follow at once. A
+    /// refusal shows the server's words and the switch keeps the saved value.
+    func saveGlean(on: Bool) async {
+        guard showsGlean, on != gleanOn, !gleanSaving else { return }
+        savingFields.insert("glean_enabled")
+        gleanError = nil
+        gleanSourcesError = nil
+        defer { savingFields.remove("glean_enabled") }
+        do {
+            _ = try await app.updateUser(["glean_enabled": .bool(on)])
+        } catch let error as APIError {
+            gleanError = error.userMessage(fallback: Self.gleanSaveFailed)
+        } catch {
+            gleanError = Self.gleanSaveFailed
+        }
+    }
+
     // MARK: What Glean reads (NEWS_GLEAN_V1, web AccountPage)
 
     /// A switch per source, in the server's order; only inside the experiment
@@ -307,8 +350,9 @@ final class AccountModel {
     /// Why a choice did not save (the server refuses a list that leaves no source on).
     var gleanSourcesError: String?
 
+    /// The web's words; the Glean switch is just above the list.
     static let lastGleanSourceHint = "At least one source stays on while Glean is on. "
-        + "To stop gleaning, turn Glean off in Settings on the Loore website."
+        + "To stop gleaning, turn Glean off."
 
     /// The sources that stay on when `key` is switched `on` or off (what is sent).
     static func tickedSources(_ choices: [GleanSourceChoice], switching key: String, on: Bool) -> [String] {
@@ -324,17 +368,18 @@ final class AccountModel {
     /// `PUT /api/dashboard/user {glean_sources: [...]}`; the answer replaces the
     /// user, so every Glean control follows. A refusal shows the server's words.
     func saveGleanSources(switching key: String, on: Bool) async {
-        guard let choices = allGleanSourceChoices, !isSaving("glean_sources") else { return }
+        guard let choices = allGleanSourceChoices, !gleanSaving else { return }
         let ticked = Self.tickedSources(choices, switching: key, on: on)
         savingFields.insert("glean_sources")
         gleanSourcesError = nil
+        gleanError = nil
         defer { savingFields.remove("glean_sources") }
         do {
             _ = try await app.updateUser(["glean_sources": .array(ticked.map(JSONValue.string))])
         } catch let error as APIError {
-            gleanSourcesError = error.userMessage(fallback: "Couldn't save your choice. Please try again.")
+            gleanSourcesError = error.userMessage(fallback: Self.gleanSaveFailed)
         } catch {
-            gleanSourcesError = "Couldn't save your choice. Please try again."
+            gleanSourcesError = Self.gleanSaveFailed
         }
     }
 
