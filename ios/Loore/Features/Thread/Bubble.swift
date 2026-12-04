@@ -51,10 +51,10 @@ enum BubblePreview {
 
     /// Prompt tags: both read prompts are "Glean" (#435, Peter's name for the
     /// read); other keys capitalised, `_` → space.
-    static func promptLabel(_ key: String) -> String {
+    static func promptLabel(_ key: String, severalSources: Bool = false) -> String {
         // A glean's prompt: "Glean", or with its source for News and World risks
         // (NEWS_GLEAN_V1), never the prompt's own "Read news" (users know it as Glean).
-        if let tag = GleanSources.promptTag(key) { return tag }
+        if let tag = GleanSources.promptTag(key, several: severalSources) { return tag }
         guard let first = key.first else { return key }
         return (String(first).uppercased() + key.dropFirst()).replacingOccurrences(of: "_", with: " ")
     }
@@ -135,6 +135,8 @@ struct BubbleView: View {
     /// Replaces `NodeFooter` (web `footer` prop; References pass `ReferenceFooter`).
     var footerOverride: AnyView?
     var onOpen: (() -> Void)?
+    /// Optional: cards are also drawn where no app state is set (tests, previews).
+    @Environment(AppState.self) private var app: AppState?
     @State private var expanded = false
 
     var body: some View {
@@ -247,7 +249,8 @@ struct BubbleView: View {
                 if let tag { LooreTag(text: tag) }
                 if data.pinned { LooreTag(text: "Pinned") }
                 if let key = data.promptKey {
-                    LooreTag(text: BubblePreview.promptLabel(key))
+                    LooreTag(text: BubblePreview.promptLabel(
+                        key, severalSources: (app?.capabilities.gleanSources.count ?? 0) > 1))
                 } else if data.hasOriginalAudio {
                     LooreTag(text: "Voice Note")
                 }

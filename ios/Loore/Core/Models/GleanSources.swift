@@ -196,10 +196,12 @@ enum GleanSources {
     }
 
     /// The tag a glean's prompt entry wears in a card. Users know the feature as
-    /// Glean; with several sources the tag names which.
-    static func promptTag(_ promptKey: String) -> String? {
+    /// Glean; the tag names the source: "Glean: News", "Glean: World risks", and
+    /// for People "Glean: People" when the viewer has several sources (`several`),
+    /// else plain "Glean" (one source: nothing to tell apart).
+    static func promptTag(_ promptKey: String, several: Bool = false) -> String? {
         switch sourceOfPromptKey[promptKey] {
-        case people?: return "Glean"
+        case people? where !several: return "Glean"
         case let source?: return "Glean: \(names[source] ?? source)"
         case nil: return nil
         }
