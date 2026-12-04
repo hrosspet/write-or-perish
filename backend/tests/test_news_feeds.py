@@ -482,6 +482,37 @@ def test_a_forum_feed_carries_its_text(app):
     assert len(row.summary) <= nf.NEWS_SUMMARY_CHARS
 
 
+def _big_feed(item_bytes):
+    return ("<?xml version='1.0'?><rss version='2.0'><channel><item>"
+            "<title>A very long post</title>"
+            "<link>https://forum.example/p/long</link>"
+            f"<description>{'word ' * (item_bytes // 5)}</description>"
+            "<pubDate>Wed, 02 Dec 2026 10:30:00 +0000</pubDate>"
+            "</item></channel></rss>").encode()
+
+
+def test_a_feed_over_the_default_limit_is_refused_unless_it_sets_its_own(app):
+    big = _big_feed(3 * 1024 * 1024)
+    feed = {"key": "long", "title": "Long", "url": "https://forum.example/f"}
+    report = nf.collect([feed], now=NOW,
+                        get=_getter({feed["url"]: big}))["feeds"]
+    assert report[0]["error"] and "too large" in report[0]["error"]
+    own = dict(feed, max_bytes=8 * 1024 * 1024)
+    report = nf.collect([own], now=NOW,
+                        get=_getter({feed["url"]: big}))["feeds"]
+    assert report[0]["new"] == 1
+    # also when only the declared length is over the default
+    resp = _Resp(200, big, {"Content-Length": str(len(big))})
+    assert nf.fetch_feed(feed["url"], get=lambda *a, **k: resp,
+                         max_bytes=8 * 1024 * 1024)[0] == "ok"
+
+
+def test_the_lesswrong_feed_has_a_larger_limit_and_no_other_does():
+    from backend.news_feeds import NEWS_FEEDS
+    own = {f["key"]: f["max_bytes"] for f in NEWS_FEEDS if "max_bytes" in f}
+    assert own == {"lesswrong": 8 * 1024 * 1024}
+
+
 def test_a_source_that_is_off_is_not_read(app, monkeypatch):
     from backend import news_feeds as listed
     seen = []

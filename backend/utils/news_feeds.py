@@ -45,6 +45,8 @@ NEWS_FETCH_TIMEOUT_SECONDS = 15
 # The largest feed document read; a bigger one is refused. Ordinary
 # feeds are 20-500 KB.
 NEWS_MAX_BYTES = 2 * 1024 * 1024
+# A feed may set its own "max_bytes" in backend/news_feeds.py (LessWrong:
+# 8 MB, whole forum posts); every other feed keeps this limit.
 # The feed's description is cut here (a word boundary, then "…").
 NEWS_SUMMARY_CHARS = 600
 # A title is cut here (the column holds 512).
@@ -265,12 +267,12 @@ def _refuse_declarations(body):
         raise FeedRefused("not XML") from e
 
 
-def parse_feed(body):
+def parse_feed(body, max_bytes=None):
     """The articles of a feed document (bytes), in the feed's order, as
     dicts of raw text: title, link, summary, author, date. Raises
     FeedRefused for a document Loore does not read (see the module
     docstring)."""
-    if len(body) > NEWS_MAX_BYTES:
+    if len(body) > (max_bytes or NEWS_MAX_BYTES):
         raise FeedRefused("too large")
     if _DECLARATION_RE.search(body):
         raise FeedRefused("DOCTYPE or ENTITY declaration")
@@ -332,12 +334,15 @@ def clean_article(raw, feed, now):
 
 # ── Fetching ───────────────────────────────────────────────────────────
 
-def fetch_feed(url, etag=None, last_modified=None, get=None):
+def fetch_feed(url, etag=None, last_modified=None, get=None,
+               max_bytes=None):
     """GET one feed. Returns (status, body, etag, last_modified): status
     "not_modified" (304, body None) or "ok". Raises for an HTTP error, a
-    timeout, or a body over NEWS_MAX_BYTES (FeedRefused)."""
+    timeout, or a body over max_bytes (NEWS_MAX_BYTES unless the feed
+    sets its own; FeedRefused)."""
     import requests
     get = get or requests.get
+    max_bytes = max_bytes or NEWS_MAX_BYTES
     headers = {"User-Agent": USER_AGENT, "Accept": ACCEPT}
     if etag:
         headers["If-None-Match"] = etag
@@ -350,12 +355,12 @@ def fetch_feed(url, etag=None, last_modified=None, get=None):
             return "not_modified", None, etag, last_modified
         resp.raise_for_status()
         declared = resp.headers.get("Content-Length")
-        if declared and declared.isdigit() and int(declared) > NEWS_MAX_BYTES:
+        if declared and declared.isdigit() and int(declared) > max_bytes:
             raise FeedRefused("too large")
         chunks, size = [], 0
         for chunk in resp.iter_content(chunk_size=65536):
             size += len(chunk)
-            if size > NEWS_MAX_BYTES:
+            if size > max_bytes:
                 raise FeedRefused("too large")
             chunks.append(chunk)
         return ("ok", b"".join(chunks), resp.headers.get("ETag"),
@@ -558,8 +563,10 @@ def collect_feed(feed, now, get=None):
         if kind == "feed":
             status, body, etag, modified = fetch_feed(
                 feed["url"], etag=state.etag,
-                last_modified=state.last_modified, get=get)
-            raws = parse_feed(body) if status == "ok" else []
+                last_modified=state.last_modified, get=get,
+                max_bytes=feed.get("max_bytes"))
+            raws = (parse_feed(body, feed.get("max_bytes"))
+                    if status == "ok" else [])
         else:
             status, raws = SOURCE_READERS[kind](feed, now, get)
             etag = modified = None

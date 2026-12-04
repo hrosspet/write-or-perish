@@ -108,6 +108,10 @@ NEWS_FEEDS = [
     {"key": "lesswrong", "title": "LessWrong",
      "url": "https://www.lesswrong.com/feed.xml?view=frontpage-rss"
             "&karmaThreshold=30",
+     # Ten whole posts whatever the query says; one very long post made
+     # the feed 2.9 MB (2026-12-04), over the 2 MB default. 8 MB is about
+     # three times that.
+     "max_bytes": 8 * 1024 * 1024,
      "text_from_feed": True, "source": "loore"},
     {"key": "ea-forum", "title": "EA Forum",
      "url": "https://forum.effectivealtruism.org/feed.xml?view=frontpage-rss"
