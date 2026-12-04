@@ -43,10 +43,17 @@ export function disconnectXMessage(data) {
   return parts.join(" ");
 }
 
-// Width of each "What Glean reads" switch: the name on the left, the
-// track on the right, so the tracks stand in one column. Wide enough for
-// the longest name ("World risks") plus the track.
-const GLEAN_SWITCH_WIDTH = "9.5rem";
+// Width of every on/off row on this page (the settings and the "What
+// Glean reads" sources): the name on the left, the track on the right, so
+// all tracks stand in one column. Wide enough for the longest name
+// ("External references", about 7.5rem) plus a gap and the track, and no
+// wider, so a short name ("News") does not stand far from its switch.
+const SWITCH_ROW_WIDTH = "12rem";
+// Glean and its sources stand in one bordered panel, set in by this much
+// (plus the 1px border); their rows are that much narrower, so their
+// tracks stand in the same column as every other switch on the page.
+const GROUP_INSET = "0.875rem";
+const GROUPED_SWITCH_WIDTH = `calc(${SWITCH_ROW_WIDTH} - ${GROUP_INSET} - 1px)`;
 
 export default function AccountPage() {
   const { user, setUser } = useUser();
@@ -410,6 +417,9 @@ export default function AccountPage() {
     marginBottom: "4px",
   };
 
+  // The name of an on/off setting, left of its switch on the same line.
+  const switchNameStyle = { ...labelStyle, marginBottom: 0 };
+
   const helperStyle = {
     fontFamily: "var(--sans)",
     fontWeight: 300,
@@ -447,6 +457,9 @@ export default function AccountPage() {
   };
 
   if (!user) return null;
+  // The Glean sources list is shown (NEWS_GLEAN_V1, Glean on).
+  const gleanGrouped = !!user.glean_enabled
+    && Array.isArray(user.glean_source_choices);
 
   return (
     <div
@@ -815,19 +828,25 @@ export default function AccountPage() {
           gate. Without a choice it is on for accounts with Community
           Archive or X data; the server says which (glean_enabled). */}
       {user.glean_available && (
-        <div id="glean" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
-          <div style={labelStyle}>Glean</div>
-          <select
-            value={user.glean_enabled ? "on" : "off"}
+        <div id="glean" style={{
+          ...rowStyle, scrollMarginTop: "72px",
+          // With its sources shown, Glean and "What Glean reads" are one
+          // setting in two parts: both stand in one panel (the look of
+          // the page's input boxes), the sources below a hairline.
+          ...(gleanGrouped ? {
+            background: "var(--bg-input)", border: "1px solid var(--border)",
+            borderRadius: "6px", padding: `0.75rem ${GROUP_INSET}`,
+          } : null),
+        }}>
+          <Switch
+            checked={!!user.glean_enabled}
             disabled={gleanSaving}
-            onChange={(e) =>
-              saveField("glean_enabled", e.target.value === "on", setGleanSaving)
-            }
-            style={selectStyle}
+            labelFirst
+            width={gleanGrouped ? GROUPED_SWITCH_WIDTH : SWITCH_ROW_WIDTH}
+            onChange={(on) => saveField("glean_enabled", on, setGleanSaving)}
           >
-            <option value="off">Off</option>
-            <option value="on">On</option>
-          </select>
+            <span style={switchNameStyle}>Glean</span>
+          </Switch>
           <div style={helperStyle}>
             When you ask, Loore reads the day's tweets in the Community
             Archive against what you said and shows you the few worth
@@ -838,8 +857,14 @@ export default function AccountPage() {
               is off is absent from the Glean menus; one Loore cannot
               offer yet is shown greyed with the reason. */}
           {user.glean_enabled && Array.isArray(user.glean_source_choices) && (
-            <fieldset style={{ border: "none", margin: "10px 0 0", padding: 0 }}>
-              <legend style={{ ...labelStyle, padding: 0 }}>What Glean reads</legend>
+            <fieldset style={{
+              border: "none", borderTop: "1px solid var(--border)",
+              margin: "0.75rem 0 0", padding: "0.6rem 0 0", minWidth: 0,
+            }}>
+              <legend style={{
+                ...labelStyle, padding: "0 0.5rem 0 0", marginBottom: 0,
+                fontSize: "0.78rem", color: "var(--text-muted)",
+              }}>What Glean reads</legend>
               {user.glean_source_choices.map((c) => {
                 // The last source that is on and that Loore can offer stays on while
                 // Glean is on: Glean with nothing to glean is Glean off.
@@ -857,7 +882,7 @@ export default function AccountPage() {
                       disabled={!c.available || gleanSourcesSaving || lastOne}
                       dimmed={!c.available}
                       labelFirst
-                      width={GLEAN_SWITCH_WIDTH}
+                      width={GROUPED_SWITCH_WIDTH}
                       title={lastOne ? "At least one source stays on while Glean is on. To stop gleaning, turn Glean off." : undefined}
                       onChange={(on) => {
                         const ticked = user.glean_source_choices
@@ -884,19 +909,17 @@ export default function AccountPage() {
 
       {user.external_content_available && (
         <div id="references" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
-          <div style={labelStyle}>External references</div>
-          <select
-            value={user.external_content_enabled ? "on" : "off"}
+          <Switch
+            checked={!!user.external_content_enabled}
             disabled={externalContentSaving}
-            onChange={(e) =>
-              saveField("external_content_enabled", e.target.value === "on",
-                setExternalContentSaving)
+            labelFirst
+            width={SWITCH_ROW_WIDTH}
+            onChange={(on) =>
+              saveField("external_content_enabled", on, setExternalContentSaving)
             }
-            style={selectStyle}
           >
-            <option value="off">Off</option>
-            <option value="on">On (experimental)</option>
-          </select>
+            <span style={switchNameStyle}>External references</span>
+          </Switch>
           <div style={helperStyle}>
             Let Loore also search your saved external references (imported
             tweets, bookmarks and clipped web pages) during conversations,
@@ -912,19 +935,17 @@ export default function AccountPage() {
 
       {user.share_v1_available && (
         <div style={rowStyle}>
-          <div style={labelStyle}>Public sharing</div>
-          <select
-            value={user.public_sharing_enabled ? "on" : "off"}
+          <Switch
+            checked={!!user.public_sharing_enabled}
             disabled={publicSideSaving}
-            onChange={(e) =>
-              saveField("public_sharing_enabled", e.target.value === "on",
-                setPublicSideSaving)
+            labelFirst
+            width={SWITCH_ROW_WIDTH}
+            onChange={(on) =>
+              saveField("public_sharing_enabled", on, setPublicSideSaving)
             }
-            style={selectStyle}
           >
-            <option value="off">Off</option>
-            <option value="on">On (experimental)</option>
-          </select>
+            <span style={switchNameStyle}>Public sharing</span>
+          </Switch>
           <div style={helperStyle}>
             The public side of Loore: publish shares to your public page
             and the Commons, and respond in public threads. Experimental.
@@ -999,20 +1020,17 @@ export default function AccountPage() {
           place a user who turned it on and forgot can find out what it
           does and switch it off. Anchor for deep links: /account#craft */}
       <div id="craft" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
-        <div style={{ ...labelStyle, display: "flex", alignItems: "center", gap: "8px" }}>
-          <CraftIcon />Craft mode
-        </div>
-        <select
-          value={user.craft_mode ? "on" : "off"}
+        <Switch
+          checked={!!user.craft_mode}
           disabled={craftSaving}
-          onChange={(e) =>
-            saveField("craft_mode", e.target.value === "on", setCraftSaving)
-          }
-          style={selectStyle}
+          labelFirst
+          width={SWITCH_ROW_WIDTH}
+          onChange={(on) => saveField("craft_mode", on, setCraftSaving)}
         >
-          <option value="off">Off</option>
-          <option value="on">On</option>
-        </select>
+          <span style={{ ...switchNameStyle, display: "flex", alignItems: "center", gap: "8px" }}>
+            <CraftIcon />Craft mode
+          </span>
+        </Switch>
         <div style={helperStyle}>
           Shows extra controls for people who want to steer the details:
           privacy and AI usage on each entry, the auto-generate switch and

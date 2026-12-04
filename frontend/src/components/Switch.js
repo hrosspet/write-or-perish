@@ -52,6 +52,7 @@ export default function Switch({
         gap: '8px',
         justifyContent: labelFirst ? 'space-between' : 'flex-start',
         width,
+        maxWidth: '100%',
         background: 'none',
         border: 'none',
         padding: 0,

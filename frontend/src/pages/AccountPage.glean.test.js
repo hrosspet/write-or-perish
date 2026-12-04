@@ -33,10 +33,7 @@ const renderPage = (user) => {
   return render(<MemoryRouter><AccountPage /></MemoryRouter>);
 };
 
-const gleanSelect = () => {
-  const label = screen.queryByText('Glean', { selector: 'div' });
-  return label ? label.parentElement.querySelector('select') : null;
-};
+const gleanSwitch = () => screen.queryByRole('switch', { name: 'Glean' });
 
 beforeEach(() => {
   mockPut.mockReset();
@@ -44,19 +41,19 @@ beforeEach(() => {
 
 test('outside the rollout gate there is no Glean switch', () => {
   renderPage({ glean_available: false, glean_enabled: false });
-  expect(gleanSelect()).toBeNull();
+  expect(gleanSwitch()).toBeNull();
 });
 
 test('inside the gate the switch shows the effective value', () => {
   renderPage({ glean_available: true, glean_enabled: true });
-  expect(gleanSelect()).toHaveValue('on');
+  expect(gleanSwitch()).toBeChecked();
 });
 
 test('turning it off saves the explicit choice', async () => {
   const updated = { ...baseUser, glean_available: true, glean_enabled: false };
   mockPut.mockResolvedValue({ data: { user: updated } });
   renderPage({ glean_available: true, glean_enabled: true });
-  fireEvent.change(gleanSelect(), { target: { value: 'off' } });
+  fireEvent.click(gleanSwitch());
   expect(mockPut).toHaveBeenCalledWith('/dashboard/user', { glean_enabled: false });
   await waitFor(() => expect(mockUserCtx.setUser).toHaveBeenCalledWith(updated));
 });
