@@ -1307,3 +1307,46 @@ server change.
   `GleanSwitchRenderingTests`: the Account screen drawn with Glean on and off, light and dark), four in
   `VoiceTurnTests`. Seen in simulator renders of the Account screen (stubbed user); not run against a backend and not
   on a phone.
+
+## One on/off control: the pill switch everywhere (Peter, 2026-12-04, A.149)
+
+Peter: "you added the glean on/off switch to iphone, it uses the toggle design. Now the UI is inconsistent, could you
+change the old on/off switches also to this toggle? Both iPhone and web". This is the iPhone half. No server change.
+
+- Changed (Account): External references, Public sharing and Craft mode were `SelectField`s with Off / On ("On
+  (experimental)" for the first two). They are now pill switches like Glean's: `AccountView.SettingSwitch`, one view for
+  Glean and the three (`LoorePillToggleStyle`; the name in the row-label style on the left, the switch on the right, the
+  name wraps at large text sizes and the switch keeps its size; VoiceOver reads the name and On / Off).
+- Kept for each: the field and request (`PUT /api/dashboard/user {external_content_enabled | public_sharing_enabled |
+  craft_mode}`, `AccountModel.saveSwitch`), who sees it (`external_content_available`, `share_v1_available`, everyone;
+  `AccountModel.shows`), disabled while saving, no confirmation (none of the selects asked; the More menu's craft
+  dialog stays in More), the web's helper texts unchanged ("Experimental." stays in the helpers of the first two; the
+  web words it there too, so "On (experimental)" has no other place). Craft mode shows `capabilities.craftMode`, as the
+  More menu does, and the device mirror follows the server's answer as before.
+- New, as the Glean switch does: a refused save shows a line under its switch (the server's words, else "Couldn't save
+  your choice. Please try again."; `AccountModel.switchErrors`) and the switch shows the saved value. The selects failed
+  silently, as the web's still do.
+- Glean and its sources (Peter, after seeing the web's version: "great"): while "What Glean reads" shows (Glean on,
+  inside the sources experiment), the Glean row, its failed-save line, its helper, a hairline with the caption "What
+  Glean reads" at its left end, the source rows with their notes and last-source line, and the sources' failed-save line
+  stand in one panel with the input boxes' look (`bgInput`, 1 pt `border`, `LooreRadius.control`, 14 × 12 pt inside;
+  `AccountForm.gleanPanel`). Otherwise Glean is a plain row like the other switches. Every switch outside the panel
+  keeps the panel's 14 pt inset on its right (`AccountLayout.panelInset`, the select fields' inner padding), so all the
+  switches stand in one column, under the selects' chevrons.
+- Already the pill switch, left as they are: the More menu's Light mode and Craft mode, the thread's Auto-generate, the
+  writing form's Agentic Reply and Auto-generate (`LabeledPillToggle`).
+- Left as they are, not on/off settings: the Voice section's "Sound while Loore thinks" (Soft / Very soft / Off),
+  Default privacy (Private / Public: two values, not on and off), Default AI usage, the home card's Voice / Text,
+  Search's Semantic / Keyword and Dates chips, "Show stored text", "Mark as read". "Start from your tweets" stays a
+  select: it has a third state, "Not answered yet", which a switch would show as No (the web keeps the select too). The
+  check boxes "Don't show this again" (public-reply dialog) and "Include replies" (Twitter import dialog) stay: each is
+  an option of its dialog, applied when its button is pressed, not a setting that saves on change.
+- `AccountView(anchor:model:)`: a test can draw a given model (the refused saves). `AccountRow` lost `labelView`, which
+  only the craft select used.
+- Test identifiers: `account.externalReferences`, `account.publicSharing`, `account.craftMode`, `account.gleanSources`
+  (the caption).
+- Tests: `AccountSwitchesTests.swift` (`AccountSwitchesTests`: who sees each switch, the value shown, the field and
+  request, nothing sent for no change or while saving, craft mode everywhere at once, a refused save's line and the
+  saved value, the panel's condition, the words; `AccountSwitchesRenderingTests`: the Account screen light and dark
+  with the panel, without it (Glean off; Glean on outside the experiment), with a refused Glean, source and External
+  references save, and at accessibility size 3). Seen in those renders; not run against a backend and not on a phone.
