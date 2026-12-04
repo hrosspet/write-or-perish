@@ -890,11 +890,46 @@ class TestKeywordScan:
         assert body["total"] == 0
         assert decrypted == []
 
+    def test_a_cursor_never_reaches_another_persons_rows(self, app, decrypted):
+        """Another person's rows lie between the caller's in date order,
+        and a cursor names one of them: every answer holds the caller's
+        rows only, and no row of the other person is decrypted."""
+        dora = _admin("dora")
+        erin = _admin("erin")
+        h = timedelta(hours=1)
+        mine = _entries(dora, ["needle"] * 4,
+                        dates=[T0, T0 + 2 * h, T0 + 4 * h, T0 + 6 * h])
+        theirs = _entries(erin, ["needle"] * 4,
+                          dates=[T0 + h, T0 + 3 * h, T0 + 5 * h, T0 + 7 * h])
+        app.config["KEYWORD_SEARCH_BATCH_ROWS"] = 2
+        client = _client(app, dora)
+
+        found, cursor = [], None
+        for _ in range(10):
+            params = {"q": "needle", "per_page": 1}
+            if cursor:
+                params["cursor"] = cursor
+            body = _get(client, **params)
+            found += [r["id"] for r in body["results"]]
+            cursor = body["next_cursor"]
+            if body["exhausted"]:
+                break
+        assert found == mine[::-1]
+
+        # A cursor that names the other person's row only narrows the
+        # caller's own scan.
+        crafted = f"{(T0 + 5 * h).isoformat()}|{theirs[2]}"
+        body = _get(client, q="needle", per_page=10, cursor=crafted)
+        assert [r["id"] for r in body["results"]] == [mine[2], mine[1], mine[0]]
+        assert not set(decrypted) & set(theirs)
+
     def test_an_invalid_cursor_is_refused(self, app, decrypted):
         dora = _admin("dora")
         _entries(dora, ["needle"])
         client = _client(app, dora)
-        for bad in ("nonsense", "2026-13-01T00:00:00|4", "null|x"):
+        for bad in ("nonsense", "2026-13-01T00:00:00|4", "null|x",
+                    "2026-02-01T00:00:00+20:00|5",
+                    "2026-02-01T00:00:00+00:00|5"):
             resp = client.get("/api/search", query_string={
                 "q": "needle", "cursor": bad})
             assert resp.status_code == 400

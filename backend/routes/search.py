@@ -229,8 +229,15 @@ def _decode_cursor(raw):
     sort_date, sep, row_id = raw.rpartition("|")
     if not sep:
         raise ValueError("no separator")
-    return (None if sort_date == "null"
-            else datetime.fromisoformat(sort_date)), int(row_id)
+    if sort_date == "null":
+        return None, int(row_id)
+    parsed = datetime.fromisoformat(sort_date)
+    if parsed.tzinfo is not None:
+        # The server's own cursors carry no time zone. One that does is
+        # not ours, and an offset the database does not accept would fail
+        # the query instead of being refused here.
+        raise ValueError("time zone in cursor")
+    return parsed, int(row_id)
 
 
 def _scan_order(sort, ident):
