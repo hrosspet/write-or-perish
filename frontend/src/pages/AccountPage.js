@@ -43,6 +43,11 @@ export function disconnectXMessage(data) {
   return parts.join(" ");
 }
 
+// Width of each "What Glean reads" switch: the name on the left, the
+// track on the right, so the tracks stand in one column. Wide enough for
+// the longest name ("World risks") plus the track.
+const GLEAN_SWITCH_WIDTH = "9.5rem";
+
 export default function AccountPage() {
   const { user, setUser } = useUser();
   const navigate = useNavigate();
@@ -851,6 +856,8 @@ export default function AccountPage() {
                       checked={!!c.ticked}
                       disabled={!c.available || gleanSourcesSaving || lastOne}
                       dimmed={!c.available}
+                      labelFirst
+                      width={GLEAN_SWITCH_WIDTH}
                       title={lastOne ? "At least one source stays on while Glean is on. To stop gleaning, turn Glean off." : undefined}
                       onChange={(on) => {
                         const ticked = user.glean_source_choices
@@ -863,7 +870,7 @@ export default function AccountPage() {
                     </Switch>
                   </div>
                   {c.note && (
-                    <div style={{ ...helperStyle, marginLeft: "40px", marginTop: "2px" }}>
+                    <div style={{ ...helperStyle, marginTop: "2px" }}>
                       {c.note}
                     </div>
                   )}
