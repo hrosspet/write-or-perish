@@ -35,6 +35,15 @@ def stripe_key_from_env(name, sandbox_name, environ=None):
 PLACEHOLDER_SECRET_KEY = "this-should-be-changed"
 
 
+def _on_unless_off(name):
+    """A setting that is on unless the environment turns it off in so
+    many words (false, 0, no, off; any case, spaces ignored). Unset,
+    empty or any other value means on, so a typing mistake cannot
+    switch a protection off."""
+    value = (os.environ.get(name) or "").strip().lower()
+    return value not in ("false", "0", "no", "off")
+
+
 class Config:
     SECRET_KEY = os.environ.get("SECRET_KEY", PLACEHOLDER_SECRET_KEY)
     # Make sure your DATABASE_URL looks something like
@@ -1185,7 +1194,10 @@ class Config:
     # `or "587"` (not just a get() default): docker compose injects UNSET
     # vars as empty strings, and int('') crashes the app on local dev.
     MAIL_PORT = int(os.environ.get("MAIL_PORT") or "587")
-    MAIL_USE_TLS = os.environ.get("MAIL_USE_TLS", "true").lower() in ("true", "1", "yes")
+    MAIL_USE_TLS = _on_unless_off("MAIL_USE_TLS")
+    # Check the relay's certificate and host name on STARTTLS. Turn off only
+    # for a local relay with a self-signed certificate.
+    MAIL_TLS_VERIFY = _on_unless_off("MAIL_TLS_VERIFY")
     MAIL_USERNAME = os.environ.get("MAIL_USERNAME")
     MAIL_PASSWORD = os.environ.get("MAIL_PASSWORD")
     MAIL_DEFAULT_SENDER = os.environ.get("MAIL_DEFAULT_SENDER", "login@loore.org")
