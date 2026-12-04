@@ -124,7 +124,12 @@ struct PickVerdictView: View {
     @AccessibilityFocusState private var focus: String?
 
     var body: some View {
-        FlowLayout(spacing: 18, lineSpacing: 0) {
+        // 10 pt between the two parts and 36 pt wide glyphs: "The intro ⊕ ⊖
+        // The article ⊕ ⊖" then fits one row of a pick card on a 414 pt
+        // wide phone (with 18 and 40 it wrapped for "article", the longest
+        // noun). Each glyph's frame has empty room around its 16 pt symbol,
+        // so the parts still stand visibly apart.
+        FlowLayout(spacing: 10, lineSpacing: 0) {
             if marks.opened {
                 part(PickVerdict.partTitle(.intro, noun: noun), .intro)
                 part(PickVerdict.partTitle(.tweet, noun: noun), .tweet)
@@ -171,7 +176,7 @@ struct PickVerdictView: View {
             Image(systemName: selected ? symbol + ".fill" : symbol)
                 .font(.system(size: 16, weight: .light))
                 .foregroundStyle(selected ? LooreColor.accent : LooreColor.textMuted)
-                .frame(width: 40, height: 40)
+                .frame(width: 36, height: 40)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
