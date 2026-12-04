@@ -1393,6 +1393,141 @@ def test_live_read_the_collect_cannot_use_logs_its_cost(app, monkeypatch, tmp_pa
             for r in _cost_rows(llm_node.id)] == [("conversation", 70, 30)]
 
 
+# ── picks the database refuses to save (2026-12-04) ──────────────────────
+# Any other error than FeedReplyError in the collect: the call was billed
+# all the same, so its cost row is written once, however often the same
+# batch result is collected.
+
+def _picks_the_database_refuses(monkeypatch, times=1):
+    """save_feed_picks fails in the database for its first *times* calls:
+    the picks are added, then a row the database refuses (rank is NOT
+    NULL), and the flush fails, which leaves the session unusable until
+    it is rolled back. Later calls save as usual. Returns the calls."""
+    from backend.utils import ca_feed
+    real = ca_feed.save_feed_picks
+    calls = []
+
+    def save(user_id, node, picks, picked_by=None):
+        calls.append(node.id)
+        rows = real(user_id, node, picks, picked_by=picked_by)
+        if len(calls) <= times:
+            _db.session.add(FeedPick(
+                user_id=user_id, node_id=node.id,
+                external_item_id=rows[0].external_item_id, rank=None))
+            _db.session.flush()
+        return rows
+    monkeypatch.setattr(ca_feed, "save_feed_picks", save)
+    return calls
+
+
+def test_batch_picks_the_database_refuses_log_the_cost_once(app, monkeypatch, tmp_path):  # noqa: F811
+    """The save fails: the poll is asked again as for any other error
+    with the batch submitted (the node stays processing), and the cost
+    row is written now, with the stamp on the entry. The next poll
+    collects the same result and finishes the reply: no second row."""
+    saves = _picks_the_database_refuses(monkeypatch)
+    calls = _script(monkeypatch, tmp_path,
+                    collect=lambda: ("completed", _batch_resp()))
+    alice, read, llm_node = _read_thread()
+    task = _Task()
+
+    with pytest.raises(_llm_task_mod.Retry):
+        _run(task, alice, read, llm_node)
+
+    assert task.retries == [{"countdown": POLL, "max_retries": MAX_POLLS}]
+    node = _reload(llm_node.id)
+    assert node.llm_task_status == "processing"
+    assert node.llm_task_error is None
+    entry = _entry(node)
+    assert entry["status"] == "submitted"
+    assert entry["failed_cost_logged_at"]
+    assert FeedPick.query.filter_by(node_id=node.id).count() == 0
+    rows = _cost_rows(node.id)
+    assert [(r.request_type, r.user_id, r.model_id, r.input_tokens,
+             r.output_tokens) for r in rows] == [
+        ("conversation", alice.id, "gpt-5", 100, 50)]
+
+    assert _run(_Task(), alice, read, llm_node)["status"] == "completed"
+
+    assert len(saves) == 2
+    assert len(calls["collect"]) == 2
+    assert calls["submit"] == []
+    node = _reload(llm_node.id)
+    assert node.llm_task_status == "completed"
+    assert _entry(node)["status"] == "ended"
+    assert FeedPick.query.filter_by(node_id=node.id).count() == 1
+    assert len(_cost_rows(node.id)) == 1
+    assert APICostLog.query.count() == 1
+
+
+def test_batch_picks_the_database_keeps_refusing_log_the_cost_once(app, monkeypatch, tmp_path):  # noqa: F811
+    """Every poll collects the same result and fails to save it, up to
+    the poll cap: one billed result, one cost row."""
+    _picks_the_database_refuses(monkeypatch, times=3)
+    _script(monkeypatch, tmp_path,
+            collect=lambda: ("completed", _batch_resp()))
+    alice, read, llm_node = _read_thread()
+
+    for _ in range(2):
+        with pytest.raises(_llm_task_mod.Retry):
+            _run(_Task(), alice, read, llm_node)
+    with pytest.raises(_llm_task_mod.MaxRetriesExceededError):
+        _run(_Task(cap=True), alice, read, llm_node)
+
+    node = _reload(llm_node.id)
+    assert node.llm_task_status == "failed"
+    assert node.llm_task_error == _llm_task_mod.CA_BATCH_GAVE_UP_TEXT
+    assert FeedPick.query.filter_by(node_id=node.id).count() == 0
+    assert len(_cost_rows(node.id)) == 1
+
+
+def _live_glean(monkeypatch, tmp_path, content):
+    """A Glean as every user runs it: one live call (no batch marker, no
+    admin rerun) answering *content* against the stubbed two-tweet
+    render. Returns the thread."""
+    from backend.tests.test_read_context import _CapturingProvider
+    from backend.tests.test_retrieval_loop import _resp
+    _stub_archive(monkeypatch, tmp_path)
+    _CapturingProvider.kwargs = []
+    _CapturingProvider.reset([_resp(content, inp=70, out=30)])
+    monkeypatch.setattr(_llm_task_mod, "LLMProvider", _CapturingProvider)
+    alice, read, llm_node = _read_thread(submitted=False)
+    llm_node.tool_calls_meta = None
+    _db.session.commit()
+    return alice, read, llm_node
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_live_glean_logs_one_cost_row_whether_or_not_its_picks_save(app, monkeypatch, tmp_path, saved):  # noqa: F811
+    """Saved: the finalize writes the row, as before. Refused by the
+    database: the node fails with the error as before, and the billed
+    call keeps its one row."""
+    from sqlalchemy.exc import IntegrityError
+    from backend.tests.test_retrieval_loop import _FakeSelf
+    if not saved:
+        _picks_the_database_refuses(monkeypatch)
+    alice, read, llm_node = _live_glean(
+        monkeypatch, tmp_path, _batch_resp()["content"])
+
+    def glean():
+        return generate_llm_response(
+            _FakeSelf(), read.id, llm_node.id, "gpt-5", alice.id,
+            source_mode=None)
+    if saved:
+        assert glean()["status"] == "completed"
+    else:
+        with pytest.raises(IntegrityError):
+            glean()
+
+    node = _reload(llm_node.id)
+    assert node.llm_task_status == ("completed" if saved else "failed")
+    assert FeedPick.query.filter_by(node_id=node.id).count() == (
+        1 if saved else 0)
+    assert [(r.request_type, r.input_tokens, r.output_tokens)
+            for r in _cost_rows(node.id)] == [("conversation", 70, 30)]
+    assert APICostLog.query.count() == 1
+
+
 # ── Anthropic: the batch itself is deleted once the outcome is saved (#693)
 
 def _anthropic_read(monkeypatch, tmp_path, collect):

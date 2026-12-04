@@ -3765,15 +3765,19 @@ def _close_batch_entry(node, batch_id):
 
 
 def _claim_failed_feed_cost(node, resp):
-    """Whether this run logs the cost of a feed reply the collect could
-    not use (FeedReplyError). A live call is billed per call, so its run
-    always does. A batch result is billed once but can be collected more
-    than once: the entry stays submitted on the failed node, so a
+    """Whether this run logs the cost of a feed reply whose collect
+    failed: one the collect could not use (FeedReplyError), one dropped
+    because the owner's writing is on hold, or one whose picks could not
+    be saved (a database error). A live call is billed per call, so its
+    run always does. A batch result is billed once but can be collected
+    more than once: the entry stays submitted on the failed node, so a
     duplicate poll or a re-dispatched run fetches the same result and
-    fails the same way. The first collect stamps the live entry
+    fails the same way, and after a failed save the error handler polls
+    the batch again on purpose. The first collect stamps the live entry
     (failed_cost_logged_at), which lands in the same commit as its cost
-    row and the failure; a later collect of that batch finds the stamp
-    and logs nothing."""
+    row; a later collect of that batch finds the stamp and logs nothing,
+    and neither does the finalize of a later collect that succeeds
+    (_feed_cost_already_logged)."""
     if not resp.get("batch"):
         return True
     meta, entry = _batch_meta(node)
@@ -3786,6 +3790,22 @@ def _claim_failed_feed_cost(node, resp):
     entry["failed_cost_logged_at"] = datetime.utcnow().isoformat(
         timespec="seconds")
     node.tool_calls_meta = json.dumps(meta)
+    return True
+
+
+def _feed_cost_already_logged(node, resp):
+    """Whether the finalize skips the cost row of the batch result *resp*
+    because an earlier collect of the same batch already wrote it: that
+    collect failed to save the picks, logged the billed call
+    (_claim_failed_feed_cost) and was polled again, and this collect
+    succeeded. A live call is never logged before its finalize."""
+    if not resp.get("batch"):
+        return False
+    _, entry = _batch_meta(node)
+    if entry is None or not entry.get("failed_cost_logged_at"):
+        return False
+    logger.info("Node %s: cost of batch %s logged by an earlier collect; "
+                "not logging it again", node.id, entry.get("batch_id"))
     return True
 
 
@@ -5359,13 +5379,40 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 off at the output limit) was still billed, so its cost row
                 is written before the error fails the node: the row the
                 finalize writes for a collected reply (_log_api_cost). The
-                task's error handler commits it with the failure."""
+                task's error handler commits it with the failure. Anything
+                else that stops the collect is billed all the same, and
+                its row is committed here; once per batch result in both
+                cases (_claim_failed_feed_cost)."""
                 try:
                     return _collect_feed_reply(llm_node, resp, ca_refs)
                 except FeedReplyError:
                     if (not resp.get("cut_off")
                             and _claim_failed_feed_cost(llm_node, resp)):
                         _log_api_cost(resp, llm_node)
+                    raise
+                except Exception:
+                    # Saving the picks failed (a database error, say). The
+                    # session may be unusable until rolled back, and the
+                    # error handler rolls back what a batch run leaves
+                    # pending before it polls again, so the row is
+                    # committed here on its own. Only this collect's own
+                    # writes are pending (the picks, the render's dropped
+                    # count): the render and the batch entry were
+                    # committed before the call or by the poll. Rolled
+                    # back first, so the claim's stamp on the entry lands
+                    # in the same commit as the row: the next poll's
+                    # collect, failed or finalized, then logs nothing.
+                    db.session.rollback()
+                    try:
+                        if (not resp.get("cut_off")
+                                and _claim_failed_feed_cost(llm_node, resp)):
+                            _log_api_cost(resp, llm_node)
+                        db.session.commit()
+                    except Exception:
+                        db.session.rollback()
+                        logger.exception(
+                            "Node %s: the cost row of a Glean whose "
+                            "collect failed was not written", llm_node_id)
                     raise
 
             def _news_scores_by_id(scores, reasons=None):
@@ -6536,8 +6583,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 target_node.llm_task_progress = 90
                 db.session.commit()
                 # A reply cut off by a provider failure has no usage
-                # figures to log (the call never completed).
-                if not resp.get("cut_off"):
+                # figures to log (the call never completed). A batch
+                # result an earlier collect already logged is not logged
+                # again (_feed_cost_already_logged).
+                if (not resp.get("cut_off")
+                        and not _feed_cost_already_logged(target_node, resp)):
                     _log_api_cost(resp, target_node)
 
                 # Nothing to save: the output limit ran out before the model
