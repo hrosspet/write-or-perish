@@ -113,7 +113,7 @@ ios/Loore/Features/Write/       NodeFormView/NodeFormModel, DraftAutosaver, Priv
                                 FieldLabel, LabeledPillToggle), WritingDialogs, TextModeView (+WriteNewEntrySheet)
 ios/Loore/Features/Proposals/   ProposalParser (ProposalInline.js port), ProposalCard (compact in threads, roomy on Voice)
 ios/Loore/Features/Log/         LogView
-ios/Loore/Features/Search/      SearchView (+SearchSnippet, SearchResult)
+ios/Loore/Features/Search/      SearchView (+SearchSnippet, SearchResult, SearchResponse), KeywordSearchModel
 ios/Loore/Features/Voice/       M3: VoiceView (+VoiceVisuals), MiniPlayerView, VoiceSettingsSection,
                                 NodeAudioButtons (SpeakerButton, DownloadAudioButton), StreamingMicButton
 ios/Loore/Features/Workspace/   WorkspaceView (Artifacts tab root; document switched in place), ArtifactsNavRow,
@@ -1350,3 +1350,50 @@ change the old on/off switches also to this toggle? Both iPhone and web". This i
   saved value, the panel's condition, the words; `AccountSwitchesRenderingTests`: the Account screen light and dark
   with the panel, without it (Glean off; Glean on outside the experiment), with a refused Glean, source and External
   references save, and at accessibility size 3). Seen in those renders; not run against a backend and not on a phone.
+
+## Keyword search: Search further (Peter, 2026-12-04, A.150)
+
+Keyword search (admins only) read every entry of the account on each request and each keystroke; on a large archive
+a request took longer than the server allows, and the sheet then said "No results found". The server now scans newest first and stops
+when the page is full, after a time budget, or at the end, and says how far it looked (the backend half of this PR).
+The app follows it in Keyword mode only; search by meaning is unchanged.
+
+- Starting: a keyword search starts from the keyboard's Search key (`.onSubmit` of `search.field`), never while
+  typing and not when a date changes. No words and no dates: back to the empty state, which reads "Tap Search to
+  search your entries" ("... your references" on the References page). Search by meaning keeps its 300 ms debounce
+  and "Type to search ...".
+- `KeywordSearchModel` (`Features/Search/KeywordSearchModel.swift`) holds the keyword state; `SearchView` draws it.
+  A search captures its words, dates and scope (`Request`); "Search further" sends them again with
+  `cursor=<next_cursor>` and no `page`. A newer search, a mode switch and closing the sheet cancel the request in
+  flight (task cancellation, which cancels the `URLSession` call), and an older search's answer, first page or
+  continuation, is ignored (a generation number). A cancelled request shows nothing. A mode switch clears both
+  modes' results.
+- Nothing loads by itself: the old "Show more" auto-load on appear is gone. Under the results:
+  - "Searched back to Mar 12, 2026" (`LooreDateFormat.date`, absolute form) and the button "Search further", which
+    appends; while it runs it reads "Searching..." and is disabled. An answer without `searched_back_to` keeps the
+    previous date; with none at all the line reads "Searched some of your entries" ("references").
+  - No results yet and not at the end: "Nothing yet. Searched back to Mar 12, 2026." and "Search further".
+  - At the end: "Searched everything" and no button; with no results at all only "No results found", the one place
+    a keyword scan says it.
+  - Rows the server could not read (`unreadable`, summed over the answers): one quiet line "N entries could not be
+    read." ("1 entry", "references").
+  - A failed request: "Search failed. Try again." in place of the results for the first request; under the kept
+    results for a continuation, with "Search further" enabled to try again.
+- A search by dates only (no words) is not a scan on the server (no `exhausted`; it still has a total): it keeps
+  "Show more (x of y)", now on a tap only. A scan answer never shows "Show more".
+- `SearchResponse` decodes `exhausted` (optional; its presence marks a scan answer), `next_cursor`,
+  `searched_back_to` and `unreadable` (0 when absent), each tolerantly, so the old answer shape still decodes.
+- What an older build shows: it reads `total`, which the server now sets to the number of results in the answer,
+  so its "Show more" never appears and it never auto-loads: it shows the first answer only (the results the first
+  20 s found, or "No results found" if they found none even though older entries were not searched). It still
+  searches 300 ms after typing stops.
+- `SearchView(scope:keyword:)`: a test can draw a given keyword model.
+- Test identifiers: `search.status`, `search.further`, `search.unreadable`, `search.failed`.
+- Tests: `KeywordSearchTests.swift` (`KeywordSearchDecodingTests`: a scan answer, an exhausted one with nulls, the
+  old shape, odd values, a semantic answer; `KeywordSearchModelTests`: nothing searched before Submit, the first
+  answer, "Search further" with the cursor and the captured parameters, the button while it runs, the end, "No
+  results found" only at the end, "Nothing yet", the line without a date, failures of the first request and of a
+  continuation, `unreadable` summed, a newer search ignoring an older answer and a continuation in flight, a
+  cancelled request, reset, the page-based search by dates, the request path through `APIClient`;
+  `KeywordSearchRenderingTests`: seven states drawn light and dark). Seen in those renders; not run against a
+  backend and not on a phone.

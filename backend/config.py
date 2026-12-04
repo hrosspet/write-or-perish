@@ -553,6 +553,40 @@ class Config:
     SEMANTIC_SEARCH_AGENTIC = os.environ.get(
         "SEMANTIC_SEARCH_AGENTIC", "true").lower() in ("1", "true", "yes")
 
+    # --- Keyword search (GET /api/search with q; admins only) ---
+    # Every entry has its own data key, and each key costs one key-service
+    # call (~80 ms) to unwrap, so the search reads the caller's rows newest
+    # first, a batch at a time, and stops at a full page, at the time
+    # budget or at the end of the rows; the clients continue with the
+    # answer's next_cursor ("Search further"). Nothing is stored between
+    # requests (routes/search.py). INTRODUCED CONSTANTS (Peter said yes to
+    # 500 / 20 / 20 s on 2026-12-04):
+    # Rows read from the database per query. Memory only: one batch of
+    # rows (with their encrypted text) is held at a time.
+    KEYWORD_SEARCH_BATCH_ROWS = 500
+    # Results per answer when the client does not say (per_page), and the
+    # most it may ask for.
+    KEYWORD_SEARCH_PAGE_SIZE = 20
+    KEYWORD_SEARCH_MAX_PAGE_SIZE = 100
+    # Seconds a request may scan, counted from its start. Checked between
+    # batches and before each key group and row, so it is passed by at most
+    # one key group's unwraps.
+    KEYWORD_SEARCH_BUDGET_SECONDS = 20.0
+    # Rows whose data keys are unwrapped together before their texts are
+    # read (encryption.prefetch_deks, which keeps DEK_PREFETCH_CONCURRENCY
+    # = 8 calls in flight; the search reuses it, so 8 is set there). The
+    # first group of a request is one round of 8, so a key-service outage
+    # costs one round of retries; then groups of this many, as the saved
+    # references digest does (tasks/external_digest.KEY_GROUP_ROWS). At
+    # ~80 ms a call a group of 64 is ~0.7 s, the most the budget can be
+    # passed by while the key service answers normally.
+    KEYWORD_SEARCH_KEY_GROUP_ROWS = 64
+    # After each key group the request sleeps this long so the gevent
+    # worker's other requests run (a 0 s sleep does not let the loop poll
+    # sockets; measured for the export, routes/export_data
+    # EXPORT_PAUSE_SECONDS).
+    KEYWORD_SEARCH_PAUSE_SECONDS = 0.001
+
     # --- The public side of Loore (Share/Commons/public pages, #228) ---
     # Deployed by default; the DARKNESS is per-user (User.
     # public_sharing_enabled, default off — the Account toggle is the
