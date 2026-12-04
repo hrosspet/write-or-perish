@@ -52,7 +52,9 @@ enum BubblePreview {
     /// Prompt tags: both read prompts are "Glean" (#435, Peter's name for the
     /// read); other keys capitalised, `_` → space.
     static func promptLabel(_ key: String) -> String {
-        if key == "read" || key == "read_thread" { return "Glean" }
+        // A glean's prompt: "Glean", or with its source for News and World risks
+        // (NEWS_GLEAN_V1), never the prompt's own "Read news" (users know it as Glean).
+        if let tag = GleanSources.promptTag(key) { return tag }
         guard let first = key.first else { return key }
         return (String(first).uppercased() + key.dropFirst()).replacingOccurrences(of: "_", with: " ")
     }
@@ -114,7 +116,14 @@ struct BubbleAction: Identifiable {
     var label: String
     var kind: Kind = .other
     var destructive = false
-    var action: () -> Void
+    /// A second, muted line under the label (a submenu item's).
+    var subtitle: String?
+    /// Marked with a check: the chosen one among a submenu's items.
+    var checked = false
+    /// A submenu: these entries open from this one, which has no action of its own
+    /// ("Glean for this reflection" with one entry per source, NEWS_GLEAN_V1).
+    var children: [BubbleAction] = []
+    var action: () -> Void = {}
 }
 
 /// Non-focal card (web `Bubble`): ancestors, children, Log cards.
@@ -289,8 +298,12 @@ struct KebabMenu: View {
     var body: some View {
         Menu {
             ForEach(actions) { item in
-                Button(role: item.destructive ? .destructive : nil, action: item.action) {
-                    Text(item.label)
+                if item.children.isEmpty {
+                    Self.button(item)
+                } else {
+                    Menu(item.label) {
+                        ForEach(item.children) { Self.button($0) }
+                    }
                 }
             }
         } label: {
@@ -302,6 +315,26 @@ struct KebabMenu: View {
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("More actions")
+    }
+
+    /// A menu entry: its label, a muted second line when it has one (the menu's
+    /// subtitle), and a check on the chosen one.
+    @ViewBuilder
+    static func button(_ item: BubbleAction) -> some View {
+        Button(role: item.destructive ? .destructive : nil, action: item.action) {
+            if item.checked {
+                Label {
+                    Text(item.label)
+                    if let subtitle = item.subtitle { Text(subtitle) }
+                } icon: {
+                    Image(systemName: "checkmark")
+                }
+            } else {
+                Text(item.label)
+                if let subtitle = item.subtitle { Text(subtitle) }
+            }
+        }
+        .accessibilityAddTraits(item.checked ? .isSelected : [])
     }
 }
 

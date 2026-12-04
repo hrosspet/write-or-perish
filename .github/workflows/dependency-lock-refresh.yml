@@ -131,11 +131,25 @@ jobs:
 
       - name: Install system dependencies (ffmpeg for audio processing)
         if: matrix.tests
-        timeout-minutes: 10
+        timeout-minutes: 11
         run: |
           APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60"
-          sudo apt-get $APT_OPTS update
-          sudo apt-get $APT_OPTS install -y ffmpeg
+          # A hung download used to hold the job until the step's time
+          # limit and fail it. Each attempt has three minutes; one that
+          # fails or hangs is tried again, three attempts in all. Every
+          # attempt refreshes the package list first.
+          for attempt in 1 2 3; do
+            if sudo timeout --kill-after=10 180 sh -c "apt-get $APT_OPTS update && apt-get $APT_OPTS install -y ffmpeg"; then
+              exit 0
+            fi
+            echo "ffmpeg install: attempt $attempt failed or timed out"
+            if [ "$attempt" -lt 3 ]; then
+              # An attempt stopped part-way can leave a package half set up.
+              sudo timeout 60 dpkg --configure -a || true
+              sleep 5
+            fi
+          done
+          exit 1
 
       - name: Lint
         if: matrix.tests

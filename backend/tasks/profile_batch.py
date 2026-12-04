@@ -4,7 +4,8 @@ Profile chunks are sequential (chunk N's prompt embeds chunk N-1's output), so
 a single user's rebuild can't be parallel-batched. Instead:
 
 - ``seed_profile_batches`` (hourly) accumulates each batch-selected, eligible
-  user's CURRENT step into one cohort batch and submits it.
+  user's CURRENT step into one cohort batch and submits it (in several
+  batches when the requests pass PROFILE_BATCH_MAX_BYTES).
 - ``poll_profile_batches`` (~60s) collects finished batches, saves each result
   (advancing that user's chain via the same ``_save_profile`` the sync path
   uses), enqueues the next step (next chunk → integration → done), and submits
@@ -1213,7 +1214,14 @@ def _seed_profile_batches(users=None, ignore_backoff=False,
     The hourly pass and an import's deferred seed (``after_import``) build
     nothing for a user whose imports are still settling (#598,
     import_settling); an immediate seed the admin sends (Build profile,
-    pre-fill) does not wait for them."""
+    pre-fill) does not wait for them.
+
+    The requests go out in slices of PROFILE_BATCH_MAX_BYTES, as a window
+    build's do (profile_windows._Submission): a slice is submitted as soon
+    as the requests built since the last one reach that size, so the pass
+    holds the prompts of one slice at a time, not those of every user it
+    builds for. A pass below that size submits once, at its end."""
+    from backend.tasks import profile_windows
     from backend.utils.spend import refresh_spend_carry, user_is_capped
     config = current_app.config
     if config.get("PROFILE_UPDATES_PAUSED"):
@@ -1221,7 +1229,9 @@ def _seed_profile_batches(users=None, ignore_backoff=False,
         return 0
     keys = apply_batch_key_override(
         get_api_keys_for_usage(config, 'chat'), config)
-    built = []
+    max_bytes = int(profile_windows._setting(
+        "PROFILE_BATCH_MAX_BYTES", profile_windows.DEFAULT_BATCH_MAX_BYTES))
+    built, built_bytes, submitted = [], 0, 0
     # The hourly pass and an import's seed wait for the imports to stop.
     wait_for_imports = users is None or after_import
     if users is None:
@@ -1286,7 +1296,6 @@ def _seed_profile_batches(users=None, ignore_backoff=False,
             # A build that plans into two or more chunks, or the next step
             # of a window set, goes to the window pipeline (#545); its
             # advance task renders outside this pass's lock.
-            from backend.tasks import profile_windows
             if profile_windows.wants_window_build(user):
                 profile_windows.dispatch_advance(
                     user, wait_for_imports=wait_for_imports)
@@ -1315,12 +1324,16 @@ def _seed_profile_batches(users=None, ignore_backoff=False,
             db.session.commit()
         if req:
             built.append(req)   # a submitted step releases the hold
+            built_bytes += profile_windows._request_bytes(req["request"])
+            if built_bytes >= max_bytes:
+                submitted += _submit_requests(built, keys)
+                built, built_bytes = [], 0
         elif user_is_capped(user):
             _hold_for_cap(user)   # the builder's own check blocked them
         else:
             _release_cap_hold(user)
             _release_work_hold(user)
-    return _submit_requests(built, keys)
+    return submitted + _submit_requests(built, keys)
 
 
 @celery.task(bind=True, max_retries=20, default_retry_delay=30)

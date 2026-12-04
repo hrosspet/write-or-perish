@@ -175,6 +175,8 @@ final class AudioCenter {
                                              audio: self, notices: self)
         controller.model = { [weak self] in self?.app?.user?.preferredModel }
         controller.aiUsage = { [weak self] in self?.app?.user?.defaultAIUsage.rawString ?? "none" }
+        // The user's chosen Glean source (NEWS_GLEAN_V1), as the web's Voice page.
+        controller.gleanSource = { [weak self] in self?.app?.capabilities.gleanSource }
         controller.onGleaningReady = { [weak self] id in self?.openGleaning(id) }
         controller.appIsActive = { UIApplication.shared.applicationState == .active }
         controller.onApprovalsListed = { [weak self] node, items in
@@ -500,7 +502,9 @@ extension AudioCenter {
     /// Glean from the lock screen (#475): the same as the Voice screen's button.
     /// The intent waits for the request (the app may be suspended after it); the
     /// gleaning opens in text when the app runs again. A refusal or a failure
-    /// also notifies, since a toast is not seen on a locked phone.
+    /// also notifies, since a toast is not seen on a locked phone (a News or
+    /// World risks glean with nothing new is refused later, through the wait's
+    /// poll: `VoiceTurnController.gleanFoundNothingNew` notifies then).
     private func gleanFromLockScreen(_ voice: VoiceTurnController) async {
         guard voice.canGlean else { return }
         if app?.spendCapped == true {

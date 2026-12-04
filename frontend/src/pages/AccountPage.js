@@ -21,6 +21,7 @@ import {
 } from "../utils/dataDeletion";
 // Where Connect X (#311) comes back to: /account?x_login=<outcome>#x.
 import { X_LOGIN_MESSAGES } from "../utils/xLogin";
+import Switch from "../components/Switch";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL || "";
 
@@ -827,44 +828,42 @@ export default function AccountPage() {
             Archive against what you said and shows you the few worth
             your time. With Glean off, Loore shows no Glean card or button.
           </div>
-          {/* What Glean reads (NEWS_GLEAN_V1, experimental): one tick box
-              per source, sent only inside the experiment. An unticked
-              source is absent from the Glean menus; one Loore cannot
+          {/* What Glean reads (NEWS_GLEAN_V1, experimental): one switch
+              per source, sent only inside the experiment. A source that
+              is off is absent from the Glean menus; one Loore cannot
               offer yet is shown greyed with the reason. */}
           {user.glean_enabled && Array.isArray(user.glean_source_choices) && (
             <fieldset style={{ border: "none", margin: "10px 0 0", padding: 0 }}>
               <legend style={{ ...labelStyle, padding: 0 }}>What Glean reads</legend>
               {user.glean_source_choices.map((c) => {
-                // The last ticked source Loore can offer stays ticked while
+                // The last source that is on and that Loore can offer stays on while
                 // Glean is on: Glean with nothing to glean is Glean off.
                 const lastOne = c.ticked && c.available
                   && user.glean_source_choices.filter(
                     (o) => o.ticked && o.available).length === 1;
                 return (
                 <div key={c.key} style={{ marginTop: "6px" }}>
-                  <label style={{
-                    display: "flex", alignItems: "center", gap: "8px",
+                  <div style={{
                     fontFamily: "var(--sans)", fontSize: "0.85rem", fontWeight: 300,
                     color: c.available ? "var(--text-secondary)" : "var(--text-muted)",
-                    cursor: c.available && !gleanSourcesSaving ? "pointer" : "not-allowed",
                   }}>
-                    <input
-                      type="checkbox"
-                      style={{ accentColor: 'var(--accent)', width: '15px', height: '15px', margin: 0 }}
+                    <Switch
                       checked={!!c.ticked}
                       disabled={!c.available || gleanSourcesSaving || lastOne}
-                      title={lastOne ? "At least one source stays ticked while Glean is on. To stop gleaning, turn Glean off." : undefined}
-                      onChange={(e) => {
+                      dimmed={!c.available}
+                      title={lastOne ? "At least one source stays on while Glean is on. To stop gleaning, turn Glean off." : undefined}
+                      onChange={(on) => {
                         const ticked = user.glean_source_choices
-                          .filter((o) => (o.key === c.key ? e.target.checked : o.ticked))
+                          .filter((o) => (o.key === c.key ? on : o.ticked))
                           .map((o) => o.key);
                         saveField("glean_sources", ticked, setGleanSourcesSaving);
                       }}
-                    />
-                    {c.name}
-                  </label>
+                    >
+                      {c.name}
+                    </Switch>
+                  </div>
                   {c.note && (
-                    <div style={{ ...helperStyle, marginLeft: "24px", marginTop: "2px" }}>
+                    <div style={{ ...helperStyle, marginLeft: "40px", marginTop: "2px" }}>
                       {c.note}
                     </div>
                   )}

@@ -482,6 +482,8 @@ class Config:
     # so it bounds the build's memory too: 15 MB (100 MB before
     # 2026-11-07, when a multi-million-unit build ran the server out of
     # memory). Same default as profile_windows.DEFAULT_BATCH_MAX_BYTES.
+    # The hourly seeder (profile_batch._seed_profile_batches) sends its
+    # pass's requests in slices of this size too.
     PROFILE_BATCH_MAX_BYTES = int(
         os.environ.get("PROFILE_BATCH_MAX_BYTES") or "15000000")
     # Rendering time one advance task spends before it submits what it

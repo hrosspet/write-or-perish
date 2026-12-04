@@ -31,7 +31,10 @@ Consequence: the batchable unit is **one LLM call per user**, accumulated
 **across the eligible cohort**. Many users' "current step" calls go into one
 provider batch; we route results back by `custom_id`. This is exactly the
 shape `batch_submit` already supports (one Anthropic batch for all requests;
-one OpenAI batch per model).
+one OpenAI batch per model). The hourly seeder submits the requests in
+slices of `PROFILE_BATCH_MAX_BYTES` (15 MB), as a window build does, so a
+pass holds one slice of prompts at a time: a pass whose requests are larger
+goes out as several batches.
 
 Naively advancing one chunk per *hourly* beat would stretch a 47-chunk user
 across 47 cycles. Instead we drive the chain with a **frequent poller** — in
