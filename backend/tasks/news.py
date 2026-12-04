@@ -15,18 +15,20 @@ def fetch_news_feeds():
     with flask_app.app_context():
         if not flask_app.config.get("NEWS_GLEAN_V1", False):
             return {"status": "off"}
-        from backend.utils.news_feeds import collect
+        from backend.utils.news_feeds import alert_failing_feeds, collect
         result = collect()
         if result.get("skipped"):
             # Another run (beat, or `flask news-fetch`) holds the lock.
             return {"status": "skipped", "reason": result["skipped"]}
         reports = result["feeds"]
+        alerted = alert_failing_feeds(reports)
         return {
             "status": "ok",
             "feeds": len(reports),
             "failed": [r["key"] for r in reports if r["status"] == "error"],
             "new": sum(r["new"] for r in reports),
             "pruned": result["pruned"],
+            "alerted": alerted,
         }
 
 
