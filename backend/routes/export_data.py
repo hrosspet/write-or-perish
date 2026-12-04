@@ -277,9 +277,10 @@ def prefetch_children(nodes, batch=500):
 
 
 # Nodes per DEK-prefetch window. Must stay well under the DEK cache size
-# (encryption._DEK_CACHE_MAX, 4096): every DEK unwrapped for a window has
-# to survive in the LRU until that window is rendered, and rendering also
-# decrypts quotes and artifacts on the side. INTRODUCED CONSTANT.
+# (encryption._DEK_CACHE_MAX, 65,536): every DEK unwrapped for a window has
+# to stay in the cache (least recently used out first; forgotten 60
+# minutes after its last use) until that window is rendered, and rendering
+# also decrypts quotes and artifacts on the side. INTRODUCED CONSTANT.
 DEK_PREFETCH_WINDOW = 1000
 
 
@@ -1911,8 +1912,8 @@ def _build_user_export_incremental(
         )
         # The resolver loop below decrypts every selected node, one KMS
         # unwrap each on a cold worker (~80 ms; a 5k-node profile chunk
-        # waited ~7 minutes here, then again at render time once the
-        # 4k-entry DEK cache had cycled). One concurrent batch up front;
+        # waited ~7 minutes here, then again at render time once the DEK
+        # cache, then 4,096 entries, had cycled). One concurrent batch up front;
         # the render loop's windowed prefetch then finds them cached.
         # Deleted rows are never decrypted (#525).
         prefetch_deks(n.content for n in selected_nodes
@@ -2610,8 +2611,8 @@ def build_user_export_content(
         )
         # The resolver loop below decrypts every selected node, one KMS
         # unwrap each on a cold worker (~80 ms; a 5k-node profile chunk
-        # waited ~7 minutes here, then again at render time once the
-        # 4k-entry DEK cache had cycled). One concurrent batch up front;
+        # waited ~7 minutes here, then again at render time once the DEK
+        # cache, then 4,096 entries, had cycled). One concurrent batch up front;
         # the render loop's windowed prefetch then finds them cached.
         # Deleted rows are never decrypted (#525).
         prefetch_deks(n.content for n in selected_nodes

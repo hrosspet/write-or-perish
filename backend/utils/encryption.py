@@ -18,8 +18,11 @@ import os
 import re
 import threading
 import time
+from collections import OrderedDict
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from backend.config import Config
 
 logger = logging.getLogger(__name__)
 
@@ -32,16 +35,80 @@ DEK_SIZE = 32
 # AES-GCM nonce size in bytes
 NONCE_SIZE = 12
 
-# In-memory LRU cache for unwrapped DEKs: wrapped_dek_b64 -> dek_bytes
-# Avoids repeated KMS calls for the same wrapped DEK.
-# Sized so a whole budgeted export / profile chunk (5–7k nodes of short
-# imported posts at 100k tokens) stays cached between the export's quote
-# pre-pass and its render; at 4096 those chunks were unwrapped twice.
-# ~150 bytes per entry → ~10 MB when full. FIFO, not true LRU.
+# In-memory cache of unwrapped DEKs, one per process (never shared between
+# processes): wrapped_dek_b64 -> _CachedDek. Avoids repeated KMS calls for
+# the same wrapped DEK.
+#
+# How long a key is kept (backend/config.py):
+# - DEK_CACHE_IDLE_SECONDS (60 minutes, Peter 2026-12-04) after its last
+#   use. A use is the fetch that put it here or a lookup that finds it
+#   (_cache_get: decrypting, prefetch_deks, dek_cached); each use starts
+#   the time again.
+# - DEK_CACHE_MAX_AGE_SECONDS (24 hours) after it entered the cache
+#   (unwrapped by KMS, or made here and wrapped), however often it was
+#   used in between.
+# A lookup never returns a key past either limit: it removes the entry
+# and reports a miss, and the caller unwraps the key again.
+#
+# Entries that are not looked up again are removed by a sweep
+# (_dek_sweep). Both orders below are sorted by the time their limit
+# counts from, so a sweep looks only at their fronts, and one call removes
+# at most _DEK_SWEEP_BATCH entries. The sweep runs
+# - from a thread of the process (_dek_sweeper_loop), every
+#   _DEK_SWEEP_SECONDS, batch after batch until nothing past a limit is
+#   left. Like the unwrap pool below, it is started lazily, with the
+#   process's first entry, so it runs in the process that uses the cache
+#   (after gunicorn or Celery forked it): a greenlet under gunicorn's
+#   gevent worker, a thread in a Celery pool process. So an entry nobody
+#   looks up leaves about _DEK_SWEEP_SECONDS after its limit at the
+#   latest, also in a process that makes no further cache call.
+# - from the cache's own calls, at most once per _DEK_SWEEP_SECONDS, one
+#   batch each (the next call goes on when a batch was full), so a busy
+#   process does not wait for the thread.
+# INTRODUCED CONSTANTS: 60 s, 1024 entries (about 3 ms of work).
+#
+# Size: at most _DEK_CACHE_MAX entries; when it is full, the least
+# recently used entry makes room. Sized so a whole budgeted export /
+# profile chunk (5–7k nodes of short imported posts at 100k tokens)
+# stays cached between the export's quote pre-pass and its render; at
+# 4096 those chunks were unwrapped twice. About 500 bytes per entry, the
+# wrapped key's text and both orders included (measured on Python 3.12)
+# → ~32 MB when full; the limits above empty it again.
+#
+# Every read and change of the two orders happens under _dek_cache_lock
+# with the time read inside it, so the orders stay sorted and the same
+# entries are in both. The KMS call itself is made outside the lock.
 _DEK_CACHE_MAX = 65536
-_dek_cache = {}
-_dek_cache_order = []
+_DEK_IDLE_SECONDS = Config.DEK_CACHE_IDLE_SECONDS
+_DEK_MAX_AGE_SECONDS = Config.DEK_CACHE_MAX_AGE_SECONDS
+_DEK_SWEEP_SECONDS = 60.0
+_DEK_SWEEP_BATCH = 1024
+# Least recently used first.
+_dek_cache = OrderedDict()
+# The same entries, earliest to enter the cache first.
+_dek_cache_by_age = OrderedDict()
 _dek_cache_lock = threading.Lock()
+_dek_next_sweep = float("-inf")
+# The clock both limits count on: monotonic, so a change of the system's
+# wall clock moves no limit. Tests replace it.
+_clock = time.monotonic
+# The sweeping thread: the process it was started in, and a switch tests
+# use to keep its sweeps out of theirs.
+_DEK_SWEEPER_ON = True
+_dek_sweeper_pid = None
+_dek_sweeper_lock = threading.Lock()
+
+
+class _CachedDek:
+    """An unwrapped DEK and the two times its limits count from."""
+
+    __slots__ = ("dek", "fetched_at", "used_at")
+
+    def __init__(self, dek, now):
+        self.dek = dek
+        self.fetched_at = now
+        self.used_at = now
+
 
 # KMS client singleton with reconnection support
 _kms_client = None
@@ -158,22 +225,155 @@ def _reset_kms_client():
         _kms_client = None
 
 
+def _dek_expired(entry, now) -> bool:
+    return (now - entry.used_at >= _DEK_IDLE_SECONDS
+            or now - entry.fetched_at >= _DEK_MAX_AGE_SECONDS)
+
+
+def _dek_drop(wrapped_dek_b64: str):
+    """Remove an entry from both orders. Caller holds _dek_cache_lock."""
+    _dek_cache.pop(wrapped_dek_b64, None)
+    _dek_cache_by_age.pop(wrapped_dek_b64, None)
+
+
+def _dek_sweep(now, force=False) -> bool:
+    """Remove up to _DEK_SWEEP_BATCH entries past either limit, when a
+    sweep is due (or *force*). Each order is sorted by the time its limit
+    counts from, so the sweep stops at the first entry of each that is
+    within its limit. Returns True when it removed a full batch: more
+    entries past a limit may be left, and the next sweep is due at once.
+    Caller holds _dek_cache_lock."""
+    global _dek_next_sweep
+    if not force and now < _dek_next_sweep:
+        return False
+    left = _DEK_SWEEP_BATCH
+    while left and _dek_cache:
+        key, entry = next(iter(_dek_cache.items()))
+        if now - entry.used_at < _DEK_IDLE_SECONDS:
+            break
+        _dek_drop(key)
+        left -= 1
+    while left and _dek_cache_by_age:
+        key, entry = next(iter(_dek_cache_by_age.items()))
+        if now - entry.fetched_at < _DEK_MAX_AGE_SECONDS:
+            break
+        _dek_drop(key)
+        left -= 1
+    _dek_next_sweep = now + (_DEK_SWEEP_SECONDS if left else 0.0)
+    return not left
+
+
+def _dek_sweep_all(pause):
+    """Sweep batch after batch until no entry past a limit is left,
+    calling *pause* between batches so other requests and threads run.
+    The sweeping thread's work each time it wakes."""
+    while True:
+        with _dek_cache_lock:
+            more = _dek_sweep(_clock(), force=True)
+        if not more:
+            return
+        pause()
+
+
+def _dek_sweeper_loop(wake):
+    """The sweeping thread. *wake* is an Event nobody sets: its wait is
+    the pause, as in run_locks.heartbeat (time.sleep is the KMS backoff's,
+    which tests replace)."""
+    while True:
+        wake.wait(_DEK_SWEEP_SECONDS)
+        if not _DEK_SWEEPER_ON:
+            continue
+        try:
+            _dek_sweep_all(lambda: wake.wait(0.01))
+        except Exception as e:  # noqa: BLE001 — the next round tries again
+            logger.warning("DEK cache sweep failed: %s", type(e).__name__)
+
+
+def _start_dek_sweeper():
+    """Start this process's sweeping thread, once per process: a child
+    forked from a process that had one starts its own. Its Thread and
+    Event are made here, at the first entry, so under gunicorn's gevent
+    worker they are the patched, cooperative ones."""
+    global _dek_sweeper_pid
+    pid = os.getpid()
+    if _dek_sweeper_pid == pid or not _DEK_SWEEPER_ON:
+        return
+    with _dek_sweeper_lock:
+        if _dek_sweeper_pid == pid:
+            return
+        # Tried once per process: a thread that cannot start never fails
+        # the decrypt that stored the entry; the cache's own calls sweep.
+        _dek_sweeper_pid = pid
+        try:
+            threading.Thread(
+                target=_dek_sweeper_loop, args=(threading.Event(),),
+                name="dek-cache-sweep", daemon=True).start()
+        except Exception as e:  # noqa: BLE001 — reported, not raised
+            logger.error("DEK cache sweeping thread did not start: %s",
+                         type(e).__name__)
+
+
+def _dek_cache_after_fork():
+    """In a forked child: new locks, in case another thread of the parent
+    held one at the fork, and an empty cache."""
+    global _dek_cache, _dek_cache_by_age, _dek_cache_lock
+    global _dek_sweeper_lock, _dek_next_sweep
+    _dek_cache = OrderedDict()
+    _dek_cache_by_age = OrderedDict()
+    _dek_cache_lock = threading.Lock()
+    _dek_sweeper_lock = threading.Lock()
+    _dek_next_sweep = float("-inf")
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_dek_cache_after_fork)
+
+
 def _cache_get(wrapped_dek_b64: str):
-    """Look up a DEK in the in-memory cache."""
+    """The cached DEK for *wrapped_dek_b64*, or None. A DEK found within
+    both limits counts as used: its idle time starts again and it becomes
+    the most recently used entry. One past a limit is removed, and None
+    is returned."""
     with _dek_cache_lock:
-        return _dek_cache.get(wrapped_dek_b64)
+        now = _clock()
+        _dek_sweep(now)
+        entry = _dek_cache.get(wrapped_dek_b64)
+        if entry is None:
+            return None
+        if _dek_expired(entry, now):
+            _dek_drop(wrapped_dek_b64)
+            return None
+        entry.used_at = now
+        _dek_cache.move_to_end(wrapped_dek_b64)
+        return entry.dek
 
 
 def _cache_put(wrapped_dek_b64: str, dek: bytes):
-    """Store a DEK in the in-memory cache with LRU eviction."""
+    """Keep *dek*, just unwrapped by KMS (or made here and wrapped). Both
+    its limits count from now. An entry for the same wrapped DEK, put by
+    an unwrap that ran at the same time, is replaced. When the cache is
+    full, the least recently used entry makes room."""
     with _dek_cache_lock:
-        if wrapped_dek_b64 in _dek_cache:
-            _dek_cache_order.remove(wrapped_dek_b64)
-        elif len(_dek_cache) >= _DEK_CACHE_MAX:
-            oldest = _dek_cache_order.pop(0)
-            del _dek_cache[oldest]
-        _dek_cache[wrapped_dek_b64] = dek
-        _dek_cache_order.append(wrapped_dek_b64)
+        now = _clock()
+        _dek_sweep(now)
+        _dek_drop(wrapped_dek_b64)
+        while _dek_cache and len(_dek_cache) >= _DEK_CACHE_MAX:
+            oldest, _ = _dek_cache.popitem(last=False)
+            _dek_cache_by_age.pop(oldest, None)
+        entry = _CachedDek(dek, now)
+        _dek_cache[wrapped_dek_b64] = entry
+        _dek_cache_by_age[wrapped_dek_b64] = entry
+    _start_dek_sweeper()
+
+
+def _clear_dek_cache():
+    """Forget every cached DEK, as a process that has unwrapped nothing
+    yet (tests)."""
+    global _dek_next_sweep
+    with _dek_cache_lock:
+        _dek_cache.clear()
+        _dek_cache_by_age.clear()
+        _dek_next_sweep = float("-inf")
 
 
 # Transient KMS failures — Google-side blips that the API itself says to
@@ -372,10 +572,11 @@ def _unwrap_quietly(wrapped_dek):
 
 def prefetch_deks(ciphertexts):
     """Unwrap, concurrently, every DEK among *ciphertexts* that is not in
-    the cache yet, so the decrypt_content() calls that follow are cache
-    hits. Duplicates collapse (many rows share a DEK only if they were
-    encrypted together, but the check is free). Returns the number of KMS
-    calls issued."""
+    the cache (or is past a limit there: _cache_get), so the
+    decrypt_content() calls that follow are cache hits. A DEK found in
+    the cache counts as used, as in _cache_get. Duplicates collapse (many
+    rows share a DEK only if they were encrypted together, but the check
+    is free). Returns the number of KMS calls issued."""
     if not reads_decrypt():
         return 0
     missing = {}
@@ -396,7 +597,8 @@ def prefetch_deks(ciphertexts):
 def dek_cached(ciphertext) -> bool:
     """True when decrypting *ciphertext* makes no KMS call: nothing is
     decrypted here (reads_decrypt), it is no v2 envelope, or its DEK is
-    in the cache. A v1 blob needs KMS on every decrypt, which no
+    in the cache within its limits (the lookup counts as a use, as in
+    _cache_get). A v1 blob needs KMS on every decrypt, which no
     prefetch can save, so it counts as cached here too."""
     if not reads_decrypt():
         return True

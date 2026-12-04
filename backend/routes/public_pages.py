@@ -399,7 +399,8 @@ def _render_author_feed(username):
 def article_og_image(username, slug):
     """Per-article social card. Same visibility predicate as the page;
     rendering needs only the root's title, so cost is one decrypt per
-    worker (DEK-cached) — no Redis layer, short HTTP cache instead."""
+    worker while its DEK is cached (until 60 minutes after its last use)
+    — no Redis layer, short HTTP cache instead."""
     if not _enabled():
         return Response("Not found", status=404, mimetype="text/plain")
     user, node, _, moved = _resolve_permalink(username, slug)
