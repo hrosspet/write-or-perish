@@ -3,6 +3,7 @@ import api from '../../api';
 import CopyButton from '../CopyButton';
 import MarkdownBody from '../MarkdownBody';
 import MarkdownEditor from './MarkdownEditor';
+import { LinkPreviews } from './LinkPreviews';
 import { ConfirmDialog, accentButton, plainButton, quietButton } from './cohortUi';
 import { errorSentence } from '../../utils/cohort';
 import { formatDateTime } from '../../utils/date';
@@ -268,6 +269,19 @@ function Review({ draft, cohort, Preview, onChanged, isMobile }) {
     if (formKey !== savedKey && !dirty) fillFrom(draft);
   }, [formKey, savedKey, dirty, draft, fillFrom]);
 
+  // The preview's link cards: the server's cards of this draft's saved
+  // text (a draft has no invitation code yet; only its cohort's founder
+  // gets them). Read when the preview opens and after each saved state.
+  const [cards, setCards] = useState(null);
+  useEffect(() => {
+    if (!preview) return undefined;
+    let alive = true;
+    api.get(`/admin/cohorts/${cohort.id}/letter-drafts/${draft.id}/previews`)
+      .then((res) => { if (alive && res && res.data) setCards(res.data); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [preview, cohort.id, draft.id, formKey]);
+
   const save = useCallback(async () => {
     setBusy('save');
     setError('');
@@ -360,8 +374,16 @@ function Review({ draft, cohort, Preview, onChanged, isMobile }) {
             </button>
           </div>
           {preview && Preview && (
-            <Preview cohort={cohort} handle={draft.handle} opening={form.parts.opening}
-              letter={form.parts.public} letterPrivate={privatePart(form.parts.covered, form.parts.closing)} />
+            <LinkPreviews scope=".loore-letter-draft-preview"
+              table={cards && cards.links} notes={cards && cards.notes}>
+              <div className="loore-letter-draft-preview">
+                <Preview cohort={cohort} handle={draft.handle} opening={form.parts.opening}
+                  letter={form.parts.public} letterPrivate={privatePart(form.parts.covered, form.parts.closing)} />
+              </div>
+            </LinkPreviews>
+          )}
+          {preview && dirty && (
+            <p style={hintStyle}>The cards on its links follow the text as last saved.</p>
           )}
           <h3 style={h3Style}>The question for their reflection</h3>
           {[0, 1, 2].map((i) => (

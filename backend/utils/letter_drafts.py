@@ -1280,6 +1280,20 @@ def current_text(draft):
     return draft.get_edited() or _from_parse(draft.get_parsed())
 
 
+def draft_cards(draft, picture_url=None):
+    """The preview cards of the links and notes in the draft's four parts
+    as saved (utils/letter_assets.cards_for), for the founder's preview
+    before the letter has an invitation and its code; nothing else of
+    the server's table. Pictures as URLs with *picture_url*, else by
+    file name. Reads the draft."""
+    from flask import current_app
+    from backend.utils import letter_assets as la
+    texts = (list(current_text(draft)["parts"].values())
+             if draft.get_raw_output() else [])
+    return la.cards_for(la.preview_table(current_app.config), texts,
+                        picture_url)
+
+
 def save_edits(draft, data):
     """The founder's edits: the four parts, the three questions and the
     one chosen (an index, or None for Loore's default question). They win

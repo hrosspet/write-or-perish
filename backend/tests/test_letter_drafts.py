@@ -1048,3 +1048,83 @@ def test_deleting_the_account_deletes_its_drafts(app, stubs):
     user_purge.purge_user_content(user.id)
     assert _db.session.get(LetterDraft, did) is None
     assert user_purge.count_user_data(user.id)["letter_draft"] == 0
+
+
+# ── The draft's preview cards ───────────────────────────────────────────
+
+def _assets(app, tmp_path):
+    import json
+    folder = tmp_path / "letter-assets"
+    folder.mkdir()
+    (folder / "previews.json").write_text(json.dumps({
+        "links": {
+            "x.com/someone/status/1": {"site": "X", "kind": "post",
+                                       "handle": "someone", "text": "Ours.",
+                                       "avatar": "avatar-ours.png"},
+            "x.com/other/status/2": {"site": "X", "kind": "post",
+                                     "handle": "other", "text": "Not ours.",
+                                     "avatar": "avatar-other.png"},
+        },
+        "notes": {"reflection": {"kind": "note", "text": "A note."},
+                  "feeds": {"kind": "note", "text": "Another letter's."}},
+    }))
+    for name in ("avatar-ours.png", "avatar-other.png"):
+        (folder / name).write_bytes(b"\x89PNG\r\n\x1a\n")
+    app.config["LETTER_ASSETS_DIR"] = str(folder)
+
+
+def test_the_founder_gets_the_cards_of_his_drafts_text_only(app, stubs,
+                                                            tmp_path):
+    _assets(app, tmp_path)
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    url = f"{_base(cid)}/{did}"
+    c = _client(app, "peter")
+    # No output yet: no cards.
+    assert c.get(f"{url}/previews").get_json() == {"links": {}, "notes": {}}
+    output = OUTPUT.replace(
+        "you have spent years on boats.",
+        "you have spent years on [boats](https://twitter.com/Someone/"
+        "status/1/).").replace(
+        "I'm writing to you.", "[Reflection](#note-reflection) helps.")
+    _generate(app, cid, did, stubs, output=output)
+    r = c.get(f"{url}/previews")
+    assert r.status_code == 200
+    assert r.headers["Cache-Control"] == "private, no-store"
+    cards = r.get_json()
+    assert list(cards["links"]) == ["x.com/someone/status/1"]
+    assert list(cards["notes"]) == ["reflection"]
+    assert cards["links"]["x.com/someone/status/1"]["avatar"] == \
+        f"{url}/assets/avatar-ours.png"
+    got = c.get(f"{url}/assets/avatar-ours.png")
+    assert got.status_code == 200
+    assert "private" in got.headers["Cache-Control"]
+    got.close()
+    # Another letter's picture, a bad name: 404.
+    assert c.get(f"{url}/assets/avatar-other.png").status_code == 404
+    assert c.get(f"{url}/assets/..%2Fpreviews.json").status_code == 404
+    # His saved edit changes what the cards cover.
+    c.put(url, json={"parts": {"public": "No links now."}})
+    assert c.get(f"{url}/previews").get_json()["links"] == {}
+    assert c.get(f"{url}/assets/avatar-ours.png").status_code == 404
+
+
+def test_nobody_else_gets_a_drafts_cards(app, stubs, tmp_path):
+    _assets(app, tmp_path)
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _generate(app, cid, did, stubs, output=OUTPUT.replace(
+        "on boats.", "on [boats](https://x.com/someone/status/1)."))
+    url = f"{_base(cid)}/{did}"
+    assert _client(app, "peter").get(f"{url}/previews").get_json()["links"]
+    for who, status in (("olga", 404), ("eve", 403)):
+        for path in ("previews", "assets/avatar-ours.png"):
+            assert _client(app, who).get(f"{url}/{path}").status_code == \
+                status, (who, path)
+    anon = app.test_client()
+    assert anon.get(f"{url}/previews").status_code == 401
+    assert anon.get(f"{url}/assets/avatar-ours.png").status_code == 401
+    app.config["COHORT_V1"] = False
+    assert _client(app, "peter").get(f"{url}/previews").status_code == 404

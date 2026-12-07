@@ -207,3 +207,56 @@ def delete(cohort_id, draft_id):
     db.session.delete(draft)
     db.session.commit()
     return jsonify({"deleted": True}), 200
+
+
+# ── The draft's preview cards (the founder's preview) ──────────────────
+#
+# A letter's cards are served per letter at its link
+# (routes/letter_cards.py), and a draft has no invitation, so no code,
+# yet. These two routes give the founder the cards of his draft's text
+# as saved, under the same gate as every route here: COHORT_V1, an
+# admin, the owner of the draft's cohort. Nobody else reaches them, and
+# they serve only the cards whose links and notes occur in that draft.
+
+# As routes/letter_cards.PICTURE_MAX_AGE_SECONDS.
+PICTURE_MAX_AGE_SECONDS = 3600
+
+
+@letter_drafts_bp.route(
+    "/<int:cohort_id>/letter-drafts/<int:draft_id>/previews",
+    methods=["GET"])
+@_answers
+def draft_previews(cohort_id, draft_id):
+    """{"links", "notes"}: the cards of the draft's links and notes,
+    pictures as URLs under this draft."""
+    _c, draft = _draft(cohort_id, draft_id)
+    base = (f"/api/admin/cohorts/{cohort_id}/letter-drafts/{draft.id}"
+            f"/assets/")
+    response = jsonify(ld.draft_cards(draft, lambda name: base + name))
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    response.headers["Cache-Control"] = "private, no-store"
+    return response, 200
+
+
+@letter_drafts_bp.route(
+    "/<int:cohort_id>/letter-drafts/<int:draft_id>/assets/<name>",
+    methods=["GET"])
+@_answers
+def draft_picture(cohort_id, draft_id, name):
+    """A picture one of the draft's cards names, from LETTER_ASSETS_DIR;
+    anything else is 404."""
+    from flask import current_app, send_file
+    from backend.utils import letter_assets as la
+    _c, draft = _draft(cohort_id, draft_id)
+    if name not in la.picture_names(ld.draft_cards(draft)):
+        raise ld.LetterError(ch.NOT_FOUND, 404, "not_found")
+    path = la.picture_path(current_app.config, name)
+    if path is None:
+        raise ld.LetterError(ch.NOT_FOUND, 404, "not_found")
+    response = send_file(path, max_age=PICTURE_MAX_AGE_SECONDS,
+                         conditional=True)
+    response.cache_control.public = False
+    response.cache_control.private = True
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return response

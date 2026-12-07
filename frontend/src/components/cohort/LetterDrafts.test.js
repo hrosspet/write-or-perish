@@ -65,6 +65,10 @@ function serve(list = [], one = null) {
     if (one && url === `/admin/cohorts/1/letter-drafts/${one.id}`) {
       return Promise.resolve({ data: { draft: one } });
     }
+    if (one && url === `/admin/cohorts/1/letter-drafts/${one.id}/previews`) {
+      return Promise.resolve({ data: { links: { 'x.com/someone/status/1': { site: 'X', text: 'A CARD' } },
+        notes: {} } });
+    }
     return Promise.reject(new Error(url));
   });
 }
@@ -165,6 +169,24 @@ test('the review: parts, the model pick chosen, the notes on the right, Save and
     chosen: 2,
   }));
   expect(screen.getByText(/Your edits, saved/)).toBeInTheDocument();
+});
+
+test("the preview gets the draft's own cards from the founder's route", async () => {
+  const ready = draft({ generation: { state: 'ready', estimate_usd: 0.17, error: null }, review: review() });
+  serve([{ id: 5, handle: 'Rowan_K' }], ready);
+  const seen = [];
+  const Preview = ({ letter }) => { seen.push(letter); return <div data-testid="preview">{letter}</div>; };
+  await renderScreen({ Preview });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: /@Rowan_K/ }));
+  });
+  expect(mockGet).not.toHaveBeenCalledWith('/admin/cohorts/1/letter-drafts/5/previews');
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Preview the letter page' }));
+  });
+  expect(mockGet).toHaveBeenCalledWith('/admin/cohorts/1/letter-drafts/5/previews');
+  expect(screen.getByTestId('preview')).toHaveTextContent('@Rowan_K, you build boats.');
+  expect(screen.getByTestId('preview').closest('.loore-letter-draft-preview')).not.toBeNull();
 });
 
 test("an opening that differs from the cohort's template can be replaced by it", async () => {
