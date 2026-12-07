@@ -88,6 +88,13 @@ def _no_store(response):
     return response
 
 
+def _letter_event(inv, kind, detail=None):
+    """The reading record (utils/letter_tracking.record): after the
+    route's own commit; never raises, never in the way."""
+    from backend.utils.letter_tracking import record
+    record(inv, kind, detail)
+
+
 def _error_answers(view):
     """A view that raises CohortError answers with it."""
     from functools import wraps
@@ -221,6 +228,8 @@ def get_invitation(code):
         db.session.commit()
     cohort = db.session.get(Cohort, inv.cohort_id)
     state = ch.public_state(inv)
+    # The reading record: one visit (not the founder's own).
+    _letter_event(inv, "opened", {"state": state})
     body = {
         "cohort": {"name": cohort.name},
         "founder": ch.founder_name(cohort),
@@ -294,6 +303,7 @@ def decline_invitation(code):
                                   "code": "cohort_not_yours"})), 403
     inv.declined_at = _now()
     db.session.commit()
+    _letter_event(inv, "declined")
     return _no_store(jsonify({"state": "declined"})), 200
 
 
@@ -392,6 +402,8 @@ def claim():
         if not bound and inv.user_id != current_user.id:
             raise ch.CohortError(ch.TAKEN, 409, code="cohort_taken")
         _reconcile_free_ceiling([current_user.id])
+        if bound:
+            _letter_event(inv, "accepted")
     return jsonify({"invitation": _me_json(inv)}), 200
 
 
@@ -465,6 +477,8 @@ def start_reflection():
                                   Node.deleted_at.is_(None)).all()
         if any(not (n.node_type == "llm" and n.llm_task_status == "failed")
                for n in alive):
+            _letter_event(inv, "reflection_start",
+                          {"mode": mode, "how": "going"})
             return jsonify({
                 "created": False,
                 "reflection_node_id": root.id,
@@ -491,6 +505,8 @@ def start_reflection():
             inv.reflection_started_at = _now()
     model_id = pick_model_for_generation(None if created else root, user)
     body = {"created": created, "reflection_node_id": root.id, "mode": mode}
+    # The reading record: which card started it, and how.
+    started = {"mode": mode, "how": "new" if created else "retry"}
     try:
         llm_node, task_id = create_llm_placeholder(
             (retry_parent or root).id, model_id, user.id, ai_usage=ai_usage,
@@ -511,15 +527,18 @@ def start_reflection():
         # The person's own prompt asks for an export it may not have: the
         # thread is kept, the opening skipped, as Text mode does.
         db.session.commit()
+        _letter_event(inv, "reflection_start", started)
         body.update(opening_node_id=None, task_id=None, llm_error=str(e),
                     open=None)
         return jsonify(body), 202
     except (ThreadTooLong, TooManyReplies) as e:
         db.session.commit()
+        _letter_event(inv, "reflection_start", started)
         body.update(opening_node_id=None, task_id=None, open=None,
                     **reply_skipped_fields(e))
         return jsonify(body), 202
     db.session.commit()
+    _letter_event(inv, "reflection_start", started)
     body.update(opening_node_id=llm_node.id, task_id=task_id,
                 open=_open_paths(llm_node))
     return jsonify(body), 202

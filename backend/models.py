@@ -3830,3 +3830,28 @@ HIDDEN_ROW_TABLES = (
 from backend.utils.hidden_rows import install as _install_hidden_rows  # noqa: E402
 
 _install_hidden_rows()
+
+
+class LetterEvent(db.Model):
+    """First letters' reading record (experiment, COHORT_V1;
+    docs/experiments/FIRST-LETTERS.md, "The reading record";
+    utils/letter_tracking): one thing that happened on an invitation's
+    letter page or in its private reflection, for the cohort's founder.
+    A time, a kind, who the reader was ("signed_out", "invited", "other")
+    and a small detail of allow-listed fields. Never anything anyone
+    wrote or said, never an IP address, a user agent, a user id or a node
+    id. Goes with its invitation (ON DELETE CASCADE, and the relationship
+    below for the ORM) and with the invited account
+    (account_deletion.delete_identity)."""
+    __tablename__ = "letter_event"
+    id = db.Column(db.Integer, primary_key=True)
+    invitation_id = db.Column(
+        db.Integer, db.ForeignKey("cohort_invitation.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    kind = db.Column(db.String(32), nullable=False)
+    reader = db.Column(db.String(16), nullable=False)
+    detail = db.Column(db.JSON, nullable=True)
+    invitation = db.relationship(
+        "CohortInvitation",
+        backref=db.backref("letter_events", cascade="all, delete-orphan"))

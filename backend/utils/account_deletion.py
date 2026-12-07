@@ -754,6 +754,10 @@ def delete_identity(user_id, *, notify=True, reserve_handles=True):
     # deletes the account stays without its owner.
     from backend.models import Cohort, CohortInvitation
     from backend.utils.cohort import close_for_deleted_account
+    # Its reading record goes with the account it was made for or bound
+    # to (utils/letter_tracking).
+    from backend.utils.letter_tracking import delete_for_account
+    counts["letter_event"] += delete_for_account(U, user.twitter_id)
     counts["cohort_invitation.closed"] += close_for_deleted_account(U, now)
     counts["cohort_invitation.user_id"] += CohortInvitation.query.filter(
         CohortInvitation.user_id == U).update(

@@ -790,6 +790,9 @@ def create_app():
     app.register_blueprint(cohort_admin_bp, url_prefix="/api/admin/cohorts")
     app.register_blueprint(letter_assets_bp,
                            url_prefix="/api/letter-assets")
+    # Its reading record (routes/letter_tracking, also 404 while off).
+    from backend.routes.letter_tracking import letter_tracking_bp
+    app.register_blueprint(letter_tracking_bp, url_prefix="/api")
 
     # --------------------------------------------------------------------
     # Voice‑mode media blueprint – serves audio files in dev & tests.
