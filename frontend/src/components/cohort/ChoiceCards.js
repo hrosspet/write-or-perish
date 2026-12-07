@@ -36,7 +36,7 @@ const ICONS = {
 /** One card: `kind` is voice, text or decline (the quiet one). */
 export function ChoiceCard({ kind, label, onClick, disabled }) {
   return (
-    <button type="button" disabled={disabled} onClick={onClick}
+    <button type="button" disabled={disabled} onClick={onClick} data-choice={kind}
       className={`loore-choice-card${kind === 'decline' ? ' loore-choice-quiet' : ''}`}>
       <span className="loore-choice-icon">{ICONS[kind]}</span>
       <span className="loore-choice-label">{label}</span>

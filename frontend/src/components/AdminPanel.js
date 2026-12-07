@@ -13,6 +13,7 @@ import api from "../api";
 import { formatDate, formatDateTime } from "../utils/date";
 import { useUser } from "../contexts/UserContext";
 import AdminSubscriptions from "./AdminSubscriptions";
+import ActivityStrip from "./ActivityStrip";
 
 // The first cohort's tab, loaded when it is opened (COHORT_V1 only).
 const AdminCohorts = lazy(() => import("./AdminCohorts"));
@@ -358,11 +359,20 @@ const pathArea = (p) => {
   return seg || null;
 };
 
-export function AdminActivity() {
+// `focus`: a username to show (Admin -> Cohorts' "In the Activity tab"
+// link from an invitation's timeline): the list opens on "all" with that
+// account's line marked and scrolled to.
+export function AdminActivity({ focus = null } = {}) {
   const [data, setData] = useState(null);
-  const [cohort, setCohort] = useState("seeded");
+  const [cohort, setCohort] = useState(focus ? "all" : "seeded");
   const [days, setDays] = useState(14);
   const [err, setErr] = useState("");
+  useEffect(() => {
+    if (!focus || !data) return;
+    const row = Array.from(document.querySelectorAll("[data-activity-user]"))
+      .find((el) => el.getAttribute("data-activity-user") === focus);
+    if (row && row.scrollIntoView) row.scrollIntoView({ block: "center" });
+  }, [focus, data]);
 
   useEffect(() => {
     setData(null);
@@ -437,8 +447,12 @@ export function AdminActivity() {
               {users.length === 0 && (
                 <tr><td style={cell} colSpan={14}><span style={{ color: "var(--text-muted)" }}>No accounts in this cohort.</span></td></tr>
               )}
+              {focus && !users.some((u) => u.username === focus) && (
+                <tr><td style={cell} colSpan={14}><span style={{ color: "var(--text-muted)" }}>@{focus} is not on this list: it lists approved accounts with paid or free access whose AI setting is not None.</span></td></tr>
+              )}
               {users.map((u) => (
-                <tr key={u.id}>
+                <tr key={u.id} data-activity-user={u.username}
+                  style={u.username === focus ? { background: "var(--bg-card)", outline: "1px solid var(--accent)" } : undefined}>
                   <td style={cell}>{u.username}</td>
                   <td style={cell}>
                     {u.seeded === "x" ? "X" : u.seeded === "ca" ? "CA" : "—"}
@@ -458,19 +472,8 @@ export function AdminActivity() {
                         ? <span style={{ color: "var(--text-muted)" }}>terms {relTime(u.accepted_terms_at)}</span>
                         : <span style={{ color: "var(--error)" }}>never</span>}
                   </td>
-                  <td style={{ ...cell, fontFamily: "monospace", fontSize: "1.25em", letterSpacing: "2px", lineHeight: 1 }}>
-                    {u.strip.map((d) => {
-                      const active = d.w + d.a > 0;
-                      return (
-                        <span
-                          key={d.d}
-                          title={`${d.d}: ${d.w} writes, ${d.a} asks${d.v ? `, ${d.v} voice` : ""}${d.pre ? " (before activation)" : ""}`}
-                          style={{ color: d.pre ? "var(--border)" : active ? "var(--accent)" : "var(--text-muted)" }}
-                        >
-                          {d.pre ? "·" : active ? (d.v ? "◉" : "●") : "○"}
-                        </span>
-                      );
-                    })}
+                  <td style={{ ...cell, fontSize: "1em" }}>
+                    <ActivityStrip strip={u.strip} />
                   </td>
                   <td style={cell}>{u.active_days}/{u.days_since_activation}</td>
                   <td style={cell}>{u.writes}</td>
@@ -660,6 +663,8 @@ export function isNewAccount(u, now = Date.now()) {
 
 function AdminPanel() {
   const [activeTab, setActiveTab] = useState("users");
+  // The account Admin -> Cohorts' timeline asked to see in Activity.
+  const [activityFocus, setActivityFocus] = useState(null);
   const userCtx = useUser();
   const cohortsOn = !!userCtx?.user && "cohort" in userCtx.user;
   const tabs = [
@@ -1312,7 +1317,7 @@ function AdminPanel() {
         {tabs.map((t) => (
           <button
             key={t.key}
-            onClick={() => setActiveTab(t.key)}
+            onClick={() => { setActivityFocus(null); setActiveTab(t.key); }}
             style={adminBubbleStyle(activeTab === t.key)}
           >
             {t.label}
@@ -1327,12 +1332,15 @@ function AdminPanel() {
       </h1>
 
       {activeTab === "polls" && <AdminPolls />}
-      {activeTab === "activity" && <AdminActivity />}
+      {activeTab === "activity" && <AdminActivity key={activityFocus || ""} focus={activityFocus} />}
       {activeTab === "feedback" && <AdminFeedback />}
       {activeTab === "subscriptions" && <AdminSubscriptions />}
       {activeTab === "cohorts" && (
         <Suspense fallback={<div style={{ color: "var(--text-muted)" }}>Loading…</div>}>
-          <AdminCohorts />
+          <AdminCohorts onShowActivity={(username) => {
+            setActivityFocus(username);
+            setActiveTab("activity");
+          }} />
         </Suspense>
       )}
 

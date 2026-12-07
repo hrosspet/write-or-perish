@@ -49,6 +49,7 @@ import {
 import DeleteConfirmDialog from "./DeleteConfirmDialog";
 import NotSharedNotice from "./NotSharedNotice";
 import { letterPath } from "../utils/cohort";
+import { isReflectionThread, useReflectionSignals } from "./cohort/reflectionSignals";
 
 // First letters' private reflection (backend utils/cohort.REFLECTION_KEY):
 // a failed opening under its prompt sends the person back to their letter,
@@ -707,6 +708,12 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   }, [checkActionsStacked]);
   // After every render: a new model label can change the widths.
   useLayoutEffect(() => { checkActionsStacked(); });
+
+  // First letters: in an invited person's private reflection only, the
+  // reading record's "a text draft started" (the reply form's first input).
+  const onReflectionDraft = useReflectionSignals({
+    nodeId: node?.id, isReflection: isReflectionThread(node),
+  });
 
   if (loading) return <div style={{ color: "var(--text-muted)", padding: "20px" }}>Loading node...</div>;
   if (notShared) return <NotSharedNotice />;
@@ -2108,7 +2115,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         )}
       </div>
       {showInlineInput && (
-        <div style={{
+        <div onInputCapture={onReflectionDraft} style={{
           width: '95%',
           maxWidth: '1500px',
           marginLeft: '20px',

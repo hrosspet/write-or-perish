@@ -26,6 +26,7 @@ import {
 } from '../utils/spokenRefusal';
 import api from '../api';
 import { entryQuestion, EVERYDAY_QUESTION } from '../utils/entryPrompt';
+import { useReflectionSignals } from '../components/cohort/reflectionSignals';
 
 // Chain-chapter numerals — turns cap at a handful of nodes (tool-round
 // budget), so a static list covers it.
@@ -723,6 +724,10 @@ function VoiceSession({
 
   setThreadParentIdRef.current = setThreadParentId;
   getThreadParentIdRef.current = getThreadParentId;
+
+  // First letters: in an invited person's private reflection only, the
+  // reading record's "recording started" and "reply heard to its end".
+  useReflectionSignals({ nodeId: threadId, phase, heardCount: audio.queueFinishedCount });
 
   const voiceReset = useCallback(() => {
     setLlmContent(null);
