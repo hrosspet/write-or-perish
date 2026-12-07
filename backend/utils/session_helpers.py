@@ -7,11 +7,19 @@ from backend.utils.llm_nodes import create_llm_placeholder
 # Keys that share the unified agentic.txt template. Any of these means "an
 # agentic session": tools, proposal parsing and mode notes switch on. Read
 # through Node.get_prompt_key(), which survives a per-thread prompt edit
-# detaching the prompt reference. 'cohort_first_reflection' (first
-# letters, utils/cohort.py) is the person's own agentic prompt with the
-# private reflection's section after it: a normal agentic session in
-# Voice or Text.
-AGENTIC_PROMPT_KEYS = ('voice', 'textmode', 'cohort_first_reflection')
+# detaching the prompt reference.
+AGENTIC_PROMPT_KEYS = ('voice', 'textmode')
+# Prompts that hold a Voice / Text conversation of their own WITHOUT tools:
+# nothing in such a thread writes to memory, the to-do list or anywhere
+# else, on any turn. 'cohort_first_reflection' (first letters,
+# utils/first_reflection.py; Peter, 2026-12-07) is the private first
+# reflection's own prompt. Voice and Text continue such a thread under its
+# prompt, as they continue an agentic one, and never attach the agentic
+# prompt below it (SESSION_PROMPT_KEYS).
+TOOLLESS_PROMPT_KEYS = ('cohort_first_reflection',)
+# Every prompt that holds a Voice / Text session: a mode switch or a new
+# message inside one reuses the prompt that is there.
+SESSION_PROMPT_KEYS = AGENTIC_PROMPT_KEYS + TOOLLESS_PROMPT_KEYS
 
 
 def chain_has_agentic_prompt(node_chain):
@@ -24,17 +32,27 @@ def chain_has_agentic_prompt(node_chain):
     return False
 
 
+def chain_has_toolless_prompt(node_chain):
+    """True when a node of *node_chain* was started under a prompt that
+    holds a session without tools (TOOLLESS_PROMPT_KEYS)."""
+    for node in node_chain:
+        key = node.get_prompt_key() if hasattr(node, 'get_prompt_key') else None
+        if key in TOOLLESS_PROMPT_KEYS:
+            return True
+    return False
+
+
 def strip_agentic_prompts(node_chain, keep=None):
-    """*node_chain* without its agentic prompt nodes (voice / textmode),
-    wherever they sit: the root, or one attached mid-thread. The
-    messages around them stay, so a reader of the chain still sees the
-    sharing that came before an agentic session started under it. A
-    node passed as *keep* stays even if agentic. Returns (chain,
-    dropped)."""
+    """*node_chain* without its session prompt nodes (voice / textmode,
+    and the prompts without tools), wherever they sit: the root, or one
+    attached mid-thread. The messages around them stay, so a reader of
+    the chain still sees the sharing that came before a session started
+    under it. A node passed as *keep* stays even if it is one. Returns
+    (chain, dropped)."""
     dropped = [n for n in node_chain
                if n is not keep
                and (n.get_prompt_key() if hasattr(n, 'get_prompt_key')
-                    else None) in AGENTIC_PROMPT_KEYS]
+                    else None) in SESSION_PROMPT_KEYS]
     if not dropped:
         return list(node_chain), []
     return [n for n in node_chain if n not in dropped], dropped
@@ -97,9 +115,10 @@ def prompt_entry_privacy(user_id, prompt_key, message_privacy):
 def attach_agentic_prompt_under(node, user_id, prompt_key, message_privacy,
                                 ai_usage):
     """The agentic prompt node a Text / Voice session continuing under
-    *node* needs, or None when one already sits above it (any key in
-    AGENTIC_PROMPT_KEYS: a mode switch inside an agentic thread reuses
-    the prompt that is there). The node is created empty and linked to
+    *node* needs, or None when a session prompt already sits above it
+    (any key in SESSION_PROMPT_KEYS: a mode switch inside an agentic
+    thread reuses the prompt that is there, and a thread under a prompt
+    without tools stays without them). The node is created empty and linked to
     the user's prompt record through attach_context_artifacts, which
     also pins the artifact snapshots its placeholders name; the caller
     hangs the message (created at *message_privacy*) under it and
@@ -112,7 +131,7 @@ def attach_agentic_prompt_under(node, user_id, prompt_key, message_privacy,
     from backend.utils.privacy import is_node_owner
     if not is_node_owner(node, user_id):
         return None
-    if ancestors_have_prompt(node, user_id, AGENTIC_PROMPT_KEYS):
+    if ancestors_have_prompt(node, user_id, SESSION_PROMPT_KEYS):
         return None
     from backend.extensions import db
     from backend.utils.prompts import get_user_prompt_record

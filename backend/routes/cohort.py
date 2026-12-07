@@ -22,6 +22,9 @@ from flask_login import current_user
 from backend.extensions import db
 from backend.models import Cohort, CohortInvitation, Node, User
 from backend.utils import cohort as ch
+# Imported here, with the routes, also for its hook on a deleted
+# invitation (first_reflection.remove_with_connection).
+from backend.utils import first_reflection as fr
 from backend.utils.timefmt import iso_utc
 
 invitation_bp = Blueprint("cohort_invitation_bp", __name__)
@@ -108,16 +111,24 @@ def _error_answers(view):
 
 # ── Serializers ─────────────────────────────────────────────────────────
 
-def _open_paths(tip):
+def _open_paths(tip, root=None):
     """Where the existing pages open the reflection thread at *tip*: the
-    thread page (Text) and Voice mode."""
+    thread page (Text) and Voice mode. A reply still being written is
+    waited for; the first message with nothing after it (*tip* directly
+    under the prompt *root*) is played at once by Voice (its speech made
+    ahead, utils/first_reflection; Voice asks for it when it is missing)
+    and shown by Text. Voice goes on under *tip* afterwards."""
     if tip is None:
         return None
     pending = tip.node_type == "llm" and tip.llm_task_status in (
         "pending", "processing")
     if pending:
         return {"text": f"/node/{tip.id}?awaitLlm={tip.id}",
-                "voice": f"/voice?resume={tip.id}"}
+                "voice": f"/voice?resume={tip.id}&parent={tip.id}"}
+    if root is not None and tip.node_type == "llm" \
+            and tip.parent_id == root.id:
+        return {"text": f"/node/{tip.id}",
+                "voice": f"/voice?resume={tip.id}&parent={tip.id}"}
     return {"text": f"/node/{tip.id}", "voice": f"/voice?parent={tip.id}"}
 
 
@@ -145,9 +156,11 @@ def _reply_failure_reason(tip):
 
 def _reflection_json(inv, user_id):
     """The private reflection's thread: its root, its tip and where to
-    open it."""
-    root = ch.reflection_root(inv, user_id)
+    open it. A thread made ahead (utils/first_reflection) counts only once
+    the person has opened it from the letter: until then the cards say
+    "Reflect", and their press opens it."""
     started_at = inv.reflection_started_at
+    root = ch.reflection_root(inv, user_id) if started_at else None
     if root is None:
         return {"node_id": None, "started_at": iso_utc(started_at),
                 "tip_node_id": None, "tip_is_ai": None, "tip_status": None,
@@ -166,7 +179,7 @@ def _reflection_json(inv, user_id):
         # generic failure.
         "tip_error": _reply_failure_reason(tip) if failed else None,
         "tip_is_opening": (tip.parent_id == root.id) if tip else None,
-        "open": _open_paths(tip),
+        "open": _open_paths(tip, root),
     }
 
 
@@ -304,6 +317,9 @@ def decline_invitation(code):
     inv.declined_at = _now()
     db.session.commit()
     _letter_event(inv, "declined")
+    # The thread made ahead goes for good, unless it holds something of
+    # theirs (Peter, 2026-12-07; utils/first_reflection.remove_thread).
+    fr.prepare_quietly(inv, fr.remove_thread)
     return _no_store(jsonify({"state": "declined"})), 200
 
 
@@ -371,6 +387,10 @@ def claim():
         _reconcile_free_ceiling([current_user.id])
         if bound:
             _letter_event(inv, "accepted")
+            # The thread is made now when no account was there to make it
+            # in at submit, its speech asked for at once (they are still
+            # reading the private part).
+            fr.prepare_on_accept(inv, current_user._get_current_object())
     return jsonify({"invitation": _me_json(inv)}), 200
 
 
@@ -390,16 +410,21 @@ def _reconcile_free_ceiling(user_ids):
 @cohort_bp.route("/reflection/start", methods=["POST"])
 @_error_answers
 def start_reflection():
-    """Start the private reflection, or answer the one already started.
-    The thread is the person's own private agentic thread under a prompt
-    node with the key cohort_first_reflection
-    (utils/cohort.compose_reflection_prompt), and the AI writes the first
-    message on the person's own model: the question stored on the
-    invitation word for word, or the default. A thread that ends in an AI
-    reply that failed (its opening, or a later reply) gets that reply
-    asked for again, under the same parent: the letter page's "Try
-    again"."""
-    from backend.utils.context_artifacts import attach_context_artifacts
+    """Open the private reflection, the person's press of "Reflect by
+    voice" or "Reflect in text" (Peter, 2026-12-07). The thread was made
+    ahead in their account (utils/first_reflection: the prompt node of its
+    own, without tools, and the first message as an AI reply with its
+    speech): it opens with no model request and no speech request. Voice
+    plays the first message at once (its speech is asked for then only
+    when it is missing), Text shows it.
+
+    Without the thread (no account when the invitation was submitted and
+    none made at acceptance, or the person deleted it), it is made now
+    from the stored first message; without a stored first message, the
+    person's own model writes it now (first_reflection.run_opening), and
+    the pages wait for it. A thread that ends in an AI reply that failed
+    gets it asked for again under the same parent: the letter page's
+    "Try again". The first press marks the reflection begun."""
     from backend.utils.llm_nodes import (
         AIUsageRefused, ReadOnlyModelRefused, TooManyReplies,
         ai_usage_refused_response, create_llm_placeholder,
@@ -425,58 +450,81 @@ def start_reflection():
                                  "account. Choose text.",
                         "code": "voice_unavailable"}), 403
 
+    first_press = inv.reflection_started_at is None
+
+    def opened(root, tip, how, status=200, **extra):
+        """The thread is open at *tip*: the reflection begins (once) and
+        the reading record says which card did it, and how."""
+        if inv.reflection_started_at is None:
+            inv.reflection_started_at = _now()
+        db.session.commit()
+        _letter_event(inv, "reflection_start", {"mode": mode, "how": how})
+        # The reply holding the first message, when the thread opens at it.
+        at_opening = (tip is not None and tip.node_type == "llm"
+                      and tip.parent_id == root.id)
+        body = {"created": first_press, "reflection_node_id": root.id,
+                "opening_node_id": tip.id if at_opening else None,
+                "task_id": None, "mode": mode,
+                "open": _open_paths(tip, root)}
+        body.update(extra)
+        return jsonify(body), status
+
     root = ch.reflection_root(inv, user.id)
-    # The reply to ask for again: when the thread ends in an AI reply that
-    # failed (the opening, or a later one), a new one is written under the
-    # same parent, as the thread page's Try again does.
-    retry_parent = None
     tip = None
     if root is not None:
         tip_id, _ = ch.thread_path(root.id, user.id)
         tip = db.session.get(Node, tip_id) if tip_id else None
-        if _failed_reply(tip):
-            retry_parent = (db.session.get(Node, tip.parent_id)
-                            if tip.parent_id else None)
-            if retry_parent is None or retry_parent.deleted_at is not None:
-                retry_parent = root
-    if root is not None and retry_parent is None:
-        alive = Node.query.filter(Node.parent_id == root.id,
-                                  Node.deleted_at.is_(None)).all()
-        if any(not (n.node_type == "llm" and n.llm_task_status == "failed")
-               for n in alive):
-            _letter_event(inv, "reflection_start",
-                          {"mode": mode, "how": "going"})
-            return jsonify({
-                "created": False,
-                "reflection_node_id": root.id,
-                "opening_node_id": None,
-                "task_id": None,
-                "mode": mode,
-                "open": _open_paths(tip),
-            }), 200
 
-    cohort = db.session.get(Cohort, inv.cohort_id)
+    # A thread that ends in a reply that will not come: asked for again
+    # under the same parent. The first message (directly under the
+    # prompt) is written again by the drafting request; any later reply
+    # by the thread's own reply task.
+    retry_parent = None
+    if _failed_reply(tip):
+        retry_parent = (db.session.get(Node, tip.parent_id)
+                        if tip.parent_id else None)
+        if retry_parent is None or retry_parent.deleted_at is not None:
+            retry_parent = root
+    elif tip is not None:
+        # The thread is there, the first message made ahead or more: it
+        # opens as it is.
+        return opened(root, tip, "new" if first_press else "going")
+
+    if retry_parent is None:
+        # Nothing to open yet: the first message stored on the invitation
+        # becomes the thread now, without any request.
+        text = inv.get_first_message().strip()
+        if text:
+            reply = None
+            if root is None:
+                reply = fr.build_thread(inv, user=user, speak=False)
+                if reply is not None:
+                    root = db.session.get(Node, inv.reflection_node_id)
+                else:
+                    # What is left of an earlier thread is theirs: a new one.
+                    root = fr.make_root(inv, user)
+            if reply is None:
+                reply = fr.make_reply(inv, root, user, text)
+                db.session.commit()
+            return opened(root, reply, "new" if first_press else "going")
+        if root is None:
+            root = fr.make_root(inv, user)
+            db.session.flush()
+        retry_parent = root
+        how = "new" if first_press else "going"
+    else:
+        how = "retry"
+
+    # A reply is asked for: the first message by the person's own model
+    # (no first message stored, or it failed), or a later reply again.
+    opening = retry_parent.id == root.id
     ai_usage = user.default_ai_usage
-    created = root is None
-    if created:
-        text = ch.compose_reflection_prompt(user.id, cohort, inv, mode)
-        version = ch.reflection_prompt_version(user.id, text)
-        root = Node(user_id=user.id, human_owner_id=user.id, parent_id=None,
-                    node_type="user", privacy_level="private",
-                    ai_usage=ai_usage)
-        db.session.add(root)
-        db.session.flush()
-        attach_context_artifacts(root.id, user.id, prompt_record=version)
-        inv.reflection_node_id = root.id
-        if inv.reflection_started_at is None:
-            inv.reflection_started_at = _now()
-    model_id = pick_model_for_generation(None if created else root, user)
-    body = {"created": created, "reflection_node_id": root.id, "mode": mode}
-    # The reading record: which card started it, and how.
-    started = {"mode": mode, "how": "new" if created else "retry"}
+    model_id = pick_model_for_generation(
+        None if opening else retry_parent, user)
     try:
         llm_node, task_id = create_llm_placeholder(
-            (retry_parent or root).id, model_id, user.id, ai_usage=ai_usage,
+            retry_parent.id, model_id, user.id, ai_usage=ai_usage,
+            enqueue=not opening,
             source_mode="voice" if mode == "voice" else "textmode")
     except SubscriptionRequired:
         db.session.rollback()
@@ -491,24 +539,17 @@ def start_reflection():
         db.session.rollback()
         return read_only_model_response(e)
     except UserExportValidationError as e:
-        # The person's own prompt asks for an export it may not have: the
-        # thread is kept, the opening skipped, as Text mode does.
-        db.session.commit()
-        _letter_event(inv, "reflection_start", started)
-        body.update(opening_node_id=None, task_id=None, llm_error=str(e),
-                    open=None)
-        return jsonify(body), 202
+        # The thread is kept, the reply skipped, as Text mode does.
+        resp, status = opened(root, None, how, 202, llm_error=str(e))
+        return resp, status
     except (ThreadTooLong, TooManyReplies) as e:
-        db.session.commit()
-        _letter_event(inv, "reflection_start", started)
-        body.update(opening_node_id=None, task_id=None, open=None,
-                    **reply_skipped_fields(e))
-        return jsonify(body), 202
-    db.session.commit()
-    _letter_event(inv, "reflection_start", started)
-    body.update(opening_node_id=llm_node.id, task_id=task_id,
-                open=_open_paths(llm_node))
-    return jsonify(body), 202
+        resp, status = opened(root, None, how, 202,
+                              **reply_skipped_fields(e))
+        return resp, status
+    if opening:
+        fr.dispatch_opening(inv, llm_node)
+    return opened(root, llm_node, how, 202, opening_node_id=llm_node.id,
+                  task_id=task_id)
 
 
 @cohort_bp.route("/profile-seen", methods=["POST"])
@@ -562,6 +603,7 @@ def _admin_invitation_json(inv, cohort=None):
     (he wrote them; these routes are his alone). No node id, no node
     text, nothing the person wrote."""
     user = db.session.get(User, inv.user_id) if inv.user_id else None
+    claimed = ch.is_claimed(inv)
     out = {
         "id": inv.id,
         "x_handle": inv.x_handle,
@@ -573,6 +615,13 @@ def _admin_invitation_json(inv, cohort=None):
         "letter": inv.get_letter(),
         "letter_private": inv.get_letter_private() or None,
         "first_question": inv.get_first_question() or None,
+        # The first message of the reflection and whether its speech is
+        # ready ("ready", "making", "missing"; null without the thread made
+        # ahead), until the invitation is accepted. Afterwards nothing that
+        # concerns the thread: it is theirs.
+        "first_message": (None if claimed
+                          else inv.get_first_message() or None),
+        "first_message_audio": None if claimed else fr.audio_state(inv),
     }
     for name in _TIMESTAMPS:
         out[name] = iso_utc(getattr(inv, name))
@@ -699,16 +748,19 @@ def admin_list_invitations(cohort_id):
 def _letter_parts(data, partial=False):
     """The letter's parts in *data*: {field: text or None}, only the
     fields present when *partial*. Raises _BadField."""
+    from backend.utils.first_reflection import MAX_FIRST_MESSAGE_CHARS
     limits = {"opening": MAX_LETTER_CHARS, "letter": MAX_LETTER_CHARS,
               "letter_private": MAX_LETTER_CHARS,
-              "first_question": MAX_FIRST_QUESTION_CHARS}
+              "first_question": MAX_FIRST_QUESTION_CHARS,
+              "first_message": MAX_FIRST_MESSAGE_CHARS}
     return {key: _text(data, key, limit) for key, limit in limits.items()
             if not partial or key in data}
 
 
 _SETTERS = {"opening": "set_opening", "letter": "set_letter",
             "letter_private": "set_letter_private",
-            "first_question": "set_first_question"}
+            "first_question": "set_first_question",
+            "first_message": "set_first_message"}
 
 
 def _letter_is_empty(inv, cohort):
@@ -770,6 +822,10 @@ def create_invitation(cohort, data, payer_id):
             payer_id=payer_id)
     db.session.add(inv)
     db.session.commit()
+    # The reflection's thread, made now in the person's account with the
+    # first message and its speech (utils/first_reflection); without an
+    # account yet, at acceptance.
+    fr.prepare_quietly(inv, fr.build_thread)
     body = _admin_invitation_json(inv, cohort)
     return jsonify({"invitation": body, "link": body["link"]}), 201
 
@@ -820,12 +876,20 @@ def admin_update_invitation(cohort_id, invitation_id):
         parts = _letter_parts(data, partial=True)
     except _BadField as e:
         return jsonify({"error": str(e)}), 400
+    # What the thread made ahead is made from (the prompt holds the letter
+    # written for the person; the reply, the first message).
+    before = (ch.personal_letter(inv), inv.get_first_message().strip())
     for key, value in parts.items():
         getattr(inv, _SETTERS[key])(value)
     if _letter_is_empty(inv, cohort):
         db.session.rollback()
         return jsonify({"error": LETTER_EMPTY}), 400
     db.session.commit()
+    after = (ch.personal_letter(inv), inv.get_first_message().strip())
+    if after != before or (after[1] and fr.reply_of(inv) is None):
+        # Made again, text and speech (unless it holds something of the
+        # person's); an emptied first message removes it.
+        fr.prepare_quietly(inv, fr.rebuild_thread)
     return jsonify({"invitation": _admin_invitation_json(inv, cohort)}), 200
 
 
@@ -858,6 +922,8 @@ def admin_reopen(cohort_id, invitation_id):
     if inv.user_id is not None:
         # The free period's ceiling applies again at once.
         _reconcile_free_ceiling([inv.user_id])
+    # The thread "Not for me" removed is made again (utils/first_reflection).
+    fr.prepare_quietly(inv, fr.build_thread)
     # The reading record: when the Not for me was undone (the founder's).
     _letter_event(inv, "reopened")
     return jsonify({"invitation": _admin_invitation_json(inv, cohort)}), 200
@@ -875,4 +941,122 @@ def admin_close(cohort_id, invitation_id):
     if inv.closed_at is None and inv.declined_at is None:
         inv.closed_at = _now()
         db.session.commit()
+    if not ch.is_claimed(inv):
+        # Before acceptance the thread made ahead goes for good (after it,
+        # the thread is theirs and stays).
+        fr.prepare_quietly(inv, fr.remove_thread)
+    return jsonify({"invitation": _admin_invitation_json(inv, cohort)}), 200
+
+
+# ── The reflection's first message (the founder) ────────────────────────
+#
+# utils/first_reflection.py. "Draft it" asks the invited person's own
+# model for the first message in the background; the founder's page asks
+# for the request until it has ended and puts its text into the field he
+# edits (the letter screen's draft keeps it itself). Saving the field on
+# the invitation makes the thread in the person's account again.
+
+@cohort_admin_bp.route("/<int:cohort_id>/first-message", methods=["POST"])
+@_error_answers
+def admin_draft_first_message(cohort_id):
+    """"Draft it": {invitation_id | letter_draft_id | x_handle, letter?,
+    letter_private?, first_question?}. The letter and the question are the
+    form's as they stand (else the invitation's, or the letter screen's
+    draft as saved). 202 {job}. Refused (409) for an account someone uses,
+    one set to No AI, one at its spending limit, one whose provider has no
+    model or key here, an accepted invitation, and without an account."""
+    from backend.models import LetterDraft
+    from backend.utils import letter_drafts as ld
+    cohort = _owned_cohort_or_404(cohort_id)
+    data = request.get_json(silent=True) or {}
+    try:
+        given = _letter_parts(data, partial=True)
+    except _BadField as e:
+        return jsonify({"error": str(e)}), 400
+    invitation_id = letter_draft_id = None
+    if data.get("invitation_id") is not None:
+        _c, inv = _owned_invitation_or_404(cohort_id,
+                                           _int(data["invitation_id"]))
+        if not ch.is_live(inv):
+            return jsonify({"error": ch.NOT_OPEN,
+                            "code": "cohort_not_open"}), 409
+        if ch.is_claimed(inv):
+            return jsonify({"error": fr.NOT_EDITABLE,
+                            "code": "cohort_claimed"}), 409
+        invitation_id = inv.id
+        user = fr.account_for(inv)
+        base = {"letter": inv.get_letter(),
+                "letter_private": inv.get_letter_private(),
+                "first_question": inv.get_first_question()}
+    elif data.get("letter_draft_id") is not None:
+        draft = db.session.get(LetterDraft, _int(data["letter_draft_id"]))
+        if draft is None or draft.cohort_id != cohort.id:
+            raise ch.CohortError(ch.NOT_FOUND, 404)
+        if draft.invitation_id:
+            return jsonify({"error": ld.SUBMITTED,
+                            "code": "letter_submitted"}), 409
+        letter_draft_id = draft.id
+        user = ld.account_of(draft)
+        body = ld.invitation_body(draft)
+        base = {k: body[k] for k in ("letter", "letter_private",
+                                     "first_question")}
+    else:
+        user = fr.account_for_handle(data.get("x_handle"))
+        base = {"letter": "", "letter_private": "", "first_question": ""}
+    for key in ("letter", "letter_private", "first_question"):
+        if key in given:
+            base[key] = given[key] or ""
+    mat = fr.material(cohort, base["letter"], base["letter_private"],
+                      base["first_question"])
+    try:
+        job = fr.start_job(cohort, user, mat, invitation_id=invitation_id,
+                           letter_draft_id=letter_draft_id)
+    except fr.FirstMessageError as e:
+        db.session.rollback()
+        return jsonify({"error": e.message, "code": e.code}), e.status
+    return jsonify({"job": fr.job_json(job)}), 202
+
+
+def _int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ch.CohortError(ch.NOT_FOUND, 404)
+
+
+@cohort_admin_bp.route("/<int:cohort_id>/first-message/<int:job_id>",
+                       methods=["GET"])
+@_error_answers
+def admin_first_message_job(cohort_id, job_id):
+    """{job}: one "Draft it" request of this cohort's, with its text once
+    it has ended."""
+    from backend.models import FirstMessageDraft
+    cohort = _owned_cohort_or_404(cohort_id)
+    job = db.session.get(FirstMessageDraft, job_id)
+    if job is None or job.cohort_id != cohort.id:
+        raise ch.CohortError(ch.NOT_FOUND, 404)
+    return jsonify({"job": fr.job_json(job)}), 200
+
+
+@cohort_admin_bp.route(
+    "/<int:cohort_id>/invitations/<int:invitation_id>/first-message/audio",
+    methods=["POST"])
+@_error_answers
+def admin_first_message_audio(cohort_id, invitation_id):
+    """"Make the audio again": the speech of the first message made ahead,
+    asked for again (at the person's account's cost), when it is missing.
+    Until the invitation is accepted."""
+    cohort, inv = _owned_invitation_or_404(cohort_id, invitation_id)
+    if not ch.is_live(inv):
+        return jsonify({"error": ch.NOT_OPEN, "code": "cohort_not_open"}), 409
+    if ch.is_claimed(inv):
+        return jsonify({"error": fr.NOT_EDITABLE,
+                        "code": "cohort_claimed"}), 409
+    reply = fr.reply_of(inv)
+    if reply is None:
+        reply = fr.prepare_quietly(inv, fr.build_thread)
+    else:
+        user = fr.account_for(inv)
+        fr.request_audio(reply, user.id if user else reply.human_owner_id,
+                         again=True)
     return jsonify({"invitation": _admin_invitation_json(inv, cohort)}), 200

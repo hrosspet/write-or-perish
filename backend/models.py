@@ -3766,6 +3766,11 @@ class LetterDraft(db.Model):
     created_at = db.Column(db.DateTime, nullable=False,
                            default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, nullable=True)
+    # The first message of the person's first reflection, drafted on the
+    # screen (utils/first_reflection) or written by the founder, encrypted;
+    # it goes to the invitation with Submit. When it last changed.
+    first_message = db.Column(db.Text, nullable=True)
+    first_message_at = db.Column(db.DateTime, nullable=True)
 
     def _set(self, field, plaintext):
         setattr(self, field, encrypt_content(plaintext) if plaintext else None)
@@ -3773,6 +3778,12 @@ class LetterDraft(db.Model):
     def _get(self, field):
         value = getattr(self, field)
         return decrypt_content(value) if value else ""
+
+    def set_first_message(self, plaintext):
+        self._set("first_message", plaintext)
+
+    def get_first_message(self):
+        return self._get("first_message")
 
     def set_raw_output(self, plaintext):
         self._set("raw_output", plaintext)
@@ -3874,9 +3885,17 @@ class CohortInvitation(db.Model):
     claimed_at = db.Column(db.DateTime, nullable=True)
     declined_at = db.Column(db.DateTime, nullable=True)
     closed_at = db.Column(db.DateTime, nullable=True)
+    # The first message of the private reflection (utils/first_reflection):
+    # the founder's to read and edit until the invitation is accepted,
+    # encrypted like the letter. NULL: none prepared; the message is then
+    # written by the person's model when they open the reflection.
+    first_message = db.Column(db.Text, nullable=True)
     # The private reflection: a thread of the person's own, never the
-    # founder's to read.
+    # founder's to read. It is made in the person's account ahead of the
+    # press, with the first message as an AI reply under the prompt
+    # (reflection_reply_node_id; like reflection_node_id, no foreign key).
     reflection_node_id = db.Column(db.Integer, nullable=True)
+    reflection_reply_node_id = db.Column(db.Integer, nullable=True)
     reflection_started_at = db.Column(db.DateTime, nullable=True)
     # The banner about the prepared profile is done with: the person
     # opened their profile page or dismissed it.
@@ -3916,6 +3935,62 @@ class CohortInvitation(db.Model):
 
     def get_first_question(self):
         return self._get("first_question")
+
+    def set_first_message(self, plaintext):
+        self._set("first_message", plaintext)
+
+    def get_first_message(self):
+        return self._get("first_message")
+
+
+class FirstMessageDraft(db.Model):
+    """One request for the first message of an invited person's first
+    reflection, asked for by the founder ("Draft it" in Admin -> Cohorts
+    and on the letter screen; utils/first_reflection). It runs on the
+    invited person's own model, at their account's cost, in the background
+    (tasks/first_reflection); the founder's page asks for it until it has
+    ended. ``material`` (the letter and the question it was drafted from)
+    and ``text`` are encrypted like the letter. A newer request for the
+    same account in the same cohort replaces the older ones; the account's
+    deletion and "Delete all my content" delete its rows
+    (user_purge._USER_TABLES)."""
+    __tablename__ = "first_message_draft"
+    id = db.Column(db.Integer, primary_key=True)
+    cohort_id = db.Column(db.Integer, db.ForeignKey("cohort.id"),
+                          nullable=False, index=True)
+    # The invited person's account: its model, its profile and intentions,
+    # its cost.
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, index=True)
+    # Where it was asked from (no foreign keys: either may be deleted).
+    invitation_id = db.Column(db.Integer, nullable=True)
+    letter_draft_id = db.Column(db.Integer, nullable=True)
+    # "drafting", "done" or "failed".
+    state = db.Column(db.String(16), nullable=False, default="drafting")
+    model_id = db.Column(db.String(64), nullable=True)
+    material = db.Column(db.Text, nullable=True)
+    text = db.Column(db.Text, nullable=True)
+    error = db.Column(db.String(500), nullable=True)
+    cost_microdollars = db.Column(db.Integer, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    finished_at = db.Column(db.DateTime, nullable=True)
+
+    def set_material(self, data):
+        import json
+        self.material = (encrypt_content(json.dumps(data))
+                         if data is not None else None)
+
+    def get_material(self):
+        import json
+        return json.loads(decrypt_content(self.material)) \
+            if self.material else None
+
+    def set_text(self, plaintext):
+        self.text = encrypt_content(plaintext) if plaintext else None
+
+    def get_text(self):
+        return decrypt_content(self.text) if self.text else ""
 
 
 # The per-user tables whose rows a waiting "Delete all my content" hides

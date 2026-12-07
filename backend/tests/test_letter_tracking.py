@@ -20,8 +20,9 @@ from backend.models import (
 )
 from backend.tests.test_cohort import (  # noqa: F401 - fixtures
     LETTER, X_IDS, _answer, _assets, _claim, _client, _cohort, _db, _inv,
-    _invite, _reflect, _stubs, _user, _x_sign_in, app, notices,
+    _reflect, _stubs, _user, _x_sign_in, app, fr_calls, notices,
 )
+from backend.tests.test_cohort import _invite as _cohort_invite
 from backend.tests.test_payments_gate import (  # noqa: F401 - fixture
     _client as _real_client, real_app,
 )
@@ -29,6 +30,14 @@ from backend.tests.test_payments_gate import (  # noqa: F401 - fixture
 SECRET = "MARA-WROTE-THIS-SENTINEL"
 LINKED = ("I read [your thread](https://twitter.com/Mara/status/42/?s=1) and "
           "[a note](#note-feeds). See https://www.example.org/page/.")
+
+
+def _invite(app, cohort_id, **kw):
+    """An invitation without a first message made ahead: the person's
+    model writes it at the press (utils/first_reflection.run_opening), so
+    the opening is a reply of that press, as these tests read it."""
+    kw.setdefault("first_message", None)
+    return _cohort_invite(app, cohort_id, **kw)
 
 
 @pytest.fixture
@@ -630,6 +639,32 @@ def test_signals_go_with_their_turn_and_times_are_to_the_minute(tapp):
     assert all(e.at is None for e in _events(code)
                if e.kind in ("reply_heard", "recording_started",
                              "draft_started"))
+
+
+def test_a_first_message_made_ahead_counts_from_the_press(tapp):
+    """The first message made ahead at the invitation (utils/
+    first_reflection) is Loore's first turn when she opened it, not when
+    it was made; the press records reflection_start as before."""
+    cid = _cohort(tapp)
+    code = _cohort_invite(tapp, cid)
+    inv = _inv(code)
+    made = _db.session.get(Node, inv.reflection_reply_node_id)
+    made.created_at = datetime(2026, 12, 1, 9, 0)
+    _db.session.commit()
+    _claim(tapp, "mara", code)
+    started = _reflect(tapp, mode="text")
+    assert started["opening_node_id"] == made.id
+    _reflect(tapp, mode="text")
+    kinds = [(e.kind, e.detail) for e in _events(code)
+             if e.kind == "reflection_start"]
+    assert kinds == [("reflection_start", {"mode": "text", "how": "new"}),
+                     ("reflection_start", {"mode": "text", "how": "going"})]
+    _answer(tapp, "mara", made.id, "One.")
+    r = _timeline(tapp, cid, code)["reflection"]
+    begun = _inv(code).reflection_started_at.replace(second=0, microsecond=0)
+    assert r["turns"][0] == {"at": begun.isoformat() + "Z", "by": "loore",
+                             "failed": False}
+    assert r["writes"] == 1 and r["replies"] == 1
 
 
 def test_nothing_is_recorded_once_the_invitation_is_closed(tapp):

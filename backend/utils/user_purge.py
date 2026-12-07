@@ -80,7 +80,8 @@ from backend.extensions import db
 from backend.models import (
     HIDDEN_ROW_TABLES, APICostLog, ArtifactView, Draft, ExternalAccount,
     ExternalDigestBatchJob, ExternalItem, ExternalItemEmbedding, FeedPick,
-    FeedRender, LetterDraft, NewsRender, Node, NodeContextArtifact,
+    FeedRender, FirstMessageDraft, LetterDraft, NewsRender, Node,
+    NodeContextArtifact,
     NodeEmbedding,
     NodeTranscriptChunk,
     NodeVersion, PollDraftBatchJob, PollResponse, PrefillBundleLoad,
@@ -1056,6 +1057,9 @@ _USER_TABLES = (
     # public writing (the invitation itself is the founder's record and
     # stays, account_deletion.delete_identity).
     (LetterDraft, "letter_draft"),
+    # Its first reflection's first message, drafted for the founder from
+    # the account's profile (utils/first_reflection).
+    (FirstMessageDraft, "first_message_draft"),
 )
 
 # Columns of other users' rows that point at a deleted node and are set

@@ -763,7 +763,8 @@ def delete_identity(user_id, *, notify=True, reserve_handles=True):
     counts["cohort_invitation.user_id"] += CohortInvitation.query.filter(
         CohortInvitation.user_id == U).update(
         {CohortInvitation.user_id: None,
-         CohortInvitation.reflection_node_id: None},
+         CohortInvitation.reflection_node_id: None,
+         CohortInvitation.reflection_reply_node_id: None},
         synchronize_session=False)
     counts["cohort.owner_user_id"] += Cohort.query.filter(
         Cohort.owner_user_id == U).update(

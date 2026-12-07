@@ -21,7 +21,9 @@ This module holds what the routes share: the flag, the two access hooks
 (the free period, the waiting list for someone else at a link), the
 states, preparing an invited account, the letter's opening from the
 template, and the reflection's prompt. Ids, usernames and timestamps,
-except where a function says it reads text.
+except where a function says it reads text. The reflection's first
+message and the thread made ahead in the person's account are
+utils/first_reflection.py.
 """
 import logging
 import re
@@ -711,76 +713,37 @@ def _fill(section, values):
     return pattern.sub(lambda m: values[m.group(0)], section)
 
 
-def _base_prompt(user_id, mode):
-    from backend.utils.prompts import get_user_prompt
-    return get_user_prompt(
-        user_id, "voice" if mode == "voice" else "textmode") or ""
-
-
-# The private reflection's first message (Peter, 2026-12-01). With a
-# question stored on the invitation: privacy, where the question comes
-# from, then the question word for word. Without one: Peter's default.
-REFLECTION_WITH_QUESTION = (
-    "Your first message is one or two short sentences and then the "
-    "question, nothing else. The sentences say that this conversation is "
-    "private (nobody else can read it, {founder_name} included), and that "
-    "a question was prepared for them from their public tweets (the word is "
-    "\"tweets\", not \"posts\"), one that they might benefit from asking "
-    "themselves. Then ask the question "
-    "below, word for word, without changing, shortening or explaining "
-    "it:\n\n{first_question}")
-REFLECTION_DEFAULT = (
-    "Your first message is one or two short sentences and then one "
-    "question, nothing else. The sentences say that this conversation is "
-    "private (nobody else can read it, {founder_name} included). Then ask "
-    "them to reflect on what brought them into this moment in time, and "
-    "what their expectations from, or hopes for, Loore are.")
-
-
-def _inert(text):
-    """The stored question as the model is told to ask it: every
-    character as written, every token the prompt layer would act on made
-    inert (utils/placeholders.make_inert), so "What does {home} mean to
-    you now?" is asked word for word and nothing in it is expanded."""
-    from backend.utils.placeholders import make_inert
-    return make_inert(text)
-
-
-def reflection_opening_instruction(cohort, inv):
-    """The first-message instruction of the private reflection: with the
-    stored question word for word (only a token the prompt layer would
-    act on is made inert), or Peter's default. Reads the question."""
-    question = inv.get_first_question().strip()
-    if question:
-        return _fill(REFLECTION_WITH_QUESTION, {
-            "{founder_name}": _plain(founder_name(cohort)),
-            "{first_question}": _inert(question),
-        })
-    return _fill(REFLECTION_DEFAULT,
-                 {"{founder_name}": _plain(founder_name(cohort))})
-
-
-def compose_reflection_prompt(user_id, cohort, inv, mode):
-    """The private reflection's prompt text: the person's own agentic
-    prompt for *mode*, then the reflection section with the founder's
-    name, the letter written for the person and the first-message
-    instruction (the stored question word for word, or the default)
-    filled in. Reads the letter and the question."""
+def reflection_prompt_text(founder, letter_text):
+    """The private reflection's prompt (backend/prompts/
+    cohort_first_reflection.txt, Peter 2026-12-07): a prompt of its own,
+    not the person's agentic one, with the founder's name and the letter
+    written for the person filled in (their braces made plain). Its
+    {user_profile} and {user_intentions} stay for the prompt layer, which
+    fills them from the versions pinned on the thread's prompt node. The
+    instruction for the first message is not in it (utils/
+    first_reflection.drafting_instruction): that message is written ahead,
+    and the thread opens with it."""
     from backend.utils.prompts import load_default_prompt
     section = load_default_prompt(REFLECTION_KEY) or ""
-    section = _fill(section, {
-        "{founder_name}": _plain(founder_name(cohort)),
-        "{invitation_letter}": _plain(personal_letter(inv)),
-        # Inert already: the question keeps its own braces.
-        "{first_message}": reflection_opening_instruction(cohort, inv),
+    return _fill(section, {
+        "{founder_name}": _plain(founder),
+        "{invitation_letter}": _plain(letter_text),
     })
-    return _base_prompt(user_id, mode).rstrip() + "\n\n" + section
+
+
+def compose_reflection_prompt(cohort, inv):
+    """The private reflection's prompt for *inv* (reflection_prompt_text
+    with the cohort's founder and the invitation's letter). Reads the
+    letter."""
+    return reflection_prompt_text(founder_name(cohort), personal_letter(inv))
 
 
 def reflection_prompt_version(user_id, text):
     """A prompt version of the person's own holding *text*, for the
     reflection thread's prompt node to link (so the thread renders,
-    caches and pins its documents like any agentic thread). Flushes."""
+    caches and pins its profile and intentions like any thread under a
+    prompt; it has no tools, utils/session_helpers.TOOLLESS_PROMPT_KEYS).
+    Flushes."""
     from backend.utils.prompts import PROMPT_DEFAULTS, default_prompt_hash
     version = UserPrompt(
         user_id=user_id, prompt_key=REFLECTION_KEY,
@@ -858,11 +821,16 @@ def close_for_deleted_account(user_id, now=None, x_id=None):
         CohortInvitation.declined_at.is_(None),
         CohortInvitation.closed_at.is_(None)).update(
         {CohortInvitation.closed_at: now}, synchronize_session=False)
+    # The first message goes with the letter; the thread made ahead in the
+    # account goes with the account's own nodes (its purge).
     CohortInvitation.query.filter(whose).update(
         {CohortInvitation.opening: None,
          CohortInvitation.letter: None,
          CohortInvitation.letter_private: None,
-         CohortInvitation.first_question: None},
+         CohortInvitation.first_question: None,
+         CohortInvitation.first_message: None,
+         CohortInvitation.reflection_node_id: None,
+         CohortInvitation.reflection_reply_node_id: None},
         synchronize_session=False)
     db.session.flush()
     return closed

@@ -1347,3 +1347,100 @@ def test_an_input_too_long_is_refused_without_a_request(app, stubs):
     draft = _db.session.get(LetterDraft, did)
     assert draft.state == "failed" and "Nothing was sent" in draft.error
     assert ld.input_limit() == 200_000 - ld.MAX_TOKENS
+
+
+# ── The first message of the reflection (utils/first_reflection) ────────
+
+def test_the_first_message_is_drafted_here_and_goes_with_submit(
+        app, stubs, monkeypatch):
+    """Step 8 of the screen: "Draft it" asks the account's own model for
+    the first message (its profile and intentions, the letter, the chosen
+    question); the text lands on the draft, he edits it, Submit makes the
+    invitation with it, and the thread is made in the account with its
+    speech. The thread made ahead is no sign of a person; a deleted
+    invitation takes it."""
+    from backend.models import FirstMessageDraft
+    from backend.utils import first_reflection as fr
+    monkeypatch.setitem(app.config, "DEFAULT_LLM_MODEL", "claude-opus-4.5")
+    asked, spoken = [], []
+
+    def model(model_id, messages, api_keys, user_id):
+        asked.append((model_id, messages))
+        return {"content": "Welcome, Rowan. Only you read this. Q three?",
+                "input_tokens": 2000, "output_tokens": 40,
+                "truncated": False}
+    monkeypatch.setattr(fr, "_call_model", model)
+    monkeypatch.setattr(fr, "_dispatch_job", lambda job_id: None)
+    monkeypatch.setattr(fr, "_dispatch_tts",
+                        lambda node_id, user_id: spoken.append(node_id) or "t")
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _generate(app, cid, did, stubs)
+    c = _client(app, "peter")
+    url = f"{_base(cid)}/{did}"
+    c.put(url, json={"questions": ["Q one?", "Q two?", "Q three?"],
+                     "chosen": 2})
+    r = c.post(f"/api/admin/cohorts/{cid}/first-message",
+               json={"letter_draft_id": did})
+    assert r.status_code == 202, r.get_json()
+    job = r.get_json()["job"]
+    assert job["model"] == "claude-opus-4.5"
+    d = c.get(url).get_json()["draft"]
+    assert d["first_message_job"]["state"] == "drafting"
+    assert fr.run_job(job["id"]) == "done"
+    model_id, (system, instruction) = asked[0]
+    assert model_id == "claude-opus-4.5"
+    assert "Rowan builds small boat kits." in system["content"]
+    assert INTENTIONS.splitlines()[0] in system["content"]
+    assert instruction["content"].endswith("Q three?")
+    d = c.get(url).get_json()["draft"]
+    assert d["first_message_job"]["state"] == "done"
+    assert d["review"]["first_message"] == (
+        "Welcome, Rowan. Only you read this. Q three?")
+    cost = APICostLog.query.filter_by(request_type="cohort_first_message").one()
+    assert cost.user_id == user.id
+    # His edit wins; it is what Submit takes.
+    r = c.put(url, json={"first_message": "Hello Rowan. Q three?"})
+    assert r.get_json()["draft"]["review"]["first_message"] == (
+        "Hello Rowan. Q three?")
+    assert r.get_json()["draft"]["review"]["parts"]["public"]
+    r = c.post(f"{url}/submit")
+    assert r.status_code == 201, r.get_json()
+    inv = _db.session.get(CohortInvitation, r.get_json()["draft"][
+        "invitation"]["id"])
+    assert inv.get_first_message() == "Hello Rowan. Q three?"
+    reply = _db.session.get(Node, inv.reflection_reply_node_id)
+    root = _db.session.get(Node, inv.reflection_node_id)
+    assert reply.get_content() == "Hello Rowan. Q three?"
+    assert root.human_owner_id == user.id and reply.parent_id == root.id
+    assert spoken == [reply.id]
+    # Loore made the thread, not a person: the account stays one nobody
+    # uses, for the privacy rule and for drafting it again.
+    assert ld.source_refusal(_db.session.get(User, user.id)) is None
+    assert fr.drafting_refusal(_db.session.get(User, user.id)) is None
+    assert FirstMessageDraft.query.count() == 1
+    # A deleted invitation (before acceptance) takes the thread with it.
+    ids = (root.id, reply.id)
+    _db.session.delete(inv)
+    _db.session.commit()
+    _db.session.expire_all()
+    assert [_db.session.get(Node, i) for i in ids] == [None, None]
+    assert UserPrompt.query.filter_by(
+        user_id=user.id, prompt_key="cohort_first_reflection").count() == 0
+
+
+def test_draft_it_refuses_an_account_someone_uses(app, stubs, monkeypatch):
+    from backend.utils import first_reflection as fr
+    monkeypatch.setitem(app.config, "DEFAULT_LLM_MODEL", "claude-opus-4.5")
+    monkeypatch.setattr(fr, "_dispatch_job", lambda job_id: None)
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _generate(app, cid, did, stubs)
+    user.twitter_handle = "rowan_k"   # an X sign-in: a person
+    _db.session.commit()
+    r = _client(app, "peter").post(f"/api/admin/cohorts/{cid}/first-message",
+                                   json={"letter_draft_id": did})
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "first_message_used"

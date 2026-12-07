@@ -47,7 +47,8 @@ for _mod in ["flask_login", "backend.models", "backend.extensions"]:
 import flask_login as _real_flask_login          # noqa: E402
 from backend.extensions import db as _db         # noqa: E402
 from backend.models import (                     # noqa: E402
-    APICostLog, Cohort, CohortInvitation, Node, User,
+    APICostLog, Cohort, CohortInvitation, FirstMessageDraft, Node, User,
+    UserPrompt,
 )
 import backend.models as _real_backend_models    # noqa: E402
 from backend.utils import cohort as ch  # noqa: E402
@@ -71,6 +72,7 @@ PRIVATE_LETTER = f"You keep coming back to boats. {PRIVATE_WORDS}."
 QUESTION_WORDS = "MARA-QUESTION"
 QUESTION = f"What would you build if nobody watched? {QUESTION_WORDS}"
 REFLECTION_WORDS = "MARA-REFLECTION-WORDS"
+FIRST_MESSAGE = f"Welcome, Mara. Only you can read this. {QUESTION}"
 
 
 def _make_app():
@@ -84,6 +86,9 @@ def _make_app():
     app.config["FRONTEND_BUILD_DIR"] = None
     app.config["PUBLIC_BASE_URL"] = "https://loore.org"
     app.config["DEFAULT_LLM_MODEL"] = "gpt-5"
+    # The first message's requests are stubbed (fr_calls); the key only
+    # says the provider is there.
+    app.config["OPENAI_API_KEY"] = "sk-test"
     app.config["FRONTEND_URL"] = "https://app.example"
     app.config["TWITTER_API_KEY"] = "fake"
     app.config["TWITTER_API_SECRET"] = "fake"
@@ -203,6 +208,39 @@ def _stubs(monkeypatch):
     return queued
 
 
+class _Calls:
+    """What the first reflection queued and asked (utils/first_reflection):
+    speech runs, drafting requests, openings written at the press, and the
+    model requests, answered with *answer*."""
+
+    def __init__(self):
+        self.tts, self.jobs, self.openings, self.model = [], [], [], []
+        self.answer = "Welcome. This is yours alone. " + QUESTION
+
+
+@pytest.fixture(autouse=True)
+def fr_calls(monkeypatch):
+    from backend.utils import first_reflection as fr
+    calls = _Calls()
+
+    def tts(node_id, user_id):
+        calls.tts.append((node_id, user_id))
+        return f"tts-{len(calls.tts)}"
+
+    def model(model_id, messages, api_keys, user_id):
+        calls.model.append({"model_id": model_id, "messages": messages,
+                            "user_id": user_id})
+        return {"content": calls.answer, "input_tokens": 1000,
+                "output_tokens": 50, "total_tokens": 1050,
+                "truncated": False}
+    monkeypatch.setattr(fr, "_dispatch_tts", tts)
+    monkeypatch.setattr(fr, "_dispatch_job", calls.jobs.append)
+    monkeypatch.setattr(fr, "_dispatch_opening",
+                        lambda iid, nid: calls.openings.append((iid, nid)))
+    monkeypatch.setattr(fr, "_call_model", model)
+    return calls
+
+
 # ── Helpers ─────────────────────────────────────────────────────────────
 
 def _user(name):
@@ -227,7 +265,8 @@ def _cohort(app, free_until=None, about=TEMPLATE):
 
 
 def _invite(app, cohort_id, handle="mara", letter=LETTER,
-            private=PRIVATE_LETTER, question=QUESTION, **extra):
+            private=PRIVATE_LETTER, question=QUESTION,
+            first_message=FIRST_MESSAGE, **extra):
     body = {"letter": letter, **extra}
     if handle:
         body["x_handle"] = handle
@@ -235,6 +274,8 @@ def _invite(app, cohort_id, handle="mara", letter=LETTER,
         body["letter_private"] = private
     if question is not None:
         body["first_question"] = question
+    if first_message is not None:
+        body["first_message"] = first_message
     r = _client(app, "peter").post(
         f"/api/admin/cohorts/{cohort_id}/invitations", json=body)
     assert r.status_code == 201, r.get_json()
@@ -639,16 +680,19 @@ def test_the_private_part_and_the_question_reach_only_her_after_claim(app):
         assert not leaks(c.get(f"/api/invitation/{code}")), who
         assert not leaks(c.get("/api/cohort/me")), who
     assert not leaks(anon.get(f"/api/invitation/{code}"))
-    # The founder never reads the reflection.
+    # The founder never reads the reflection: the thread made ahead in her
+    # account holds the private part (its prompt) and the question (the
+    # first message), and once she accepted, his line says nothing of it.
     started = _reflect(app)
     root = started["reflection_node_id"]
-    assert QUESTION_WORDS in _db.session.get(Node, root).get_content()
-    opening = _db.session.get(Node, started["opening_node_id"])
-    opening.set_content(f"This is private. {QUESTION}")
-    opening.llm_task_status = "completed"
-    _db.session.commit()
+    assert PRIVATE_WORDS in _db.session.get(Node, root).get_content()
+    opening = _db.session.get(Node, _inv(code).reflection_reply_node_id)
+    assert QUESTION_WORDS in opening.get_content()
     answer = _answer(app, "mara", opening.id, REFLECTION_WORDS)
     _founder_cannot_read(app, [root, opening.id, answer], REFLECTION_WORDS)
+    row = _client(app, "peter").get(
+        f"/api/admin/cohorts/{cid}/invitations").get_json()["invitations"][0]
+    assert row["first_message"] is None and row["first_message_audio"] is None
 
 
 def test_the_placeholder_says_nothing_about_the_private_parts_length(app):
@@ -669,52 +713,113 @@ def test_the_placeholder_says_nothing_about_the_private_parts_length(app):
 
 # ── The private reflection ──────────────────────────────────────────────
 
-def test_the_reflection_opens_with_her_question_word_for_word(app):
+def _thread(code):
+    inv = _inv(code)
+    return (_db.session.get(Node, inv.reflection_node_id)
+            if inv.reflection_node_id else None,
+            _db.session.get(Node, inv.reflection_reply_node_id)
+            if inv.reflection_reply_node_id else None)
+
+
+def test_the_thread_is_made_in_her_account_when_the_invitation_is_made(
+        app, fr_calls):
+    """Peter, 2026-12-07: the prompt node of its own (no tools) and under
+    it the first message as an AI reply, with its speech asked for at
+    once, in the account the invitation made; no model request."""
     cid = _cohort(app)
     code = _invite(app, cid)
-    _claim(app, "mara", code)
-    c = _client(app, "mara")
-    r = c.post("/api/cohort/reflection/start", json={"mode": "text"})
-    assert r.status_code == 202, r.get_json()
-    started = r.get_json()
-    root = _db.session.get(Node, started["reflection_node_id"])
+    root, reply = _thread(code)
     mara = _user("mara")
     assert root.get_prompt_key() == "cohort_first_reflection"
     assert root.privacy_level == "private" and root.parent_id is None
     assert (root.user_id, root.human_owner_id) == (mara.id, mara.id)
     text = root.get_content()
-    # Her own agentic prompt, then the reflection section, the question
-    # word for word in the first-message instruction.
-    assert "{user_profile}" in text
-    assert "## This session is a first reflection" in text
-    instruction = ch.reflection_opening_instruction(
-        _db.session.get(Cohort, cid), _inv(code))
-    assert QUESTION in instruction
-    assert "word for word" in instruction
-    assert "prepared for them from their public tweets" in instruction
-    assert instruction in text
-    assert "{first_message}" not in text and "{first_question}" not in text
-    assert PRIVATE_WORDS in text
-    # The part for her is in it, its braces made plain.
+    # A prompt of its own, not her agentic one, the letter written for
+    # her in it (braces made plain); profile and intentions for the
+    # prompt layer; no instruction for the first message, no question.
+    assert text.startswith("Loore is a place where a person reflects")
+    assert "{user_profile}" in text and "{user_intentions}" in text
     assert "I read your thread on (user_profile)" in text
-    opening = _db.session.get(Node, started["opening_node_id"])
-    assert opening.parent_id == root.id and opening.node_type == "llm"
-    assert started["open"]["text"] == (
-        f"/node/{opening.id}?awaitLlm={opening.id}")
+    assert PRIVATE_WORDS in text
+    assert "Write the first message" not in text
+    assert QUESTION_WORDS not in text
+    assert "{founder_name}" not in text and "Peter" in text
+    version = UserPrompt.query.filter_by(
+        user_id=mara.id, prompt_key="cohort_first_reflection").one()
+    assert version.generated_by == "cohort"
+    # The first message, written, on the model her replies run on.
+    assert reply.parent_id == root.id and reply.node_type == "llm"
+    assert reply.get_content() == FIRST_MESSAGE
+    assert reply.llm_task_status == "completed"
+    assert reply.llm_model == "gpt-5" and reply.human_owner_id == mara.id
+    assert reply.privacy_level == "private"
+    assert fr_calls.tts == [(reply.id, mara.id)]
+    assert reply.tts_task_status == "pending"
+    assert fr_calls.model == []
+    from backend.utils.session_helpers import (
+        SESSION_PROMPT_KEYS, ancestors_have_prompt,
+        attach_agentic_prompt_under, chain_has_agentic_prompt,
+        chain_has_toolless_prompt)
+    # No tools on any turn, and Voice / Text keep its prompt.
+    assert not chain_has_agentic_prompt([root, reply])
+    assert chain_has_toolless_prompt([root, reply])
+    assert ancestors_have_prompt(reply, mara.id, SESSION_PROMPT_KEYS)
+    assert attach_agentic_prompt_under(reply, mara.id, "textmode",
+                                       "private", "chat") is None
+    # The founder's line: his first message and its speech.
+    row = _client(app, "peter").get(
+        f"/api/admin/cohorts/{cid}/invitations").get_json()["invitations"][0]
+    assert row["first_message"] == FIRST_MESSAGE
+    assert row["first_message_audio"] == "making"
+    assert not [k for k in row if "node" in k]
+    # The first message is stored encrypted like the letter.
+    assert _inv(code).get_first_message() == FIRST_MESSAGE
+
+
+def test_the_press_opens_the_thread_with_no_request(app, fr_calls):
+    """Reflect in text / by voice: the thread made ahead opens at once,
+    Voice plays the first message, Text shows it; no model request, no
+    speech request. The first press marks the reflection begun."""
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    root, reply = _thread(code)
+    _claim(app, "mara", code)
+    c = _client(app, "mara")
+    me = c.get("/api/cohort/me").get_json()["invitation"]
+    # Made ahead, not begun: the letter page says "Reflect".
+    assert me["reflection"]["node_id"] is None
+    assert me["reflection"]["started_at"] is None
+    assert ch.invitation_state(_inv(code)) == "claimed"
+    tts_before = list(fr_calls.tts)
+    r = c.post("/api/cohort/reflection/start", json={"mode": "voice"})
+    assert r.status_code == 200, r.get_json()
+    body = r.get_json()
+    assert body["created"] is True
+    assert body["reflection_node_id"] == root.id
+    assert body["open"] == {
+        "voice": f"/voice?resume={reply.id}&parent={reply.id}",
+        "text": f"/node/{reply.id}"}
+    assert fr_calls.model == [] and fr_calls.tts == tts_before
+    assert fr_calls.openings == []
+    _mock_llm_task_module.generate_llm_response.delay.assert_not_called()
     inv = _inv(code)
-    assert inv.reflection_node_id == root.id
     assert inv.reflection_started_at is not None
     assert ch.invitation_state(inv) == "reflection_started"
-    # Idempotent.
+    assert Node.query.filter_by(parent_id=root.id).count() == 1
     again = c.post("/api/cohort/reflection/start", json={"mode": "text"})
     assert again.status_code == 200
     assert again.get_json()["created"] is False
-    assert Node.query.filter_by(parent_id=root.id).count() == 1
-    from backend.utils.session_helpers import chain_has_agentic_prompt
-    assert chain_has_agentic_prompt([root])
     me = c.get("/api/cohort/me").get_json()["invitation"]
     assert me["reflection"]["node_id"] == root.id
-    assert me["reflection"]["tip_node_id"] == opening.id
+    assert me["reflection"]["tip_node_id"] == reply.id
+    assert me["reflection"]["tip_is_opening"] is True
+    # Continue plays the first message again until she answers.
+    assert me["reflection"]["open"]["voice"] == (
+        f"/voice?resume={reply.id}&parent={reply.id}")
+    answer = _answer(app, "mara", reply.id, "My answer.")
+    me = c.get("/api/cohort/me").get_json()["invitation"]
+    assert me["reflection"]["tip_node_id"] == answer
+    assert me["reflection"]["open"]["voice"] == f"/voice?parent={answer}"
     # The founder sees that it began, never what it holds.
     row = _client(app, "peter").get(
         f"/api/admin/cohorts/{cid}/invitations").get_json()["invitations"][0]
@@ -723,24 +828,57 @@ def test_the_reflection_opens_with_her_question_word_for_word(app):
     assert not [k for k in row if "node" in k]
 
 
-def test_without_a_question_the_reflection_asks_the_default(app):
+def test_without_a_first_message_her_own_model_writes_it_at_the_press(
+        app, fr_calls):
+    """No first message stored: nothing is made ahead, and at the press
+    the person's own model writes it into the reply the pages wait for,
+    on her account, with the drafting instruction (the question word for
+    word, or the default)."""
+    from backend.utils import first_reflection as fr
     cid = _cohort(app)
-    code = _invite(app, cid, question=None)
+    code = _invite(app, cid, first_message=None)
+    assert _thread(code) == (None, None)
+    assert fr_calls.tts == []
     _claim(app, "mara", code)
-    me = _client(app, "mara").get("/api/cohort/me").get_json()["invitation"]
-    assert me["has_question"] is False
+    assert _thread(code) == (None, None)
     started = _reflect(app)
-    text = _db.session.get(Node, started["reflection_node_id"]).get_content()
-    assert ("reflect on what brought them into this moment in time, and "
-            "what their expectations from, or hopes for, Loore are") in text
-    assert "prepared for them from their public tweets" not in text
+    assert started["created"] is True
+    root = _db.session.get(Node, started["reflection_node_id"])
+    opening = _db.session.get(Node, started["opening_node_id"])
+    assert opening.parent_id == root.id and opening.llm_task_status == "pending"
+    assert started["open"]["text"] == (
+        f"/node/{opening.id}?awaitLlm={opening.id}")
+    assert started["open"]["voice"] == (
+        f"/voice?resume={opening.id}&parent={opening.id}")
+    inv = _inv(code)
+    assert fr_calls.openings == [(inv.id, opening.id)]
+    _mock_llm_task_module.generate_llm_response.delay.assert_not_called()
+    assert fr.run_opening(inv.id, opening.id) == "done"
+    opening = _db.session.get(Node, opening.id)
+    assert opening.llm_task_status == "completed"
+    assert opening.get_content() == fr_calls.answer
+    sent = fr_calls.model[-1]
+    assert sent["model_id"] == "gpt-5" and sent["user_id"] == _user("mara").id
+    system, instruction = sent["messages"]
+    assert system["role"] == "system" and PRIVATE_WORDS in system["content"]
+    assert "{user_profile}" not in system["content"]
+    assert instruction["content"].startswith(
+        "Write the first message of this conversation.")
+    assert instruction["content"].endswith(QUESTION)
+    assert "(the word is \"tweets\")" in instruction["content"]
+    cost = APICostLog.query.filter_by(request_type="cohort_first_message").one()
+    assert cost.user_id == _user("mara").id
+    # Without a question: the same welcome and privacy, then the default.
+    assert ("reflect on what brought them into this moment in time"
+            in fr.drafting_instruction("Peter", ""))
+    assert "public tweets" not in fr.drafting_instruction("Peter", "")
 
 
-def test_a_failed_opening_is_asked_for_again(app):
-    """The letter page's Try again: a thread that ends in a failed AI
-    reply gets a new one under the same parent; GET /me says why."""
+def test_a_failed_opening_is_asked_for_again(app, fr_calls):
+    """The letter page's Try again: a first message that did not come is
+    written again under the same prompt; GET /me says why."""
     cid = _cohort(app)
-    code = _invite(app, cid)
+    code = _invite(app, cid, first_message=None)
     _claim(app, "mara", code)
     started = _reflect(app)
     root = started["reflection_node_id"]
@@ -756,6 +894,7 @@ def test_a_failed_opening_is_asked_for_again(app):
     assert again["created"] is False and again["opening_node_id"] is not None
     assert again["opening_node_id"] != failed.id
     assert _db.session.get(Node, again["opening_node_id"]).parent_id == root
+    assert fr_calls.openings[-1][1] == again["opening_node_id"]
 
 
 def test_the_reflection_needs_ai_and_a_live_invitation(app):
@@ -781,29 +920,264 @@ def test_the_reflection_needs_ai_and_a_live_invitation(app):
     assert r.status_code == 409 and r.get_json()["code"] == "cohort_not_open"
 
 
-def test_a_question_with_braces_is_asked_word_for_word(app):
-    cid = _cohort(app)
-    code = _invite(app, cid, question="What does {home} mean to you now?")
-    _claim(app, "mara", code)
-    started = _reflect(app)
-    text = _db.session.get(Node, started["reflection_node_id"]).get_content()
-    assert "What does {home} mean to you now?" in text
-    # A token the prompt layer would act on stays inert, nested and
-    # unbalanced forms included, and the reply's filling expands nothing.
+def test_a_question_with_braces_is_asked_word_for_word(app, fr_calls):
+    """The drafting request asks the question as written; the first
+    message in the thread keeps its braces, every token the prompt layer
+    would act on made inert, so the reply's filling expands nothing."""
+    from backend.utils import first_reflection as fr
     from backend.utils import placeholders as ph
-    for who, raw in (("ben", "{user_export?max_export_tokens=1&{}"),
-                     ("chidi", "{user_export?max_export_tokens=1&{user_x}}")):
-        code2 = _invite(app, cid, handle=who, question=raw)
-        _claim(app, who, code2)
-        started = _reflect(app, who)
-        prompt = _db.session.get(
-            Node, started["reflection_node_id"]).get_content()
-        assert not ph.USER_EXPORT_PATTERN.search(prompt), raw
-        filled = ph.fill_placeholders(prompt, {"{user_profile}": "PROFILE"},
+    assert fr.drafting_instruction(
+        "Peter", "What does {home} mean to you now?").endswith(
+        "What does {home} mean to you now?")
+    cid = _cohort(app)
+    for who, raw in (("mara", "{user_export?max_export_tokens=1&{}"),
+                     ("ben", "{user_export?max_export_tokens=1&{user_x}}")):
+        code = _invite(app, cid, handle=who, question=raw,
+                       first_message=f"Welcome. {raw}")
+        _root, reply = _thread(code)
+        text = reply.get_content()
+        assert not ph.USER_EXPORT_PATTERN.search(text), raw
+        filled = ph.fill_placeholders(text, {"{user_profile}": "PROFILE"},
                                       patterns=((ph.USER_EXPORT_PATTERN,
                                                  lambda _m: "SECRET-EXPORT"),))
         assert "SECRET-EXPORT" not in filled, raw
-        assert raw in prompt.replace(ph.WORD_JOINER, ""), raw
+        assert raw in text.replace(ph.WORD_JOINER, ""), raw
+        # The founder's own text stays as he wrote it.
+        assert _inv(code).get_first_message() == f"Welcome. {raw}"
+
+
+def test_not_for_me_removes_the_thread_unless_she_wrote_in_it(app, fr_calls):
+    """Peter, 2026-12-07: "Not for me" deletes the prompt node, the reply
+    and the speech for good while the thread holds nothing of hers; Reopen
+    makes them again; after she answered, nothing of hers goes."""
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    root, reply = _thread(code)
+    root_id, reply_id = root.id, reply.id
+    mara = _user("mara")
+    assert _client(app, "mara").post(
+        f"/api/invitation/{code}/decline").status_code == 200
+    _db.session.expire_all()
+    assert _db.session.get(Node, root_id) is None
+    assert _db.session.get(Node, reply_id) is None
+    assert UserPrompt.query.filter_by(
+        user_id=mara.id, prompt_key="cohort_first_reflection").count() == 0
+    assert _thread(code) == (None, None)
+    iid = _inv(code).id
+    r = _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/invitations/{iid}/reopen")
+    assert r.status_code == 200
+    root, reply = _thread(code)
+    assert root is not None and reply.get_content() == FIRST_MESSAGE
+    assert fr_calls.tts[-1] == (reply.id, mara.id)
+    # She accepts, opens it and answers; then Not for me keeps it all.
+    _claim(app, "mara", code)
+    _reflect(app)
+    answer = _answer(app, "mara", reply.id, REFLECTION_WORDS)
+    assert _client(app, "mara").post(
+        f"/api/invitation/{code}/decline").status_code == 200
+    _db.session.expire_all()
+    assert _db.session.get(Node, root.id) is not None
+    assert _db.session.get(Node, reply.id) is not None
+    assert _db.session.get(Node, answer) is not None
+
+
+def test_an_edit_before_acceptance_makes_the_thread_again(app, fr_calls):
+    """The founder edits the first message or the letter: the reply's
+    text and speech are made again; an edit of the question alone changes
+    no thread; an emptied first message removes it; after acceptance
+    nothing is editable."""
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    iid = _inv(code).id
+    url = f"/api/admin/cohorts/{cid}/invitations/{iid}"
+    p = _client(app, "peter")
+    _root, first = _thread(code)
+    r = p.put(url, json={"first_question": "Another question?"})
+    assert r.status_code == 200
+    assert _thread(code)[1].id == first.id
+    tts = len(fr_calls.tts)
+    r = p.put(url, json={"first_message": "Hello again. Another question?"})
+    assert r.status_code == 200
+    root, reply = _thread(code)
+    # (sqlite may give the new rows the old ids)
+    assert reply.get_content() == "Hello again. Another question?"
+    assert len(fr_calls.tts) == tts + 1 and fr_calls.tts[-1][0] == reply.id
+    assert r.get_json()["invitation"]["first_message"] == (
+        "Hello again. Another question?")
+    assert Node.query.filter_by(node_type="llm").count() == 1
+    r = p.put(url, json={"letter": "A new letter for you."})
+    new_root, _reply = _thread(code)
+    assert "A new letter for you." in new_root.get_content()
+    assert UserPrompt.query.filter_by(
+        prompt_key="cohort_first_reflection").count() == 1
+    r = p.put(url, json={"first_message": ""})
+    assert r.get_json()["invitation"]["first_message"] is None
+    assert r.get_json()["invitation"]["first_message_audio"] is None
+    assert _thread(code) == (None, None)
+    assert p.put(url, json={"first_message": "Back."}).status_code == 200
+    assert _thread(code)[1].get_content() == "Back."
+    assert p.put(url, json={"first_message": "x" * 4001}).status_code == 400
+    _claim(app, "mara", code)
+    r = p.put(url, json={"first_message": "Too late."})
+    assert r.status_code == 409 and r.get_json()["code"] == "cohort_claimed"
+
+
+def test_close_before_acceptance_removes_the_thread(app, fr_calls):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    root, reply = _thread(code)
+    ids = (root.id, reply.id)
+    r = _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/invitations/{_inv(code).id}/close")
+    assert r.status_code == 200
+    _db.session.expire_all()
+    assert [_db.session.get(Node, i) for i in ids] == [None, None]
+    # After acceptance, Close leaves her thread as it is.
+    code = _invite(app, cid, handle="chidi")
+    _claim(app, "chidi", code)
+    root, reply = _thread(code)
+    _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/invitations/{_inv(code).id}/close")
+    _db.session.expire_all()
+    assert _db.session.get(Node, root.id) is not None
+
+
+def test_without_an_account_at_submit_the_thread_is_made_at_acceptance(
+        app, fr_calls):
+    """An invitation with no account to make the thread in (no handle,
+    local testing): it is made when an account accepts it, its speech
+    asked for then, not at the press."""
+    cid = _cohort(app)
+    code = _invite(app, cid, handle=None)
+    assert _thread(code) == (None, None) and fr_calls.tts == []
+    row = _client(app, "peter").get(
+        f"/api/admin/cohorts/{cid}/invitations").get_json()["invitations"][0]
+    assert row["first_message"] == FIRST_MESSAGE
+    assert row["first_message_audio"] is None
+    assert _claim(app, "eve", code).status_code == 200
+    root, reply = _thread(code)
+    eve = _user("eve")
+    assert root.user_id == eve.id and reply.human_owner_id == eve.id
+    assert fr_calls.tts == [(reply.id, eve.id)]
+
+
+def test_the_founders_line_says_when_the_audio_is_missing(app, fr_calls):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    iid = _inv(code).id
+    p = _client(app, "peter")
+    _root, reply = _thread(code)
+
+    def audio():
+        return p.get(f"/api/admin/cohorts/{cid}/invitations").get_json()[
+            "invitations"][0]["first_message_audio"]
+    assert audio() == "making"
+    reply.tts_task_status = "failed"
+    _db.session.commit()
+    assert audio() == "missing"
+    r = p.post(f"/api/admin/cohorts/{cid}/invitations/{iid}"
+               "/first-message/audio")
+    assert r.status_code == 200
+    assert r.get_json()["invitation"]["first_message_audio"] == "making"
+    assert len(fr_calls.tts) == 2 and fr_calls.tts[-1][0] == reply.id
+    reply = _db.session.get(Node, reply.id)
+    reply.audio_tts_url = "/media/user/1/node/2/tts.mp3"
+    _db.session.commit()
+    assert audio() == "ready"
+    # A press with the speech missing still opens the thread: Voice asks
+    # for it then (POST /nodes/<id>/tts), nothing is asked here.
+    reply.audio_tts_url = None
+    reply.tts_task_status = "failed"
+    _db.session.commit()
+    tts = len(fr_calls.tts)
+    _claim(app, "mara", code)
+    assert len(fr_calls.tts) == tts + 1   # asked for again at acceptance
+    started = _reflect(app, mode="voice")
+    assert started["open"]["voice"].startswith(f"/voice?resume={reply.id}")
+    assert len(fr_calls.tts) == tts + 1
+    r = p.post(f"/api/admin/cohorts/{cid}/invitations/{iid}"
+               "/first-message/audio")
+    assert r.status_code == 409
+
+
+def test_draft_it_runs_on_her_model_for_an_account_nobody_uses(
+        app, fr_calls):
+    """The founder's "Draft it": one request on the invited person's own
+    model, at her account's cost, with the thread's prompt (her profile
+    and intentions filled in) and the drafting instruction; only for an
+    account nobody uses; the founder reads the result."""
+    from backend.models import UserArtifact, UserProfile
+    from backend.utils import first_reflection as fr
+    app.config["OPENAI_API_KEY"] = "sk-test"
+    cid = _cohort(app)
+    p = _client(app, "peter")
+    url = f"/api/admin/cohorts/{cid}/first-message"
+    # Before the invitation there is no account for her handle.
+    r = p.post(url, json={"x_handle": "mara", "letter": "Hi"})
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "first_message_no_account"
+    code = _invite(app, cid, first_message=None)
+    mara = _user("mara")
+    _db.session.add(UserProfile(user_id=mara.id, content="PROFILE-OF-MARA",
+                                generated_by="gpt-5", ai_usage="chat"))
+    intentions = UserArtifact(user_id=mara.id, kind="intentions",
+                              title="Intentions", generated_by="gpt-5",
+                              ai_usage="chat")
+    intentions.set_content("INTENTIONS-OF-MARA")
+    _db.session.add(intentions)
+    _db.session.commit()
+    iid = _inv(code).id
+    r = p.post(url, json={"invitation_id": iid,
+                          "first_question": "What now?"})
+    assert r.status_code == 202, r.get_json()
+    job = r.get_json()["job"]
+    assert job["state"] == "drafting" and job["model"] == "gpt-5"
+    assert fr_calls.jobs == [job["id"]]
+    assert fr.run_job(job["id"]) == "done"
+    r = p.get(f"{url}/{job['id']}")
+    assert r.status_code == 200
+    done = r.get_json()["job"]
+    assert done["state"] == "done" and done["text"] == fr_calls.answer
+    sent = fr_calls.model[-1]
+    system, instruction = sent["messages"]
+    assert "PROFILE-OF-MARA" in system["content"]
+    assert "INTENTIONS-OF-MARA" in system["content"]
+    assert PRIVATE_WORDS in system["content"]
+    assert instruction["content"].endswith("What now?")
+    cost = APICostLog.query.filter_by(request_type="cohort_first_message").one()
+    assert cost.user_id == mara.id
+    # Nothing is saved on the invitation until he saves the field.
+    assert _inv(code).first_message is None
+    # Another admin's cohort, or another cohort's request: 404.
+    assert p.get(f"/api/admin/cohorts/{cid}/first-message/999").status_code == 404
+    # Someone uses ben's account: nothing reads it.
+    code_b = _invite(app, cid, handle="ben", first_message=None)
+    r = p.post(url, json={"invitation_id": _inv(code_b).id})
+    assert r.status_code == 409 and r.get_json()["code"] == "first_message_used"
+    # No AI, and another provider's model with no key here: refused.
+    mara.default_ai_usage = "none"
+    _db.session.commit()
+    r = p.post(url, json={"invitation_id": iid})
+    assert r.status_code == 409
+    mara.default_ai_usage = "chat"
+    mara.preferred_model = "claude-x"
+    _db.session.commit()
+    r = p.post(url, json={"invitation_id": iid})
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "first_message_no_model"
+    # The thread made ahead is not a sign of a person.
+    mara.preferred_model = None
+    _db.session.commit()
+    assert p.put(f"/api/admin/cohorts/{cid}/invitations/{iid}",
+                 json={"first_message": "Hello."}).status_code == 200
+    assert _thread(code)[1] is not None
+    assert p.post(url, json={"invitation_id": iid}).status_code == 202
+    assert FirstMessageDraft.query.count() == 1   # the newer replaces it
+    # Accepted: no more drafting.
+    _claim(app, "mara", code)
+    r = p.post(url, json={"invitation_id": iid})
+    assert r.status_code == 409 and r.get_json()["code"] == "cohort_claimed"
 
 
 def test_the_reflection_prompt_is_listed_for_cohort_people_and_not_editable(
@@ -957,7 +1331,8 @@ def test_the_free_period_has_the_trials_ceiling_from_acceptance(app):
     app.config["PAYMENTS_ENABLED"] = True
     app.config["SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD"] = 30.0
     cid = _cohort(app)
-    code = _invite(app, cid)
+    # No first message made ahead: the press asks the model (gated).
+    code = _invite(app, cid, first_message=None)
     _claim(app, "mara", code)
     mara = _user("mara")
     accepted = _inv(code).claimed_at
@@ -1033,7 +1408,7 @@ def _capped_invitee(app, who="mara", handle="mara"):
     app.config["PAYMENTS_ENABLED"] = True
     app.config["SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD"] = 30.0
     cid = _cohort(app)
-    code = _invite(app, cid, handle=handle)
+    code = _invite(app, cid, handle=handle, first_message=None)
     assert _claim(app, who, code).status_code == 200
     _spend(_user(who).id, 31, _inv(code).claimed_at + timedelta(minutes=5))
     spend.enforce_user_spend_cap(_user(who).id, app.config,
@@ -1101,7 +1476,7 @@ def test_a_block_left_by_an_earlier_ceiling_does_not_stop_an_invitee(app):
     ben.alpha_free_until = datetime.utcnow() - timedelta(days=30)
     _db.session.commit()
     cid = _cohort(app)
-    code = _invite(app, cid, handle="ben")
+    code = _invite(app, cid, handle="ben", first_message=None)
     assert _claim(app, "ben", code).status_code == 200
     _db.session.expire_all()
     ben = _user("ben")
@@ -1260,11 +1635,26 @@ def test_close_ends_the_link_and_the_free_period(app):
     assert _claim(app, "mara", code).status_code == 409
 
 
-def test_a_deleted_account_leaves_the_invitation_without_it(app):
+def test_a_deleted_account_leaves_the_invitation_without_it(
+        app, monkeypatch):
     cid = _cohort(app)
     code = _invite(app, cid)
     _claim(app, "mara", code)
     mara_id = _user("mara").id
+    ids = [n.id for n in _thread(code)]
+    # The thread made ahead is the account's own content: its purge (the
+    # first step of a deletion) takes it, with the drafting requests.
+    _db.session.add(FirstMessageDraft(cohort_id=cid, user_id=mara_id,
+                                      state="done"))
+    _db.session.commit()
+    from backend.utils import user_purge
+    monkeypatch.setattr(user_purge, "stop_in_flight",
+                        lambda *a, **k: MagicMock(counts={}))
+    user_purge.purge_user_content(mara_id)
+    _db.session.commit()
+    _db.session.expire_all()
+    assert [_db.session.get(Node, i) for i in ids] == [None, None]
+    assert FirstMessageDraft.query.count() == 0
     from backend.utils.account_deletion import (
         delete_identity, references_to_user)
     assert references_to_user(mara_id) == {"cohort_invitation.user_id": 1}
@@ -1280,7 +1670,10 @@ def test_a_deleted_account_leaves_the_invitation_without_it(app):
     # The letter written for the person goes with the account; the
     # handle and the times stay.
     assert (inv.opening, inv.letter, inv.letter_private,
-            inv.first_question) == (None, None, None, None)
+            inv.first_question, inv.first_message) == (
+        None, None, None, None, None)
+    assert inv.reflection_node_id is None
+    assert inv.reflection_reply_node_id is None
     assert inv.x_handle
     body = app.test_client().get(f"/api/invitation/{code}").get_json()
     assert body["state"] == "closed" and "letter" not in body

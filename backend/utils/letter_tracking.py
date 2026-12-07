@@ -634,7 +634,13 @@ def reflection_record(inv, signals=()):
                           "signals": by_turn.get(n, [])})
         for r in rows["replies"]:
             not_written = r.llm_task_status in ("failed", "cancelled")
-            turns.append({"at": r.created_at, "by": "loore",
+            at = r.created_at
+            if r.id == inv.reflection_reply_node_id and at \
+                    and at < inv.reflection_started_at:
+                # The first message was made ahead (utils/
+                # first_reflection): it opened when the person pressed.
+                at = inv.reflection_started_at
+            turns.append({"at": at, "by": "loore",
                           "failed": not_written})
             failed += 1 if not_written else 0
         writes = len(rows["writes"])

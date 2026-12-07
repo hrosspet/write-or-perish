@@ -90,11 +90,11 @@ PROMPT_DEFAULTS = {
         'admin': True,
         'flag': 'NEWS_GLEAN_V1',
     },
-    # First letters (experiment, COHORT_V1; utils/cohort.py): the section
-    # added after the person's own Voice or Text prompt in the private
-    # reflection an invited person starts from their letter, with
-    # {founder_name}, {invitation_letter} and {first_message} (the stored
-    # question word for word, or the default) filled in when it starts.
+    # First letters (experiment, COHORT_V1; utils/first_reflection.py): the
+    # prompt of the private reflection an invited person starts from their
+    # letter, a prompt of its own (not the agentic one, no tools), with
+    # {founder_name} and {invitation_letter} filled in when its thread is
+    # made; {user_profile} and {user_intentions} are the prompt layer's.
     # Listed on the Prompts page only for a founder and invited people
     # (`cohort`), readable there and never editable (`fixed`).
     'cohort_first_reflection': {

@@ -174,7 +174,9 @@ def _signs_of_a_person(user):
 def _rows_of_a_person(user_id):
     """Whether rows only a person (or a conversation, which needs one)
     leaves exist for the account: a draft, a token, feedback, a poll
-    answer, a to-do list, a connected X, a prompt of their own."""
+    answer, a to-do list, a connected X, a prompt of their own. The
+    prompt version of a first reflection made ahead ("cohort",
+    utils/first_reflection) is Loore's, not theirs."""
     from backend.models import (
         ApiToken, Draft, ExternalAccount, PollResponse, ShareDraft,
         UserFeedback, UserTodo)
@@ -185,21 +187,40 @@ def _rows_of_a_person(user_id):
             return True
     return db.session.query(UserPrompt.id).filter(
         UserPrompt.user_id == user_id,
-        UserPrompt.generated_by != "default").first() is not None
+        UserPrompt.generated_by.notin_(("default", "cohort"))
+    ).first() is not None
 
 
-def _writing_of_a_person(user_id):
+def _made_ahead(user):
+    """The ids of the first reflection threads made ahead in *user*'s
+    account for an invitation not yet opened by its person (the prompt
+    node and the reply with the first message; utils/first_reflection):
+    the founder's, not a person's. Ids only."""
+    whose = [CohortInvitation.user_id == user.id]
+    if user.twitter_id:
+        whose.append(CohortInvitation.x_id == str(user.twitter_id))
+    rows = db.session.query(CohortInvitation.reflection_node_id,
+                            CohortInvitation.reflection_reply_node_id).filter(
+        or_(*whose), CohortInvitation.reflection_started_at.is_(None))
+    return {i for row in rows for i in row if i}
+
+
+def _writing_of_a_person(user_id, made_ahead=frozenset()):
     """Whether the account holds anything a person wrote or edited: an
     entry that is not a pre-filled public tweet (deleted ones included),
     an entry whose text was changed (a NodeVersion row), an entry of
     another account above or below one of its own, a profile version a
     person wrote, or an artifact that is not an inferred or prepared
-    intentions list (or one edited in place)."""
+    intentions list (or one edited in place). The nodes of a first
+    reflection made ahead (*made_ahead*) are not entries of a person's;
+    an edit of one still counts."""
     from backend.utils.privacy import PREFILL_PROVENANCES
     mine = or_(Node.user_id == user_id, Node.human_owner_id == user_id)
-    if db.session.query(Node.id).filter(
-            mine, func.coalesce(Node.provenance, "").notin_(
-                PREFILL_PROVENANCES)).first() is not None:
+    entries = db.session.query(Node.id).filter(
+        mine, func.coalesce(Node.provenance, "").notin_(PREFILL_PROVENANCES))
+    if made_ahead:
+        entries = entries.filter(Node.id.notin_(sorted(made_ahead)))
+    if entries.first() is not None:
         return True
     if db.session.query(Node.id).join(
             NodeVersion, NodeVersion.node_id == Node.id).filter(
@@ -256,7 +277,7 @@ def source_refusal(user):
     refusal = prefill_refusal(user)
     if refusal is not None:
         return refusal
-    if _writing_of_a_person(user.id):
+    if _writing_of_a_person(user.id, _made_ahead(user)):
         return "used", USED
     return None
 
@@ -1394,12 +1415,36 @@ def draft_cards(draft, picture_url=None):
                         picture_url)
 
 
+def save_first_message(draft, value):
+    """The first message of the person's reflection as the founder wrote
+    or edited it (utils/first_reflection drafts it into the same place)."""
+    from backend.utils.first_reflection import MAX_FIRST_MESSAGE_CHARS
+    if value is None:
+        return
+    if not isinstance(value, str):
+        raise LetterError("first_message must be text.", 400, "letter_field")
+    if len(value) > MAX_FIRST_MESSAGE_CHARS:
+        raise LetterError(f"The first message can have up to "
+                          f"{MAX_FIRST_MESSAGE_CHARS:,} characters.", 400,
+                          "letter_field")
+    if value.strip() != draft.get_first_message().strip():
+        draft.set_first_message(value.strip())
+        draft.first_message_at = _now()
+
+
 def save_edits(draft, data):
     """The founder's edits: the four parts, the three questions and the
-    one chosen (an index, or None for Loore's default question). They win
-    over any later parse or newer output until he drops them."""
+    one chosen (an index, or None for Loore's default question), and the
+    first message. They win over any later parse or newer output until he
+    drops them."""
     if draft.invitation_id:
         raise LetterError(SUBMITTED, 409, "letter_submitted")
+    save_first_message(draft, data.get("first_message"))
+    if not ({"parts", "questions", "chosen"} & set(data)):
+        # Only the first message: the letter's edits stay as they are.
+        draft.updated_at = _now()
+        db.session.commit()
+        return draft
     base = current_text(draft)
     parts = dict(base["parts"])
     for key, limit in EDIT_LIMITS.items():
@@ -1458,6 +1503,7 @@ def invitation_body(draft):
         "letter": parts.get("public") or "",
         "letter_private": private,
         "first_question": question.strip(),
+        "first_message": draft.get_first_message().strip(),
     }
 
 
@@ -1556,6 +1602,10 @@ def draft_json(draft):
             "newer_output": bool(edited and draft.generated_at
                                  and draft.edited_at
                                  and draft.generated_at > draft.edited_at),
+            # The first message of the person's reflection (utils/
+            # first_reflection): drafted here, or written by the founder.
+            "first_message": draft.get_first_message() or "",
+            "first_message_at": _iso(draft.first_message_at),
         }
     invitation = None
     if draft.invitation_id:
@@ -1582,6 +1632,15 @@ def draft_json(draft):
         "chain": draft.chain,
         "generation": gen,
         "review": review,
+        # The newest "Draft it" for the first message, while it runs and
+        # after (utils/first_reflection.job_json).
+        "first_message_job": _first_message_job(draft),
         "invitation": invitation,
         "created_at": _iso(draft.created_at),
     }
+
+
+def _first_message_job(draft):
+    from backend.utils import first_reflection as fr
+    job = fr.latest_job(draft.cohort_id, draft.id)
+    return fr.job_json(job) if job is not None else None

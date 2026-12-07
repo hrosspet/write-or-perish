@@ -137,6 +137,10 @@ TASK_QUEUES = {
     # collects it and moves the steps on.
     "backend.tasks.letter_drafts.generate_letter_draft": _B,
     "backend.tasks.letter_drafts.poll_letter_drafts": _B,
+    # First letters' first message: the founder's "Draft it" (he waits for
+    # it) and the one a person waits for at their first reflection.
+    "backend.tasks.first_reflection.draft_first_message": _I,
+    "backend.tasks.first_reflection.draft_opening": _I,
     # The news collector (NEWS_GLEAN_V1, experimental): a GET per feed.
     "backend.tasks.news.fetch_news_feeds": _B,
     # The Sentinel monitor's digest (the World risks glean): two GETs.
