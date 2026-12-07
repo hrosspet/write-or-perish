@@ -38,13 +38,15 @@ test('the line says how it went, in a few words', () => {
     sign_in: { started: 1, invited: false, other: 0 }, chose: null, writes: null,
   }, 'mara')).toBe('Opened 3× · 40 s · pressed Sign in, not back');
   expect(summaryLine({ ...SUMMARY, chose: 'decline' }, 'mara')).toContain('chose Not for me ·');
-  expect(summaryLine({ ...SUMMARY, chose: 'decline', reopened: true }, 'mara'))
-    .toContain('chose Not for me (reopened since)');
+  const reopened = summaryLine({ ...SUMMARY, chose: null, reopened: true }, 'mara');
+  expect(reopened).toContain('Not for me, then reopened by you');
+  expect(reopened).not.toContain('chose');
 });
 
 test('each event is a sentence', () => {
   expect(eventLine({ kind: 'signed_in', reader: 'invited' }, 'mara')).toBe('Back from X, signed in as @mara');
   expect(eventLine({ kind: 'signed_in', reader: 'other' }, 'mara')).toBe('Someone else signed in with X from this link');
+  expect(eventLine({ kind: 'reopened', reader: 'founder' })).toBe('You reopened the invitation');
   expect(eventLine({ kind: 'choice', detail: { button: 'text', verb: 'try_again' } })).toBe('Pressed Try again in text');
   expect(eventLine({ kind: 'reflection_start', detail: { mode: 'voice', how: 'new' } })).toBe('Began the reflection by voice');
   expect(eventLine({ kind: 'link_clicked', detail: { link: 'x.com/a/status/1', where: 'quote' } }))
@@ -71,9 +73,12 @@ test('the timeline: visits, the reflection, the days after it and the way to Act
     ],
     reflection: {
       started_at: '2026-12-07T10:05:00Z', thread_gone: false, writes: 1, voice: 1, replies: 1, failed_replies: 0,
-      turns: [{ at: '2026-12-07T10:05:01Z', by: 'loore', failed: false }, { at: '2026-12-07T10:09:00Z', by: 'person', voice: true }],
+      turns: [
+        { at: '2026-12-07T10:05:00Z', by: 'loore', failed: false },
+        { at: '2026-12-07T10:09:00Z', by: 'person', voice: true, n: 1, signals: ['reply_heard', 'recording_started'] },
+      ],
+      next_turn: { n: 2, signals: ['draft_started'] },
       turns_cut: false,
-      signals: [{ at: '2026-12-07T10:06:00Z', kind: 'reply_heard' }],
     },
     after_reflection: {
       from: '2026-12-08', days: 14, days_passed: 2, active_days: 1, writes: 2, asks: 3, voice: 1, username: 'mara',
@@ -90,8 +95,11 @@ test('the timeline: visits, the reflection, the days after it and the way to Act
   expect(screen.getByText('Card shown: x.com/a/status/1')).toBeInTheDocument();
   expect(screen.getByText('Back from X, signed in as @mara')).toBeInTheDocument();
   expect(screen.getByText(/Their turns: 1 write \(1 recorded\); Loore replied 1 time\./)).toBeInTheDocument();
-  expect(screen.getByText("Heard Loore's reply to its end (voice)")).toBeInTheDocument();
-  expect(screen.getByText('They wrote (recorded)')).toBeInTheDocument();
+  expect(screen.getByText(
+    "Their turn 1, recorded (before it: heard Loore's reply to its end, started recording)",
+  )).toBeInTheDocument();
+  expect(screen.getByText(/Their turn 2, not sent: started typing/)).toBeInTheDocument();
+  expect(screen.getByText('Times to the minute.')).toBeInTheDocument();
   expect(screen.getByText(/active on 1 of 14 days \(2 so far\) · 2 writes · 3 asks · 1 voice/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '@mara in the Activity tab' }));
   expect(onShowActivity).toHaveBeenCalledWith('mara');

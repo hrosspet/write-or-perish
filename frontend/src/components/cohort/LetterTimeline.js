@@ -66,11 +66,8 @@ export function summaryLine(s, handle) {
     else if (s.sign_in.started) bits.push('pressed Sign in, not back');
     if (s.sign_in.other) bits.push(`${s.sign_in.other} other ${s.sign_in.other === 1 ? 'account' : 'accounts'} signed in`);
   }
-  if (s.chose) {
-    bits.push(s.chose === 'decline'
-      ? `chose Not for me${s.reopened ? ' (reopened since)' : ''}`
-      : `chose ${s.chose}`);
-  }
+  if (s.reopened) bits.push('Not for me, then reopened by you');
+  else if (s.chose) bits.push(s.chose === 'decline' ? 'chose Not for me' : `chose ${s.chose}`);
   if (s.writes !== null && s.writes !== undefined) {
     bits.push(`${s.writes} ${s.writes === 1 ? 'turn' : 'turns'}${s.voice ? ` (${s.voice} by voice)` : ''}`);
   }
@@ -88,6 +85,7 @@ export function eventLine(e, handle) {
         : 'Someone else signed in with X from this link';
     case 'accepted': return 'Accepted the invitation: the private part opened';
     case 'declined': return 'Not for me';
+    case 'reopened': return 'You reopened the invitation';
     case 'reflection_start':
       if (d.how === 'going') return `Continued the reflection ${MODE[d.mode] || ''}`.trim();
       if (d.how === 'retry') return `Asked again for Loore's message ${MODE[d.mode] || ''}`.trim();
@@ -117,15 +115,24 @@ function visitLine(v, handle) {
   return bits.join(' · ');
 }
 
+// The reflection's signals, shown with the turn they came before, never
+// with a time of their own (a time beside a turn's would tell how long
+// the turn took to say or type).
 const SIGNALS = {
-  reply_heard: "Heard Loore's reply to its end (voice)",
-  recording_started: 'Started recording',
-  draft_started: 'Started typing a reply',
+  reply_heard: "heard Loore's reply to its end",
+  recording_started: 'started recording',
+  draft_started: 'started typing',
 };
 
-function turnLine(t) {
+function signalsOf(kinds) {
+  return (kinds || []).map((k) => SIGNALS[k] || k).join(', ');
+}
+
+/** One turn of the reflection, as a sentence. */
+export function turnLine(t) {
   if (t.by === 'loore') return t.failed ? "Loore's reply did not come" : 'Loore replied';
-  return t.voice ? 'They wrote (recorded)' : 'They wrote (typed)';
+  const said = `Their turn ${t.n}, ${t.voice ? 'recorded' : 'typed'}`;
+  return t.signals && t.signals.length ? `${said} (before it: ${signalsOf(t.signals)})` : said;
 }
 
 const lineStyle = { margin: 0, fontSize: '0.82rem', lineHeight: 1.55, color: 'var(--text-secondary)' };
@@ -187,10 +194,6 @@ export function LetterTimeline({ cohortId, invitation, onShowActivity }) {
   ].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : (a.visit ? -1 : 1)));
 
   const r = data.reflection;
-  const reflectionItems = r ? [
-    ...r.turns.map((t) => ({ at: t.at, text: turnLine(t) })),
-    ...r.signals.map((s) => ({ at: s.at, text: SIGNALS[s.kind] || s.kind })),
-  ].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)) : [];
   const after = data.after_reflection;
 
   return (
@@ -217,11 +220,18 @@ export function LetterTimeline({ cohortId, invitation, onShowActivity }) {
               ? 'Its thread is no longer there.'
               : `Their turns: ${r.writes} ${r.writes === 1 ? 'write' : 'writes'}${r.voice ? ` (${r.voice} recorded)` : ''}; Loore replied ${r.replies} ${r.replies === 1 ? 'time' : 'times'}${r.failed_replies ? `, ${r.failed_replies} not written` : ''}.`}
           </p>
-          {reflectionItems.map((item, i) => (
+          {r.turns.map((t, i) => (
             <p key={`r${i}`} style={{ ...lineStyle, paddingLeft: '12px' }}>
-              <span style={timeStyle}>{formatDateTime(item.at)}</span>{item.text}
+              <span style={timeStyle}>{formatDateTime(t.at)}</span>{turnLine(t)}
             </p>
           ))}
+          {r.next_turn && (
+            <p style={{ ...lineStyle, paddingLeft: '12px' }}>
+              <span style={timeStyle} />
+              Their turn {r.next_turn.n}, not sent: {signalsOf(r.next_turn.signals)}
+            </p>
+          )}
+          <p style={{ ...lineStyle, paddingLeft: '12px' }}>Times to the minute.</p>
           {r.turns_cut && <p style={{ ...lineStyle, paddingLeft: '12px' }}>Only the first turns are listed.</p>}
         </>
       )}

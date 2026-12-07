@@ -63,6 +63,32 @@ test('Voice: asked once; a recording started and a reply heard to its end', asyn
   expect(mockGet).toHaveBeenCalledTimes(1);
 });
 
+test('Voice: a recording started before the answer waits for it', async () => {
+  let answer;
+  mockGet.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  let view;
+  await act(async () => { view = render(<Probe nodeId={46} phase="ready" heardCount={0} />); });
+  await act(async () => { view.rerender(<Probe nodeId={46} phase="recording" heardCount={0} />); });
+  expect(mockPost).not.toHaveBeenCalled();
+  await act(async () => { answer({ data: { tracking: true } }); });
+  expect(posted()).toEqual([
+    ['/cohort/reflection/signals', { node_id: 46, kind: 'recording_started' }],
+  ]);
+  // Not again on the next render.
+  await act(async () => { view.rerender(<Probe nodeId={46} phase="recording" heardCount={0} />); });
+  expect(mockPost).toHaveBeenCalledTimes(1);
+});
+
+test('Voice: what waited is dropped when the answer is another thread', async () => {
+  let answer;
+  mockGet.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  let view;
+  await act(async () => { view = render(<Probe nodeId={47} phase="ready" heardCount={0} />); });
+  await act(async () => { view.rerender(<Probe nodeId={47} phase="recording" heardCount={0} />); });
+  await act(async () => { answer({ data: { tracking: false } }); });
+  expect(mockPost).not.toHaveBeenCalled();
+});
+
 test('Voice: the server says it is another thread, so nothing is sent', async () => {
   mockGet.mockResolvedValue({ data: { tracking: false } });
   let view;
