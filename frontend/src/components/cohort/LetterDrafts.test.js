@@ -302,3 +302,43 @@ test('a newer draft after his edits is offered in a dialog, never taken silently
   });
   expect(mockDelete).toHaveBeenCalledWith('/admin/cohorts/1/letter-drafts/5/edits');
 });
+
+test('8. the first message: Draft it asks the server, its state shows, and it is in the field', async () => {
+  const drafted = 'Welcome, Rowan. Only you read this. Whom do you build for?';
+  const ready = draft({
+    generation: { state: 'ready', estimate_usd: 0.17, cost_usd: 0.18, total_cost_usd: 0.18,
+      generated_at: '2026-12-07T10:00:00Z', error: null },
+    review: review({ first_message: '', first_message_at: null }),
+  });
+  const listed = [{ id: 5, x_handle: 'rowan_k', handle: 'Rowan_K', state: 'ready', submitted: false }];
+  serve(listed, ready);
+  await renderScreen();
+  await findHandle(ready);
+  expect(screen.getByLabelText('The first message of their reflection')).toHaveValue('');
+  const drafting = { ...ready, first_message_job: { id: 3, state: 'drafting', model: 'claude-opus-5.5' } };
+  mockPost.mockResolvedValueOnce({ data: { job: drafting.first_message_job } });
+  serve(listed, drafting);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Draft it' }));
+  });
+  expect(mockPost).toHaveBeenCalledWith('/admin/cohorts/1/first-message', { letter_draft_id: 5 });
+  expect(screen.getByRole('button', { name: 'Drafting…' })).toBeDisabled();
+  expect(isWorking(drafting)).toBe(true);
+  // The server put the text on the draft: the field shows it.
+  const done = {
+    ...ready,
+    review: review({ first_message: drafted, first_message_at: '2026-12-07T10:05:00Z' }),
+    first_message_job: { id: 3, state: 'done', model: 'claude-opus-5.5', cost_usd: 0.04 },
+  };
+  serve(listed, done);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: /^@Rowan_K · draft/ }));
+  });
+  expect(screen.getByLabelText('The first message of their reflection')).toHaveValue(drafted);
+  expect(screen.getByText('Drafted by claude-opus-5.5, $0.04, on their account.')).toBeInTheDocument();
+  // The chosen question is in it word for word: no warning.
+  expect(screen.queryByText(/does not contain the question/)).toBeNull();
+  fireEvent.click(screen.getByLabelText(/Use question 3/));
+  expect(screen.getByText('The first message does not contain the question word for word.'))
+    .toBeInTheDocument();
+});

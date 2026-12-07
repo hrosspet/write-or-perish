@@ -14,6 +14,9 @@ import { formatDateTime } from '../utils/date';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { errorSentence } from '../utils/cohort';
 import { LetterTimeline, TrackingLine, useLetterSummaries } from './cohort/LetterTimeline';
+import {
+  FirstMessageField, firstMessageLine, useFirstMessageDraft,
+} from './cohort/firstMessage';
 
 // Admin -> Cohorts (first letters, docs/experiments/FIRST-LETTERS.md): the
 // founder makes a cohort (a batch of invitations with one letter template
@@ -271,7 +274,7 @@ function CohortForm({ cohort, onSaved, freeDays }) {
 
 // The empty-question line of the form: what Loore asks then (Peter's
 // default).
-export const DEFAULT_QUESTION_HINT = 'Loore asks it word for word, after one or two sentences saying the conversation is private. Empty: Loore asks them to reflect on what brought them into this moment in time, and what they expect from, or hope for, Loore.';
+export const DEFAULT_QUESTION_HINT = 'The first message below asks it word for word, after a short welcome and that the conversation is private. Empty: Loore asks them to reflect on what brought them into this moment in time, and what they expect from, or hope for, Loore.';
 
 /**
  * The letter page as the invited person sees it: signed out, with the
@@ -325,7 +328,7 @@ export function LetterPreview({ cohort, handle, opening, letter, letterPrivate }
 
 function LetterFields({ idPrefix, opening, setOpening, openingHint, letter, setLetter,
   letterPrivate, setLetterPrivate, question, setQuestion, onSubmit, submitEnabled,
-  shortcutHint }) {
+  shortcutHint, firstMessage, setFirstMessage, onDraftFirstMessage, drafting, draftError }) {
   return (
     <>
       <MarkdownEditor id={`${idPrefix}-opening`} label="The opening"
@@ -347,6 +350,9 @@ function LetterFields({ idPrefix, opening, setOpening, openingHint, letter, setL
           onChange={(e) => setQuestion(e.target.value)} style={textareaStyle} />
         <p style={hintStyle}>{DEFAULT_QUESTION_HINT}</p>
       </div>
+      <FirstMessageField id={`${idPrefix}-first-message`} value={firstMessage}
+        onChange={setFirstMessage} question={question} onDraft={onDraftFirstMessage}
+        drafting={drafting} error={draftError} />
     </>
   );
 }
@@ -371,6 +377,8 @@ function NewInvitation({ cohort, onAdded, fill }) {
   const [letter, setLetter] = useState('');
   const [letterPrivate, setLetterPrivate] = useState('');
   const [question, setQuestion] = useState('');
+  const [firstMessage, setFirstMessage] = useState('');
+  const firstDraft = useFirstMessageDraft(cohort.id, setFirstMessage);
   const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -399,6 +407,7 @@ function NewInvitation({ cohort, onAdded, fill }) {
         letter,
         letter_private: letterPrivate,
         first_question: question,
+        first_message: firstMessage,
         x_lookup: xLookup,
       });
       setAdded({ handle: cleanHandle, link: `${window.location.origin}${res.data.link}` });
@@ -407,6 +416,7 @@ function NewInvitation({ cohort, onAdded, fill }) {
       setLetter('');
       setLetterPrivate('');
       setQuestion('');
+      setFirstMessage('');
       onAdded();
     } catch (err) {
       const data = (err.response && err.response.data) || {};
@@ -419,7 +429,8 @@ function NewInvitation({ cohort, onAdded, fill }) {
       }
     }
     setBusy(false);
-  }, [busy, canAdd, cohort.id, handle, opening, letter, letterPrivate, question, onAdded]);
+  }, [busy, canAdd, cohort.id, handle, opening, letter, letterPrivate, question, firstMessage,
+    onAdded]);
 
   return (
     <div style={boxStyle}>
@@ -439,6 +450,12 @@ function NewInvitation({ cohort, onAdded, fill }) {
         letter={letter} setLetter={setLetter}
         letterPrivate={letterPrivate} setLetterPrivate={setLetterPrivate}
         question={question} setQuestion={setQuestion}
+        firstMessage={firstMessage} setFirstMessage={setFirstMessage}
+        onDraftFirstMessage={() => firstDraft.start({
+          x_handle: typedHandle(handle), letter, letter_private: letterPrivate,
+          first_question: question,
+        })}
+        drafting={firstDraft.busy} draftError={firstDraft.error}
         onSubmit={() => submit(false)} submitEnabled={!busy && canAdd}
         shortcutHint="adds the invitation" />
       {preview && (
@@ -488,16 +505,19 @@ function LetterEditor({ cohort, invitation, onDone, onCancel }) {
   const [letter, setLetter] = useState(invitation.letter || '');
   const [letterPrivate, setLetterPrivate] = useState(invitation.letter_private || '');
   const [question, setQuestion] = useState(invitation.first_question || '');
+  const [firstMessage, setFirstMessage] = useState(invitation.first_message || '');
+  const firstDraft = useFirstMessageDraft(cohort.id, setFirstMessage);
   const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const canSave = hasText(opening, letter, letterPrivate);
+  const canSave = hasText(opening, letter, letterPrivate) && !firstDraft.busy;
   const save = async () => {
     setBusy(true);
     setError('');
     try {
       await api.put(`/admin/cohorts/${cohort.id}/invitations/${invitation.id}`, {
         opening, letter, letter_private: letterPrivate, first_question: question,
+        first_message: firstMessage,
       });
       onDone();
     } catch (err) {
@@ -514,6 +534,12 @@ function LetterEditor({ cohort, invitation, onDone, onCancel }) {
         letter={letter} setLetter={setLetter}
         letterPrivate={letterPrivate} setLetterPrivate={setLetterPrivate}
         question={question} setQuestion={setQuestion}
+        firstMessage={firstMessage} setFirstMessage={setFirstMessage}
+        onDraftFirstMessage={() => firstDraft.start({
+          invitation_id: invitation.id, letter, letter_private: letterPrivate,
+          first_question: question,
+        })}
+        drafting={firstDraft.busy} draftError={firstDraft.error}
         onSubmit={save} submitEnabled={!busy && canSave} shortcutHint="saves" />
       {preview && (
         <LetterPreview cohort={cohort} handle={invitation.x_handle}
@@ -567,6 +593,25 @@ function InvitationTable({ cohort, invitations, onChanged, onShowActivity }) {
     return <p style={noticeStyle}>No invitations yet.</p>;
   }
 
+  // The first message of the reflection, made ahead in their account with
+  // its audio (cohort/firstMessage.js), until the invitation is accepted;
+  // missing audio is made again from here.
+  const firstMessageOf = (inv) => {
+    const line = (!inv.declined_at && !inv.closed_at) ? firstMessageLine(inv) : null;
+    if (!line) return null;
+    return (
+      <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', marginTop: '4px' }}>
+        <span style={{ color: 'var(--text-secondary)', fontSize: '0.8rem' }}>{line}</span>
+        {inv.first_message_audio === 'missing' && (
+          <button type="button" style={smallButton} disabled={busyId === inv.id}
+            onClick={() => act(inv, 'first-message/audio')}>
+            Make the audio again
+          </button>
+        )}
+      </div>
+    );
+  };
+
   const cell = {
     padding: '10px 10px', borderTop: '1px solid var(--border)',
     verticalAlign: 'top', fontSize: '0.85rem', textAlign: 'left',
@@ -602,7 +647,12 @@ function InvitationTable({ cohort, invitations, onChanged, onShowActivity }) {
       </div>
     );
   };
-  const trackingOf = (inv) => <TrackingLine summary={summaries[inv.id]} handle={inv.x_handle} />;
+  const trackingOf = (inv) => (
+    <>
+      <TrackingLine summary={summaries[inv.id]} handle={inv.x_handle} />
+      {firstMessageOf(inv)}
+    </>
+  );
   const timelineFor = (inv) => (
     <LetterTimeline cohortId={cohort.id} invitation={inv} onShowActivity={onShowActivity} />
   );

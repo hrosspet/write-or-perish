@@ -6,6 +6,7 @@ import MarkdownEditor from './MarkdownEditor';
 import { LinkPreviews } from './LinkPreviews';
 import { ConfirmDialog, accentButton, plainButton, quietButton } from './cohortUi';
 import { errorSentence } from '../../utils/cohort';
+import { FirstMessageField } from './firstMessage';
 import { formatDateTime } from '../../utils/date';
 import { useIsMobile } from '../../hooks/useIsMobile';
 
@@ -96,10 +97,12 @@ export function stepState(draft, key) {
   return state;
 }
 
-/** Whether something is under way, so the screen asks again. */
+/** Whether something is under way, so the screen asks again: a step,
+ * the chain, or a "Draft it" for the first message. */
 export function isWorking(draft) {
   if (!draft) return false;
   if (draft.chain && !draft.chain.done) return true;
+  if (draft.first_message_job && draft.first_message_job.state === 'drafting') return true;
   return STEP_ROWS.some((row) => stepState(draft, row.key) === 'running');
 }
 
@@ -121,7 +124,26 @@ export function formFromReview(review) {
     parts: { opening: '', public: '', covered: '', closing: '', ...(review.parts || {}) },
     questions: [0, 1, 2].map((i) => (review.questions || [])[i] || ''),
     chosen: review.chosen === undefined ? null : review.chosen,
+    first_message: review.first_message || '',
   };
+}
+
+/** The question the invitation would get: the chosen one, or none. */
+export function chosenQuestion(form) {
+  if (!form || form.chosen === null || form.chosen === undefined) return '';
+  return form.questions[form.chosen] || '';
+}
+
+function draftKey(draft) {
+  const review = draft.review || {};
+  return `${draft.id}|${review.edited_at || ''}|${draft.generation.generated_at || ''}`
+    + `|${review.first_message_at || ''}`;
+}
+
+function firstMessageNote(job) {
+  if (!job || job.state !== 'done') return null;
+  const cost = job.cost_usd != null ? `, ${usd(job.cost_usd)}` : '';
+  return `Drafted by ${job.model}${cost}, on their account.`;
 }
 
 function usd(v) {
@@ -244,7 +266,7 @@ function QuestionChoice({ index, form, setForm, review }) {
 
 function Review({ draft, cohort, Preview, onChanged, isMobile }) {
   const review = draft.review;
-  const formKey = `${draft.id}|${review.edited_at || ''}|${draft.generation.generated_at || ''}`;
+  const formKey = draftKey(draft);
   const [form, setForm] = useState(() => formFromReview(review));
   // The saved state the fields were last filled from: the fields count as
   // changed against it, not against what the server says now.
@@ -260,7 +282,7 @@ function Review({ draft, cohort, Preview, onChanged, isMobile }) {
     const filled = formFromReview(next.review);
     setForm(filled);
     setBaseline(JSON.stringify(filled));
-    setSavedKey(`${next.id}|${next.review.edited_at || ''}|${next.generation.generated_at || ''}`);
+    setSavedKey(draftKey(next));
   }, []);
 
   // A new saved state (his save, a newer output) fills the fields again,
@@ -324,10 +346,33 @@ function Review({ draft, cohort, Preview, onChanged, isMobile }) {
     setBusy('');
   }, [cohort.id, draft.id, dirty, form, onChanged]);
 
+  // "Draft it" for the first message: what is changed here is saved
+  // first, then the person's own model drafts it from the letter and the
+  // chosen question as saved; the text lands on the draft.
+  const draftFirstMessage = useCallback(async () => {
+    setBusy('first');
+    setError('');
+    try {
+      if (dirty) {
+        const saved = await api.put(`/admin/cohorts/${cohort.id}/letter-drafts/${draft.id}`, form);
+        onChanged(saved.data.draft);
+        fillFrom(saved.data.draft);
+      }
+      await api.post(`/admin/cohorts/${cohort.id}/first-message`, { letter_draft_id: draft.id });
+      const res = await api.get(`/admin/cohorts/${cohort.id}/letter-drafts/${draft.id}`);
+      onChanged(res.data.draft);
+    } catch (err) {
+      setError(errorSentence(err));
+    }
+    setBusy('');
+  }, [cohort.id, draft.id, dirty, form, onChanged, fillFrom]);
+
   const submitted = !!draft.invitation;
   // A generation under way: its batch must be collected before the draft
   // becomes an invitation (the server refuses Submit meanwhile too).
   const generating = draft.generation.state === 'generating';
+  const job = draft.first_message_job;
+  const draftingFirst = busy === 'first' || !!(job && job.state === 'drafting');
   const setPart = (key) => (value) => setForm((f) => ({ ...f, parts: { ...f.parts, [key]: value } }));
   const templateOpening = openingFromTemplate(cohort.about, draft.handle);
 
@@ -421,7 +466,18 @@ function Review({ draft, cohort, Preview, onChanged, isMobile }) {
           </details>
         </aside>
       </div>
-      <h3 style={h3Style}>8. Submit</h3>
+      <h3 style={h3Style}>8. The first message</h3>
+      <FirstMessageField id="letter-draft-first-message" value={form.first_message}
+        onChange={(value) => setForm((f) => ({ ...f, first_message: value }))}
+        question={chosenQuestion(form)} onDraft={draftFirstMessage}
+        drafting={draftingFirst} disabled={submitted || !!busy}
+        error={job && job.state === 'failed' ? job.error : ''}
+        note={firstMessageNote(job)} />
+      <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+        <button type="button" style={plainButton} disabled={!dirty || !!busy || submitted}
+          onClick={save}>{busy === 'save' ? 'Saving…' : 'Save the first message'}</button>
+      </div>
+      <h3 style={h3Style}>9. Submit</h3>
       {submitted ? (
         <SubmittedLink invitation={draft.invitation} />
       ) : (
@@ -432,7 +488,7 @@ function Review({ draft, cohort, Preview, onChanged, isMobile }) {
           <span style={hintStyle}>
             {generating
               ? 'A new draft is being generated: Submit waits until it arrives.'
-              : 'Makes the invitation as "Add an invitation" does: the private part is the covered part and the closing; the question is the one chosen.'}
+              : 'Makes the invitation as "Add an invitation" does: the private part is the covered part and the closing; the question is the one chosen; the first message goes to their account with its audio.'}
           </span>
         </div>
       )}

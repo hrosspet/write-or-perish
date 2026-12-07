@@ -34,6 +34,7 @@ const row = (overrides) => ({
   id: 7, x_handle: 'mara', username: null, state: 'invited', link: '/invitation/Q2x',
   opening: 'Dear @mara, I am Peter.', letter: 'You wrote about boats.',
   letter_private: 'PRIVATE-PART', first_question: 'What would you build?',
+  first_message: 'Welcome. What would you build?', first_message_audio: 'ready',
   created_at: '2026-11-27T09:00:00Z', first_opened_at: null,
   claimed_at: null, reflection_started_at: null, declined_at: null, closed_at: null,
   ...overrides,
@@ -167,7 +168,8 @@ test('a new invitation sends every part, and the preview shows the page signed o
   // The opening goes empty: the server fills it from the template.
   expect(mockPost).toHaveBeenCalledWith('/admin/cohorts/1/invitations', {
     x_handle: 'Mara', opening: '', letter: 'You wrote about boats.',
-    letter_private: 'PRIVATE-PART', first_question: 'What would you build?', x_lookup: false,
+    letter_private: 'PRIVATE-PART', first_question: 'What would you build?', first_message: '',
+    x_lookup: false,
   });
   expect(screen.getByText(/Edit its letter below before you send it/)).toBeInTheDocument();
 });
@@ -192,6 +194,7 @@ test('Edit letter shows every part of one letter and saves them', async () => {
   expect(mockPut).toHaveBeenCalledWith('/admin/cohorts/1/invitations/7', {
     opening: 'Dear Mara Example, I am Peter.', letter: 'You wrote about boats.',
     letter_private: 'PRIVATE-PART', first_question: 'What would you build?',
+    first_message: 'Welcome. What would you build?',
   });
 });
 
@@ -303,4 +306,68 @@ test('an invitation whose account is scheduled for deletion says so', async () =
   serve({ invitations: [row({ username: 'ben', x_handle: 'ben', claimed_at: '2026-11-27T10:00:00Z', state: 'claimed', account_deleted: true })] });
   await act(async () => { render(<AdminCohorts />); });
   expect(screen.getByText(/account deleted/, { selector: 'td' })).toBeInTheDocument();
+});
+
+test('Edit letter: Draft it asks for the first message and puts it in the field', async () => {
+  jest.useFakeTimers();
+  try {
+    serve({ invitations: [row({ first_message: null, first_message_audio: null })] });
+    const drafted = 'Welcome, Mara. Only you read this. What would you build?';
+    mockPost.mockResolvedValueOnce({ data: { job: { id: 4, state: 'drafting' } } });
+    const get = mockGet.getMockImplementation();
+    mockGet.mockImplementation((url) => (url === '/admin/cohorts/1/first-message/4'
+      ? Promise.resolve({ data: { job: { id: 4, state: 'done', text: drafted } } })
+      : get(url)));
+    await act(async () => { render(<AdminCohorts />); });
+    expect(screen.getByText(/No first message: their model writes it when they open the reflection/))
+      .toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit letter' }));
+    const sel = { selector: '#invitation-7-first-message' };
+    expect(screen.getByLabelText('The first message of their reflection', sel)).toHaveValue('');
+    // The last "Draft it" on the page is the letter's being edited (the
+    // first is the new-invitation form's).
+    const drafts = screen.getAllByRole('button', { name: 'Draft it' });
+    await act(async () => {
+      fireEvent.click(drafts[drafts.length - 1]);
+    });
+    expect(mockPost).toHaveBeenCalledWith('/admin/cohorts/1/first-message', {
+      invitation_id: 7, letter: 'You wrote about boats.', letter_private: 'PRIVATE-PART',
+      first_question: 'What would you build?',
+    });
+    expect(screen.getByRole('button', { name: 'Drafting…' })).toBeDisabled();
+    await act(async () => { jest.advanceTimersByTime(2000); });
+    await act(async () => {});
+    expect(screen.getByLabelText('The first message of their reflection', sel)).toHaveValue(drafted);
+    // A question the message does not ask word for word is pointed out.
+    fireEvent.change(screen.getByLabelText('A question for their private reflection (optional)',
+      { selector: '#invitation-7-question' }), { target: { value: 'Another question?' } });
+    expect(screen.getByText('The first message does not contain the question word for word.'))
+      .toBeInTheDocument();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('the line says when the first message\'s audio is missing, and makes it again', async () => {
+  let invitations = [row({ first_message_audio: 'missing' })];
+  serve({ invitations: () => invitations });
+  mockPost.mockResolvedValue({ data: {} });
+  await act(async () => { render(<AdminCohorts />); });
+  expect(screen.getByText('First message ready in their account; its audio is missing.'))
+    .toBeInTheDocument();
+  invitations = [row({ first_message_audio: 'making' })];
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Make the audio again' }));
+  });
+  expect(mockPost).toHaveBeenCalledWith('/admin/cohorts/1/invitations/7/first-message/audio');
+  expect(screen.getByText('First message ready in their account; its audio is being made.'))
+    .toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Make the audio again' })).toBeNull();
+});
+
+test('after acceptance the line says nothing of the first message', async () => {
+  serve({ invitations: [row({ username: 'mara', claimed_at: '2026-11-28T09:00:00Z', state: 'claimed',
+    first_message: null, first_message_audio: null })] });
+  await act(async () => { render(<AdminCohorts />); });
+  expect(screen.queryByText(/^(First message ready|No first message)/)).toBeNull();
 });
