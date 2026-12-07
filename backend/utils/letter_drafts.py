@@ -367,20 +367,56 @@ def render_tweets(account, tweets, parents):
     return "\n".join(out).strip()
 
 
+def _archive_call(what, call):
+    """*call*'s answer, or LetterInputError with a sentence naming
+    *what* failed (the archive's own sentence when it has one)."""
+    from backend.utils import community_archive as ca
+    try:
+        return call()
+    except ca.CommunityArchiveError as e:
+        raise LetterInputError(str(e))
+    except Exception as e:  # noqa: BLE001 - a sentence for the founder
+        from backend.utils import soft_limit
+        soft_limit.reraise(e)
+        raise LetterInputError(
+            f"{what} from the Community Archive failed ({type(e).__name__}).")
+
+
+def _newest_tweets(x_id, count):
+    from backend.utils import community_archive as ca
+    tweets, cursor = [], None
+    while len(tweets) < count:
+        page, cursor = ca.v1_account_tweets_page(
+            x_id, cursor=cursor, order="desc", limit=TWEET_PAGE)
+        tweets.extend(page)
+        if not cursor or not page:
+            break
+    return tweets[:count]
+
+
+def _replied_to(tweets):
+    """{id: tweet} of the tweets *tweets* replied to, IDS_PER_LOOKUP ids
+    a lookup."""
+    from backend.utils import community_archive as ca
+    wanted = sorted({str(t["reply_to_tweet_id"]) for t in tweets
+                     if t.get("reply_to_tweet_id")})
+    parents = {}
+    for i in range(0, len(wanted), IDS_PER_LOOKUP):
+        ids = ",".join(wanted[i:i + IDS_PER_LOOKUP])
+        for page in ca._v1_pages("/tweets", {"ids": ids}):
+            for row in page:
+                parents[str(row.get("tweet_id"))] = row
+    return parents
+
+
 def fetch_tweets(handle, x_id, count=TWEET_COUNT):
     """(account, newest tweets, {id: replied-to tweet}) from the Community
     Archive's API v1: the account by its exact username, which must hold
     *x_id*; its timeline newest first, up to *count*; the tweets they
-    replied to, by id, IDS_PER_LOOKUP at a time. Raises LetterInputError
-    with a sentence."""
+    replied to, by id. Raises LetterInputError with a sentence."""
     from backend.utils import community_archive as ca
-    try:
-        rows = ca._v1_get("/accounts", {"usernames": handle}).get("data") or []
-    except ca.CommunityArchiveError as e:
-        raise LetterInputError(str(e))
-    except Exception as e:  # noqa: BLE001 - a sentence for the founder
-        raise LetterInputError(
-            f"The Community Archive did not answer ({type(e).__name__}).")
+    rows = _archive_call("Looking up the account", lambda: ca._v1_get(
+        "/accounts", {"usernames": handle}).get("data") or [])
     account = next((a for a in rows
                     if (a.get("username") or "").lower() == handle.lower()
                     and str(a.get("account_id")) == str(x_id)), None)
@@ -388,32 +424,13 @@ def fetch_tweets(handle, x_id, count=TWEET_COUNT):
         raise LetterInputError(
             f"@{handle} is not in the Community Archive under this "
             "account's X id.")
-    tweets, cursor = [], None
-    try:
-        while len(tweets) < count:
-            page, cursor = ca.v1_account_tweets_page(
-                x_id, cursor=cursor, order="desc", limit=TWEET_PAGE)
-            tweets.extend(page)
-            if not cursor or not page:
-                break
-        tweets = tweets[:count]
-        wanted = sorted({str(t["reply_to_tweet_id"]) for t in tweets
-                         if t.get("reply_to_tweet_id")})
-        parents = {}
-        for i in range(0, len(wanted), IDS_PER_LOOKUP):
-            ids = ",".join(wanted[i:i + IDS_PER_LOOKUP])
-            for page in ca._v1_pages("/tweets", {"ids": ids}):
-                for row in page:
-                    parents[str(row.get("tweet_id"))] = row
-    except ca.CommunityArchiveError as e:
-        raise LetterInputError(str(e))
-    except Exception as e:  # noqa: BLE001 - a sentence for the founder
-        raise LetterInputError(
-            f"Reading the tweets from the Community Archive failed "
-            f"({type(e).__name__}).")
+    tweets = _archive_call("Reading the tweets",
+                           lambda: _newest_tweets(x_id, count))
     if not tweets:
         raise LetterInputError(
             f"The Community Archive has no tweets of @{handle}.")
+    parents = _archive_call("Reading the replied-to tweets",
+                            lambda: _replied_to(tweets))
     return account, tweets, parents
 
 

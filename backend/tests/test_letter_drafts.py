@@ -44,6 +44,11 @@ import backend.models as _real_backend_models    # noqa: E402
 from backend.utils import letter_drafts as ld    # noqa: E402
 from backend.utils import letter_output as lo    # noqa: E402
 
+LD = "backend.utils.letter_drafts"
+LO = "backend.utils.letter_output"
+CA = "backend.utils.community_archive"
+
+
 X_ID = "700"
 HANDLE = "Rowan_K"
 
@@ -174,10 +179,17 @@ def _make_app():
 def app():
     _affected = lambda k: (  # noqa: E731
         k == "flask_login" or k.startswith("backend.routes")
-        or k == "backend.models")
+        or k in ("backend.models", LD, LO))
     saved = {k: sys.modules[k] for k in list(sys.modules) if _affected(k)}
     sys.modules["flask_login"] = _real_flask_login
     sys.modules["backend.models"] = _real_backend_models
+    # The routes and the stubs reach the same letter_drafts as this file
+    # (made with these models), whatever an earlier test file imported.
+    utils = sys.modules["backend.utils"]
+    saved_attrs = {n: utils.__dict__.get(n)
+                   for n in ("letter_drafts", "letter_output")}
+    sys.modules[LD], sys.modules[LO] = ld, lo
+    utils.letter_drafts, utils.letter_output = ld, lo
     for _k in [k for k in list(sys.modules) if k.startswith("backend.routes")]:
         del sys.modules[_k]
 
@@ -202,6 +214,11 @@ def app():
     for k in [k for k in list(sys.modules) if _affected(k)]:
         del sys.modules[k]
     sys.modules.update(saved)
+    for name, value in saved_attrs.items():
+        if value is None:
+            utils.__dict__.pop(name, None)
+        else:
+            setattr(utils, name, value)
 
 
 class Calls:
@@ -210,10 +227,6 @@ class Calls:
 
     def __call__(self, *a, **kw):
         self.items.append((a, kw))
-
-
-LD = "backend.utils.letter_drafts"
-CA = "backend.utils.community_archive"
 
 
 def _modules(name):
@@ -277,7 +290,7 @@ def stubs(monkeypatch):
         return "task-intentions"
     patch(LD, "_start_intentions", start_intentions)
     patch(LD, "_task_state",
-                        lambda tid: s["task_states"].get(tid, ("PENDING", None)))
+          lambda tid: s["task_states"].get(tid, ("PENDING", None)))
     patch(LD, "_chain_continues", lambda user, latest: False)
 
     def v1_get(path, params=None, **kw):
