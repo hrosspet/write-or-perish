@@ -3805,7 +3805,6 @@ class Cohort(db.Model):
     own words and dates; no user content."""
     __tablename__ = "cohort"
     id = db.Column(db.Integer, primary_key=True)
-    slug = db.Column(db.String(64), unique=True, nullable=False)
     name = db.Column(db.String(80), nullable=False)
     about = db.Column(db.Text, nullable=True)
     # The name the founder signs with on the letter page and in the

@@ -357,7 +357,7 @@ def _client(app, name):
 
 
 def _cohort(owner="peter"):
-    cohort = Cohort(slug=f"c-{owner}", name="December letters",
+    cohort = Cohort(name="December letters",
                     about="Dear @[handle],", founder_name="Peter",
                     owner_user_id=_user(owner).id)
     _db.session.add(cohort)

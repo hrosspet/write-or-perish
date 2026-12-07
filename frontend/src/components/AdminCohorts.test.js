@@ -23,7 +23,7 @@ import AdminCohorts, {
 } from './AdminCohorts';
 
 const COHORT = {
-  id: 1, slug: 'december-letters', name: 'December letters',
+  id: 1, name: 'December letters',
   about: 'Dear @[handle], I am Peter. Loore keeps what you say.',
   founder_name: 'Peter', founder: 'Peter',
   free_until: '2027-01-08', created_at: '2026-11-27T09:00:00Z',
@@ -84,11 +84,18 @@ test('each state offers its own actions', () => {
   expect(invitationActions(claimed)).toEqual({ close: true, editLetter: false, reopen: false });
   expect(invitationActions({ ...claimed, closed_at: 'x' }))
     .toEqual({ close: false, editLetter: false, reopen: false });
-  // Declined before anyone accepted it: only Reopen. Declined by the
-  // person who had accepted it: nothing.
+  // Declined, before or after it was accepted: only Reopen; not when the
+  // account that accepted it is gone or being deleted.
   expect(invitationActions(row({ declined_at: 'x', state: 'declined' })))
     .toEqual({ close: false, editLetter: false, reopen: true });
-  expect(invitationActions({ ...claimed, declined_at: 'x', state: 'declined' }).reopen).toBe(false);
+  expect(invitationActions({ ...claimed, declined_at: 'x', state: 'declined' }))
+    .toEqual({ close: false, editLetter: false, reopen: true });
+  expect(invitationActions({
+    ...claimed, declined_at: 'x', state: 'declined', account_deleted: true,
+  }).reopen).toBe(false);
+  expect(invitationActions({
+    ...claimed, username: null, declined_at: 'x', state: 'declined',
+  }).reopen).toBe(false);
 });
 
 test('Close asks in a dialog, then closes', async () => {

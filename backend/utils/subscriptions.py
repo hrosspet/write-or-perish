@@ -736,19 +736,7 @@ def subscription_state(user, config=None):
         # past its grace days, or withdrawn after a dispute or a refund.
         "access": bool(user.subscription_grants_access),
         "has_customer": bool(user.stripe_customer_id),
-        **_cohort_fields(user),
     }
-
-
-def _cohort_fields(user):
-    """First letters (COHORT_V1 only; no key while it is off): the
-    last free day of the account's cohort, which also makes its state
-    "set_by_hand" until then (User.plan_set_by_hand)."""
-    from backend.utils.cohort import cohort_enabled, free_until_of
-    if not cohort_enabled():
-        return {}
-    until = free_until_of(user)
-    return {"cohort_free_until": until.isoformat() if until else None}
 
 
 def user_payload_fields(user, config=None):
