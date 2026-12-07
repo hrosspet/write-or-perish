@@ -115,7 +115,7 @@ extension AppRoute {
         case .confirmEmail(let token): return "/confirm-email" + (token.map { "?token=\($0)" } ?? "")
         case .confirmAccountDeletion(let token):
             return "/confirm-account-deletion" + (token.map { "?token=\($0)" } ?? "")
-        case .waitlist: return "/alpha-thank-you"
+        case .waitlist: return "/beta-thank-you"
         case .webPage(let path): return path
         case .external: return nil
         }

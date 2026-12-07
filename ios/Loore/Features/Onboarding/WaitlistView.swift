@@ -7,7 +7,7 @@ enum BetaRelease {
 }
 
 /// The waitlist screen for signed-in users who are not approved yet
-/// (web `AlphaThankYouPage`, route `/alpha-thank-you`). Every other API is 403
+/// (web `AlphaThankYouPage`, route `/beta-thank-you`). Every other API is 403
 /// for them, so this screen is all they get, plus About and Logout in the ⋯ menu,
 /// and "Delete my account" (#269): every account can delete itself.
 struct WaitlistView: View {

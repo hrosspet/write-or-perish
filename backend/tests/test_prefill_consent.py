@@ -1,4 +1,4 @@
-"""The tweets-seed opt-in (prefill_consent) asked on /alpha-thank-you.
+"""The tweets-seed opt-in (prefill_consent) asked on /beta-thank-you.
 
 - PUT /dashboard/user accepts "yes"/"no" only and stamps prefill_consent_at.
 - The dashboard user payload exposes twitter_login + prefill_consent so

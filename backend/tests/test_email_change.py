@@ -720,7 +720,7 @@ def test_a_json_body_that_is_not_an_object_is_a_400(app, mails):
 
 class TestWaitlistedAccountOnTheRealApp:
     """create_app() carries the approval gate. A waitlisted signup leaves
-    their address on /alpha-thank-you while still unapproved — and since
+    their address on /beta-thank-you while still unapproved — and since
     every whitelisted account starts unapproved, so does the owner of a
     placeholder. Activate & Welcome refuses an account without an email, so
     a 403 here leaves no way to reach them."""
