@@ -16,7 +16,7 @@ The founder never reads the reflection. His routes answer states, times and his 
 
 ## Admin → Cohorts (the founder)
 
-The tab shows while `COHORT_V1` is on. A cohort has a name (for the founder only), the name letters are signed with, the **letter template** (the opening of every new invitation), and Free until (a new cohort starts at today plus the trial's days). Adding an invitation takes an X handle (approved through the admin whitelist's own function, so the person's X sign-in finds an approved account) and the letter's four parts: the opening (left empty, it is the template with every `[handle]` replaced by the handle as typed, without the `@`), the part for the person, the private part with the closing, and the question for the reflection. Each invitation keeps its own copy of every part, encrypted like entries; "Edit letter" changes any of them until the invitation is accepted (changing "@handle" to a name, small edits). A later change to the template changes no letter made already. "Preview the letter page" shows it signed out and signed in, with Play. Each row shows the state and times, Copy link, Close (the link stops, the free period ends) and Reopen (undoes a "Not for me": given before anyone accepted, the link shows the letter again; given by the account that had accepted it, that account has it again as it was, its free period too). The founder opening his own link does not mark it opened. Below, "Came through an invitation link" lists the accounts that came through a link, with "Write them a letter" and Activate.
+The tab shows while `COHORT_V1` is on. A cohort has a name (for the founder only), the name letters are signed with, the **letter template** (the opening of every new invitation), and Free until (a new cohort starts at today plus the trial's days). Adding an invitation takes an X handle (approved through the admin whitelist's own function, so the person's X sign-in finds an approved account) and the letter's four parts: the opening (left empty, it is the template with every `[handle]` replaced by the handle as typed, without the `@`), the part for the person, the private part with the closing, and the question for the reflection. Each invitation keeps its own copy of every part, encrypted like entries; "Edit letter" changes any of them until the invitation is accepted (changing "@handle" to a name, small edits). A later change to the template changes no letter made already. "Preview the letter page" shows it signed out and signed in, with Play. Each row shows the state and times, a line on how the letter was read, Copy link, Close (the link stops, the free period ends), Timeline (the reading record, below) and Reopen (undoes a "Not for me": given before anyone accepted, the link shows the letter again; given by the account that had accepted it, that account has it again as it was, its free period too). The founder opening his own link does not mark it opened. Below, "Came through an invitation link" lists the accounts that came through a link, with "Write them a letter" and Activate.
 
 ## The flag and settings
 
@@ -74,10 +74,11 @@ All routes answer `404 {"error": "Not found"}` while `COHORT_V1` is off. Refusal
 
 ### The letter page (no sign-in)
 
-- `GET /api/invitation/<code>`: `{cohort: {name}, founder, state: "open"|"claimed"|"declined"|"closed", viewer}`; while open also `opening`, `letter`, `for` (the X handle, or null) and `has_private` (never the private text or its length). `viewer` is null signed out, else `{invited, founder, let_in, on_waitlist}`. Records the first opening as a time (not the founder's own). Headers `X-Robots-Tag: noindex, nofollow` and `Cache-Control: private, no-store`. Reads only.
+- `GET /api/invitation/<code>`: `{cohort: {name}, founder, state: "open"|"claimed"|"declined"|"closed", viewer}`; while open also `opening`, `letter`, `for` (the X handle, or null) and `has_private` (never the private text or its length). `viewer` is null signed out, else `{invited, founder, let_in, on_waitlist}`. Records the first opening as a time (not the founder's own), and each opening in the reading record (below; not the founder's either). Headers `X-Robots-Tag: noindex, nofollow` and `Cache-Control: private, no-store`. Changes nothing else.
 - `POST /api/invitation/<code>/decline`: "Not for me". The invited account only (401 `cohort_sign_in_first` signed out, 403 `cohort_not_yours`, 409 `cohort_not_open`). `{state: "declined"}`.
 - `POST /api/invitation/<code>/waitlist` with a JSON body: sent by the page when it loads for a signed-in account that is not the invited one; puts it on the waiting list once (live invitations only) and queues the founder's notice. `{viewer}`.
 - `GET /api/invitation/<code>/previews`: `{links, notes}` as above, only this letter's cards that the caller may see (`routes/letter_cards.py`). `GET /api/invitation/<code>/assets/<name>`: a picture one of those cards names, cached privately for an hour, else 404.
+- `POST /api/invitation/<code>/events`: the page's part of the reading record (below); `204` to everything.
 
 These routes are open to an account waiting for approval and to one without a subscription.
 
@@ -88,6 +89,7 @@ These routes are open to an account waiting for approval and to one without a su
 - `POST /api/cohort/reflection/start {mode: "text"|"voice"}`: 202 with `{created, reflection_node_id, opening_node_id, task_id, open}`; 200 with `created: false` when the thread is going; a thread ending in a failed AI reply gets a new one under the same parent. The thread is a private agentic thread under a prompt node with the key `cohort_first_reflection` (the person's own Voice or Text prompt, then `backend/prompts/cohort_first_reflection.txt` filled in, saved as a prompt version of theirs); the AI writes the first message on the person's own model. 403 `ai_usage_none` (No AI), 403 `voice_unavailable`, 404 `cohort_none`, 409 `cohort_not_open`, and the app-wide 402s.
 - `POST /api/cohort/profile-seen`: ends the profile banner for good.
 - The current user (`GET /api/dashboard/`) carries `cohort`: null, or for an account bound to a live invitation `{role: "invited", code, profile_seen, profile_banner}` (`code` is the person's own). The key is there for every account while the flag is on.
+- `GET /api/cohort/reflection/tracking?node=<id>` and `POST /api/cohort/reflection/signals {node_id, kind}`: the reflection pages' signals (the reading record, below).
 
 ### The founder (admin, his own cohorts only)
 
@@ -96,6 +98,7 @@ These routes are open to an account waiting for approval and to one without a su
 - `POST /api/admin/cohorts/<id>/invitations {x_handle, opening?, letter?, letter_private?, first_question?, x_lookup?}`: 201 `{invitation, link}`. Without `opening` (or with an empty one) the opening is the template filled with the handle as typed. A letter with no text in any part is refused. The whitelist's answers come through with `code: "cohort_handle"` (404 with `x_lookup_cost_usd` offers the paid X lookup).
 - `PUT /api/admin/cohorts/<id>/invitations/<iid>`: any of the four parts; only before acceptance (409 `cohort_claimed`). An emptied opening falls back to the template.
 - `POST …/invitations/<iid>/close`; `POST …/invitations/<iid>/reopen` (undoes a "Not for me", also one given after acceptance; 409 `cohort_not_reopenable` for a closed invitation, or when the account that accepted it is gone, being deleted, or has accepted another since); `POST /api/admin/cohorts/<id>/came_through/<user_id>/activate`.
+- `GET /api/admin/cohorts/<id>/letter-tracking` and `GET …/invitations/<iid>/timeline`: how each letter was read (the reading record, below).
 
 States, in order of precedence: `declined` > `closed` > `reflection_started` > `claimed` > `opened` > `invited`.
 
@@ -105,7 +108,76 @@ States, in order of precedence: `declined` > `closed` > `reflection_started` > `
 - `CohortInvitation`: `cohort_id`, `code` (32 characters), `x_handle` (lowercased), `x_id`, `user_id`, `opening`, `letter`, `letter_private`, `first_question` (all four encrypted like node content), `created_at`, `first_opened_at`, `claimed_at`, `declined_at`, `closed_at`, `reflection_node_id`, `reflection_started_at`, `profile_banner_done_at`.
 - `User.came_through_invitation_id`, `came_through_at`, `came_through_in_archive`.
 - A deleted account closes its invitations and leaves them without it; a deleted founder leaves the cohort without an owner.
+- `LetterEvent` (the reading record, below): `invitation_id` (ON DELETE CASCADE), `at`, `kind`, `reader`, `detail` (JSON).
 - The deploy generates the migration from the models.
+
+## The reading record
+
+Peter, 2026-12-07: "a detailed tracking of the initial user experience, where did the user go, ideally at what timestamp". The founder sees, on each invitation in Admin → Cohorts, a line (opened N×, read to …, how long, signed in as …, chose …, N turns) and a **Timeline**: each visit (one load of the letter page) with its reader, phone or computer, the site it came from, its visible time, how far it got and the testimonial cards seen; what happened in it, each at its time; the private reflection's turns and signals; and the days after the first reflection, in the Activity tab's terms, with a button to that account's line in the Activity tab.
+
+Each event is a `LetterEvent`: a time, a kind, who the reader was and a small detail. The reader is `signed_out`, `invited` (the account the invitation is for or bound to) or `other` (another signed-in account); the founder's own openings are not recorded (his Reopen is, with the reader `founder`: the only event of his). Nothing is recorded once the invitation is closed (by the founder's Close, or because the account that accepted it was deleted). Code: `backend/utils/letter_tracking.py`, `backend/routes/letter_tracking.py`, `frontend/src/components/cohort/letterTracking.js`, `reflectionSignals.js`, `LetterTimeline.js`.
+
+**Never stored:** anything anyone wrote or said (no text, transcript, draft, word count or length), an IP address, a user agent, a user id, a node id, anything kept in the reader's browser (no cookie, no storage key). The device is decided in the browser and sent as one word; the site as its host only. A visit is one page load; the server tells visits apart by time (each `opened` starts one for its reader; the page's events of the same reader until that reader's next `opened` are its own).
+
+### Recorded by the server, in the routes that know
+
+| Kind | When | Detail |
+|---|---|---|
+| `opened` | `GET /api/invitation/<code>` (the page loaded) | `state`: open / claimed / declined / closed |
+| `sign_in_started` | Sign in with X pressed on the letter (`/auth/login?cohort=<code>`) | none |
+| `signed_in` | back from X with the code; the reader says as whom (`invited` or `other`) | none |
+| `accepted` | `POST /api/cohort/claim` bound the invitation | none |
+| `declined` | Not for me | none |
+| `reflection_start` | `POST /api/cohort/reflection/start` | `mode`: voice / text; `how`: new / retry / going |
+| `reopened` | the founder's Reopen undid a Not for me (reader `founder`) | none |
+
+### Sent by the letter page
+
+`POST /api/invitation/<code>/events`, body (as text) `{"events": [{"kind", "detail", "ago"}]}`, `ago` = milliseconds before the request (at most an hour). Sent in batches every 10 s while something is waiting, and with `navigator.sendBeacon` (else `fetch` with `keepalive`) when the page is hidden, left, or a card at the end is pressed.
+
+| Kind | When | Detail (anything else is dropped) |
+|---|---|---|
+| `visit` | once per page load | `device`: phone / computer; `from`: the referrer's host, or the app's own host after a move inside the app, or null |
+| `preview_shown` | a link's card shown (hover, keyboard focus), once per link per visit | `link`: its key (as `previewKey` makes it); must be a link in the parts of this letter the reader may read |
+| `note_opened` | a note's card shown, once per note per visit | `note`: its name; must be a note those parts name |
+| `link_clicked` | a link in the letter, a testimonial or a note's card clicked (also with the middle button) | `link` (a link in those parts or in their notes' cards), `where`: letter / quote / card |
+| `quotes_seen` | more testimonial cards seen (60 % of a card on screen and in its row) | `seen`, `of` (0–50) |
+| `quotes_more` | the reader first moved the testimonials | `via`: arrow / scroll |
+| `read_to` | the reader got further down | `part`: opening / quotes / opening_after / personal / cover / private / choices (the furthest reached and begun to show); `pct`: how much of the letter's height has come above the window's bottom, in steps of 10 |
+| `visible` | the page hidden or left | `seconds` it was visible (1–3,600 per event) |
+| `choice` | a card at the end pressed (the invited account only) | `button`: voice / text / decline; `verb`: reflect / continue / try_again |
+
+The endpoint is public and answers `204` with an empty body to everything: a code that does not exist, a refused event, a body over 8,192 bytes, a batch over 25 events, the founder's events. Only these kinds are accepted (never the server's); each detail is checked (a link key against the links in the parts of this letter the reader may read and in their notes' cards, the same parts the reader gets cards for (`utils/cohort.letter_texts_for`), so the covered part's links count only for the account that accepted the invitation; numbers against their ranges; the choice only from the invited account). The answer is the same whether an event was kept or not, so it tells nobody which links the covered part has. An invitation keeps at most 2,000 events; past that every new event is dropped except `signed_in`, `accepted`, `declined` and `reflection_start` (one act each of a signed-in person), so a full record still shows how it ended. The endpoint has no rate limit of its own (it costs about what the letter's own GET costs), and refused events do not count against the cap, so anyone holding the link can fill the cap with accepted events in about 80 requests; the timeline then says the record is full. The cap is counted before the rows are written, so concurrent requests can pass it by up to 25 events each. A refused event and an accepted one take the same steps up to the write (both end with a commit), and every event a reader can get kept names only what that reader can read. With `COHORT_V1` off it answers 404 like every route of the experiment. A request from another site carries no session (the cookie is SameSite=Lax), so it can only ever be recorded as signed out.
+
+### Sent by the reflection's Voice and Text pages
+
+Only for an invited account (the current user's `cohort.role`) and only in its reflection thread: the Text page knows it from the thread's root (`prompt_key` `cohort_first_reflection`); the Voice page asks once, `GET /api/cohort/reflection/tracking?node=<id>` → `{tracking}`. Then `POST /api/cohort/reflection/signals {node_id, kind}` (204 always; the server checks the node is in the caller's own reflection thread and keeps neither the node id nor anything else sent). Such a signal is stored without a time: only the turn of the person's it came before (their writes in the thread so far, plus one). A signal sent before the Voice page's question is answered waits for the answer.
+
+| Kind | When | Detail |
+|---|---|---|
+| `reply_heard` | Voice: Loore's reply played to its end (the player's queue finished; a reply that failed partway and whose audio so far played to its end counts too) | `turn` |
+| `recording_started` | Voice: a recording started | `turn` |
+| `draft_started` | Text: the first input in the reply form on a node | `turn` |
+
+### Counted when the founder opens it, never stored
+
+- **The reflection's turns**: from the thread's rows below its root, by the Activity tab's definitions (`utils/activity.write_filters`, `voice_filters`): the person's writes (and how many were recorded), Loore's replies (and how many did not come), each with its time to the minute (a time to the second beside a signal's would tell how long a turn took to say or type); the signals are shown with the turn they came before, and those of a turn not sent as "not sent"; ids, types and times only, never a content column. A thread its writer deleted shows as gone.
+- **After the first reflection**: on how many of the 14 UTC days after the day it began the person used Loore, with that tab's own function (`utils/activity.user_day_counts`: a write or an ask makes an active day), its writes, asks and voice and the tab's day strip (`components/ActivityStrip.js`, now shared by both).
+
+### Founder's routes
+
+- `GET /api/admin/cohorts/<id>/letter-tracking` → `{summaries: {<invitation id>: {opened, opened_by, last_opened_at, read_to, seconds (by reader), sign_in {started, invited, other}, chose (null after the founder's Reopen until a new choice), reopened (a Not for me he reopened since), previews, clicks, quotes, writes, voice}}}`.
+- `GET /api/admin/cohorts/<id>/invitations/<iid>/timeline` → `{summary, visits, events, reflection, after_reflection, cap, full}`.
+
+Both are his own cohorts' only (another admin gets 404), and like every route here they carry states, times and counts, never anything the person wrote.
+
+### Deletion
+
+An invitation's events go with it (the foreign key's ON DELETE CASCADE, and the ORM relationship's cascade). When the invited account is deleted (after its grace period, `account_deletion.delete_identity`), every event of the invitations bound to it or made for its X id goes. "Delete all my content" leaves the events, as it leaves `reflection_started_at`; the turns, counted from the thread, are gone with the thread.
+
+### What the record cannot tell
+
+Visible time is wall-clock time while the browser says the page is visible; Safari and Firefox say so for a desktop window behind other windows, so a page left open can count for hours. A tab restored from the back/forward cache makes no new `opened`, so its events join that reader's latest visit. None of the record's requests changes the Activity tab's "where they last were" (`utils/activity.UNINFORMATIVE_PREFIXES` and the events path).
 
 ## Deploying it
 
@@ -193,3 +265,15 @@ Under `/api/admin/cohorts/<cohort_id>/letter-drafts`, admins only, the founder's
 | 250 ms | a mouse rests on a link this long before its card shows | `LinkPreviews.PREVIEW_HOVER_DELAY_MS` |
 | 720 px | below it Admin's invitations are cards | `AdminCohorts.CARD_LAYOUT_MAX_WIDTH` |
 | the trial's days and ceiling | the free period's default length and its model-cost ceiling, from acceptance | `SUBSCRIPTION_TRIAL_DAYS`, `SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD` |
+| 2,000 events | the reading record kept per invitation (a careful reader leaves a few dozen a visit) | `utils/letter_tracking.MAX_EVENTS_PER_INVITATION` |
+| 25 events, 8,192 bytes | one request of the letter page's events (the page sends at most 25 and 7,000 characters) | `MAX_BATCH_EVENTS`, `MAX_BODY_BYTES`; `letterTracking.MAX_BATCH`, `MAX_BODY_CHARS` |
+| 1 hour | how long before its request an event may have happened (`ago`); the longest visible time one event carries | `MAX_AGO_MS`, `MAX_VISIBLE_SECONDS`; the same in `letterTracking.js` |
+| 200 / 100 / 64 characters; 50 cards | a link's key, a site's host, a note's name; testimonial cards counted | `MAX_KEY_CHARS`, `MAX_HOST_CHARS`, `MAX_NOTE_CHARS`, `MAX_QUOTES` |
+| 14 days | the days after the day of the first reflection whose use is counted | `utils/letter_tracking.DAYS_AFTER_REFLECTION` |
+| 200 turns | the reflection's turns listed one by one in the timeline (all are counted) | `MAX_TURNS_LISTED` |
+| 1 minute | the resolution of a reflection turn's time in the founder's timeline (its signals keep none) | `utils/letter_tracking._to_minute` |
+| 10 s | events wait this long to go out together while the page is open | `letterTracking.FLUSH_MS` |
+| 10 % steps; 20 % of the window | how far down the letter is counted; a part counts as reached once its top is this far above the window's bottom | `PCT_STEP`, `PART_REACHED_SHARE` |
+| 60 % | the share of a testimonial card on screen that counts it as seen | `QUOTE_SEEN_SHARE` |
+| 2 s; 300 ms | the page is looked at again this often while visible; at most this often on scroll | `MEASURE_EVERY_MS`, `MEASURE_SCROLL_MS` |
+| 600 px | a touch screen whose shorter side is at most this is a phone (tablets are computers); a phone's user agent is a phone | `letterTracking.PHONE_MAX_SIDE` |

@@ -113,9 +113,13 @@ const NONE = {};
 /**
  * Wraps the letter: links inside `scope` with an entry in `table` (the
  * server's `links`) get the card, and notes with an entry in `notes` (its
- * `notes`) get theirs. Without a table nothing shows a card.
+ * `notes`) get theirs. Without a table nothing shows a card. `onShow(el)`
+ * is told each time a card shows, with the link or note it is for (the
+ * reading record, letterTracking.js).
  */
-export function LinkPreviews({ children, scope = '.loore-invitation-letter', table = NONE, notes = NONE }) {
+export function LinkPreviews({
+  children, scope = '.loore-invitation-letter', table = NONE, notes = NONE, onShow = null,
+}) {
   // { a, entry, point, via: 'hover' | 'focus' }
   const [shown, setShown] = useState(null);
   const [pos, setPos] = useState(null);
@@ -230,6 +234,12 @@ export function LinkPreviews({ children, scope = '.loore-invitation-letter', tab
     if (card.current && e.relatedTarget && card.current.contains(e.relatedTarget)) return;
     if (shown && shown.a === e.target) hide();
   };
+
+  const told = useRef(onShow);
+  told.current = onShow;
+  useEffect(() => {
+    if (shown && told.current) told.current(shown.a);
+  }, [shown]);
 
   // Placed before it is painted: below the link's line, or above it when
   // there is no room below; inside the window from side to side.

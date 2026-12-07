@@ -13,14 +13,17 @@ import useSubmitShortcut from '../hooks/useSubmitShortcut';
 import { formatDateTime } from '../utils/date';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { errorSentence } from '../utils/cohort';
+import { LetterTimeline, TrackingLine, useLetterSummaries } from './cohort/LetterTimeline';
 
 // Admin -> Cohorts (first letters, docs/experiments/FIRST-LETTERS.md): the
 // founder makes a cohort (a batch of invitations with one letter template
 // and one free period), adds an invitation (an X handle and the letter),
 // edits every part of each letter until it is accepted, copies its link to
 // send it himself, and follows each invitation by its state and times,
-// with Close and Reopen. The server answers states, timestamps and the
-// founder's own letters only: nothing anyone wrote in Loore is here.
+// with Close and Reopen, and how each letter was read (a line and a
+// Timeline, cohort/LetterTimeline.js). The server answers states,
+// timestamps, counts and the founder's own letters only: nothing anyone
+// wrote in Loore is here.
 // Below the invitations, the accounts that came through one of the
 // cohort's links without being the person invited (Peter, 2026-11-30):
 // they wait on the waiting list, and each row offers a letter of their own
@@ -537,12 +540,16 @@ function LetterEditor({ cohort, invitation, onDone, onCancel }) {
 // (a table there scrolled sideways and hid the actions).
 export const CARD_LAYOUT_MAX_WIDTH = 720;
 
-function InvitationTable({ cohort, invitations, onChanged }) {
+function InvitationTable({ cohort, invitations, onChanged, onShowActivity }) {
   const asCards = useIsMobile(CARD_LAYOUT_MAX_WIDTH);
   const [busyId, setBusyId] = useState(null);
   const [error, setError] = useState('');
   const [closeAsk, setCloseAsk] = useState(null);
   const [editing, setEditing] = useState(null);
+  // How each letter was read (LetterTimeline): a line per invitation, and
+  // the timeline of the one opened.
+  const summaries = useLetterSummaries(cohort.id, invitations);
+  const [timelineOf, setTimelineOf] = useState(null);
 
   const act = async (inv, action) => {
     setBusyId(inv.id);
@@ -588,9 +595,17 @@ function InvitationTable({ cohort, invitations, onChanged }) {
             Reopen
           </button>
         )}
+        <button type="button" style={smallButton} aria-expanded={timelineOf === inv.id}
+          onClick={() => setTimelineOf(timelineOf === inv.id ? null : inv.id)}>
+          {timelineOf === inv.id ? 'Hide timeline' : 'Timeline'}
+        </button>
       </div>
     );
   };
+  const trackingOf = (inv) => <TrackingLine summary={summaries[inv.id]} handle={inv.x_handle} />;
+  const timelineFor = (inv) => (
+    <LetterTimeline cohortId={cohort.id} invitation={inv} onShowActivity={onShowActivity} />
+  );
   const timesOf = (inv) => TIMES.filter(([key]) => inv[key]).map(([key, label]) => (
     <div key={key}>{label} {formatDateTime(inv[key])}</div>
   ));
@@ -613,8 +628,10 @@ function InvitationTable({ cohort, invitations, onChanged }) {
           </div>
           <div style={{ color: 'var(--text-primary)' }}>{stateOf(inv)}</div>
           <div style={{ color: 'var(--text-secondary)', fontSize: '0.82rem' }}>{timesOf(inv)}</div>
+          {trackingOf(inv)}
           {actionsOf(inv)}
           {editing === inv.id && letterEditorOf(inv)}
+          {timelineOf === inv.id && timelineFor(inv)}
         </li>
       ))}
     </ul>
@@ -634,7 +651,7 @@ function InvitationTable({ cohort, invitations, onChanged }) {
             <React.Fragment key={inv.id}>
               <tr>
                 <td style={cell}>{personOf(inv)}</td>
-                <td style={{ ...cell, color: 'var(--text-primary)' }}>{stateOf(inv)}</td>
+                <td style={{ ...cell, color: 'var(--text-primary)' }}>{stateOf(inv)}{trackingOf(inv)}</td>
                 <td style={{ ...cell, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
                   {timesOf(inv)}
                 </td>
@@ -649,6 +666,13 @@ function InvitationTable({ cohort, invitations, onChanged }) {
                 <tr>
                   <td colSpan={5} style={{ ...cell, borderTop: 'none' }}>
                     {letterEditorOf(inv)}
+                  </td>
+                </tr>
+              )}
+              {timelineOf === inv.id && (
+                <tr>
+                  <td colSpan={5} style={{ ...cell, borderTop: 'none' }}>
+                    {timelineFor(inv)}
                   </td>
                 </tr>
               )}
@@ -759,7 +783,9 @@ function CameThrough({ cohortId, rows, onInvite, onChanged }) {
   );
 }
 
-export default function AdminCohorts() {
+// `onShowActivity(username)`: Admin's Activity tab at that account's line
+// (an invitation's timeline links to it).
+export default function AdminCohorts({ onShowActivity = null } = {}) {
   const [cohorts, setCohorts] = useState(null);
   const [selected, setSelected] = useState(null); // a cohort id, or 'new'
   const [invitations, setInvitations] = useState([]);
@@ -843,8 +869,8 @@ export default function AdminCohorts() {
   return (
     <div>
       <p style={{ ...noticeStyle, marginBottom: '16px', maxWidth: '760px' }}>
-        States and times only. Nobody's writing is shown here: a private
-        reflection stays its writer's.
+        States, times and how each letter was read. Nobody's writing is
+        shown here: a private reflection stays its writer's.
       </p>
       {cohorts.length > 0 && (
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '20px' }}>
@@ -869,7 +895,8 @@ export default function AdminCohorts() {
           <NewInvitation cohort={cohort} onAdded={refresh} fill={fill} />
           <div style={{ ...boxStyle, maxWidth: 'none' }}>
             <h2 style={h2Style}>Invitations</h2>
-            <InvitationTable cohort={cohort} invitations={invitations} onChanged={refresh} />
+            <InvitationTable cohort={cohort} invitations={invitations} onChanged={refresh}
+              onShowActivity={onShowActivity} />
           </div>
           <CameThrough cohortId={cohort.id} rows={cameThrough} onChanged={refresh}
             onInvite={(handle) => setFill({ handle, at: Date.now() })} />

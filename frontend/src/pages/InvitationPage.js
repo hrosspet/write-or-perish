@@ -10,6 +10,8 @@ import { LetterQuotes, splitQuotes } from '../components/cohort/LetterQuotes';
 import { ReflectionChoice } from '../components/cohort/ReflectionChoice';
 import { ChoiceCard } from '../components/cohort/ChoiceCards';
 import { LinkPreviews } from '../components/cohort/LinkPreviews';
+import { useLetterTracking } from '../components/cohort/letterTracking';
+import { replyFailed } from '../components/cohort/sessions';
 import { signInPath } from '../utils/destination';
 import { rememberSubscription } from '../utils/subscription';
 import {
@@ -20,8 +22,9 @@ import {
 
 // /invitation/<code>: the founder's letter to one invited person (first
 // letters, docs/experiments/FIRST-LETTERS.md). Public, no navigation bar,
-// readable signed out; the server records the first opening as a time and
-// nothing else.
+// readable signed out. How the letter is read (each visit, how far and how
+// long, the cards and links, the choice at the end) goes to the founder's
+// reading record (letterTracking.js), never anything the reader writes.
 //
 // The letter has three parts: the opening (this invitation's own, made
 // from the cohort's template and edited by the founder), the part written
@@ -388,6 +391,13 @@ export default function InvitationPage() {
   const viewer = invitation && invitation.viewer;
   const acceptedByMe = !!(invitation && invitation.state === 'claimed' && viewer && viewer.invited);
 
+  // The reading record (letterTracking.js): for everyone but the founder,
+  // once the letter loaded. `trackInfo` is filled in below as the page is
+  // drawn.
+  const trackInfo = useRef({ parts: [], verb: 'reflect' });
+  const onPreview = useLetterTracking(code, !!(invitation && !invitation.missing
+    && !invitation.failed && !(viewer && viewer.founder)), trackInfo);
+
   const haveMine = !!mine;
   useEffect(() => {
     if (acceptedByMe && user && !haveMine) loadMine();
@@ -657,6 +667,12 @@ export default function InvitationPage() {
     { key: 'shared', text: shared, className: 'loore-invitation-part' },
     { key: 'personal', text: letter, className: 'loore-invitation-part' },
   ];
+  const thread = (mine && mine.reflection) || {};
+  trackInfo.current = {
+    // The parts as RevealMarkdown draws them (an empty one is left out).
+    parts: publicParts.filter((p) => p.text || p.node).map((p) => p.key),
+    verb: !thread.node_id ? 'reflect' : replyFailed(thread) ? 'try_again' : 'continue',
+  };
   // The covered part (Peter, 2026-12-04): the letter goes on, blurred,
   // behind a panel with what to do.
   // A refused claim or decline says so in the panel, next to the button
@@ -785,7 +801,8 @@ export default function InvitationPage() {
   return (
     <Frame hidden={restoring}>
       {terms}
-      <LinkPreviews table={previews && previews.links} notes={previews && previews.notes}>
+      <LinkPreviews table={previews && previews.links} notes={previews && previews.notes}
+        onShow={onPreview}>
         <h1>A letter from {founder}</h1>
         <div className="loore-invitation-letter" ref={publicRef}>
           <RevealMarkdown testId="letter-public" parts={publicParts}

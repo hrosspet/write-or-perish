@@ -29,6 +29,7 @@ import React from 'react';
 import { render, screen, act, fireEvent, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import InvitationPage, { INVITATION_TEXT, coverLine } from './InvitationPage';
+import { setLetterTransport } from '../components/cohort/letterTracking';
 import {
   LETTER_MIN_MS, PRIVATE_MIN_MS, letterShown, markLetterShown, pendingCohortCode,
   readingPlace, rememberReadingPlace,
@@ -591,4 +592,60 @@ test('signed in as someone else at an invitation accepted already: they read tha
   expect(screen.getByText(
     'This invitation has been accepted. You are on the waiting list for the Loore Beta; Peter has been told.',
   )).toBeInTheDocument();
+});
+
+// ── The reading record (letterTracking.js) ──────────────────────────────
+
+describe('the reading record', () => {
+  let sent;
+  beforeEach(() => {
+    sent = [];
+    setLetterTransport((url, body, final) => sent.push({ url, final, events: JSON.parse(body).events }));
+  });
+  afterEach(() => setLetterTransport(null));
+  const events = () => sent.flatMap((s) => s.events);
+
+  test('a visit and the card pressed at the end go out as the page is left', async () => {
+    accepted();
+    routes.get['/cohort/me'].invitation.reflection = {
+      node_id: 40, tip_node_id: 44, tip_is_ai: true, tip_status: 'completed',
+      open: { text: '/node/44', voice: '/voice?parent=44' },
+    };
+    await renderPage();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Continue by voice' }));
+    });
+    expect(screen.getByTestId('where')).toHaveTextContent('/voice?parent=44');
+    expect(sent[0].url).toBe(`/api/invitation/${CODE}/events`);
+    expect(sent.every((s) => s.final)).toBe(true);
+    // One word for the device, no site (none in the test), nothing else.
+    expect(events().find((e) => e.kind === 'visit').detail).toEqual({ device: 'computer', from: null });
+    expect(events().find((e) => e.kind === 'choice').detail).toEqual({ button: 'voice', verb: 'continue' });
+    expect(JSON.stringify(sent)).not.toContain(PRIVATE);
+    expect(JSON.stringify(sent)).not.toContain('doubt');
+  });
+
+  test('the founder\'s own reading sends nothing', async () => {
+    mockUser = { id: 1, username: 'peter', approved: true, terms_up_to_date: true };
+    routes.get[`/invitation/${CODE}`] = {
+      ...OPEN, viewer: { invited: false, founder: true, let_in: true, on_waitlist: false },
+    };
+    await renderPage();
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(sent).toEqual([]);
+  });
+
+  test('a failing transport leaves the letter as it is', async () => {
+    setLetterTransport(() => { throw new Error('offline'); });
+    accepted();
+    routes.post['/cohort/reflection/start'] = {
+      created: true, reflection_node_id: 223, opening_node_id: 224,
+      open: { text: '/node/224?awaitLlm=224', voice: '/voice?resume=224' },
+    };
+    await renderPage();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Reflect in text' }));
+    });
+    expect(screen.getByTestId('where')).toHaveTextContent('/node/224?awaitLlm=224');
+  });
 });

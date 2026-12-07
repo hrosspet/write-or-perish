@@ -464,6 +464,9 @@ def remember_link_code(code):
     from flask import session
     if cohort_enabled() and isinstance(code, str) and _LINK_CODE.match(code):
         session[LINK_SESSION_KEY] = code
+        # The reading record: Sign in with X pressed on the letter.
+        from backend.utils.letter_tracking import record_by_code
+        record_by_code(code, "sign_in_started")
     else:
         session.pop(LINK_SESSION_KEY, None)
 
@@ -533,6 +536,9 @@ def note_link_sign_in(user, code):
     happens here."""
     if not code or not cohort_enabled() or user is None:
         return False
+    # The reading record: back from X, as the invited account or another.
+    from backend.utils.letter_tracking import record_by_code
+    record_by_code(code, "signed_in", user=user)
     try:
         return came_through(user, invitation_by_code(code))
     except Exception:  # noqa: BLE001 - never in the way of a sign-in
