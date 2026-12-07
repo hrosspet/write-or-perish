@@ -9,7 +9,7 @@ import { useToast } from "../contexts/ToastContext";
 import api from "../api";
 import { here, signInPath, signInPathFrom } from "../utils/destination";
 import { downloadAccountData, EXPORT_FAILED_MESSAGE } from "../utils/dataExport";
-import { forgetCohortOnSignOut, letterPath } from "../utils/cohort";
+import { forgetCohortOnSignOut } from "../utils/cohort";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL;
 
@@ -335,14 +335,9 @@ function NavBar({ onNewEntryClick }) {
           </Link>
         )}
 
-        {/* First letters (COHORT_V1): the invited person's way back to
-            their letter, where the private reflection continues. */}
-        {user && user.approved && user.cohort && user.cohort.role === "invited"
-          && user.cohort.code && (
-          <Link to={letterPath(user.cohort.code)} style={linkStyle(letterPath(user.cohort.code))}>
-            Your letter
-          </Link>
-        )}
+        {/* First letters (COHORT_V1): no link to the letter here (Peter,
+            2026-12-07): the person has its link in the message that
+            invited them. */}
 
         {/* Back to this page after signing in (#704), except from the
             pages that introduce Loore. */}

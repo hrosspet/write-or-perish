@@ -873,8 +873,8 @@ def close_for_deleted_account(user_id, now=None, x_id=None):
 def user_fields(user):
     """The current-user payload's ``cohort`` (COHORT_V1 only; no key while
     it is off, which also tells the web app the flag is off): for an
-    account bound to a live invitation, what the NavBar link and the
-    profile banner need; else None."""
+    account bound to a live invitation, what the profile banner and
+    the way back after a failed opening need; else None."""
     if not cohort_enabled() or user is None:
         return {}
     inv = invitation_for_user(user.id)
@@ -883,7 +883,7 @@ def user_fields(user):
     return {"cohort": {
         "role": "invited",
         # The person's own letter page (/invitation/<code>): the way back
-        # to it from the NavBar and after a failed opening.
+        # to it after a failed opening.
         "code": inv.code,
         **profile_banner_fields(inv, user),
     }}
