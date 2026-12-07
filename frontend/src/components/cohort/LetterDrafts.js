@@ -468,7 +468,8 @@ function SubmittedLink({ invitation }) {
 function DraftView({ cohort, draft, setDraft, Preview, onSubmitted, estimate }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const [withIntentions, setWithIntentions] = useState(false);
+  // Step 5 is in the chain unless he unticks it (Peter, 2026-12-07).
+  const [withIntentions, setWithIntentions] = useState(true);
   const isMobile = useIsMobile(720);
   const base = `/admin/cohorts/${cohort.id}/letter-drafts/${draft.id}`;
 
@@ -521,7 +522,7 @@ function DraftView({ cohort, draft, setDraft, Preview, onSubmitted, estimate }) 
         <label style={{ ...hintStyle, display: 'flex', gap: '6px', alignItems: 'center' }}>
           <input type="checkbox" checked={withIntentions} disabled={blocked}
             onChange={(e) => setWithIntentions(e.target.checked)} />
-          with step 5, Infer intentions (windows on a cheap model, then one merge: cents a person)
+          with step 5, Infer intentions (windows on GPT-6 Luna, then one merge on the account's model: cents a person)
         </label>
         {chainRunning && (
           <button type="button" style={quietButton} disabled={!!busy}

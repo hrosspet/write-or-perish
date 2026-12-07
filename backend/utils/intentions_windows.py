@@ -4,17 +4,22 @@ The letter screen's step 5, "Infer intentions" (utils/letter_drafts.py,
 docs/experiments/FIRST-LETTERS.md, "The letter screen"). Peter's design,
 2026-12-07:
 
-1. **Windows on the cheap background model.** The account's public posts
-   are cut into windows by the profile pipeline's own planner
-   (tasks/profile_windows: ``next_window_budget``'s equal split at the
-   chunk target, ``fit_window`` at the version model's cap, cut around
-   the account's blocked ranges), and each window is read by the model
-   the profile windows use for the account (``profile_models_for``, with
-   ``cross_provider_allowed`` as a profile pass decides it: GPT-6 Luna
-   for public-only writing, else the cheap model of the account's own
-   provider). Each window lists every intention it gives evidence for,
-   with the first and last date, the number of posts behind it and an
-   ending only where a post says it ended
+1. **Windows on GPT-6 Luna.** The account's public posts are cut into
+   windows by the profile pipeline's own planner (tasks/profile_windows:
+   ``next_window_budget``'s equal split at the chunk target,
+   ``fit_window`` at Luna's cap with Luna's tokens per unit, as a profile
+   pass sizes Luna's windows; cut around the account's blocked ranges),
+   and every window is read by GPT-6 Luna (``WINDOW_MODEL``), whatever
+   the account's provider and also for an account loaded from the
+   bucket: Peter's decision of 2026-12-07 ("same as what we evaluated"),
+   for this step only. The windows read only the public posts of a
+   prepared account nobody uses (``letter_drafts.source_refusal``), so
+   this is the public-only route, not a switch of a person's provider;
+   the profile pipeline's own choice (#687) is unchanged. Without Luna
+   (no OpenAI key, the model not offered) the step is refused; no other
+   model reads the windows. Each window lists every intention it gives
+   evidence for, with the first and last date, the number of posts
+   behind it and an ending only where a post says it ended
    (backend/prompts/intentions_window.txt). The windows are independent
    (nothing of one goes into another), so all of them go out at once,
    through the Batch API, in slices of PROFILE_BATCH_MAX_BYTES as a
@@ -100,6 +105,10 @@ LOCK_SECONDS = 3600
 # The rate in a window's header: tweets a month, a month as 30.4 days
 # (as the experiment's headers were written).
 DAYS_A_MONTH = 30.4
+# The model that reads every window, for every prepared account (Peter,
+# 2026-12-07: "same as what we evaluated"; the experiment read its
+# windows with it). Never replaced by another model.
+WINDOW_MODEL = "gpt-6-luna"
 
 PUBLIC_KEYS = ("state", "started_at", "finished_at", "note", "error",
                "path", "phase", "models")
@@ -291,6 +300,10 @@ NO_MERGE_MODEL = ("The account's saved model is no longer offered, and its "
                   "intentions are not read on another provider's model.")
 MODELS_CHANGED = ("The model that reads the account's windows changed while "
                   "they were read. Start the step again.")
+NO_WINDOW_MODEL = (f"GPT-6 Luna ({WINDOW_MODEL}), which reads this step's "
+                   "windows, can't be used here (no OpenAI key, or the model "
+                   "is not offered), so the step does not run; no other "
+                   "model reads them.")
 
 
 def _merge_model(user):
@@ -301,19 +314,31 @@ def _merge_model(user):
         raise Refused(NO_MERGE_MODEL)
 
 
+def _window_model_ready():
+    """Whether GPT-6 Luna can read the windows here: offered as an OpenAI
+    model (not deprecated) and an OpenAI key for batch jobs set."""
+    from flask import current_app
+    cfg = (current_app.config.get("SUPPORTED_MODELS") or {}).get(
+        WINDOW_MODEL) or {}
+    return (cfg.get("provider") == "openai" and not cfg.get("deprecated")
+            and bool(_keys().get("openai")))
+
+
 def models_for(user):
-    """(the profile pipeline's Models, the merge model): the windows'
-    model as a profile pass of this account chooses it, and the model the
-    admin's Infer intentions uses for it. Raises Refused with a sentence
-    when either can't be had: a user's provider is never switched."""
+    """(the profile pipeline's Models, the merge model): the windows on
+    GPT-6 Luna (``WINDOW_MODEL``, Peter's decision for this step, whatever
+    the account's provider), and the merge on the model the admin's Infer
+    intentions uses for the account. Raises Refused with a sentence when
+    either can't be had: Luna is never replaced by another model, and the
+    merge never goes to another provider than the account's own."""
     from backend.tasks import profile_windows as pw
     merge = _merge_model(user)
-    try:
-        models = pw.profile_models_for(
-            user, cross=pw.cross_provider_allowed(user))
-    except pw.ProfileModelError as e:
-        raise Refused(f"There is no model to read the windows with ({e}).")
-    return models, merge
+    if not _window_model_ready():
+        raise Refused(NO_WINDOW_MODEL)
+    # The profile pipeline's Models, as a profile pass's cross-provider
+    # pair holds Luna: only ``version`` sizes and reads the windows here.
+    return pw.Models(provider=_provider(merge), version=WINDOW_MODEL,
+                     merge=merge, cross=True), merge
 
 
 def _provider(model_id):

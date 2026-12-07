@@ -13,11 +13,10 @@ that survives a page reload (``LetterDraft.steps``):
 3. tweets: brings in the newest tweets (the admin's "Pre-fill from CA");
 4. profile: updates the profile (the admin's "Build profile");
 5. intentions: infers intentions from the account's public posts read in
-   windows on the cheap model the profile windows use, then one merge on
-   the account's own model (utils/intentions_windows, #846); saved as
-   the admin's "Infer intentions" saves, which is unchanged. Off by
-   default in "Run steps 2-6" (Peter 2026-12-07, when the step read the
-   whole archive on the account's model at several dollars);
+   windows on GPT-6 Luna, then one merge on the account's own model
+   (utils/intentions_windows, #846); saved as the admin's "Infer
+   intentions" saves, which is unchanged. On by default in "Run steps
+   2-6" (Peter 2026-12-07, once it read in windows for cents a person);
 6. generate: the letter prompt (backend/prompts/first_letter.md) over the
    account's profile without its shadow map, its intentions when it has
    an inferred list, and its newest public tweets from the Community
@@ -785,7 +784,7 @@ def start_profile(draft, admin_id=None):
 
 
 def start_intentions(draft, admin_id=None):
-    """Step 5: the intentions read in windows on the cheap model, then
+    """Step 5: the intentions read in windows on GPT-6 Luna, then
     merged on the account's model (utils/intentions_windows, #846). The
     step is set running and its task queued; the beat moves it on."""
     user = _guard(draft, "intentions")
@@ -1041,11 +1040,11 @@ def refresh(draft, admin_id=None, start_next=True):
 
 # ── Run steps 2-6 ───────────────────────────────────────────────────────
 
-def start_chain(draft, admin_id, intentions=False):
+def start_chain(draft, admin_id, intentions=True):
     """"Run steps 2-6": each step starts when the one before it is done or
     skipped; a failure stops the chain with its sentence. The steps are
-    the same calls as their own buttons. Intentions only when asked
-    (off by default, Peter 2026-12-07)."""
+    the same calls as their own buttons. Intentions unless left out (on
+    by default, Peter 2026-12-07)."""
     if draft.invitation_id:
         raise LetterError(SUBMITTED, 409, "letter_submitted")
     if any(state_of(draft, s) == "running" for s in STEPS):
