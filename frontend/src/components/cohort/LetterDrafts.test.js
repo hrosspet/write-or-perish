@@ -108,7 +108,7 @@ test('helpers: step states, the private part, the review form', () => {
   expect(formFromReview(review({ questions: ['one'] })).questions).toEqual(['one', '', '']);
 });
 
-test('find shows the six steps; intentions are off by default in Run steps 2-6', async () => {
+test('find shows the six steps; intentions are on by default in Run steps 2-6', async () => {
   serve();
   await renderScreen();
   await findHandle(draft());
@@ -119,7 +119,15 @@ test('find shows the six steps; intentions are off by default in Run steps 2-6',
   expect(within(screen.getByTestId('step-find')).getByText(/nobody has signed in to it/)).toBeInTheDocument();
   expect(within(screen.getByTestId('step-generate')).getByRole('button', { name: 'Generate (about $0.17)' }))
     .toBeInTheDocument();
-  const box = screen.getByRole('checkbox', { name: /Infer intentions/ });
+  const box = screen.getByRole('checkbox', { name: /Infer intentions \(windows on GPT-6 Luna/ });
+  expect(box).toBeChecked();
+  mockPost.mockResolvedValueOnce({ data: { draft: draft() } });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Run steps 2–6' }));
+  });
+  expect(mockPost).toHaveBeenLastCalledWith('/admin/cohorts/1/letter-drafts/5/run', { intentions: true });
+  // Unticked, step 5 is left out.
+  fireEvent.click(box);
   expect(box).not.toBeChecked();
   mockPost.mockResolvedValueOnce({ data: { draft: draft({ chain: { done: false, steps: [] } }) } });
   await act(async () => {
@@ -252,6 +260,19 @@ test('submit shows the link to send and says Loore sends nothing', async () => {
   expect(screen.getByText(`${window.location.origin}/invitation/abc123`)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Copy link' })).toBeInTheDocument();
   expect(onSubmitted).toHaveBeenCalled();
+});
+
+test('no Submit while the intentions step runs, with the reason beside the button', async () => {
+  const inferring = draft({ generation: { state: 'ready', estimate_usd: 0.17, error: null }, review: review(),
+    steps: { ...draft().steps, intentions: { state: 'running', path: 'windows', phase: 'windows' } } });
+  serve([{ id: 5, handle: 'Rowan_K' }], inferring);
+  await renderScreen();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: /@Rowan_K/ }));
+  });
+  expect(screen.getByRole('button', { name: 'Submit: make the invitation' })).toBeDisabled();
+  expect(screen.getByText('The intentions are being inferred: Submit waits until the step ends.'))
+    .toBeInTheDocument();
 });
 
 test('Generate again: the screen asks again while it runs and fills the fields with the new draft', async () => {

@@ -859,6 +859,15 @@ def _letter_batches(user_id):
                                     LetterDraft.batch_id.isnot(None)).all()
 
 
+def _letter_intentions_runs(user_id):
+    """The user's first-letter drafts whose intentions run has batches
+    out (utils/intentions_windows: its windows or its merge)."""
+    from backend.utils import intentions_windows
+    return [d for d in LetterDraft.query.filter(
+        LetterDraft.user_id == user_id).all()
+        if intentions_windows.batch_count(d)]
+
+
 def _strip_batch_jobs(model, belongs, dry_run, now, counts, key):
     """Take the user's items out of a batch job table (``belongs(item,
     job)``). A pending job that carried only theirs is cancelled at the
@@ -932,6 +941,10 @@ def _stop_in_flight(user_id, dry_run, plan, scope):
     counts["provider_batches_cancelled"] += len(node_batches)
     letter_drafts = _letter_batches(user_id)
     counts["provider_batches_cancelled"] += len(letter_drafts)
+    from backend.utils import intentions_windows
+    intentions_runs = _letter_intentions_runs(user_id)
+    counts["provider_batches_cancelled"] += sum(
+        intentions_windows.batch_count(d) for d in intentions_runs)
     response_ids = {r for (r,) in db.session.query(PollResponse.id).filter(
         scope.rows(PollResponse))}
 
@@ -982,6 +995,10 @@ def _stop_in_flight(user_id, dry_run, plan, scope):
             anthropic_batch_deletion.PURGE_SOURCE)
         draft.batch_id = None
         draft.state = "failed"
+    # A draft's intentions run with batches out: cancelled and dropped the
+    # same way (an OpenAI batch's files deleted); the step forgets them.
+    for draft in intentions_runs:
+        intentions_windows.withdraw(draft)
 
     lock_busy = False
     # The pipelines whose collectors save per-user results under a lock.

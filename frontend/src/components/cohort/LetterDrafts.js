@@ -371,6 +371,9 @@ function Review({ draft, cohort, Preview, onChanged, isMobile }) {
   // A generation under way: its batch must be collected before the draft
   // becomes an invitation (the server refuses Submit meanwhile too).
   const generating = draft.generation.state === 'generating';
+  // An intentions run under way: it ends before the draft becomes an
+  // invitation (the server refuses Submit meanwhile too).
+  const inferring = stepState(draft, 'intentions') === 'running';
   const job = draft.first_message_job;
   const draftingFirst = busy === 'first' || !!(job && job.state === 'drafting');
   const setPart = (key) => (value) => setForm((f) => ({ ...f, parts: { ...f.parts, [key]: value } }));
@@ -482,13 +485,15 @@ function Review({ draft, cohort, Preview, onChanged, isMobile }) {
         <SubmittedLink invitation={draft.invitation} />
       ) : (
         <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <button type="button" style={accentButton} disabled={!!busy || generating} onClick={submit}>
+          <button type="button" style={accentButton} disabled={!!busy || generating || inferring} onClick={submit}>
             {busy === 'submit' ? 'Making the invitation…' : 'Submit: make the invitation'}
           </button>
           <span style={hintStyle}>
             {generating
               ? 'A new draft is being generated: Submit waits until it arrives.'
-              : 'Makes the invitation as "Add an invitation" does: the private part is the covered part and the closing; the question is the one chosen; the first message goes to their account with its audio.'}
+              : inferring
+                ? 'The intentions are being inferred: Submit waits until the step ends.'
+                : 'Makes the invitation as "Add an invitation" does: the private part is the covered part and the closing; the question is the one chosen; the first message goes to their account with its audio.'}
           </span>
         </div>
       )}
@@ -519,7 +524,8 @@ function SubmittedLink({ invitation }) {
 function DraftView({ cohort, draft, setDraft, Preview, onSubmitted, estimate }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const [withIntentions, setWithIntentions] = useState(false);
+  // Step 5 is in the chain unless he unticks it (Peter, 2026-12-07).
+  const [withIntentions, setWithIntentions] = useState(true);
   const isMobile = useIsMobile(720);
   const base = `/admin/cohorts/${cohort.id}/letter-drafts/${draft.id}`;
 
@@ -572,7 +578,7 @@ function DraftView({ cohort, draft, setDraft, Preview, onSubmitted, estimate }) 
         <label style={{ ...hintStyle, display: 'flex', gap: '6px', alignItems: 'center' }}>
           <input type="checkbox" checked={withIntentions} disabled={blocked}
             onChange={(e) => setWithIntentions(e.target.checked)} />
-          with step 5, Infer intentions (it reads the whole archive: several dollars a person)
+          with step 5, Infer intentions (windows on GPT-6 Luna, then one merge on the account's model: cents a person)
         </label>
         {chainRunning && (
           <button type="button" style={quietButton} disabled={!!busy}

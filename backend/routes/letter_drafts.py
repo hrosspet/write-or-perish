@@ -132,11 +132,12 @@ def start_step(cohort_id, draft_id, step):
     "/<int:cohort_id>/letter-drafts/<int:draft_id>/run", methods=["POST"])
 @_answers
 def run_steps(cohort_id, draft_id):
-    """"Run steps 2-6": {intentions: bool (default false)}."""
+    """"Run steps 2-6": {intentions: bool (default true; false leaves
+    step 5 out)}."""
     _c, draft = _draft(cohort_id, draft_id)
     data = request.get_json(silent=True) or {}
     ld.start_chain(draft, current_user.id,
-                   intentions=data.get("intentions") is True)
+                   intentions=data.get("intentions") is not False)
     return _answer(draft, 202)
 
 
@@ -187,6 +188,11 @@ def submit(cohort_id, draft_id):
         # Its batch is collected into this draft first (its cost logged,
         # the batch deleted); Submit waits for it.
         raise ld.LetterError(ld.GENERATING, 409, "letter_busy")
+    if ld.state_of(draft, "intentions") == "running":
+        # The run ends first (its lists collected, its cost logged, its
+        # batches deleted); Submit waits for it. Should one still run
+        # after Submit, the beat moves it on all the same.
+        raise ld.LetterError(ld.INFERRING, 409, "letter_busy")
     if not draft.get_raw_output():
         raise ld.LetterError(ld.NO_OUTPUT, 409, "letter_no_draft")
     body = ld.invitation_body(draft)
