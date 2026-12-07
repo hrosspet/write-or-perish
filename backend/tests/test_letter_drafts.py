@@ -2008,3 +2008,213 @@ def test_a_window_label_gives_its_span_posts_and_rate():
                                   "skipped": "blocked"})
     assert blocked == ("Window No. 2\n- Covers the writing from the start "
                        "to 2024-05-01")
+
+
+# ── Step 5 after review: Submit, a lost merge record, every slice, the
+#    merge model resolved again ────────────────────────────────────────
+
+def _merges(stubs):
+    return [s for s in stubs["submitted"] if s["custom_id"].startswith("intm-")]
+
+
+def test_submit_waits_for_the_intentions_step_and_the_beat_ends_a_run_after(
+        app, stubs, tweets):
+    from backend.utils import anthropic_batch_deletion as abd
+    tweets.rows = _Tweets(40).rows
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _generate(app, cid, did, stubs)
+    _windows_sent(app, cid, did, stubs)
+    r = _client(app, "peter").post(f"{_base(cid)}/{did}/submit")
+    assert r.status_code == 409 and r.get_json()["code"] == "letter_busy"
+    assert r.get_json()["error"] == ld.INFERRING
+    assert _db.session.get(LetterDraft, did).invitation_id is None
+    # A run still under way on a submitted draft (two requests at once,
+    # or a draft from before this rule): the beat moves it on all the
+    # same, its windows collected and costed, the merge sent and saved,
+    # every batch deleted.
+    draft = _db.session.get(LetterDraft, did)
+    inv = CohortInvitation(cohort_id=cid, code="d" * 32, x_handle="rowan_k")
+    _db.session.add(inv)
+    _db.session.flush()
+    draft.invitation_id = inv.id
+    _db.session.commit()
+    assert [d.id for d in ld.drafts_at_work()] == [did]
+    ld.poll()
+    assert _istep(did)["phase"] == "merge"
+    assert APICostLog.query.filter_by(
+        user_id=user.id, request_type="intentions_window").count() == \
+        len(_istep(did)["windows"])
+    assert ((["winbatch_1"], "letter_intentions"), {}) in \
+        stubs["deleted"].items
+    _merge_done(stubs)
+    ld.poll()
+    assert _istep(did)["state"] == "done"
+    assert ((["msgbatch_merge_1"], "letter_intentions"), {}) in \
+        stubs["deleted"].items
+    assert abd.still_needed(AnthropicBatchDeletionRow("winbatch_1")()) is False
+    assert ld.drafts_at_work() == []
+
+
+def test_a_draft_deleted_while_its_merge_goes_out_and_the_pass_goes_on(
+        app, stubs, tweets, monkeypatch):
+    from sqlalchemy.orm import Session
+    from backend.models import AnthropicBatchDeletion
+    from backend.utils import llm_batch
+    tweets.rows = _Tweets(40).rows
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _windows_sent(app, cid, did, stubs)
+    # A second draft, in another cohort, with its letter's batch out: the
+    # beat reaches it in the same pass.
+    other_cid = _cohort()
+    other = _find(app, other_cid).get_json()["draft"]["id"]
+    assert other > did
+    _send_again(app, other_cid, other)
+    stubs["collect"] = ("ended", {"content": OUTPUT, "input_tokens": 10,
+                                  "output_tokens": 10, "batch": True})
+    stub = llm_batch.anthropic_batch_submit_one
+
+    def submit_then_delete(*a, **kw):
+        out = stub(*a, **kw)
+        # The founder deletes the first draft while the merge goes out.
+        with Session(_db.engine) as elsewhere:
+            elsewhere.delete(elsewhere.get(LetterDraft, did))
+            elsewhere.commit()
+        return out
+    _patch_all(monkeypatch, "backend.utils.llm_batch",
+               "anthropic_batch_submit_one", submit_then_delete)
+    counts = ld.poll()
+    assert counts.get("failed_looks") == 1
+    # The merge went out once, nobody will collect it: cancelled, and
+    # registered so the hourly sweep deletes it.
+    assert len(_merges(stubs)) == 1
+    assert "msgbatch_merge_1" in stubs["cancelled"]
+    assert AnthropicBatchDeletion.query.filter_by(
+        batch_id="msgbatch_merge_1").one().source == "purge"
+    # The other draft was looked at in the same pass.
+    assert _db.session.get(LetterDraft, other).state == "ready"
+    assert _db.session.get(LetterDraft, other).batch_id is None
+
+
+def test_the_merge_is_never_sent_twice_when_its_record_fails(
+        app, stubs, tweets, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    from backend.models import AnthropicBatchDeletion
+    from backend.utils import anthropic_batch_deletion as abd
+    tweets.rows = _Tweets(40).rows
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _windows_sent(app, cid, did, stubs)
+    real = abd.register
+    failed = []
+
+    def register(provider_key, batch_id, source, **kw):
+        if batch_id == "msgbatch_merge_1" and source == \
+                abd.LETTER_INTENTIONS_SOURCE and not failed:
+            failed.append(batch_id)
+            raise OperationalError("INSERT", {}, Exception("connection lost"))
+        return real(provider_key, batch_id, source, **kw)
+    _patch_all(monkeypatch, "backend.utils.anthropic_batch_deletion",
+               "register", register)
+    ld.poll()
+    assert failed == ["msgbatch_merge_1"]
+    assert len(_merges(stubs)) == 1
+    assert stubs["cancelled"] == ["msgbatch_merge_1"]
+    assert AnthropicBatchDeletion.query.filter_by(
+        batch_id="msgbatch_merge_1").one().source == "purge"
+    # The next looks fail the step; nothing is sent again.
+    ld.poll()
+    ld.poll()
+    assert len(_merges(stubs)) == 1
+    step = _istep(did)
+    assert step["state"] == "failed" and "not recorded" in step["error"]
+    assert step["merge"] is None and step["batches"] == []
+
+
+@pytest.mark.parametrize("change,sentence", [
+    # The person signs in while the part renders.
+    ("last_seen_at", "by hand"),
+    # The account moves to another provider while the part renders.
+    ("preferred_model", "changed while they were read"),
+])
+def test_the_privacy_rule_and_models_are_checked_before_every_slice(
+        app, stubs, tweets, monkeypatch, change, sentence):
+    from sqlalchemy.orm import Session
+    from backend.utils import llm_batch
+    tweets.rows = _Tweets(300).rows
+    # Every window its own slice, all in one part.
+    app.config["PROFILE_BATCH_MAX_BYTES"] = 1
+    cid = _cohort()
+    user = _prepared()
+    uid = user.id
+    did = _find(app, cid).get_json()["draft"]["id"]
+    run_id = _start_windows(app, cid, did)
+    stub = llm_batch.batch_submit
+
+    def submit_then_change(*a, **kw):
+        out = stub(*a, **kw)
+        with Session(_db.engine) as elsewhere:
+            setattr(elsewhere.get(User, uid), change,
+                    datetime.utcnow() if change == "last_seen_at"
+                    else "gpt-6.2-astra")
+            elsewhere.commit()
+        return out
+    _patch_all(monkeypatch, "backend.utils.llm_batch", "batch_submit",
+               submit_then_change)
+    assert _iw().render(did, run_id, 0) == "failed"
+    # One slice went out before the change; none after it.
+    assert [b["id"] for b in stubs["window_batches"]] == ["winbatch_1"]
+    step = _istep(did)
+    assert step["state"] == "failed" and sentence in step["error"]
+    assert stubs["cancelled"] == ["winbatch_1"] and step["batches"] == []
+
+
+def test_the_merge_model_is_resolved_again_when_the_merge_is_sent(
+        app, stubs, tweets):
+    from backend.config import Config
+    app.config["SUPPORTED_MODELS"]["claude-fable-5.2"] = \
+        Config.SUPPORTED_MODELS["claude-fable-5.2"]
+    tweets.rows = _Tweets(40).rows
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _windows_sent(app, cid, did, stubs)
+    assert _istep(did)["models"]["merge"] == "claude-opus-5.5"
+    # The account's model changes within its provider while the windows
+    # are out: the merge goes to the model it has now.
+    _db.session.get(User, user.id).preferred_model = "claude-fable-5.2"
+    _db.session.commit()
+    ld.poll()
+    [merge] = _merges(stubs)
+    assert merge["api_model"] == "claude-fable-5-2"
+    assert _istep(did)["models"]["merge"] == "claude-fable-5.2"
+    _merge_done(stubs)
+    ld.poll()
+    assert _istep(did)["state"] == "done"
+    assert UserArtifact.latest_for(user.id, "intentions").generated_by == \
+        "claude-fable-5.2"
+    assert APICostLog.query.filter_by(
+        request_type="intentions_infer").one().model_id == "claude-fable-5.2"
+
+
+def test_a_merge_model_of_another_provider_refuses_the_step(app, stubs,
+                                                            tweets):
+    tweets.rows = _Tweets(40).rows
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _windows_sent(app, cid, did, stubs)
+    # The account moves to OpenAI while its windows are out: the lists go
+    # neither to the old provider's model nor to the new one.
+    _db.session.get(User, user.id).preferred_model = "gpt-6.2-astra"
+    _db.session.commit()
+    ld.poll()
+    assert _merges(stubs) == []
+    step = _istep(did)
+    assert step["state"] == "failed" and "another provider's" in step["error"]
+    assert ((["winbatch_1"], "letter_intentions"), {}) in \
+        stubs["deleted"].items

@@ -46,13 +46,17 @@ the merge has been sent, and the beat reads them from there. Phases:
 - "rendering": a background task (tasks/intentions_windows) plans and
   renders the windows and submits them. It renders for at most
   PROFILE_WINDOW_RENDER_SECONDS (the profile pass's budget) and queues
-  itself again for the rest, from where it stopped.
+  itself again for the rest, from where it stopped. The privacy rule and
+  the models are checked again before each part and before each slice is
+  sent (``check_run``).
 - "windows": the beat (letter_drafts.poll) waits until every window batch
   has ended, logs each window's cost on the account, checks the privacy
-  rule again, counts the merge's input against the merge model's limit
+  rule again, resolves the merge model again (another provider's refuses
+  the step), counts the merge's input against the merge model's limit
   and sends the merge; the window batches are deleted once it is sent.
-- "merge": the beat collects the merge, saves the list, logs its cost and
-  deletes the batch.
+- "merge": entered before the merge's request goes out, so it is sent at
+  most once; the beat collects the merge, saves the list, logs its cost
+  and deletes the batch.
 
 A window without a usable list (failed, declined, cut off, empty) fails
 the step, with the cost of what ran logged: the founder starts it again.
@@ -283,25 +287,61 @@ def merge_messages(windows, lists, template):
 
 # ── Models ──────────────────────────────────────────────────────────────
 
+NO_MERGE_MODEL = ("The account's saved model is no longer offered, and its "
+                  "intentions are not read on another provider's model.")
+MODELS_CHANGED = ("The model that reads the account's windows changed while "
+                  "they were read. Start the step again.")
+
+
+def _merge_model(user):
+    from backend.tasks.intentions import model_for_user
+    try:
+        return model_for_user(user)
+    except RuntimeError:
+        raise Refused(NO_MERGE_MODEL)
+
+
 def models_for(user):
     """(the profile pipeline's Models, the merge model): the windows'
     model as a profile pass of this account chooses it, and the model the
     admin's Infer intentions uses for it. Raises Refused with a sentence
     when either can't be had: a user's provider is never switched."""
     from backend.tasks import profile_windows as pw
-    from backend.tasks.intentions import model_for_user
-    try:
-        merge = model_for_user(user)
-    except RuntimeError:
-        raise Refused("The account's saved model is no longer offered, and "
-                      "its intentions are not read on another provider's "
-                      "model.")
+    merge = _merge_model(user)
     try:
         models = pw.profile_models_for(
             user, cross=pw.cross_provider_allowed(user))
     except pw.ProfileModelError as e:
         raise Refused(f"There is no model to read the windows with ({e}).")
     return models, merge
+
+
+def _provider(model_id):
+    from flask import current_app
+    return ((current_app.config.get("SUPPORTED_MODELS") or {}).get(model_id)
+            or {}).get("provider")
+
+
+def _same_provider(step, now):
+    """*now*, the merge model resolved again, while it is of the provider
+    the run started with; else Refused: the window lists are never sent to
+    the old provider's model, and the account's provider is never
+    switched."""
+    started = (step.get("models") or {}).get("merge")
+    if _provider(now) != _provider(started):
+        raise Refused(
+            f"The account's model changed from {started} to {now}, another "
+            f"provider's, while the windows were read; the merge was sent "
+            f"to neither. Start the step again.")
+    return now
+
+
+def merge_model_now(user, step):
+    """The merge model resolved again as the merge is sent, as each render
+    part resolves its models again: the model the admin's Infer intentions
+    uses for the account now (another of the same provider when the
+    account's model changed), or Refused (``_same_provider``)."""
+    return _same_provider(step, _merge_model(user))
 
 
 # ── Starting a run (letter_drafts.start_intentions) ─────────────────────
@@ -513,16 +553,21 @@ class _Slice:
         return self.size >= self.max_bytes
 
 
-def _flush(draft, sl, provider, keys, cursor=None):
+def _flush(draft, sl, provider, keys, cursor=None, check=None):
     """Send the slice's requests in one Batch submission and record its
     entries on the step, the batch registered for deletion in the same
-    commit. Returns None, or a sentence when the provider refused the
-    submission (the run then fails)."""
+    commit. ``check``: called right before the requests go out; a
+    sentence from it stops them (``check_run``). Returns None, or a
+    sentence when the check or the provider refused (the run then fails;
+    the slice is not sent)."""
     from backend.utils.llm_batch import batch_submit
     if not sl.entries:
         return None
     batch = None
     if sl.requests:
+        refused = check() if check is not None else None
+        if refused:
+            return refused
         submitted = batch_submit({provider: sl.requests}, keys,
                                  phase="intentions_windows")
         if len(submitted) != 1:
@@ -565,24 +610,40 @@ def _record_slice(draft, entries, batch, cursor):
     db.session.commit()
 
 
-def _render_ready(draft, part):
-    """The checks before a part renders: the privacy rule, the models (the
-    run's own, still the account's), and for the first part the time the
-    writing is read from. Returns (user, models, merge), or the outcome of
-    a failure."""
+def check_run(draft, user):
+    """The privacy rule and the run's models, with the account read again
+    from the database: (models, merge) while the run may go on, else
+    Refused with the sentence that ends it. The windows' model must be the
+    run's own; the merge model may change within its provider (it is
+    resolved again when the merge is sent, ``merge_model_now``). Called
+    before each part renders and again before each slice of windows is
+    sent, as a profile pass checks again before each slice: a part renders
+    for up to PROFILE_WINDOW_RENDER_SECONDS, and a person may sign in, or
+    the account's model change, meanwhile."""
     from backend.utils import letter_drafts as ld
-    user = ld.account_of(draft)
+    if user is not None:
+        # Its record as it is now, not as this part first read it.
+        db.session.expire(user)
     refusal = ld.source_refusal(user)
     if refusal is not None:
-        return _fail(draft, refusal[1], drop=True)
+        raise Refused(refusal[1])
+    models, merge = models_for(user)
+    step = _step(draft)
+    if models.version != (step.get("models") or {}).get("windows"):
+        raise Refused(MODELS_CHANGED)
+    return models, _same_provider(step, merge)
+
+
+def _render_ready(draft, part):
+    """The checks before a part renders (``check_run``), and for the first
+    part the time the writing is read from. Returns (user, models, merge),
+    or the outcome of a failure."""
+    from backend.utils import letter_drafts as ld
+    user = ld.account_of(draft)
     try:
-        models, merge = models_for(user)
+        models, merge = check_run(draft, user)
     except Refused as e:
         return _fail(draft, str(e), drop=True)
-    if {"windows": models.version, "merge": merge} != _step(draft).get(
-            "models"):
-        return _fail(draft, "The account's models changed while its windows "
-                            "were read. Start the step again.", drop=True)
     if part == 0:
         _fresh(draft)
         # When the writing was read: "Delete all my content" after it
@@ -673,9 +734,18 @@ class _Pass:
             self.slice.add(entry, request)
         return chunk["latest_node_created_at"]
 
+    def check(self):
+        """None while the run may go on, else the sentence that ends it
+        (``check_run``, before each slice goes out)."""
+        try:
+            check_run(self.draft, self.user)
+        except Refused as e:
+            return str(e)
+        return None
+
     def flush(self, cursor=None):
         return _flush(self.draft, self.slice, self.provider, self.keys,
-                      cursor=cursor)
+                      cursor=cursor, check=self.check)
 
 
 def _render(draft, run_id, part):
@@ -937,6 +1007,10 @@ def _collect_windows(draft, step):
         outcome = _fail(draft, refusal[1])
     else:
         lists = {cid: r.get("content") or "" for cid, r in results.items()}
+        # Raises when the draft is gone or the merge could not be recorded
+        # (a merge that went out is cancelled then); the window batches
+        # are left to the hourly sweep, which deletes them once no run
+        # under way names them.
         outcome = _send_merge(draft, step, user, merge_messages(
             windows, lists, prompt_text(MERGE_PROMPT_FILE)), keys)
     # Sent or not, nothing reads the window batches again: the lists are
@@ -963,18 +1037,28 @@ def _merge_tokens(model_id, messages, keys):
 
 
 def _send_merge(draft, step, user, messages, keys):
-    """The merge as one request through the Batch API on the merge model,
-    after its input is counted against the model's limit (nothing is cut
-    to make it fit). Records it on the step and moves the run to "merge".
-    Returns "merge sent" or the outcome of a failure."""
+    """The merge as one request through the Batch API on the merge model
+    (resolved again now, ``merge_model_now``), after its input is counted
+    against the model's limit (nothing is cut to make it fit).
+
+    Sent at most once: the run moves to "merge" (the merge's custom id, no
+    batch id yet) in a commit before the request goes out, so a later look
+    never sends it again. The accepted batch is then recorded on the step
+    and registered for deletion in one commit; when that fails (the draft
+    was deleted meanwhile, a database error), the batch is cancelled and
+    dropped (``_drop_unrecorded``) and the error raised, and the next look
+    fails the step (``_collect_merge``). Returns "merge sent" or the
+    outcome of a failure."""
     from flask import current_app
     from backend.tasks.intentions import token_limits
-    from backend.utils import anthropic_batch_deletion as abd
     from backend.utils import soft_limit
     from backend.utils.llm_batch import (
         RESPONSES_ENDPOINT, anthropic_batch_submit_one, openai_batch_key,
         openai_batch_submit_one)
-    model_id = step["models"]["merge"]
+    try:
+        model_id = merge_model_now(user, step)
+    except Refused as e:
+        return _fail(draft, str(e))
     cfg = (current_app.config.get("SUPPORTED_MODELS") or {}).get(model_id)
     if not cfg:
         return _fail(draft, f"The merge model {model_id} is not offered here.")
@@ -985,7 +1069,14 @@ def _send_merge(draft, step, user, messages, keys):
             f"The window lists come to about {tokens:,} tokens, more than "
             f"the {limit:,} {model_id} reads with room for its answer. "
             f"Nothing was sent to it."))
-    custom_id = f"intm-{draft.id}-{step['run_id']}"
+    draft_id = draft.id
+    custom_id = f"intm-{draft_id}-{step['run_id']}"
+    sending = {"custom_id": custom_id, "submitted_at": _iso(_now()),
+               "input_tokens": tokens}
+    fresh = _fresh(draft)
+    _put(draft, phase="merge", merge=sending,
+         models=dict(fresh.get("models") or {}, merge=model_id))
+    db.session.commit()
     try:
         if cfg["provider"] == "anthropic":
             key = "anthropic"
@@ -1002,22 +1093,57 @@ def _send_merge(draft, step, user, messages, keys):
     except Exception as e:  # noqa: BLE001 - a sentence for the founder
         soft_limit.reraise(e)
         logger.exception("Letter draft %s: the intentions merge was not "
-                         "submitted", draft.id)
+                         "submitted", draft_id)
         return _fail(draft, f"The merge request was refused "
                             f"({type(e).__name__}). Start the step again.")
-    _fresh(draft)
-    abd.register(key, batch_id, abd.LETTER_INTENTIONS_SOURCE)
+    merge = dict(sending, key=key, id=batch_id)
     sent = sum(1 for w in step.get("windows") or [] if not w.get("skipped"))
-    _put(draft, phase="merge", batches=[],
-         merge={"key": key, "id": batch_id, "custom_id": custom_id,
-                "submitted_at": _iso(_now()), "input_tokens": tokens},
-         note=(f"{sent} window list{'s' if sent != 1 else ''} back "
-               f"(${_usd(step.get('cost_microdollars'))}); the merge was "
-               f"sent to {model_id}."))
-    db.session.commit()
-    logger.info("Letter draft %s: intentions merge submitted (%s)", draft.id,
+    _record_merge(draft, draft_id, merge, note=(
+        f"{sent} window list{'s' if sent != 1 else ''} back "
+        f"(${_usd(step.get('cost_microdollars'))}); the merge was sent to "
+        f"{model_id}."))
+    logger.info("Letter draft %s: intentions merge submitted (%s)", draft_id,
                 batch_id)
     return "merge sent"
+
+
+def _record_merge(draft, draft_id, merge, note):
+    """The accepted merge batch on the step and registered for deletion,
+    in one commit (the window batches forgotten: they are deleted next).
+    When that fails, the batch is cancelled and dropped, and the error
+    raised."""
+    from backend.utils import anthropic_batch_deletion as abd
+    from backend.utils import soft_limit
+    try:
+        _fresh(draft)
+        abd.register(merge["key"], merge["id"], abd.LETTER_INTENTIONS_SOURCE)
+        _put(draft, batches=[], merge=merge, note=note)
+        db.session.commit()
+    except Exception as e:  # noqa: BLE001 - the draft is gone, or the DB
+        soft_limit.reraise(e)
+        db.session.rollback()
+        logger.warning("Letter draft %s: the intentions merge %s could not "
+                       "be recorded (%s); it is cancelled", draft_id,
+                       merge["id"], type(e).__name__)
+        _drop_unrecorded(merge)
+        raise
+
+
+def _drop_unrecorded(merge):
+    """A merge batch nobody will collect (its record was not saved):
+    cancelled and dropped as ``drop_batches`` drops a run's batches. The
+    cancel needs no database; should its registration for deletion fail
+    too, the batch id is logged."""
+    from backend.utils import soft_limit
+    try:
+        drop_batches({"merge": merge})
+        db.session.commit()
+    except Exception as e:  # noqa: BLE001 - logged with the batch id
+        soft_limit.reraise(e)
+        db.session.rollback()
+        logger.error("Intentions merge batch %s (%s) was not registered for "
+                     "deletion (%s); delete it by hand", merge.get("id"),
+                     merge.get("key"), type(e).__name__)
 
 
 def _delete_merge_batch(merge, keys):
@@ -1035,6 +1161,14 @@ def _collect_merge(draft, step):
     from backend.utils.llm_batch import (
         BatchItemFailed, anthropic_batch_collect_one, openai_batch_collect_one)
     merge = step.get("merge") or {}
+    if not merge.get("id"):
+        # The merge was being sent and its batch never recorded (the
+        # record failed, and the batch was cancelled then, or the beat
+        # was stopped mid-send): it is not sent again.
+        return _fail(draft, "The merge's batch was not recorded when it was "
+                            "sent, so it cannot be collected (it was "
+                            "cancelled where that was possible). Start the "
+                            "step again.")
     keys = _keys()
     try:
         if merge.get("key") == "anthropic":

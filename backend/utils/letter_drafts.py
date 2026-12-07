@@ -108,6 +108,8 @@ BUSY = "Wait until the step under way ends."
 NO_OUTPUT = "There is no draft to submit yet."
 GENERATING = ("A new draft is being generated. Submit once it has arrived "
               "(or failed).")
+INFERRING = ("The intentions are being inferred. Submit once the step has "
+             "ended (done or failed).")
 
 
 class LetterError(Exception):
@@ -1346,15 +1348,19 @@ def collect_generation(draft):
 
 
 def drafts_at_work():
-    """The drafts the beat looks at: a batch still out (whatever else
-    holds, so its cost is logged and it is deleted), a generation under
-    way, a step running, or "Run steps 2-6" not done. One query."""
+    """The drafts the beat looks at: a batch still out or an intentions
+    step running (whatever else holds, even after Submit, so its batches
+    are collected, its cost logged and the batches deleted, or the run
+    ends at its timeout), a generation under way, a step running, or "Run
+    steps 2-6" not done. One query."""
     from sqlalchemy.orm import defer
+    intentions_state = LetterDraft.steps[("intentions", "state")].as_string()
     rows = LetterDraft.query.options(
         defer(LetterDraft.raw_output), defer(LetterDraft.parsed),
         defer(LetterDraft.edited), defer(LetterDraft.unused_output)).filter(
         or_(LetterDraft.invitation_id.is_(None),
-            LetterDraft.batch_id.isnot(None))).all()
+            LetterDraft.batch_id.isnot(None),
+            intentions_state == "running")).order_by(LetterDraft.id).all()
     out = []
     for d in rows:
         if d.batch_id or d.state == "generating" \
@@ -1372,8 +1378,11 @@ def poll():
     from backend.utils.cohort import cohort_enabled
     if not cohort_enabled():
         return {"skipped": "off"}
+    from backend.utils import soft_limit
     counts = {}
-    for draft in drafts_at_work():
+    # The ids read now: after a rollback a draft deleted meanwhile can no
+    # longer tell its id, and one draft's failure must not end the pass.
+    for draft_id, draft in [(d.id, d) for d in drafts_at_work()]:
         try:
             if draft.batch_id:
                 outcome = collect_generation(draft)
@@ -1384,10 +1393,13 @@ def poll():
                 counts[key] = counts.get(key, 0) + 1
             refresh(draft)
         except Exception as e:  # noqa: BLE001 - the next pass tries again
-            from backend.utils import soft_limit
             soft_limit.reraise(e)
-            db.session.rollback()
-            logger.exception("Letter draft %s: poll failed", draft.id)
+            try:
+                db.session.rollback()
+            except Exception as again:  # noqa: BLE001 - the next draft
+                soft_limit.reraise(again)
+            logger.exception("Letter draft %s: poll failed", draft_id)
+            counts["failed_looks"] = counts.get("failed_looks", 0) + 1
     return counts
 
 
