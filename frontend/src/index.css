@@ -268,6 +268,510 @@ code {
    flush within its container (the bubble/card already provides the padding).
    Without this a leading "# Heading" pushes down by its large top margin. The
    !important overrides the inline element margins MarkdownBody sets. */
+/* A first letter, written out word by word the first time it is opened
+   (first letters): every word is laid out from the start (no layout
+   jump, and screen readers read it all), and shown in turn. */
+.loore-reveal .loore-w {
+  opacity: 0;
+  transition: opacity 0.35s ease;
+}
+/* A link's underline is drawn under each word while the letter is written
+   out: drawn by the link itself, it showed under the spaces of a link of
+   several words before its words appeared. */
+.loore-reveal a:has(.loore-w) {
+  text-decoration: none !important;
+}
+.loore-reveal a .loore-w {
+  text-decoration: underline;
+}
+.loore-reveal .loore-w.loore-w-on {
+  opacity: 1;
+}
+/* A block in the letter (the row of quotes) is not written out: it fades
+   in whole once the words before it are shown (LetterView.RevealMarkdown). */
+.loore-reveal [data-reveal-block] {
+  opacity: 0;
+  transition: opacity 0.6s ease;
+}
+
+/* The quotes in the letter's shared part (LetterQuotes): one row of cards
+   that scrolls sideways, nearly three in the column on a
+   wide screen, one and a slice on a phone. */
+.loore-quotes-row {
+  display: flex;
+  gap: 14px;
+  margin: 0;
+  padding: 0 0 4px;
+  list-style: none;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-hover) transparent;
+}
+.loore-quotes-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+.loore-quote {
+  flex: 0 0 33.5%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  scroll-snap-align: start;
+  padding: 1rem 1.1rem 0.95rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.loore-quote-text {
+  font-family: var(--reading-serif);
+  font-size: 1.02rem;
+  line-height: 1.6;
+  color: var(--text-primary);
+}
+.loore-quote-by {
+  padding-top: 0.85rem;
+  font-family: var(--sans);
+  font-weight: 300;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.loore-quotes-nav {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+.loore-quotes-arrow {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: transparent;
+  border: 1px solid var(--border-hover);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color 0.2s ease, border-color 0.2s ease, opacity 0.2s ease;
+}
+.loore-quotes-arrow:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+.loore-quotes-arrow:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.loore-quotes-arrow:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (max-width: 600px) {
+  .loore-quote { flex-basis: 80%; }
+}
+@media (max-width: 600px), (hover: none) {
+  .loore-quotes-nav { display: none; }
+}
+
+/* The covered part of the letter (LetterView.LetterCover): the letter goes
+   on behind the panel, blurred past reading and fading out. The words are
+   a fixed stand-in, the same for every invitation, drawn here so that they
+   can't be selected or found with the browser's search; the element is
+   aria-hidden. */
+.loore-cover {
+  position: relative;
+  margin-top: 0.9em;
+}
+.loore-cover-text {
+  /* Room inside the mask for the blur to spread, so that it does not end
+     in a straight edge at the box's sides. */
+  margin: -1.25rem;
+  padding: 1.25rem;
+  filter: blur(6.5px);
+  opacity: 0.8;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 45%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 45%, transparent 100%);
+}
+.loore-cover-p + .loore-cover-p {
+  margin-top: 0.9em;
+}
+.loore-cover-p::before {
+  display: block;
+}
+.loore-cover-p1::before {
+  content: "This is placeholder text. It stands where the rest of the letter would be, and it is the same on every invitation, so it says nothing about what was written there or about how long it is.";
+}
+.loore-cover-p2::before {
+  content: "The letter itself is kept for the one person it was written for. It comes to the page only after they sign in, and then it takes the place of these lines, in the same type and at the same size.";
+}
+.loore-cover-p3::before {
+  content: "Until then these lines only show that the letter goes on. They are blurred so that they look like text without being read, and they fade out toward the end of the page, where the letter would end.";
+}
+.loore-cover-p4::before {
+  content: "Nothing here comes from the letter, from the person it is for, or from anything they wrote. These words were written once for this page and are the same for everyone who opens an invitation.";
+}
+.loore-cover-panel {
+  position: absolute;
+  left: 50%;
+  top: 42%;
+  transform: translate(-50%, -50%);
+  box-sizing: border-box;
+  width: min(100%, 28rem);
+  padding: 1.35rem 1.5rem 1.5rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 10px 36px rgba(0, 0, 0, 0.35);
+  font-family: var(--sans);
+}
+@media (max-width: 600px) {
+  .loore-cover-panel {
+    left: 0;
+    right: 0;
+    width: auto;
+    transform: translateY(-50%);
+    padding: 1.15rem 1.15rem 1.25rem;
+  }
+}
+
+/* Where a link in the letter goes (LinkPreviews; Peter, 2026-12-04): a
+   small card, the testimonial cards' surface (.loore-quote) with the
+   byline of Loore's reference cards (.ext-quote-byline): the author in the
+   text colour, the handle muted, then what is known of the page, and last
+   where the link goes. Fixed to the window, never a target; under the
+   link's line, or over it near the bottom of the window. */
+.loore-link-preview {
+  position: fixed;
+  z-index: 40;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  width: max-content;
+  max-width: min(24rem, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: hidden;
+  padding: 0.75rem 0.95rem 0.7rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 10px 36px rgba(0, 0, 0, 0.35);
+  font-family: var(--sans);
+  font-weight: 300;
+  pointer-events: none;
+  animation: looreLinkPreviewIn 0.14s ease-out both;
+}
+.loore-link-preview[data-side="above"] {
+  animation-name: looreLinkPreviewInAbove;
+}
+@keyframes looreLinkPreviewIn {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes looreLinkPreviewInAbove {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loore-link-preview,
+  .loore-link-preview[data-side="above"] {
+    animation: none;
+  }
+}
+/* A profile's card is narrower than a post's. */
+.loore-link-preview[data-kind="profile"] {
+  max-width: min(17rem, calc(100vw - 16px));
+}
+.loore-link-preview-by {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  font-size: 0.86rem;
+  line-height: 1.4;
+}
+/* As X lays a post out: the picture, then the name over the handle. */
+.loore-link-preview-who {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+.loore-link-preview-by-avatar {
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 10px;
+}
+.loore-link-preview-by-avatar .loore-link-preview-who {
+  flex-direction: column;
+  gap: 0;
+}
+.loore-link-preview-avatar {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 50%;
+  object-fit: cover;
+}
+.loore-link-preview-by-quoted {
+  align-items: center;
+  gap: 2px 6px;
+}
+.loore-link-preview-avatar-small {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 50%;
+  object-fit: cover;
+}
+.loore-link-preview-name {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.loore-link-preview-handle {
+  color: var(--text-muted);
+}
+.loore-link-preview-title {
+  font-family: var(--reading-serif);
+  font-size: 1.02rem;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+.loore-link-preview-description {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: pre-line;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.loore-link-preview-text {
+  white-space: pre-line;
+  font-family: var(--reading-serif);
+  font-size: 1rem;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+.loore-link-preview-quoted {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.loore-link-preview-quoted-text {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: pre-line;
+}
+.loore-link-preview-image {
+  display: block;
+  width: 100%;
+  max-height: 8rem;
+  object-fit: cover;
+  border-radius: 4px;
+}
+/* A note's card: narrower; its list; a card with a link in it takes the
+   mouse. */
+.loore-link-preview[data-kind="note"] {
+  max-width: min(19rem, calc(100vw - 16px));
+}
+.loore-link-preview[data-entered="true"] {
+  pointer-events: auto;
+}
+.loore-link-preview-items {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-family: var(--reading-serif);
+  font-size: 1rem;
+  line-height: 1.6;
+  color: var(--text-primary);
+}
+.loore-link-preview-items a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+/* Words in the letter with a card that lead nowhere. */
+.loore-note {
+  text-decoration: underline dotted var(--accent);
+  text-underline-offset: 0.2em;
+  cursor: default;
+}
+.loore-note:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+/* A post's picture is shown whole. */
+.loore-link-preview[data-kind="post"] .loore-link-preview-image {
+  max-height: none;
+  height: auto;
+}
+.loore-link-preview-site {
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+/* The ways on at the end of the letter (ChoiceCards; Peter, 2026-12-04):
+   small versions of the home page's Voice and Text cards (HomePage,
+   cardSurfaceStyle and AccentLine): the same surface, and on hover the
+   same lift, shadow and accent glow, the accent line along the top and
+   the icon at full strength. Three to a row at every width; a row with
+   fewer cards keeps the same column width. Not for me is the quieter
+   third: no fill until hovered, its icon and label in the text colours. */
+.loore-choice-row {
+  display: grid;
+  /* Smaller cards with more room between them (Peter, 2026-12-05): a
+     fixed width that holds the reflection's labels on one line; a longer
+     label wraps. */
+  grid-template-columns: repeat(3, minmax(0, 9.25rem));
+  justify-content: center;
+  gap: 2rem;
+}
+.loore-choice-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0.75rem 0.5rem 0.7rem;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text-primary);
+  font-family: var(--serif);
+  font-size: 1.2rem;
+  font-weight: 400;
+  line-height: 1.2;
+  text-align: center;
+  cursor: pointer;
+  transition:
+    transform 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.3s ease,
+    color 0.3s ease;
+}
+.loore-choice-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  opacity: 0;
+  transition: opacity 0.4s ease;
+}
+.loore-choice-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  opacity: 0.7;
+  transition: opacity 0.3s ease, color 0.3s ease;
+}
+.loore-choice-label {
+  overflow-wrap: break-word;
+}
+/* Not the global button hover (an accent wash): the card's own, below. */
+.loore-choice-card:hover {
+  background-color: var(--bg-card);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+.loore-choice-quiet:hover {
+  background-color: transparent;
+  color: var(--text-secondary);
+}
+/* Only where there is a pointer that hovers: on a touch screen a lift
+   would stay on the card after the tap. */
+@media (hover: hover) {
+  .loore-choice-card:hover:not(:disabled) {
+    transform: translateY(-3px);
+    background-color: var(--bg-card);
+    border-color: var(--border-hover);
+    color: var(--text-primary);
+    box-shadow: 0 12px 48px rgba(0, 0, 0, 0.35), 0 0 40px var(--accent-glow);
+  }
+  .loore-choice-card:hover:not(:disabled)::before {
+    opacity: 0.5;
+  }
+  .loore-choice-card:hover:not(:disabled) .loore-choice-icon {
+    opacity: 1;
+  }
+}
+/* Pressed: the card settles back toward the page. */
+.loore-choice-card:active:not(:disabled) {
+  transform: translateY(-1px);
+  background-color: var(--bg-card);
+  border-color: var(--border-hover);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3), 0 0 24px var(--accent-glow);
+}
+.loore-choice-card:active:not(:disabled) .loore-choice-icon {
+  opacity: 1;
+}
+.loore-choice-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.loore-choice-card:disabled,
+.loore-choice-card:disabled:hover,
+.loore-choice-card:disabled:active {
+  opacity: 0.55;
+  cursor: default;
+  background-color: var(--bg-card);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+.loore-choice-quiet,
+.loore-choice-quiet:disabled,
+.loore-choice-quiet:disabled:hover {
+  background-color: transparent;
+  color: var(--text-secondary);
+}
+.loore-choice-quiet .loore-choice-icon {
+  color: var(--text-secondary);
+}
+@media (max-width: 600px) {
+  .loore-choice-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .loore-choice-card {
+    gap: 0.4rem;
+    padding: 0.7rem 0.3rem 0.65rem;
+    font-size: 1.08rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loore-choice-card,
+  .loore-choice-card::before,
+  .loore-choice-icon {
+    transition: none;
+  }
+  .loore-choice-card:hover:not(:disabled),
+  .loore-choice-card:active:not(:disabled) {
+    transform: none;
+  }
+}
+
 .loore-md > *:first-child {
   margin-top: 0 !important;
 }
@@ -1140,4 +1644,60 @@ code {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
   border-radius: 4px;
+}
+
+/* Over the waiting page: this invitation is for someone else
+   (InvitationForSomeoneElse). */
+.loore-someone-else {
+  position: fixed;
+  inset: 0;
+  /* Over the top bar (1000), under the terms dialog (10000). */
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  background: rgba(0, 0, 0, 0.55);
+}
+.loore-someone-else-card {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 26rem;
+  padding: 1.6rem 1.8rem 1.4rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.45);
+  text-align: center;
+}
+.loore-someone-else-line {
+  margin: 0 0 0.9rem;
+  font-family: var(--reading-serif);
+  font-size: 1.12rem;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+.loore-someone-else-hint {
+  margin: 0 0 1.1rem;
+  font-family: var(--sans);
+  font-weight: 300;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+.loore-someone-else-hint a {
+  color: var(--accent);
+}
+.loore-someone-else-close {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  font-family: var(--sans);
+  font-weight: 300;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+.loore-someone-else-close:hover {
+  color: var(--text-primary);
 }

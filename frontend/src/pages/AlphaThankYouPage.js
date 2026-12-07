@@ -6,6 +6,8 @@ import api from "../api";
 import PrefillConsentCard from "../components/PrefillConsentCard";
 import { emailState } from "../utils/emailState";
 import DeleteAccountDialog from "../components/DeleteAccountDialog";
+import { forgetCohortOnSignOut } from "../utils/cohort";
+import InvitationForSomeoneElse from "../components/cohort/InvitationForSomeoneElse";
 
 export default function AlphaThankYouPage() {
   const { user, setUser, loading: userLoading } = useUser();
@@ -121,6 +123,11 @@ export default function AlphaThankYouPage() {
           they deserve as they begin.
         </p>
       </Fade>
+
+      {/* The first cohort: sent here from a letter written for someone
+          else. Said once, over the page; no card on the page itself
+          (Peter, 2026-12-07). */}
+      <InvitationForSomeoneElse />
 
       {/* Email form for users without email */}
       {showForm && (
@@ -398,7 +405,8 @@ function AccountNotActive({ user }) {
             Manage or cancel your subscription
           </button>
         )}
-        <a href={`${process.env.REACT_APP_BACKEND_URL || ""}/auth/logout`} style={action}>
+        <a href={`${process.env.REACT_APP_BACKEND_URL || ""}/auth/logout`} style={action}
+          onClick={forgetCohortOnSignOut}>
           Sign out
         </a>
       </div>

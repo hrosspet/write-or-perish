@@ -48,6 +48,12 @@ import {
 
 import DeleteConfirmDialog from "./DeleteConfirmDialog";
 import NotSharedNotice from "./NotSharedNotice";
+import { letterPath } from "../utils/cohort";
+
+// First letters' private reflection (backend utils/cohort.REFLECTION_KEY):
+// a failed opening under its prompt sends the person back to their letter,
+// which says so and offers Try again, instead of the prompt shown whole.
+const REFLECTION_PROMPT_KEY = 'cohort_first_reflection';
 
 
 // Glean (#435) is the Community Archive read under its user-facing name.
@@ -603,7 +609,11 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       // replace the dead history entry, so a back press walks real nodes.
       if (String(llmTaskNodeId) === String(id)) {
         const parent = node?.ancestors?.[node.ancestors.length - 1];
-        if (parent && !parent.deleted) {
+        const letterCode = currentUser?.cohort?.code;
+        if (parent && !parent.deleted && letterCode
+            && parent.prompt_key === REFLECTION_PROMPT_KEY) {
+          navigate(letterPath(letterCode), { replace: true });
+        } else if (parent && !parent.deleted) {
           if (location.state?.fromParent) {
             navigate(-1);
           } else {

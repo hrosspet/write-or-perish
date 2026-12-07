@@ -117,21 +117,21 @@ test('a new account waiting for approval: the terms, then the waiting screen; th
   mockUser = { id: 9, approved: false, terms_up_to_date: false };
   renderAt('/@ana/a-first-entry#reply-7');
 
-  expect(where()).toBe('/alpha-thank-you');
+  expect(where()).toBe('/beta-thank-you');
   expect(screen.getByText('waiting-page')).toBeInTheDocument();
   expect(screen.getByText('accept-terms')).toBeInTheDocument();
   expect(screen.queryByText('thread-page')).toBeNull();
   expect(kept()).toBeNull();
 
   fireEvent.click(screen.getByText('accept-terms'));
-  expect(where()).toBe('/alpha-thank-you');
+  expect(where()).toBe('/beta-thank-you');
   expect(screen.getByText('waiting-page')).toBeInTheDocument();
 });
 
 test('the same for /node/<id>: no error page for a waiting account', () => {
   mockUser = { id: 9, approved: false, terms_up_to_date: true };
   renderAt('/node/5');
-  expect(where()).toBe('/alpha-thank-you');
+  expect(where()).toBe('/beta-thank-you');
   expect(screen.queryByText('thread-page')).toBeNull();
 });
 
@@ -171,8 +171,8 @@ test('waiting for approval: a kept entry is dropped, not opened', () => {
     path: '/node/5', load: 'an-earlier-load', at: Date.now(),
   }));
   mockUser = { id: 9, approved: false, terms_up_to_date: true };
-  renderAt('/alpha-thank-you');
-  expect(where()).toBe('/alpha-thank-you');
+  renderAt('/beta-thank-you');
+  expect(where()).toBe('/beta-thank-you');
   expect(kept()).toBeNull();
 });
 

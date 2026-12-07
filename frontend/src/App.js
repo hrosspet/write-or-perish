@@ -45,6 +45,8 @@ import CommonsPage from "./pages/CommonsPage";
 import PublicThreadPage from "./pages/PublicThreadPage";
 import ProfileGenerationWatcher from "./components/ProfileGenerationWatcher";
 import UpdatesModal from "./components/UpdatesModal";
+import InvitationPage from "./pages/InvitationPage";
+import CohortProfileBanner from "./components/cohort/CohortProfileBanner";
 import BothProvidersDialog from "./components/BothProvidersDialog";
 import PromptsPage from "./pages/PromptsPage";
 import PromptDetailPage from "./pages/PromptDetailPage";
@@ -101,7 +103,7 @@ function NodeRoute() {
 // app keeps from it, instead of an error. A sign-in's destination is
 // dropped there (#704).
 function WaitingScreen() {
-  return <Navigate to="/alpha-thank-you" replace />;
+  return <Navigate to="/beta-thank-you" replace />;
 }
 
 // Legacy /dashboard/<username> links (old public dashboard, now deleted)
@@ -131,7 +133,7 @@ function RootRoute() {
   const { user, loading } = useUser();
   if (loading) return null;
   if (!user) return <Navigate to="/landing" replace />;
-  if (!user.approved) return <Navigate to="/alpha-thank-you" replace />;
+  if (!user.approved) return <Navigate to="/beta-thank-you" replace />;
   return <HomePage />;
 }
 
@@ -204,6 +206,18 @@ function App() {
     return () => window.removeEventListener('keydown', handleSearchShortcut);
   }, []);
 
+  // A letter's page (first letters, /invitation/<code>): a public page of
+  // its own, without the navigation bar or anything of the app around it,
+  // for everyone (signed out, not let in yet, or let in).
+  if (pathname.startsWith('/invitation/')) {
+    return (
+      <Routes>
+        <Route path="/invitation/:code" element={<InvitationPage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    );
+  }
+
   if (noSubscription) {
     return (
       <>
@@ -235,6 +249,8 @@ function App() {
         <SubscriptionBanner />
         <div style={{ paddingTop: "60px" }}>
         <DataDeletionBanner />
+        {/* First letters: the prepared profile, asked about once. */}
+        <CohortProfileBanner />
         {showNewEntry && (
           <NodeFormModal
             title="Write New Entry"
@@ -267,9 +283,9 @@ function App() {
           onAccepted={() => {
             setUser({ ...user, terms_up_to_date: true });
             setShowTerms(false);
-            // If user is not approved, redirect to alpha-thank-you page
+            // If user is not approved, redirect to beta-thank-you page
             if (!user.approved) {
-              navigate('/alpha-thank-you');
+              navigate('/beta-thank-you');
             }
           }}
         />
@@ -298,7 +314,10 @@ function App() {
           <Route path="/why-loore" element={<WhyLoorePage />} />
           <Route path="/how-to" element={<HowToPage />} />
           {/* Alpha thank you - public (for unapproved users) */}
-          <Route path="/alpha-thank-you" element={<AlphaThankYouPage />} />
+          <Route path="/beta-thank-you" element={<AlphaThankYouPage />} />
+          {/* The page's address until December 2026: old links and old
+              iPhone builds still open it. */}
+          <Route path="/alpha-thank-you" element={<Navigate to="/beta-thank-you" replace />} />
           {/* Confirms a new sign-in email (#260). Not ProtectedRoute: waitlisted
               (unapproved) signups confirm theirs here, and it asks for sign-in itself. */}
           <Route path="/confirm-email" element={<ConfirmEmailPage />} />

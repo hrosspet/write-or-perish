@@ -5,6 +5,13 @@ import api from '../api';
 // here). The updates modal never opens over it (#392).
 export const WELCOME_PATH = '/welcome';
 
+// A letter's page (first letters, /invitation/<code>): the invited person
+// arrives there from X and goes on into a private reflection, so a visit
+// that starts on it does not ask either, as for /welcome.
+export function isLetterPath(pathname) {
+  return typeof pathname === 'string' && pathname.startsWith('/invitation/');
+}
+
 // The account deletion confirmation (emailed link), the restore offer and
 // the question about a prepared account (#714). The updates modal never
 // opens over them either, nor over the page after: a restore, or opening
@@ -57,7 +64,7 @@ export function useSessionUpdates(user, pathname) {
     if (!user || !user.approved || !user.terms_up_to_date) return;
     if (asked.current) return;
     asked.current = true;
-    if (pathname === WELCOME_PATH) return;
+    if (pathname === WELCOME_PATH || isLetterPath(pathname)) return;
     api.get('/updates').then((res) => {
       const d = res.data || {};
       const count = (d.changelog?.length || 0) +
