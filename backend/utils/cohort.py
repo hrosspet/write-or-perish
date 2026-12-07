@@ -176,6 +176,20 @@ def opening_from_template(template, handle_as_written):
     return text
 
 
+def letter_texts_for(inv, user):
+    """The parts of *inv*'s letter whose links and notes *user* (or None,
+    signed out) may get preview cards for: the opening and the part for
+    the person while the letter is served at the link (open), and, for
+    the account that accepted it, those and the private part. Reads the
+    letter."""
+    if user is not None and getattr(user, "is_authenticated", False) \
+            and inv.user_id is not None and inv.user_id == user.id:
+        return [opening_of(inv), inv.get_letter(), inv.get_letter_private()]
+    if public_state(inv) == "open":
+        return [opening_of(inv), inv.get_letter()]
+    return []
+
+
 def opening_of(inv, cohort=None):
     """The opening the letter page shows: the invitation's own, else the
     cohort's template filled with its handle."""
@@ -256,19 +270,6 @@ def free_access_user_ids():
         Cohort.free_until >= today)})
 
 
-def free_until_of(user):
-    """The free period's last day (a date) for *user*, or None (also for
-    an account whose own subscription applies, free_access)."""
-    if (getattr(user, "subscription_grants_access", False)
-            or getattr(user, "alpha_free_month_active", False)):
-        return None
-    inv = invitation_for_user(user.id)
-    if not is_live(inv):
-        return None
-    cohort = db.session.get(Cohort, inv.cohort_id)
-    return cohort.free_until if cohort else None
-
-
 def free_ceiling_start(user):
     """The free period's model-cost ceiling (the trial's,
     SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD in all) counts the spend from the
@@ -309,7 +310,7 @@ def free_cap_message(user):
 # whatever its subscription or approval (the subscription gate and the
 # approval gate ask these while COHORT_V1 is on).
 _OPEN_EXACT = {("POST", "/api/cohort/claim"), ("GET", "/api/cohort/me")}
-_PUBLIC_PREFIXES = ("/api/invitation/", "/api/letter-assets/")
+_PUBLIC_PREFIXES = ("/api/invitation/",)
 
 
 def open_without_subscription(method, path):
@@ -350,16 +351,6 @@ def owned_cohorts(user_id):
 
 def new_code():
     return secrets.token_urlsafe(24)
-
-
-def slugify(name):
-    base = re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")[:48]
-    base = base or "cohort"
-    slug, n = base, 1
-    while Cohort.query.filter_by(slug=slug).first() is not None:
-        n += 1
-        slug = f"{base}-{n}"
-    return slug
 
 
 def handle_as_written(raw):
@@ -690,20 +681,6 @@ def came_through_rows(cohort):
     return rows
 
 
-def waitlist_fields(user):
-    """The current-user payload's ``cohort_waitlist`` (COHORT_V1 only): for
-    an account waiting because it came through an invitation's link, the
-    founder the waiting page names; else None."""
-    from backend.utils.approval import counts_as_approved
-    if not user.came_through_invitation_id or counts_as_approved(user):
-        return None
-    inv = db.session.get(CohortInvitation, user.came_through_invitation_id)
-    cohort = db.session.get(Cohort, inv.cohort_id) if inv else None
-    if cohort is None:
-        return None
-    return {"cohort": cohort.name, "founder": founder_name(cohort)}
-
-
 # ── The private reflection ──────────────────────────────────────────────
 
 def _plain(text):
@@ -874,14 +851,22 @@ def close_for_deleted_account(user_id, now=None):
 # ── The signed-in user's payload ────────────────────────────────────────
 
 def user_fields(user):
-    """The current-user payload's ``cohort`` and ``cohort_waitlist``
-    (COHORT_V1 only; no keys while it is off). ``cohort``: for an account
-    with a live invitation or a founder, what the NavBar link and the
-    profile banner need. ``cohort_waitlist``: waitlist_fields."""
+    """The current-user payload's ``cohort`` (COHORT_V1 only; no key while
+    it is off, which also tells the web app the flag is off): for an
+    account bound to a live invitation, what the NavBar link and the
+    profile banner need; else None."""
     if not cohort_enabled() or user is None:
         return {}
-    return {**_cohort_role_fields(user),
-            "cohort_waitlist": waitlist_fields(user)}
+    inv = invitation_for_user(user.id)
+    if not is_live(inv):
+        return {"cohort": None}
+    return {"cohort": {
+        "role": "invited",
+        # The person's own letter page (/invitation/<code>): the way back
+        # to it from the NavBar and after a failed opening.
+        "code": inv.code,
+        **profile_banner_fields(inv, user),
+    }}
 
 
 def profile_banner_fields(inv, user):
@@ -900,25 +885,3 @@ def profile_banner_fields(inv, user):
         return {"profile_seen": True, "profile_banner": False}
     return {"profile_seen": False,
             "profile_banner": bool(inv.reflection_started_at)}
-
-
-def _cohort_role_fields(user):
-    inv = invitation_for_user(user.id)
-    if is_live(inv):
-        cohort = db.session.get(Cohort, inv.cohort_id)
-        return {"cohort": {
-            "name": cohort.name if cohort else None,
-            "slug": cohort.slug if cohort else None,
-            "role": "invited",
-            "state": invitation_state(inv),
-            # The person's own letter page (/invitation/<code>): the way
-            # back to it from the NavBar and after a failed opening.
-            "code": inv.code,
-            **profile_banner_fields(inv, user),
-        }}
-    owned = owned_cohorts(user.id)
-    if owned:
-        return {"cohort": {"name": owned[0].name, "slug": owned[0].slug,
-                           "role": "founder", "state": None, "code": None,
-                           "profile_seen": True, "profile_banner": False}}
-    return {"cohort": None}

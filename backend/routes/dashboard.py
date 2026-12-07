@@ -172,8 +172,7 @@ def _serialize_current_user():
         # experiment off (utils/glean_sources.py).
         **glean_source_fields(current_user),
         # First letters (COHORT_V1 only; no key while it is off): the
-        # invitation's name, state and the person's own letter link, for
-        # the NavBar link and the profile banner.
+        # person's own letter link and the profile banner's state.
         **cohort_user_fields(current_user),
         # Both providers for background tasks (#599): the user's answer
         # (null: never answered), the provider a no keeps them to, and

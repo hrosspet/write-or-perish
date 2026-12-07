@@ -564,9 +564,9 @@ class Config:
         "SHARE_V1", "true").lower() in ("1", "true", "yes")
 
     # --- First letters (experiment, docs/experiments/FIRST-LETTERS.md) ---
-    # Dark, default off. Off: every /api/invitation, /api/cohort,
-    # /api/admin/cohorts and /api/letter-assets route answers 404 and no
-    # rule of the experiment changes anything else.
+    # Dark, default off. Off: every /api/invitation, /api/cohort and
+    # /api/admin/cohorts route answers 404 and no rule of the experiment
+    # changes anything else.
     COHORT_V1 = os.environ.get(
         "COHORT_V1", "false").lower() in ("1", "true", "yes")
     # For trying it locally only: an invitation without an X handle, which
@@ -578,8 +578,9 @@ class Config:
         "1", "true", "yes")
     # Where the letter page's preview cards and their pictures live on the
     # server: previews.json and picture files, never in git (they hold
-    # other people's names, posts and pictures). Missing: the page shows
-    # no cards. (`or` fallback: compose passes unset vars as empty.)
+    # other people's names, posts and pictures), served per letter
+    # (routes/letter_cards.py). Missing: the page shows no cards. (`or`
+    # fallback: compose passes unset vars as empty.)
     LETTER_ASSETS_DIR = os.environ.get("LETTER_ASSETS_DIR") or os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
         "data", "letter-assets")
