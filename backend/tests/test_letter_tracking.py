@@ -623,7 +623,10 @@ def test_signals_go_with_their_turn_and_times_are_to_the_minute(tapp):
     assert r["next_turn"] == {"n": 2, "signals": ["draft_started"]}
     assert "signals" not in r
     text = json.dumps(r)
-    assert ":42" not in text and ":17" not in text
+    # The seconds of the two turns, not ":42" alone: the record also holds
+    # times read from the clock, whose minute can be 42 or 17.
+    assert "05:42" not in text and "09:17" not in text
+    assert "123456" not in text and "500000" not in text
     assert all(e.at is None for e in _events(code)
                if e.kind in ("reply_heard", "recording_started",
                              "draft_started"))
