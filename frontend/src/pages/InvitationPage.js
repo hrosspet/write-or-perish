@@ -44,7 +44,8 @@ import {
 // server refuses it signed out.
 //
 // A link in the letter shows a card on hover (LinkPreviews): the cards are
-// the server's (GET /api/letter-assets/previews), never part of the app;
+// the server's, for this letter only (GET /api/invitation/<code>/previews:
+// the cards of the parts this reader may read), never part of the app;
 // without them the page shows none.
 //
 // The first time a part is opened on a device it is written out word by
@@ -421,13 +422,15 @@ export default function InvitationPage() {
     return () => { alive = false; };
   }, [shouldJoin, code]);
 
+  // Read again once the invitation is accepted here: the private part's
+  // cards come only to the account that accepted it.
   useEffect(() => {
     let alive = true;
-    api.get('/letter-assets/previews')
+    api.get(`/invitation/${encodeURIComponent(code)}/previews`)
       .then((res) => { if (alive && res.data) setPreviews(res.data); })
       .catch(() => {});
     return () => { alive = false; };
-  }, []);
+  }, [code, haveMine]);
 
   useEffect(() => {
     document.title = invitation && invitation.founder

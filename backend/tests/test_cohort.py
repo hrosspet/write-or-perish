@@ -114,7 +114,8 @@ def _make_app():
     app.register_blueprint(admin_bp, url_prefix="/api/admin")
     init_twitter_blueprint(app)
     from backend.routes.cohort import (
-        cohort_admin_bp, cohort_bp, invitation_bp, letter_assets_bp)
+        cohort_admin_bp, cohort_bp, invitation_bp)
+    from backend.routes.letter_cards import letter_cards_bp
     from backend.routes.dashboard import dashboard_bp
     from backend.routes.nodes import nodes_bp
     from backend.routes.prompts import prompts_bp
@@ -124,8 +125,7 @@ def _make_app():
     app.register_blueprint(invitation_bp, url_prefix="/api/invitation")
     app.register_blueprint(cohort_bp, url_prefix="/api/cohort")
     app.register_blueprint(cohort_admin_bp, url_prefix="/api/admin/cohorts")
-    app.register_blueprint(letter_assets_bp,
-                           url_prefix="/api/letter-assets")
+    app.register_blueprint(letter_cards_bp, url_prefix="/api/invitation")
     app.register_blueprint(dashboard_bp, url_prefix="/api/dashboard")
     app.register_blueprint(nodes_bp, url_prefix="/api/nodes")
     app.register_blueprint(prompts_bp, url_prefix="/api/prompts")
@@ -275,9 +275,9 @@ def test_with_the_flag_off_every_route_is_404_and_nothing_changes(app):
     anon = app.test_client()
     assert anon.get(f"/api/invitation/{code}").status_code == 404
     assert anon.post(f"/api/invitation/{code}/decline").status_code == 404
-    assert anon.get("/api/letter-assets/previews").status_code == 404
+    assert anon.get(f"/api/invitation/{code}/previews").status_code == 404
     assert anon.get(
-        "/api/letter-assets/pictures/a.png").status_code == 404
+        f"/api/invitation/{code}/assets/a.png").status_code == 404
     c = _client(app, "mara")
     for method, path in (("get", "/api/cohort/me"),
                          ("post", "/api/cohort/claim"),
@@ -849,16 +849,17 @@ def test_the_profile_banner_shows_after_the_first_reflection_until_seen(app):
     assert r.get_json() == {"profile_seen": True, "profile_banner": False}
     assert fields() == (True, False)
     user = c.get("/api/dashboard/").get_json()["user"]
-    assert user["cohort"]["role"] == "invited"
-    assert user["cohort"]["code"] == code
+    assert user["cohort"] == {"role": "invited", "code": code,
+                              "profile_seen": True, "profile_banner": False}
+    assert "cohort_waitlist" not in user
     # Accounts outside an invitation: null.
     assert _client(app, "ben").get("/api/dashboard/").get_json()["user"][
         "cohort"] is None
     assert _client(app, "ben").post(
         "/api/cohort/profile-seen").status_code == 404
+    # The founder: nothing of his own here (his are in Admin).
     founder = _client(app, "peter").get("/api/dashboard/").get_json()["user"]
-    assert founder["cohort"]["role"] == "founder"
-    assert founder["cohort"]["code"] is None
+    assert founder["cohort"] is None
 
 
 # ── The free period ─────────────────────────────────────────────────────
@@ -881,7 +882,7 @@ def test_the_subscription_gate_lets_a_live_invitee_in_until_free_until(app):
     assert write().status_code == 402
     assert c.get("/api/cohort/me").status_code == 200
     assert c.get(f"/api/invitation/{code}").status_code == 200
-    assert c.get("/api/letter-assets/previews").status_code == 200
+    assert c.get(f"/api/invitation/{code}/previews").status_code == 200
     assert c.post("/api/cohort/reflection/start",
                   json={"mode": "text"}).status_code == 402
 
@@ -896,8 +897,7 @@ def test_the_subscription_gate_lets_a_live_invitee_in_until_free_until(app):
     assert background() == (True, True)
     dash = c.get("/api/dashboard/").get_json()["user"]
     assert dash["subscription"]["state"] == "set_by_hand"
-    assert dash["subscription"]["cohort_free_until"] == (
-        date.today() + timedelta(days=14)).isoformat()
+    assert "cohort_free_until" not in dash["subscription"]
     assert dash["cohort"]["role"] == "invited"
     # The free period ends.
     cohort = _db.session.get(Cohort, cid)
@@ -931,7 +931,7 @@ def test_an_invitee_who_pays_keeps_their_own_subscription(app):
     assert mara.cohort_free_access is False
     sub = _client(app, "mara").get("/api/dashboard/").get_json()[
         "user"]["subscription"]
-    assert sub["state"] == "active" and sub["cohort_free_until"] is None
+    assert sub["state"] == "active"
     app.config["SUBSCRIPTION_SPEND_LIMIT_USD_STANDARD"] = 50.0
     from backend.utils.subscriptions import subscription_spend_limit_usd
     assert subscription_spend_limit_usd(mara) == 50.0
@@ -1374,9 +1374,6 @@ def test_someone_else_signing_in_from_the_link_waits_and_the_founder_is_told(
     assert _db.session.get(User, zed.id).came_through_in_archive is True
     assert LETTER not in json.dumps(notice)
 
-    me = client.get("/api/dashboard/").get_json()["user"]
-    assert me["cohort_waitlist"] == {"cohort": "December letters",
-                                     "founder": "Peter"}
     body = client.get(f"/api/invitation/{code}").get_json()
     assert body["for"] == "mara"
     assert body["viewer"] == {"invited": False, "founder": False,
@@ -1399,7 +1396,6 @@ def test_someone_else_signing_in_from_the_link_waits_and_the_founder_is_told(
         zed = _db.session.get(User, zed.id)
         assert zed.approved and zed.approval_hold_at is None
         assert zed.let_in_at is None
-    assert ch.waitlist_fields(zed) is None
     (row,) = _client(app, "peter").get(
         f"/api/admin/cohorts/{cid}/invitations").get_json()["came_through"]
     assert row["status"] == "let_in"
@@ -1564,12 +1560,69 @@ def test_a_blocked_account_that_came_through_is_never_let_in_from_the_list(
     assert not uma.approved and approval.is_blocked(uma)
 
 
-# ── The letter page's preview cards (server data, never in git) ────────
+# ── Reopen after acceptance, and the founder's own visits ───────────────
+
+def test_a_not_for_me_after_acceptance_can_be_reopened_as_it_was(app):
+    """The founder's Reopen also undoes a "Not for me" given by the account
+    that had accepted the invitation: it is accepted again by that same
+    account, the free period and its ceiling as they were."""
+    from backend.utils import spend
+    app.config["PAYMENTS_ENABLED"] = True
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    assert _claim(app, "mara", code).status_code == 200
+    _reflect(app)
+    claimed_at = _inv(code).claimed_at
+    mara = _user("mara")
+    mara.plan = "free"
+    _db.session.commit()
+    assert _user("mara").plan_set_by_hand
+    assert _client(app, "mara").post(
+        f"/api/invitation/{code}/decline").status_code == 200
+    ch.forget_cohort_cache()
+    assert not _user("mara").plan_set_by_hand
+    iid = _inv(code).id
+    r = _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/invitations/{iid}/reopen")
+    assert r.status_code == 200, r.get_json()
+    row = r.get_json()["invitation"]
+    assert row["declined_at"] is None and row["username"] == "mara"
+    assert row["state"] == "reflection_started"
+    inv = _inv(code)
+    assert inv.user_id == _user("mara").id and inv.claimed_at == claimed_at
+    ch.forget_cohort_cache()
+    assert _user("mara").plan_set_by_hand
+    assert spend.trial_ceiling_start(_user("mara")) == claimed_at
+    me = _client(app, "mara").get("/api/cohort/me").get_json()["invitation"]
+    assert me["letter_private"] == PRIVATE_LETTER and me["state"] != "declined"
+    # Accepted by an account being deleted since: not reopened.
+    assert _client(app, "mara").post(
+        f"/api/invitation/{code}/decline").status_code == 200
+    _user("mara").deleted_at = datetime.utcnow()
+    _db.session.commit()
+    r = _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/invitations/{iid}/reopen")
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "cohort_not_reopenable"
+
+
+def test_the_founder_opening_his_own_link_does_not_mark_it_opened(app):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    r = _client(app, "peter").get(f"/api/invitation/{code}")
+    assert r.status_code == 200 and r.get_json()["state"] == "open"
+    assert _inv(code).first_opened_at is None
+    row = _client(app, "peter").get(
+        f"/api/admin/cohorts/{cid}/invitations").get_json()["invitations"][0]
+    assert row["state"] == "invited"
+    app.test_client().get(f"/api/invitation/{code}")
+    assert _inv(code).first_opened_at is not None
+
+
+# ── The letter page's preview cards (server data, per letter) ───────────
 
 PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00"
        b"\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89")
-
-
 _WRITES = []
 
 
@@ -1590,79 +1643,190 @@ def _assets(app, table=None, files=()):
     return root
 
 
-def test_the_preview_table_comes_from_the_server_file(app):
+# Made-up cards: one for a link in the opening (a testimonial), one for a
+# link in the part written for mara, one for a link only in her private
+# part, one for a link in ben's letter only, and notes.
+OPENING_LINK = "https://x.com/someone/status/1"
+MARA_LINK = "https://twitter.com/Mara/status/2?s=20"
+PRIVATE_LINK = "https://x.com/mara/status/3"
+BEN_LINK = "https://x.com/ben/status/4"
+TABLE = {
+    "links": {
+        "x.com/someone/status/1": {
+            "site": "X", "kind": "post", "handle": "someone",
+            "name": "Some One", "text": "A post.", "date": "Jan 1, 2026",
+            "avatar": "avatar-someone.png", "image": "../secret.png",
+            "quoted": {"name": "Other", "handle": "other",
+                       "text": "Quoted.", "avatar": "avatar-other.jpg"},
+            "script": "<b>dropped</b>", "number": 3,
+        },
+        "x.com/mara/status/2": {"site": "X", "kind": "post",
+                                "handle": "mara", "text": "MARA-PUBLIC-POST",
+                                "avatar": "avatar-mara.png"},
+        "x.com/mara/status/3": {"site": "X", "kind": "post",
+                                "handle": "mara", "text": "MARA-PRIVATE-POST",
+                                "avatar": "avatar-mara-private.png"},
+        "x.com/ben/status/4": {"site": "X", "kind": "post", "handle": "ben",
+                               "text": "BEN-POST", "avatar": "avatar-ben.png"},
+        "x.com/broken": "not an entry",
+    },
+    "notes": {
+        "feeds": {"kind": "note", "text": "like:", "items": [
+            {"text": "an archive", "href": "https://archive.example"},
+            {"text": "a bad link", "href": "javascript:alert(1)"},
+            {"before": "no", "after": "text"},
+        ]},
+        "secret": {"kind": "note", "text": "MARA-PRIVATE-NOTE"},
+        "other-letter": {"kind": "note", "text": "BEN-NOTE"},
+    },
+}
+PICTURES = [(n, PNG) for n in ("avatar-someone.png", "avatar-mara.png",
+                               "avatar-mara-private.png", "avatar-ben.png")]
+PICTURES.append(("avatar-other.jpg", b"\xff\xd8\xff"))
+
+
+def _letters(app):
+    """mara's letter (a testimonial in the opening, her public post and a
+    note in the part for her, her private post and a note in the private
+    part) and ben's (his own post and note)."""
+    cid = _cohort(app, about=(
+        "Dear @[handle].\n\nWhat people say:\n\n"
+        f'- "It knows me." ([Some One]({OPENING_LINK}))\n'
+        '- "Seen." (someone else)'))
+    mara = _invite(app, cid, letter=(
+        f"You wrote [this]({MARA_LINK}). Read [your feeds](#note-feeds)."),
+        private=f"And [that one]({PRIVATE_LINK}), [a word](#note-secret).")
+    ben = _invite(app, cid, handle="ben", letter=(
+        f"You wrote <{BEN_LINK}>. A [note](#note-other-letter)."),
+        private=None)
+    _assets(app, TABLE, PICTURES)
+    return cid, mara, ben
+
+
+def test_a_letter_gets_only_the_cards_of_its_own_open_part(app):
+    _cid, mara, ben = _letters(app)
     anon = app.test_client()
-    # No folder, no file: no cards, and the page still works.
-    r = anon.get("/api/letter-assets/previews")
+    r = anon.get(f"/api/invitation/{mara}/previews")
     assert r.status_code == 200
-    assert r.get_json() == {"links": {}, "notes": {}}
-    _assets(app, {
-        "links": {
-            "x.com/someone/status/1": {
-                "site": "X", "kind": "post", "handle": "someone",
-                "name": "Some One", "text": "A post.", "date": "Jan 1, 2026",
-                "avatar": "avatar-someone.png", "image": "../secret.png",
-                "quoted": {"name": "Other", "handle": "other",
-                           "text": "Quoted.", "avatar": "avatar-other.jpg"},
-                "script": "<b>dropped</b>", "number": 3,
-            },
-            "x.com/broken": "not an entry",
-        },
-        "notes": {
-            "feeds": {"kind": "note", "text": "like:", "items": [
-                {"text": "an archive", "href": "https://archive.example"},
-                {"text": "a bad link", "href": "javascript:alert(1)"},
-                {"before": "no", "after": "text"},
-            ]},
-        },
-    })
-    body = anon.get("/api/letter-assets/previews").get_json()
+    assert r.headers["Cache-Control"] == "private, no-store"
+    body = r.get_json()
+    assert sorted(body["links"]) == ["x.com/mara/status/2",
+                                     "x.com/someone/status/1"]
+    assert sorted(body["notes"]) == ["feeds"]
+    text = r.get_data(as_text=True)
+    # Nothing of her private part, nothing of ben's letter.
+    for word in ("MARA-PRIVATE-POST", "MARA-PRIVATE-NOTE", "BEN-POST",
+                 "BEN-NOTE", "avatar-ben", "avatar-mara-private"):
+        assert word not in text, word
     entry = body["links"]["x.com/someone/status/1"]
-    assert entry["avatar"] == "/api/letter-assets/pictures/avatar-someone.png"
+    assert entry["avatar"] == (
+        f"/api/invitation/{mara}/assets/avatar-someone.png")
     assert "image" not in entry   # not one plain file name
     assert entry["quoted"]["avatar"] == (
-        "/api/letter-assets/pictures/avatar-other.jpg")
+        f"/api/invitation/{mara}/assets/avatar-other.jpg")
     assert "script" not in entry and "number" not in entry
-    assert entry["text"] == "A post."
-    assert "x.com/broken" not in body["links"]
-    items = body["notes"]["feeds"]["items"]
-    assert items == [{"text": "an archive", "href": "https://archive.example"},
-                     {"text": "a bad link"}]
+    assert body["notes"]["feeds"]["items"] == [
+        {"text": "an archive", "href": "https://archive.example"},
+        {"text": "a bad link"}]
+    # Ben's own letter: his cards and the opening's.
+    body = anon.get(f"/api/invitation/{ben}/previews").get_json()
+    assert sorted(body["links"]) == ["x.com/ben/status/4",
+                                     "x.com/someone/status/1"]
+    assert sorted(body["notes"]) == ["other-letter"]
+    # Someone else signed in, the founder, mara before she accepts: the
+    # same open part only.
+    for who in ("ben", "peter", "mara"):
+        text = _client(app, who).get(
+            f"/api/invitation/{mara}/previews").get_data(as_text=True)
+        assert "MARA-PRIVATE" not in text, who
+    # An unknown code, as anywhere else.
+    r = anon.get("/api/invitation/nope/previews")
+    assert r.status_code == 404 and r.get_json() == {"error": "Not found"}
+
+
+def test_the_private_parts_cards_only_for_the_account_that_accepted(app):
+    _cid, mara, _ben = _letters(app)
+    assert _claim(app, "mara", mara).status_code == 200
+    c = _client(app, "mara")
+    body = c.get(f"/api/invitation/{mara}/previews").get_json()
+    assert sorted(body["links"]) == ["x.com/mara/status/2",
+                                     "x.com/mara/status/3",
+                                     "x.com/someone/status/1"]
+    assert sorted(body["notes"]) == ["feeds", "secret"]
+    assert c.get(f"/api/invitation/{mara}/assets/avatar-mara-private.png"
+                 ).status_code == 200
+    # Accepted: the letter is no longer at the link, nor its cards.
+    for client in (app.test_client(), _client(app, "ben"),
+                   _client(app, "peter")):
+        assert client.get(f"/api/invitation/{mara}/previews").get_json() == {
+            "links": {}, "notes": {}}
+        assert client.get(f"/api/invitation/{mara}/assets/avatar-mara.png"
+                          ).status_code == 404
+
+
+def test_no_picture_by_guessing_its_name(app):
+    _cid, mara, ben = _letters(app)
+    anon = app.test_client()
+    r = anon.get(f"/api/invitation/{mara}/assets/avatar-mara.png")
+    assert r.status_code == 200 and r.data == PNG
+    assert r.mimetype == "image/png"
+    assert "private" in r.headers["Cache-Control"]
+    assert "max-age=3600" in r.headers["Cache-Control"]
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+    # A picture of the private part, of another letter, or of no card.
+    for name in ("avatar-mara-private.png", "avatar-ben.png",
+                 "previews.json", "secret.png", "missing.png"):
+        assert anon.get(f"/api/invitation/{mara}/assets/{name}"
+                        ).status_code == 404, name
+    assert anon.get(f"/api/invitation/{ben}/assets/avatar-ben.png"
+                    ).status_code == 200
+    assert anon.get("/api/invitation/nope/assets/avatar-mara.png"
+                    ).status_code == 404
+    # The old routes for the whole table and any picture are gone.
+    assert anon.get("/api/letter-assets/previews").status_code == 404
+    assert anon.get(
+        "/api/letter-assets/pictures/avatar-mara.png").status_code == 404
+
+
+def test_a_missing_broken_or_oversized_table_shows_no_cards(app, monkeypatch):
+    cid = _cohort(app, about=f"See [this]({OPENING_LINK}).")
+    code = _invite(app, cid)
+    anon = app.test_client()
+    url = f"/api/invitation/{code}/previews"
+    assert anon.get(url).get_json() == {"links": {}, "notes": {}}
+    _assets(app, TABLE)
+    assert list(anon.get(url).get_json()["links"]) == [
+        "x.com/someone/status/1"]
     # A changed file is read again.
-    _assets(app, {"links": {}, "notes": {"one": {"kind": "note",
-                                                 "text": "Hi."}}})
-    body = anon.get("/api/letter-assets/previews").get_json()
-    assert body == {"links": {}, "notes": {"one": {"kind": "note",
-                                                   "text": "Hi."}}}
-    # A broken file: no cards, no error.
-    _assets(app, "{not json")
-    r = anon.get("/api/letter-assets/previews")
-    assert r.status_code == 200 and r.get_json() == {"links": {}, "notes": {}}
+    _assets(app, {"links": {}, "notes": {}})
+    assert anon.get(url).get_json() == {"links": {}, "notes": {}}
+    for broken in ("{not json", "[" * 100_000 + "]" * 100_000):
+        _assets(app, broken)
+        r = anon.get(url)
+        assert r.status_code == 200, broken[:10]
+        assert r.get_json() == {"links": {}, "notes": {}}
+    from backend.utils import letter_assets
+    monkeypatch.setattr(letter_assets, "MAX_PREVIEWS_BYTES", 10)
+    _assets(app, TABLE)
+    assert anon.get(url).get_json() == {"links": {}, "notes": {}}
 
 
-def test_pictures_are_served_by_one_plain_file_name_only(app, tmp_path):
-    root = _assets(app, files=[("avatar-someone.png", PNG),
-                               ("notes.txt", b"text"),
-                               ("Upper.JPG", b"\xff\xd8\xff")])
+def test_picture_files_are_checked_strictly(app, tmp_path):
+    root = _assets(app, files=[("avatar-someone.png", PNG)])
     (tmp_path / "outside.png").write_bytes(PNG)
     os.symlink(str(tmp_path / "outside.png"), os.path.join(root, "link.png"))
     os.makedirs(os.path.join(root, "sub"))
     with open(os.path.join(root, "sub", "in-sub.png"), "wb") as f:
         f.write(PNG)
-    anon = app.test_client()
-    r = anon.get("/api/letter-assets/pictures/avatar-someone.png")
-    assert r.status_code == 200 and r.data == PNG
-    assert r.mimetype == "image/png"
-    assert "max-age=3600" in r.headers["Cache-Control"]
-    assert r.headers["X-Content-Type-Options"] == "nosniff"
-    assert anon.get("/api/letter-assets/pictures/Upper.JPG").status_code == 200
-    for bad in ("notes.txt", "missing.png", "link.png", "..%2Foutside.png",
-                "sub%2Fin-sub.png", ".hidden.png", "a..png", "previews.json"):
-        assert anon.get(f"/api/letter-assets/pictures/{bad}"
-                        ).status_code == 404, bad
-    assert anon.get("/api/letter-assets/pictures/sub/in-sub.png"
-                    ).status_code == 404
-    from backend.utils.letter_assets import picture_path
+    from backend.utils.letter_assets import picture_path, preview_key
+    assert picture_path(app.config, "avatar-someone.png")
     for bad in ("../outside.png", "/etc/passwd", "sub/in-sub.png", "",
-                None, "x.png\x00.txt"):
+                None, "x.png\x00.txt", "link.png", ".hidden.png", "a..png",
+                "notes.txt"):
         assert picture_path(app.config, bad) is None, bad
+    # The same keys as the web app's previewKey.
+    assert preview_key("https://www.twitter.com/SomeOne/") == "x.com/someone"
+    assert preview_key("https://mobile.x.com/A/status/1?s=2#x") == (
+        "x.com/a/status/1")
+    assert preview_key("https://example.com/Path/") == "example.com/Path"
+    assert preview_key("javascript:alert(1)") is None

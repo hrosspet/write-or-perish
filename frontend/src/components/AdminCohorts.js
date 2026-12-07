@@ -145,9 +145,12 @@ export function invitationActions(inv) {
   return {
     close: live,
     editLetter: live && !claimed,
-    // A "Not for me" given before anyone accepted the invitation can be
-    // undone: the link shows the letter again.
-    reopen: !!inv.declined_at && !inv.closed_at && !claimed,
+    // A "Not for me" can be undone: given before anyone accepted the
+    // invitation, the link shows the letter again; given by the account
+    // that had accepted it, that account has it again, as it was (not
+    // when that account is gone or being deleted).
+    reopen: !!inv.declined_at && !inv.closed_at
+      && (!claimed || (!!inv.username && !inv.account_deleted)),
   };
 }
 
@@ -213,7 +216,6 @@ function CohortForm({ cohort, onSaved, freeDays }) {
       <h2 style={h2Style}>{cohort ? cohort.name : 'New cohort'}</h2>
       {cohort && (
         <p style={hintStyle}>
-          Short name: {cohort.slug}.{' '}
           {Object.keys(cohort.state_counts || {}).length > 0
             ? Object.entries(cohort.state_counts)
               .map(([state, n]) => `${n} ${(STATE_LABELS[state] || state).toLowerCase()}`)

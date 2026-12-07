@@ -8,14 +8,15 @@ docs/experiments/FIRST-LETTERS.md.
 * cohort_admin_bp (/api/admin/cohorts): the founder's routes. They answer
   states, timestamps and the founder's own letters: never a node's text,
   never the id of the reflection.
-* letter_assets_bp (/api/letter-assets): the letter page's preview cards
-  and their pictures, read from the server's LETTER_ASSETS_DIR.
+
+A letter's preview cards and their pictures are routes/letter_cards.py
+(also under /api/invitation), served per letter.
 
 Nobody but the author gets a path to the reflection.
 """
 from datetime import date, datetime
 
-from flask import Blueprint, current_app, jsonify, request, send_file
+from flask import Blueprint, current_app, jsonify, request
 from flask_login import current_user
 
 from backend.extensions import db
@@ -26,7 +27,6 @@ from backend.utils.timefmt import iso_utc
 invitation_bp = Blueprint("cohort_invitation_bp", __name__)
 cohort_bp = Blueprint("cohort_bp", __name__)
 cohort_admin_bp = Blueprint("cohort_admin_bp", __name__)
-letter_assets_bp = Blueprint("letter_assets_bp", __name__)
 
 # ── Heuristics (named in docs/experiments/FIRST-LETTERS.md) ─────────────
 # Each part of a letter (opening, the part for the person, the private
@@ -35,11 +35,9 @@ MAX_LETTER_CHARS = 20_000
 MAX_ABOUT_CHARS = 20_000
 # The question the private reflection opens with.
 MAX_FIRST_QUESTION_CHARS = 2_000
-# The cohort's name (the NavBar link and Admin's list show it).
+# The cohort's name (Admin's list shows it).
 MAX_NAME_CHARS = 60
 MAX_FOUNDER_NAME_CHARS = 64
-# How long a browser keeps a preview picture before it asks again.
-PICTURE_MAX_AGE_SECONDS = 3600
 
 LETTER_EMPTY = "The letter is empty. Write at least one of its parts."
 
@@ -49,7 +47,6 @@ def _not_found():
 
 
 @invitation_bp.before_request
-@letter_assets_bp.before_request
 def _public_gate():
     if not ch.cohort_enabled():
         return _not_found()
@@ -183,10 +180,7 @@ def _me_json(inv):
         "state": ch.invitation_state(inv),
         "cohort": {
             "name": cohort.name,
-            "slug": cohort.slug,
             "founder": ch.founder_name(cohort),
-            "free_until": (cohort.free_until.isoformat()
-                           if cohort.free_until else None),
         },
         "opening": ch.opening_of(inv, cohort),
         "letter": inv.get_letter(),
@@ -217,15 +211,19 @@ def _my_live_invitation():
 
 @invitation_bp.route("/<code>", methods=["GET"])
 def get_invitation(code):
-    """The letter page. The first opening is kept as a time, and each one
-    in the reading record (utils/letter_tracking: when, the invitation's
-    state, and whether the reader was signed out, the invited account or
-    another; nothing else about the visitor). Once accepted the letter is
-    no longer served here (the person reads it through /api/cohort/me)."""
+    """The letter page. The first opening is kept as a time (not when the
+    founder opens his own link), and each one in the reading record
+    (utils/letter_tracking: when, the invitation's state, and whether the
+    reader was signed out, the invited account or another; nothing else
+    about the visitor, and nothing of the founder's). Once accepted the
+    letter is no longer served here (the person reads it through
+    /api/cohort/me)."""
     inv = ch.invitation_by_code(code)
     if inv is None:
         return _no_store(_not_found()[0]), 404
-    if inv.first_opened_at is None:
+    if inv.first_opened_at is None and not (
+            current_user.is_authenticated
+            and ch.is_founder_of(inv, current_user)):
         inv.first_opened_at = _now()
         db.session.commit()
     cohort = db.session.get(Cohort, inv.cohort_id)
@@ -331,46 +329,13 @@ def join_waitlist(code):
     return _no_store(jsonify({"viewer": _viewer_json(inv)})), 200
 
 
-# ── The letter page's preview cards ─────────────────────────────────────
-
-@letter_assets_bp.route("/previews", methods=["GET"])
-def letter_previews():
-    """The cards for links and notes in letters: {"links", "notes"}, read
-    from the server's previews.json (utils/letter_assets). Empty when
-    there is none; the page then shows no cards."""
-    from backend.utils.letter_assets import preview_table
-    response = jsonify(preview_table(current_app.config))
-    response.headers["X-Robots-Tag"] = "noindex, nofollow"
-    response.headers["Cache-Control"] = "no-cache"
-    return response, 200
-
-
-@letter_assets_bp.route("/pictures/<name>", methods=["GET"])
-def letter_picture(name):
-    """A picture a card names, from LETTER_ASSETS_DIR: one plain file
-    name with an allowed extension, inside the directory; anything else
-    is 404."""
-    from backend.utils.letter_assets import picture_path
-    path = picture_path(current_app.config, name)
-    if path is None:
-        return _not_found()
-    response = send_file(path, max_age=PICTURE_MAX_AGE_SECONDS,
-                         conditional=True)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Robots-Tag"] = "noindex, nofollow"
-    return response
-
-
 # ── The invited person ──────────────────────────────────────────────────
 
 @cohort_bp.route("/me", methods=["GET"])
 def me():
     inv = ch.invitation_for_user(current_user.id)
-    owned = ch.owned_cohorts(current_user.id)
     return jsonify({
         "invitation": _me_json(inv) if inv is not None else None,
-        "owner_of": [{"id": c.id, "name": c.name, "slug": c.slug}
-                     for c in owned],
     }), 200
 
 
@@ -576,7 +541,6 @@ def _admin_cohort_json(cohort):
         counts[state] = counts.get(state, 0) + 1
     return {
         "id": cohort.id,
-        "slug": cohort.slug,
         "name": cohort.name,
         # The letter template: the opening of every new invitation.
         "about": cohort.about,
@@ -679,16 +643,8 @@ def admin_create_cohort():
     cohort = Cohort(owner_user_id=current_user.id)
     try:
         _apply_cohort_fields(cohort, data, creating=True)
-        slug = _text(data, "slug", 64)
     except _BadField as e:
         return jsonify({"error": str(e)}), 400
-    if slug is not None:
-        import re
-        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", slug):
-            return jsonify({"error": "slug can hold a-z, 0-9 and -."}), 400
-        if Cohort.query.filter_by(slug=slug).first() is not None:
-            return jsonify({"error": "That slug is taken."}), 409
-    cohort.slug = slug or ch.slugify(cohort.name)
     db.session.add(cohort)
     db.session.commit()
     return jsonify({"cohort": _admin_cohort_json(cohort)}), 201
@@ -870,18 +826,30 @@ def admin_update_invitation(cohort_id, invitation_id):
     methods=["POST"])
 @_error_answers
 def admin_reopen(cohort_id, invitation_id):
-    """Undo a "Not for me" given before anyone accepted the invitation (a
-    click by mistake): the link shows the letter again. An invitation
-    accepted once, or closed by the founder, stays as it is. Loore tells
-    nobody."""
+    """Undo a "Not for me" (a click by mistake). Given before anyone
+    accepted the invitation: the link shows the letter again. Given by the
+    account that had accepted it: the invitation is accepted again by that
+    same account, as it was, its free period too (its ceiling still
+    counts from the first acceptance). Not for a closed invitation, nor
+    when the account that accepted it is gone or being deleted, or has
+    accepted another invitation since. Loore tells nobody."""
     cohort, inv = _owned_invitation_or_404(cohort_id, invitation_id)
-    if inv.declined_at is None or inv.closed_at is not None \
-            or ch.is_claimed(inv):
-        return jsonify({"error": "Only an invitation declined before anyone "
-                                 "accepted it can be reopened.",
-                        "code": "cohort_not_reopenable"}), 409
+    refused = jsonify({"error": "This invitation can't be reopened.",
+                       "code": "cohort_not_reopenable"}), 409
+    if inv.declined_at is None or inv.closed_at is not None:
+        return refused
+    if ch.is_claimed(inv):
+        user = db.session.get(User, inv.user_id) if inv.user_id else None
+        other = ch.invitation_for_user(user.id) if user else None
+        if user is None or user.deleted_at is not None or (
+                other is not None and other.id != inv.id
+                and ch.is_live(other)):
+            return refused
     inv.declined_at = None
     db.session.commit()
+    if inv.user_id is not None:
+        # The free period's ceiling applies again at once.
+        _reconcile_free_ceiling([inv.user_id])
     return jsonify({"invitation": _admin_invitation_json(inv, cohort)}), 200
 
 
