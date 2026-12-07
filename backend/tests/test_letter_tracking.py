@@ -233,6 +233,64 @@ def test_the_endpoint_answers_the_same_whatever_it_is_sent(tapp, monkeypatch):
     assert _events(code)[-1].kind == "accepted"
 
 
+def test_a_link_counts_only_in_the_parts_the_reader_may_read(tapp):
+    """As for the cards (utils/cohort.letter_texts_for): the private part's
+    links are this letter's only for the account that accepted it, so an
+    event naming one is kept from it and from nobody else. The answer is
+    the same 204 either way."""
+    cid = _cohort(tapp)
+    _assets(tapp, {"notes": {"hidden": {"kind": "note", "items": [
+        {"text": "a page", "href": "https://card.example/in-private"}]}}})
+    code = _invite(tapp, cid, letter="See https://public.example/a.",
+                   private=("Only for you: https://private.example/b and "
+                            "[this](#note-hidden)."))
+    events = [{"kind": "link_clicked", "detail": {"link": link}}
+              for link in ("public.example/a", "private.example/b",
+                           "card.example/in-private")]
+    events.append({"kind": "note_opened", "detail": {"note": "hidden"}})
+    anon = tapp.test_client()
+    for client in (anon, _client(tapp, "ben"), _client(tapp, "mara")):
+        r = _post(client, code, events)
+        assert (r.status_code, r.data) == (204, b"")
+    # Signed out, someone else, and the invited account before accepting.
+    assert [(e.reader, e.detail["link"]) for e in _events(code)] == [
+        ("signed_out", "public.example/a"), ("other", "public.example/a"),
+        ("invited", "public.example/a")]
+    _claim(tapp, "mara", code)
+    _post(_client(tapp, "mara"), code, events)
+    assert [e.detail.get("link") or e.detail.get("note")
+            for e in _events(code)[4:]] == [
+        "public.example/a", "private.example/b", "card.example/in-private",
+        "hidden"]
+    # Once accepted the letter is not served at its link: a signed-out
+    # reader meets none of its links.
+    _post(anon, code, events)
+    assert len(_events(code)) == 8
+
+
+def test_after_the_founders_reopen_the_line_says_so(tapp):
+    cid = _cohort(tapp)
+    code = _invite(tapp, cid)
+    _claim(tapp, "mara", code)
+    assert _client(tapp, "mara").post(
+        f"/api/invitation/{code}/decline").status_code == 200
+    line = _timeline(tapp, cid, code)["summary"]
+    assert (line["chose"], line["reopened"]) == ("decline", False)
+    r = _client(tapp, "peter").post(
+        f"/api/admin/cohorts/{cid}/invitations/{_inv(code).id}/reopen")
+    assert r.status_code == 200, r.get_json()
+    line = _timeline(tapp, cid, code)["summary"]
+    assert (line["chose"], line["reopened"]) == ("decline", True)
+    # She goes on: the record keeps both, the line her latest choice.
+    _post(_client(tapp, "mara"), code, [
+        {"kind": "choice", "detail": {"button": "text", "verb": "reflect"}}])
+    tl = _timeline(tapp, cid, code)
+    assert (tl["summary"]["chose"], tl["summary"]["reopened"]) == (
+        "text", False)
+    assert [e["kind"] for e in tl["events"]][-3:] == [
+        "accepted", "declined", "choice"]
+
+
 def test_the_choice_at_the_end_is_the_invited_accounts(tapp):
     cid = _cohort(tapp)
     code = _invite(tapp, cid)

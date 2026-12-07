@@ -18,9 +18,10 @@ Three sources:
   fetched, Sign in with X started from it, the return from X and as
   whom, accepted, declined, the reflection started;
 * the letter page, through one public endpoint for the invitation's code
-  (accept_browser_events): allow-listed kinds, each detail checked
-  (a link must be one of this letter's links, numbers are small), a cap
-  on the batch, the body and the events per invitation;
+  (accept_browser_events): allow-listed kinds, each detail checked (a
+  link must be in the parts of this letter the reader may read, as for
+  its cards; numbers are small), a cap on the batch, the body and the
+  events per invitation;
 * the Voice and Text pages of the reflection thread, signed in as the
   invited account (accept_reflection_signal): "Loore's reply heard to its
   end", "recording started", "a text draft started".
@@ -39,7 +40,6 @@ import json
 import logging
 import re
 from datetime import datetime, time, timedelta
-from urllib.parse import quote, urlsplit
 
 from sqlalchemy import func, or_
 
@@ -173,52 +173,33 @@ def record_by_code(code, kind, detail=None, *, user=CURRENT):
 
 # ── The letter's own links ──────────────────────────────────────────────
 
-_URL = re.compile(r"https?://[^\s<>()\[\]{}\"'`]+", re.IGNORECASE)
-_NOTE = re.compile(r"#note-([A-Za-z0-9_.-]{1,64})")
-_PATH_SAFE = "/:@!$&'()*+,;=-._~%"
-
-
 def preview_key(href):
-    """A link's key as the letter page makes it (letterLinks.previewKey):
-    the host without www./mobile., twitter.com as x.com, the path without
-    a trailing slash, no query or fragment, X paths in lower case. None
-    for anything but an http(s) URL."""
+    """A link's key as the letter page makes it (letterLinks.previewKey;
+    utils/letter_assets.preview_key, the cards' own): the host without
+    www./mobile., twitter.com as x.com, the path without a trailing
+    slash, no query or fragment, X paths in lower case. None for anything
+    but an http(s) URL."""
+    from backend.utils.letter_assets import preview_key as card_key
     if not isinstance(href, str):
         return None
-    try:
-        parts = urlsplit(href.strip())
-        host = (parts.hostname or "").lower()
-    except ValueError:
-        return None
-    if parts.scheme.lower() not in ("http", "https") or not host:
-        return None
-    host = re.sub(r"^(www|mobile)\.", "", host)
-    if host == "twitter.com":
-        host = "x.com"
-    path = quote(parts.path, safe=_PATH_SAFE).rstrip("/")
-    if host == "x.com":
-        path = path.lower()
-    return f"{host}{path}"
+    return card_key(href.strip())
 
 
-def letter_links(inv):
-    """(link keys, note names) of *inv*'s letter: the links in its three
-    parts and in the cards of its notes, and the notes it names. The
-    founder's own letter is read, only to compare keys with it; nothing
-    of it is stored."""
+def letter_links(inv, user):
+    """(link keys, note names) that *user* (None: signed out) may have
+    met on *inv*'s letter: the links in the parts of it the caller may
+    read (utils/cohort.letter_texts_for, the same parts the caller gets
+    cards for, so the covered part's links are never among them for
+    anyone else), the notes those parts name, and the links in the cards
+    of those notes. The founder's own letter is read, only to compare
+    keys with it; nothing of it is stored."""
     from flask import current_app
-    from backend.utils.letter_assets import preview_table
-    text = "\n".join((ch.opening_of(inv), inv.get_letter(),
-                      inv.get_letter_private()))
-    keys = set()
-    for url in _URL.findall(text):
-        key = preview_key(url.rstrip(".,;:!?"))
-        if key:
-            keys.add(key)
-    notes = set(_NOTE.findall(text))
-    table = preview_table(current_app.config) or {}
-    for name in notes:
-        entry = (table.get("notes") or {}).get(name) or {}
+    from backend.utils import letter_assets as la
+    texts = ch.letter_texts_for(inv, user)
+    # The cards' own reading of a letter's links and notes.
+    keys, notes = la._keys_and_notes(texts)
+    cards = la.cards_for(la.preview_table(current_app.config), texts)
+    for entry in cards["notes"].values():
         for item in entry.get("items") or []:
             key = preview_key(item.get("href"))
             if key:
@@ -253,14 +234,15 @@ class _Letter:
     """The letter's links, read once per request and only when an event
     names one."""
 
-    def __init__(self, inv):
+    def __init__(self, inv, user):
         self.inv = inv
+        self.user = user
         self._links = None
 
     def links(self):
         if self._links is None:
             try:
-                self._links = letter_links(self.inv)
+                self._links = letter_links(self.inv, self.user)
             except Exception:  # noqa: BLE001 - no links: nothing matches
                 logger.exception("Letter links not read for invitation %s",
                                  self.inv.id)
@@ -392,7 +374,7 @@ def _accept_browser_events(code, raw, user):
     if reader is None:
         return 0
     room = _room(inv.id)
-    letter = _Letter(inv)
+    letter = _Letter(inv, user)
     now = datetime.utcnow()
     rows = []
     for event in events:
@@ -699,6 +681,10 @@ def summary(inv, events, reflection=None):
             chose = e["detail"].get("mode") or chose
     if chose is None and inv.declined_at:
         chose = "decline"
+    # The founder's Reopen undoes a "Not for me" (also one given after
+    # acceptance): the choice stays in the record, and the line says the
+    # invitation is open again.
+    reopened = chose == "decline" and inv.declined_at is None
     previews = {e["detail"].get("link") for e in listed
                 if e["kind"] == "preview_shown"}
     previews |= {"note:" + str(e["detail"].get("note")) for e in listed
@@ -711,6 +697,7 @@ def summary(inv, events, reflection=None):
         "seconds": seconds,
         "sign_in": sign_in,
         "chose": chose,
+        "reopened": reopened,
         "previews": len(previews),
         "clicks": kinds.count("link_clicked"),
         "quotes": quotes,

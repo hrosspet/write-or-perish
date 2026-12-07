@@ -66,7 +66,11 @@ export function summaryLine(s, handle) {
     else if (s.sign_in.started) bits.push('pressed Sign in, not back');
     if (s.sign_in.other) bits.push(`${s.sign_in.other} other ${s.sign_in.other === 1 ? 'account' : 'accounts'} signed in`);
   }
-  if (s.chose) bits.push(s.chose === 'decline' ? 'chose Not for me' : `chose ${s.chose}`);
+  if (s.chose) {
+    bits.push(s.chose === 'decline'
+      ? `chose Not for me${s.reopened ? ' (reopened since)' : ''}`
+      : `chose ${s.chose}`);
+  }
   if (s.writes !== null && s.writes !== undefined) {
     bits.push(`${s.writes} ${s.writes === 1 ? 'turn' : 'turns'}${s.voice ? ` (${s.voice} by voice)` : ''}`);
   }

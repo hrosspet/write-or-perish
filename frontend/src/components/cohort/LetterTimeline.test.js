@@ -37,7 +37,9 @@ test('the line says how it went, in a few words', () => {
     ...SUMMARY, read_to: null, seconds: { signed_out: 40, invited: 0, other: 0 },
     sign_in: { started: 1, invited: false, other: 0 }, chose: null, writes: null,
   }, 'mara')).toBe('Opened 3× · 40 s · pressed Sign in, not back');
-  expect(summaryLine({ ...SUMMARY, chose: 'decline' }, 'mara')).toContain('chose Not for me');
+  expect(summaryLine({ ...SUMMARY, chose: 'decline' }, 'mara')).toContain('chose Not for me ·');
+  expect(summaryLine({ ...SUMMARY, chose: 'decline', reopened: true }, 'mara'))
+    .toContain('chose Not for me (reopened since)');
 });
 
 test('each event is a sentence', () => {
