@@ -790,6 +790,10 @@ def create_app():
     app.register_blueprint(cohort_admin_bp, url_prefix="/api/admin/cohorts")
     app.register_blueprint(letter_assets_bp,
                            url_prefix="/api/letter-assets")
+    # The letter screen (COHORT_V1): drafts of letters from prepared
+    # material, under the founder's cohorts.
+    from backend.routes.letter_drafts import letter_drafts_bp
+    app.register_blueprint(letter_drafts_bp, url_prefix="/api/admin/cohorts")
 
     # --------------------------------------------------------------------
     # Voice‑mode media blueprint – serves audio files in dev & tests.

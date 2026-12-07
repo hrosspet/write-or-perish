@@ -1,0 +1,1037 @@
+"""First letters' letter screen (COHORT_V1): a letter drafted from a
+prepared account, reviewed, edited and submitted as an invitation.
+
+peter is an admin and the founder. "rowan_k" (X id 700) is a prepared
+account nobody signed in to: pre-filled public tweets, a profile and an
+inferred intentions list a model made. The handles, tweets and texts are
+made up. No test makes a network or model request: the Community
+Archive, the bucket, the Celery tasks and the Anthropic batch helpers are
+stubbed; in-memory SQLite, ENCRYPTION_DISABLED.
+"""
+import hashlib
+import os
+import sys
+from datetime import datetime, timedelta
+from unittest.mock import MagicMock
+
+os.environ["ENCRYPTION_DISABLED"] = "true"
+os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+os.environ.setdefault("SECRET_KEY", "test-secret")
+os.environ.setdefault("TWITTER_API_KEY", "fake")
+os.environ.setdefault("TWITTER_API_SECRET", "fake")
+
+sys.modules.setdefault("celery", MagicMock())
+sys.modules.setdefault("celery.utils", MagicMock())
+sys.modules.setdefault("celery.utils.log", MagicMock())
+sys.modules.setdefault("celery.result", MagicMock())
+sys.modules.setdefault("ffmpeg", MagicMock())
+
+import pytest  # noqa: E402
+from flask import Flask  # noqa: E402
+
+for _mod in ["flask_login", "backend.models", "backend.extensions"]:
+    if _mod in sys.modules and isinstance(sys.modules[_mod], MagicMock):
+        del sys.modules[_mod]
+
+import flask_login as _real_flask_login          # noqa: E402
+from backend.extensions import db as _db         # noqa: E402
+from backend.models import (                     # noqa: E402
+    APICostLog, Cohort, CohortInvitation, Draft, LetterDraft, Node,
+    NodeVersion, PrefillBundleLoad, User, UserArtifact, UserProfile,
+    UserPrompt,
+)
+import backend.models as _real_backend_models    # noqa: E402
+from backend.utils import letter_drafts as ld    # noqa: E402
+from backend.utils import letter_output as lo    # noqa: E402
+
+X_ID = "700"
+HANDLE = "Rowan_K"
+
+PROFILE = """### SURFACE MAP
+Rowan builds small boat kits.
+
+### SHADOW MAP
+SHADOW-WORDS that must never reach the letter.
+
+### LIGHT MAP
+Rowan teaches strangers to sail."""
+
+INTENTIONS = "# Intentions\n\n## Sail across\n- [ ] a first long trip"
+
+OUTPUT = """### 1. Tweet to reply under
+1. 2026-12-01 — "Which knot holds best?" (id 11)
+
+---
+
+### 2. Notes for Peter's first message
+- What occupies them: kits.
+
+### 3. The letter, whole, in reading order
+
+**[Opening, same for everyone]**
+
+Dear @Rowan_K,
+
+I'm writing to you.
+
+---
+
+**[For you, public]**
+
+@Rowan_K, you have spent years on boats.
+
+**[For you, covered]**
+
+You make the water less frightening for others.
+
+**[Closing]**
+
+I would like you to try it.
+
+Sage
+
+---
+
+**Read through:** It reads as one letter.
+
+---
+
+### 4. The question for private reflection
+
+**Candidate 1:**
+
+**Question:** What do you want the next boat to teach you?
+
+**What it rests on:** three tweets.
+
+---
+
+**Candidate 2:**
+
+**Question:** Whom do you build for when nobody buys?
+
+**What it rests on:** two threads.
+
+---
+
+**Candidate 3:**
+
+**Question:** What would a slow year on the water ask of you?
+
+---
+
+**My pick:** Candidate 2.
+
+**Reasons:** It is alive now.
+
+---
+
+### 5. Evidence and confidence
+High."""
+
+
+def _make_app():
+    from flask_login import LoginManager
+
+    app = Flask(__name__)
+    app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///:memory:"
+    app.config["SECRET_KEY"] = "test-secret"
+    app.config["TESTING"] = True
+    app.config["PUBLIC_BASE_URL"] = "https://loore.org"
+    app.config["DEFAULT_LLM_MODEL"] = "claude-opus-5.5"
+    app.config["TWITTER_API_KEY"] = "fake"
+    app.config["TWITTER_API_SECRET"] = "fake"
+    app.config["ANTHROPIC_API_KEY"] = "test-key-not-real"
+    app.config["SUPPORTED_MODELS"] = {
+        "claude-opus-4.5": {"provider": "anthropic",
+                            "api_model": "claude-opus-4-5-20251101",
+                            "input_price_per_mtok": 5.0,
+                            "output_price_per_mtok": 25.0},
+        "gpt-5": {"provider": "openai", "api_model": "gpt-5"},
+    }
+    _db.init_app(app)
+    login_manager = LoginManager(app)
+
+    @app.before_request
+    def _fresh_login():
+        from flask import g
+        g.pop("_login_user", None)
+
+    @login_manager.user_loader
+    def load_user(user_id):
+        return User.query.get(int(user_id))
+
+    from backend.routes.cohort import cohort_admin_bp
+    from backend.routes.letter_drafts import letter_drafts_bp
+    from backend.routes.prompts import prompts_bp
+    app.register_blueprint(cohort_admin_bp, url_prefix="/api/admin/cohorts")
+    app.register_blueprint(letter_drafts_bp, url_prefix="/api/admin/cohorts")
+    app.register_blueprint(prompts_bp, url_prefix="/api/prompts")
+    return app
+
+
+@pytest.fixture
+def app():
+    _affected = lambda k: (  # noqa: E731
+        k == "flask_login" or k.startswith("backend.routes")
+        or k == "backend.models")
+    saved = {k: sys.modules[k] for k in list(sys.modules) if _affected(k)}
+    sys.modules["flask_login"] = _real_flask_login
+    sys.modules["backend.models"] = _real_backend_models
+    for _k in [k for k in list(sys.modules) if k.startswith("backend.routes")]:
+        del sys.modules[_k]
+
+    app = _make_app()
+    with app.app_context():
+        _db.create_all()
+        _db.session.add_all([
+            User(username="peter", default_ai_usage="chat", approved=True,
+                 is_admin=True, email="peter@example.com"),
+            User(username="olga", default_ai_usage="chat", approved=True,
+                 is_admin=True, email="olga@example.com"),
+            User(username="eve", default_ai_usage="chat", approved=True,
+                 email="eve@example.com"),
+        ])
+        _db.session.commit()
+        app.config["COHORT_V1"] = True
+        app.config["PAYMENTS_ENABLED"] = False
+        yield app
+        _db.session.remove()
+        _db.drop_all()
+
+    for k in [k for k in list(sys.modules) if _affected(k)]:
+        del sys.modules[k]
+    sys.modules.update(saved)
+
+
+class Calls:
+    def __init__(self):
+        self.items = []
+
+    def __call__(self, *a, **kw):
+        self.items.append((a, kw))
+
+
+LD = "backend.utils.letter_drafts"
+CA = "backend.utils.community_archive"
+
+
+def _modules(name):
+    """The module *name* in sys.modules and its package's attribute of
+    that name, when they are two objects."""
+    import importlib
+    found = [importlib.import_module(name)]
+    package, _, short = name.rpartition(".")
+    other = getattr(importlib.import_module(package), short, None)
+    if other is not None and other is not found[0]:
+        found.append(other)
+    return found
+
+
+def _patch_all(monkeypatch, name, attr, value):
+    for module in _modules(name):
+        monkeypatch.setattr(module, attr, value)
+
+
+@pytest.fixture(autouse=True)
+def stubs(monkeypatch):
+    """Every path that would leave this machine, stubbed: the archive's
+    X id lookup, the bucket, the steps' tasks, the generation task, the
+    archive's API and the batch helpers. Each on the module in
+    sys.modules and on its package's attribute, should an earlier test
+    file have left the two apart (the code reads both ways)."""
+    from backend.utils import x_identity
+
+    def patch(name, attr, value):
+        _patch_all(monkeypatch, name, attr, value)
+
+    def resolve(handle, **kw):
+        if handle.lower() != HANDLE.lower():
+            raise x_identity.XIdUnresolved("not-in-archive", "Not found.")
+        return x_identity.ResolvedX(x_id=X_ID, source="community-archive",
+                                    username=HANDLE, display_name=None)
+    patch("backend.utils.x_identity", "resolve_x_id", resolve)
+    patch(LD, "_bundle_check", lambda handle: {
+        "error": "Prepared material is switched off here.",
+        "code": "disabled"})
+    s = {"dispatched": Calls(), "tweets": Calls(), "profile": Calls(),
+         "intentions": Calls(), "loads": Calls(), "submitted": [],
+         "deleted": Calls(), "task_states": {}, "archive": [],
+         "collect": None}
+    patch(LD, "_dispatch_generation", s["dispatched"])
+
+    def start_tweets(user, handle):
+        s["tweets"](user.id, handle)
+        return "task-tweets"
+    patch(LD, "_start_tweets", start_tweets)
+
+    def start_profile(user):
+        s["profile"](user.id)
+        user.profile_needs_full_regen = True
+        _db.session.commit()
+        return {"queued": True}
+    patch(LD, "_start_profile", start_profile)
+
+    def start_intentions(user, confirmed=None):
+        s["intentions"](user.id, confirmed)
+        return "task-intentions"
+    patch(LD, "_start_intentions", start_intentions)
+    patch(LD, "_task_state",
+                        lambda tid: s["task_states"].get(tid, ("PENDING", None)))
+    patch(LD, "_chain_continues", lambda user, latest: False)
+
+    def v1_get(path, params=None, **kw):
+        s["archive"].append((path, dict(params or {})))
+        if path == "/accounts":
+            return {"data": [{"account_id": X_ID, "username": HANDLE,
+                              "account_display_name": "Rowan K.",
+                              "bio": "Boats.", "location": "Coast",
+                              "website": "rowan.example", "num_followers": 10,
+                              "num_following": 5, "num_tweets": 420,
+                              "num_likes": 99}]}
+        raise AssertionError(path)
+    patch(CA, "_v1_get", v1_get)
+
+    def tweets_page(account_id, cursor=None, order="asc", limit=200, **kw):
+        s["archive"].append(("page", {"cursor": cursor, "order": order,
+                                      "limit": limit}))
+        start = int(cursor or 0)
+        rows = [{"tweet_id": str(1000 - i), "created_at":
+                 f"2026-12-0{1 + (i % 5)}T10:0{i % 10}:00.000Z",
+                 "full_text": f"tweet {i}", "favorite_count": i % 3,
+                 "reply_to_username": "sam" if i % 2 else None,
+                 "reply_to_tweet_id": str(5000 + i) if i % 2 else None,
+                 "retweeted_tweet_id": None}
+                for i in range(start, start + limit)]
+        return rows, str(start + limit)
+    patch(CA, "v1_account_tweets_page", tweets_page)
+
+    def pages(path, params, **kw):
+        ids = params["ids"].split(",")
+        s["archive"].append((path, {"ids": len(ids)}))
+        yield [{"tweet_id": i, "full_text": f"parent {i}\nsecond line"}
+               for i in ids]
+    patch(CA, "_v1_pages", pages)
+
+    def submit_one(key, custom_id, api_model, messages, max_tokens, **kw):
+        s["submitted"].append({"custom_id": custom_id, "api_model": api_model,
+                               "text": messages[0]["content"],
+                               "max_tokens": max_tokens})
+        return "msgbatch_test_1"
+    patch("backend.utils.llm_batch", "anthropic_batch_submit_one", submit_one)
+
+    def collect_one(key, batch_id, custom_id):
+        if isinstance(s["collect"], Exception):
+            raise s["collect"]
+        return s["collect"] or ("in_progress", None)
+    patch("backend.utils.llm_batch", "anthropic_batch_collect_one", collect_one)
+    patch("backend.utils.anthropic_batch_deletion", "delete_now", s["deleted"])
+    return s
+
+
+# ── Helpers ─────────────────────────────────────────────────────────────
+
+def _user(name):
+    return User.query.filter_by(username=name).first()
+
+
+def _client(app, name):
+    client = app.test_client()
+    with client.session_transaction() as sess:
+        sess["_user_id"] = str(_user(name).id)
+        sess["_fresh"] = True
+    return client
+
+
+def _cohort(owner="peter"):
+    cohort = Cohort(slug=f"c-{owner}", name="December letters",
+                    about="Dear @[handle],", founder_name="Peter",
+                    owner_user_id=_user(owner).id)
+    _db.session.add(cohort)
+    _db.session.commit()
+    return cohort.id
+
+
+def _prepared(tweets=2, intentions=True):
+    """A prepared account: pre-filled tweets, a profile and an inferred
+    intentions list, nobody ever signed in."""
+    user = User(username="rowan_k", twitter_id=X_ID, approved=False,
+                default_ai_usage="chat", prefilled_handle=HANDLE)
+    _db.session.add(user)
+    _db.session.flush()
+    for i in range(tweets):
+        node = Node(user_id=user.id, human_owner_id=user.id,
+                    node_type="user", privacy_level="private",
+                    ai_usage="chat", origin="twitter",
+                    provenance="prefill_ca")
+        node.set_content(f"a public tweet {i}")
+        _db.session.add(node)
+    profile = UserProfile(user_id=user.id, generated_by="claude-opus-5.5",
+                          generation_type="integration", tokens_used=10)
+    profile.set_content(PROFILE)
+    _db.session.add(profile)
+    if intentions:
+        art = UserArtifact(user_id=user.id, kind="intentions",
+                           title="Intentions", generated_by="claude-opus-5.5",
+                           tokens_used=500)
+        art.set_content(INTENTIONS)
+        _db.session.add(art)
+    # A profile build saves "default" prompt rows; they are not a person's.
+    prompt = UserPrompt(user_id=user.id, prompt_key="profile_generation",
+                        title="Profile Generation", generated_by="default")
+    prompt.set_content("x")
+    _db.session.add(prompt)
+    _db.session.commit()
+    return user
+
+
+def _base(cid):
+    return f"/api/admin/cohorts/{cid}/letter-drafts"
+
+
+def _find(app, cid, handle=HANDLE, who="peter"):
+    r = _client(app, who).post(_base(cid), json={"x_handle": handle})
+    return r
+
+
+def _generate(app, cid, did, stubs, output=OUTPUT, usage=(40_000, 6_000)):
+    c = _client(app, "peter")
+    r = c.post(f"{_base(cid)}/{did}/steps/generate")
+    assert r.status_code == 202, r.get_json()
+    draft = _db.session.get(LetterDraft, did)
+    assert ld.submit_generation(did, draft.run_id) == "submitted"
+    stubs["collect"] = ("ended", {
+        "content": output, "input_tokens": usage[0],
+        "output_tokens": usage[1], "batch": True, "truncated": False,
+        "refused": False})
+    ld.poll()
+    return c.get(f"{_base(cid)}/{did}").get_json()["draft"]
+
+
+# ── The output parser ───────────────────────────────────────────────────
+
+def test_the_parser_reads_the_letter_questions_pick_and_sections():
+    out = lo.parse_output(OUTPUT)
+    assert out["letter_found"] is True and out["problems"] == []
+    assert out["parts"]["opening"] == "Dear @Rowan_K,\n\nI'm writing to you."
+    assert out["parts"]["public"] == "@Rowan_K, you have spent years on boats."
+    assert out["parts"]["covered"].startswith("You make the water")
+    assert out["parts"]["closing"] == "I would like you to try it.\n\nSage"
+    assert [q["text"] for q in out["questions"]] == [
+        "What do you want the next boat to teach you?",
+        "Whom do you build for when nobody buys?",
+        "What would a slow year on the water ask of you?"]
+    assert "three tweets" in out["questions"][0]["notes"]
+    assert out["pick"] == 1 and "alive now" in out["pick_note"]
+    assert out["sections"]["tweets"].startswith("1. 2026-12-01")
+    assert out["sections"]["notes"].startswith("- What occupies")
+    assert out["sections"]["evidence"] == "High."
+    assert out["sections"]["read_through"] == "It reads as one letter."
+
+
+def test_the_parser_reads_the_other_shapes_the_model_writes():
+    text = OUTPUT.replace("### ", "# ")
+    text = text.replace("**Question:** What do", "*Question:* What do")
+    text = text.replace("**Question:** Whom do you build for when nobody "
+                        "buys?", "*Whom do you build for when nobody buys?*")
+    text = text.replace("**My pick:** Candidate 2.", "**Pick:** Candidate 3.")
+    text = text.replace("**[For you, public]**",
+                        "**[For you, public]** (80 to 140 words)")
+    out = lo.parse_output(text)
+    assert out["letter_found"] is True
+    assert out["parts"]["public"] == "@Rowan_K, you have spent years on boats."
+    assert [q["text"] for q in out["questions"]][:2] == [
+        "What do you want the next boat to teach you?",
+        "Whom do you build for when nobody buys?"]
+    assert out["pick"] == 2
+
+
+def test_a_none_pick_and_an_output_it_cannot_read():
+    out = lo.parse_output(OUTPUT.replace("**My pick:** Candidate 2.",
+                                         "**My pick:** NONE"))
+    assert out["pick"] is None and out["pick_note"].startswith("**My pick:**")
+    bad = lo.parse_output("I could not do this.")
+    assert bad["letter_found"] is False
+    assert bad["parts"] == {"opening": "", "public": "", "covered": "",
+                            "closing": ""}
+    assert "no public block" in bad["problems"]
+    assert lo.parse_output(None)["letter_found"] is False
+
+
+# ── The model's input ───────────────────────────────────────────────────
+
+def test_the_profile_goes_without_its_shadow_map():
+    kept = ld.profile_without_shadow(PROFILE)
+    assert "SHADOW" not in kept
+    assert kept.startswith("### SURFACE MAP") and "### LIGHT MAP" in kept
+    numbered = PROFILE.replace("### SHADOW MAP", "### SECTION 2: SHADOW MAP")
+    assert "SHADOW-WORDS" not in ld.profile_without_shadow(numbered)
+    last = "### SURFACE MAP\nA.\n\n### SHADOW MAP\nSHADOW-WORDS"
+    assert ld.profile_without_shadow(last) == "### SURFACE MAP\nA."
+    with pytest.raises(ld.LetterInputError):
+        ld.profile_without_shadow("A profile without its parts.")
+
+
+def test_the_tweets_are_written_as_the_prompt_reads_them():
+    account = {"username": HANDLE, "account_display_name": "Rowan K.",
+               "bio": "Boats.", "location": None, "website": "r.example",
+               "num_followers": 10, "num_following": 5, "num_tweets": 420,
+               "num_likes": None}
+    tweets = [
+        {"tweet_id": "3", "created_at": "2026-12-02T09:05:00.000Z",
+         "full_text": "two\nlines", "favorite_count": 4,
+         "reply_to_username": "sam", "reply_to_tweet_id": "9"},
+        {"tweet_id": "2", "created_at": "2026-12-01T08:00:00Z",
+         "full_text": "RT @sam: theirs", "favorite_count": 0,
+         "retweeted_tweet_id": "8"},
+    ]
+    text = ld.render_tweets(account, tweets,
+                            {"9": {"full_text": "parent\nmore"}})
+    assert text.split("\n") == [
+        "# @Rowan_K (Rowan K.)", "", "Bio: Boats.", "Location:",
+        "Website: r.example",
+        "Followers: 10 | Following: 5 | Tweets in CA: 420 | Likes: unknown",
+        "",
+        "2026-12-02 09:05 | [reply to @sam] two", "lines | likes 4",
+        "    > parent", "    > more",
+        "2026-12-01 08:00 | [RT] RT @sam: theirs | likes 0"]
+
+
+def test_the_input_is_built_as_peters_script_builds_it(app, stubs):
+    user = _prepared()
+    text, spelled = ld.build_input(user, "rowan_k")
+    assert spelled == HANDLE
+    assert text.startswith(ld.prompt_text().rstrip() + "\n\n# The person: "
+                           "@Rowan_K\n\n## Their intentions list\n\n"
+                           "### Intentions\n\n#### Sail across")
+    assert "## The prepared profile (surface and light parts)\n\n### " \
+           "SURFACE MAP" in text
+    assert "SHADOW" not in text.split("# The person:")[1]
+    tweets = text.split("## Their newest public tweets, with the tweets "
+                        "they replied to\n\n")[1]
+    lines = [ln for ln in tweets.split("\n") if " | likes " in ln]
+    assert len(lines) == ld.TWEET_COUNT == 400
+    # Two pages of 200, newest first; the replied-to tweets by id, 100 a
+    # lookup.
+    pages = [p for p in stubs["archive"] if p[0] == "page"]
+    assert [p[1]["order"] for p in pages] == ["desc", "desc"]
+    lookups = [p for p in stubs["archive"] if p[0] == "/tweets"]
+    assert [p[1]["ids"] for p in lookups] == [100, 100]
+    assert "    > parent" in tweets
+
+
+def test_without_an_intentions_list_the_input_says_so(app, stubs):
+    user = _prepared(intentions=False)
+    text, _ = ld.build_input(user, HANDLE)
+    assert "\n\nThere is no intentions list.\n\n" in text
+
+
+def test_an_archive_account_with_another_x_id_is_refused(app, stubs):
+    user = _prepared()
+    user.twitter_id = "701"
+    _db.session.commit()
+    with pytest.raises(ld.LetterInputError):
+        ld.build_input(user, HANDLE)
+
+
+# ── The privacy rule ────────────────────────────────────────────────────
+
+def test_a_prepared_account_is_public_only(app):
+    user = _prepared()
+    # A bundle load marks every account it fills as read privately; this
+    # rule does not read that mark (the difference from
+    # writing_is_public_only).
+    user.profile_private_read = True
+    _db.session.commit()
+    assert ld.source_refusal(user) is None
+
+
+@pytest.mark.parametrize("change", [
+    "signed_in", "terms", "x_sign_in", "seed_answer", "own_entry",
+    "edited_entry", "own_profile", "own_intentions", "edited_intentions",
+    "memory", "own_prompt", "draft", "other_reply", "ai_none"])
+def test_any_sign_of_a_person_refuses_the_account(app, change):
+    user = _prepared()
+    node = Node.query.filter_by(user_id=user.id).first()
+    now = datetime.utcnow()
+    if change == "signed_in":
+        user.last_seen_at = now
+    elif change == "terms":
+        user.accepted_terms_at = now
+    elif change == "x_sign_in":
+        user.twitter_handle = "rowan_k"
+    elif change == "seed_answer":
+        user.prefill_consent = "yes"
+    elif change == "own_entry":
+        own = Node(user_id=user.id, human_owner_id=user.id, node_type="user",
+                   privacy_level="private", ai_usage="chat")
+        own.set_content("written in Loore")
+        _db.session.add(own)
+    elif change == "edited_entry":
+        version = NodeVersion(node_id=node.id)
+        version.set_content("before the edit")
+        _db.session.add(version)
+    elif change == "own_profile":
+        p = UserProfile(user_id=user.id, generated_by="user")
+        p.set_content("mine")
+        _db.session.add(p)
+    elif change == "own_intentions":
+        a = UserArtifact(user_id=user.id, kind="intentions", title="I",
+                         generated_by="user", tokens_used=0)
+        a.set_content("mine")
+        _db.session.add(a)
+    elif change == "edited_intentions":
+        a = UserArtifact.query.filter_by(user_id=user.id).first()
+        a.updated_at = now
+    elif change == "memory":
+        a = UserArtifact(user_id=user.id, kind="memory", title="Memory",
+                         generated_by="claude-opus-5.5", tokens_used=0)
+        a.set_content("remembered")
+        _db.session.add(a)
+    elif change == "own_prompt":
+        p = UserPrompt(user_id=user.id, prompt_key="textmode", title="T",
+                       generated_by="user")
+        p.set_content("mine")
+        _db.session.add(p)
+    elif change == "draft":
+        _db.session.add(Draft(user_id=user.id, content="half a thought"))
+    elif change == "other_reply":
+        reply = Node(user_id=_user("eve").id, human_owner_id=_user("eve").id,
+                     parent_id=node.id, node_type="user",
+                     privacy_level="private", ai_usage="chat")
+        reply.set_content("a reply")
+        _db.session.add(reply)
+    elif change == "ai_none":
+        user.default_ai_usage = "none"
+    _db.session.commit()
+    refusal = ld.source_refusal(user)
+    assert refusal is not None, change
+
+
+def test_steps_refuse_a_used_account_and_the_screen_says_write_it_by_hand(
+        app, stubs):
+    cid = _cohort()
+    user = _prepared()
+    user.last_seen_at = datetime.utcnow()
+    _db.session.commit()
+    r = _find(app, cid)
+    assert r.status_code == 201
+    draft = r.get_json()["draft"]
+    assert draft["used"]["code"] == "used"
+    assert "by hand" in draft["used"]["message"]
+    assert draft["find"]["account"]["sign_in"] == "signed-in"
+    c = _client(app, "peter")
+    for step in ("tweets", "profile", "intentions", "generate"):
+        r = c.post(f"{_base(cid)}/{draft['id']}/steps/{step}")
+        assert r.status_code == 409, step
+        assert r.get_json()["code"] == "letter_used"
+    r = c.post(f"{_base(cid)}/{draft['id']}/steps/load")
+    assert r.status_code == 202
+    load = r.get_json()["draft"]["steps"]["load"]
+    assert load["state"] == "skipped" and "someone uses" in load["note"]
+    assert not stubs["tweets"].items and not stubs["dispatched"].items
+    # The review holds nothing derived from the account.
+    assert r.get_json()["draft"]["review"] is None
+
+
+def test_the_task_checks_again_before_it_reads_anything(app, stubs):
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    r = _client(app, "peter").post(f"{_base(cid)}/{did}/steps/generate")
+    assert r.status_code == 202
+    draft = _db.session.get(LetterDraft, did)
+    # The person signs in before the task runs.
+    user.last_seen_at = datetime.utcnow()
+    _db.session.commit()
+    assert ld.submit_generation(did, draft.run_id) == "refused"
+    assert stubs["archive"] == [] and stubs["submitted"] == []
+    assert _db.session.get(LetterDraft, did).state == "failed"
+
+
+def test_an_account_on_another_providers_model_is_not_sent(app, stubs):
+    cid = _cohort()
+    user = _prepared()
+    user.preferred_model = "gpt-5"
+    _db.session.commit()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    r = _client(app, "peter").post(f"{_base(cid)}/{did}/steps/generate")
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "letter_provider"
+    assert not stubs["dispatched"].items
+
+
+# ── Access ──────────────────────────────────────────────────────────────
+
+def test_flag_admin_and_owner_gates(app):
+    cid = _cohort()
+    assert _client(app, "eve").get(_base(cid)).status_code == 403
+    assert _client(app, "olga").get(_base(cid)).status_code == 404
+    assert _client(app, "peter").get(_base(cid)).status_code == 200
+    app.config["COHORT_V1"] = False
+    assert _client(app, "peter").get(_base(cid)).status_code == 404
+    # The beat does nothing while the flag is off.
+    assert ld.poll() == {"skipped": "off"}
+
+
+def test_the_prompt_ships_hidden_from_the_prompts_page(app):
+    path = ld.prompt_path()
+    assert os.path.basename(path) == "first_letter.md"
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    assert "[handle]" in text and "### 4. The question" in text
+    assert ld.prompt_version() == hashlib.sha256(
+        text.encode("utf-8")).hexdigest()
+    c = _client(app, "peter")
+    keys = [p["prompt_key"] for p in c.get("/api/prompts/").get_json()[
+        "prompts"]]
+    assert keys and not [k for k in keys if "letter" in k and k != (
+        "letter_from_the_future")]
+    for key in ("first_letter", "first_letter.md"):
+        assert c.get(f"/api/prompts/{key}").status_code == 404
+        assert c.put(f"/api/prompts/{key}",
+                     json={"content": "x"}).status_code == 404
+
+
+# ── The steps ───────────────────────────────────────────────────────────
+
+def test_find_reports_the_bucket_the_account_and_its_sign_in(app, stubs,
+                                                             monkeypatch):
+    cid = _cohort()
+    _patch_all(monkeypatch, LD, "_bundle_check", lambda handle: {
+        "x_id": X_ID, "bundle": {
+            "handle": HANDLE, "exported_at": "2026-11-20T00:00:00Z",
+            "newest_entry_at": "2026-11-19T00:00:00Z",
+            "counts": {"nodes": 1200, "profiles": 6}}})
+    r = _find(app, cid, "@rowan_k")
+    assert r.status_code == 201
+    d = r.get_json()["draft"]
+    assert d["handle"] == HANDLE and d["x_id"] == X_ID
+    assert d["find"]["bundle"]["counts"]["nodes"] == 1200
+    assert d["find"]["account"] is None and d["used"] is None
+    # The same handle again: the same draft.
+    assert _find(app, cid, HANDLE).get_json()["draft"]["id"] == d["id"]
+    user = _prepared()
+    d = _client(app, "peter").post(
+        f"{_base(cid)}/{d['id']}/find").get_json()["draft"]
+    assert d["find"]["account"]["user_id"] == user.id
+    assert d["find"]["account"]["sign_in"] == "never"
+    assert _find(app, cid, "not a handle!").status_code == 400
+
+
+def test_the_load_step_follows_the_bundle_load(app, stubs, monkeypatch):
+    cid = _cohort()
+    _patch_all(monkeypatch, LD, "_bundle_check", lambda handle: {
+        "x_id": X_ID, "bundle": {"handle": HANDLE, "counts": {}}})
+    did = _find(app, cid).get_json()["draft"]["id"]
+    user = _prepared()
+    load = PrefillBundleLoad(user_id=user.id, x_id=X_ID, origin="admin",
+                             status="queued", stage="header",
+                             bundle_sha256="0" * 64)
+    _db.session.add(load)
+    _db.session.commit()
+    seen = []
+
+    def start(handle, admin_id):
+        seen.append((handle, admin_id))
+        return load, None
+    _patch_all(monkeypatch, LD, "_start_bundle_load", start)
+    c = _client(app, "peter")
+    d = c.post(f"{_base(cid)}/{did}/steps/load").get_json()["draft"]
+    assert seen == [(X_ID, _user("peter").id)]
+    assert d["steps"]["load"]["state"] == "running"
+    load.status, load.created_count = "done", 1200
+    _db.session.commit()
+    d = c.get(f"{_base(cid)}/{did}").get_json()["draft"]
+    assert d["steps"]["load"]["state"] == "done"
+    assert "1200 entries" in d["steps"]["load"]["note"]
+
+
+def test_without_material_the_load_opens_an_account(app, stubs, monkeypatch):
+    cid = _cohort()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    opened = []
+
+    def open_account(handle, admin_id):
+        opened.append(handle)
+        user = User(username="rowan_k", twitter_id=X_ID, approved=False)
+        _db.session.add(user)
+        _db.session.commit()
+        return user
+    _patch_all(monkeypatch, LD, "_open_account", open_account)
+    d = _client(app, "peter").post(
+        f"{_base(cid)}/{did}/steps/load").get_json()["draft"]
+    assert opened == [HANDLE]
+    assert d["steps"]["load"]["state"] == "done"
+    assert d["account"]["username"] == "rowan_k"
+
+
+def test_tweets_profile_and_intentions_steps(app, stubs):
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    c = _client(app, "peter")
+    url = f"{_base(cid)}/{did}"
+    d = c.post(f"{url}/steps/tweets").get_json()["draft"]
+    assert stubs["tweets"].items == [((user.id, HANDLE), {})]
+    assert d["steps"]["tweets"]["state"] == "running"
+    # One step at a time.
+    assert c.post(f"{url}/steps/profile").status_code == 409
+    stubs["task_states"]["task-tweets"] = ("SUCCESS", {"created": 12})
+    d = c.get(url).get_json()["draft"]
+    assert d["steps"]["tweets"]["state"] == "done"
+    assert d["steps"]["tweets"]["note"] == "12 new tweets brought in."
+
+    d = c.post(f"{url}/steps/profile").get_json()["draft"]
+    assert d["steps"]["profile"]["state"] == "running"
+    user = _db.session.get(User, user.id)
+    user.profile_needs_full_regen = False
+    new = UserProfile(user_id=user.id, generated_by="claude-opus-5.5",
+                      generation_type="integration",
+                      created_at=datetime.utcnow() + timedelta(seconds=5))
+    new.set_content(PROFILE)
+    _db.session.add(new)
+    _db.session.commit()
+    assert c.get(url).get_json()["draft"]["steps"]["profile"]["state"] == \
+        "done"
+
+    d = c.post(f"{url}/steps/intentions").get_json()["draft"]
+    assert stubs["intentions"].items == [((user.id, None), {})]
+    stubs["task_states"]["task-intentions"] = ("FAILURE", "No key.")
+    d = c.get(url).get_json()["draft"]
+    assert d["steps"]["intentions"] == {**d["steps"]["intentions"],
+                                        "state": "failed", "error": "No key."}
+
+
+def test_a_profile_build_that_ends_without_a_version_fails(app, stubs):
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    c = _client(app, "peter")
+    c.post(f"{_base(cid)}/{did}/steps/profile")
+    user = _db.session.get(User, user.id)
+    user.profile_needs_full_regen = False
+    user.profile_seed_error = "Unsupported model"
+    _db.session.commit()
+    step = c.get(f"{_base(cid)}/{did}").get_json()["draft"]["steps"][
+        "profile"]
+    assert step["state"] == "failed" and "Unsupported model" in step["error"]
+
+
+# ── Generating, reviewing, submitting ───────────────────────────────────
+
+def test_generate_review_edit_and_submit(app, stubs):
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    d = _generate(app, cid, did, stubs)
+    sent = stubs["submitted"][0]
+    assert sent["api_model"] == "claude-opus-4-5-20251101"
+    assert sent["max_tokens"] == 12_000
+    assert sent["text"].startswith(ld.prompt_text().rstrip())
+    assert d["generation"]["state"] == "ready"
+    assert d["generation"]["prompt_version"] == ld.prompt_version()
+    # 40,000 in and 6,000 out at the batch price: $0.175.
+    assert d["generation"]["cost_usd"] == 0.175
+    assert d["generation"]["estimate_usd"] == round(0.175, 2)
+    row = APICostLog.query.filter_by(request_type="letter_draft").one()
+    assert row.user_id == user.id and row.cost_microdollars == 175_000
+    assert stubs["deleted"].items == [((["msgbatch_test_1"], "letter_draft"),
+                                       {})]
+    review = d["review"]
+    assert review["raw"] == OUTPUT
+    assert review["parts"]["public"].startswith("@Rowan_K, you have")
+    assert review["chosen"] == 1 and review["model_pick"] == 1
+    assert len(review["question_notes"]) == 3
+    assert review["sections"]["read_through"] == "It reads as one letter."
+
+    c = _client(app, "peter")
+    url = f"{_base(cid)}/{did}"
+    r = c.put(url, json={"parts": {"public": "@Rowan_K, you build boats."},
+                         "questions": ["Q one?", "Q two?", "Q three, mine?"],
+                         "chosen": 2})
+    assert r.status_code == 200
+    review = r.get_json()["draft"]["review"]
+    assert review["parts"]["public"] == "@Rowan_K, you build boats."
+    assert review["parts"]["closing"] == "I would like you to try it.\n\nSage"
+    assert c.put(url, json={"chosen": 5}).status_code == 400
+
+    r = c.post(f"{url}/submit")
+    assert r.status_code == 201, r.get_json()
+    d = r.get_json()["draft"]
+    assert d["invitation"]["link"].startswith("/invitation/")
+    inv = _db.session.get(CohortInvitation, d["invitation"]["id"])
+    assert inv.x_handle == "rowan_k" and inv.x_id == X_ID
+    assert inv.get_opening() == "Dear @Rowan_K,\n\nI'm writing to you."
+    assert inv.get_letter() == "@Rowan_K, you build boats."
+    assert inv.get_letter_private() == (
+        "You make the water less frightening for others.\n\n"
+        "I would like you to try it.\n\nSage")
+    assert inv.get_first_question() == "Q three, mine?"
+    # Made by the manual form's code: the account approved by hand.
+    assert _db.session.get(User, user.id).approved is True
+    assert c.post(f"{url}/submit").status_code == 409
+    assert c.post(f"{url}/steps/generate").get_json()["code"] == \
+        "letter_submitted"
+    assert c.put(url, json={"chosen": 0}).status_code == 409
+
+
+def test_no_chosen_question_means_lorees_default(app, stubs):
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _generate(app, cid, did, stubs, output=OUTPUT.replace(
+        "**My pick:** Candidate 2.", "**My pick:** NONE"))
+    r = _client(app, "peter").post(f"{_base(cid)}/{did}/submit")
+    assert r.status_code == 201
+    inv = _db.session.get(CohortInvitation,
+                          r.get_json()["draft"]["invitation"]["id"])
+    assert inv.get_first_question() == ""
+
+
+def test_an_output_that_cannot_be_parsed_keeps_its_raw_text(app, stubs):
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    d = _generate(app, cid, did, stubs, output="Something else entirely.")
+    assert d["generation"]["state"] == "ready"
+    assert d["review"]["raw"] == "Something else entirely."
+    assert d["review"]["letter_found"] is False
+    assert d["review"]["parts"]["public"] == ""
+    assert d["review"]["problems"]
+    # He fills the parts by hand; they are what is submitted.
+    c = _client(app, "peter")
+    c.put(f"{_base(cid)}/{did}", json={"parts": {"public": "By hand."}})
+    assert c.get(f"{_base(cid)}/{did}").get_json()["draft"]["review"][
+        "parts"]["public"] == "By hand."
+
+
+def test_his_edits_win_over_a_newer_output_until_he_drops_them(app, stubs):
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _generate(app, cid, did, stubs)
+    c = _client(app, "peter")
+    url = f"{_base(cid)}/{did}"
+    c.put(url, json={"parts": {"public": "HIS WORDS"}})
+    newer = OUTPUT.replace("you have spent years on boats", "NEWER WORDS")
+    d = _generate(app, cid, did, stubs, output=newer)
+    assert d["review"]["parts"]["public"] == "HIS WORDS"
+    assert d["review"]["newer_output"] is True
+    assert d["review"]["raw"] == newer
+    assert d["generation"]["total_cost_usd"] == 0.35
+    d = c.delete(f"{url}/edits").get_json()["draft"]
+    assert "NEWER WORDS" in d["review"]["parts"]["public"]
+    assert d["review"]["newer_output"] is False
+
+
+def test_a_failed_batch_and_a_lost_task(app, stubs):
+    from backend.utils.llm_batch import BatchItemFailed
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    c = _client(app, "peter")
+    c.post(f"{_base(cid)}/{did}/steps/generate")
+    draft = _db.session.get(LetterDraft, did)
+    ld.submit_generation(did, draft.run_id)
+
+    stubs["collect"] = BatchItemFailed("errored")
+    ld.poll()
+    d = c.get(f"{_base(cid)}/{did}").get_json()["draft"]
+    assert d["generation"]["state"] == "failed"
+    assert "Generate again" in d["generation"]["error"]
+    # A request whose task never ran is failed after SUBMIT_TIMEOUT.
+    c.post(f"{_base(cid)}/{did}/steps/generate")
+    draft = _db.session.get(LetterDraft, did)
+    draft.requested_at = datetime.utcnow() - ld.SUBMIT_TIMEOUT \
+        - timedelta(minutes=1)
+    _db.session.commit()
+    d = c.get(f"{_base(cid)}/{did}").get_json()["draft"]
+    assert d["generation"]["state"] == "failed"
+
+
+def test_run_steps_2_to_6_without_intentions(app, stubs, monkeypatch):
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    c = _client(app, "peter")
+    url = f"{_base(cid)}/{did}"
+    d = c.post(f"{url}/run", json={}).get_json()["draft"]
+    # The account exists and the bucket has nothing: load is skipped, the
+    # tweets step starts.
+    assert d["steps"]["load"]["state"] == "skipped"
+    assert d["steps"]["tweets"]["state"] == "running"
+    assert d["chain"]["steps"] == ["load", "tweets", "profile", "generate"]
+    stubs["task_states"]["task-tweets"] = ("SUCCESS", {"created": 3})
+    # A page's request records the step done; only the beat starts the
+    # next one, so two requests at once never start it twice.
+    d = c.get(url).get_json()["draft"]
+    assert d["steps"]["tweets"]["state"] == "done"
+    assert not stubs["profile"].items
+    ld.poll()
+    assert stubs["profile"].items == [((user.id,), {})]
+    user = _db.session.get(User, user.id)
+    user.profile_needs_full_regen = False
+    new = UserProfile(user_id=user.id, generated_by="claude-opus-5.5",
+                      generation_type="integration",
+                      created_at=datetime.utcnow() + timedelta(seconds=5))
+    new.set_content(PROFILE)
+    _db.session.add(new)
+    _db.session.commit()
+    ld.poll()
+    assert len(stubs["dispatched"].items) == 1
+    assert not stubs["intentions"].items
+    draft = _db.session.get(LetterDraft, did)
+    ld.submit_generation(did, draft.run_id)
+    stubs["collect"] = ("ended", {"content": OUTPUT, "input_tokens": 10,
+                                  "output_tokens": 10, "batch": True})
+    ld.poll()
+    d = c.get(url).get_json()["draft"]
+    assert d["generation"]["state"] == "ready"
+    assert d["chain"]["done"] is True and d["chain"]["error"] is None
+
+
+def test_run_steps_with_intentions_and_a_failure_stops_the_chain(app, stubs):
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    c = _client(app, "peter")
+    url = f"{_base(cid)}/{did}"
+    d = c.post(f"{url}/run", json={"intentions": True}).get_json()["draft"]
+    assert d["chain"]["steps"] == ["load", "tweets", "profile", "intentions",
+                                   "generate"]
+    stubs["task_states"]["task-tweets"] = ("FAILURE", "Archive down.")
+    d = c.get(url).get_json()["draft"]
+    assert d["chain"]["done"] is True
+    assert d["chain"]["error"] == "Bring in the newest tweets: Archive down."
+    assert not stubs["profile"].items
+    # A step's own button works again.
+    assert c.post(f"{url}/steps/tweets").status_code == 202
+
+
+# ── Deleting ────────────────────────────────────────────────────────────
+
+def test_a_deleted_invitation_takes_its_draft(app, stubs):
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _generate(app, cid, did, stubs)
+    r = _client(app, "peter").post(f"{_base(cid)}/{did}/submit")
+    inv = _db.session.get(CohortInvitation,
+                          r.get_json()["draft"]["invitation"]["id"])
+    _db.session.delete(inv)
+    _db.session.commit()
+    assert _db.session.get(LetterDraft, did) is None
+
+
+def test_deleting_the_account_deletes_its_drafts(app, stubs):
+    from backend.utils import user_purge
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _generate(app, cid, did, stubs)
+    assert (LetterDraft, "letter_draft") in user_purge._USER_TABLES
+    assert user_purge.count_user_data(user.id)["letter_draft"] == 1
+    user_purge.purge_user_content(user.id)
+    assert _db.session.get(LetterDraft, did) is None
+    assert user_purge.count_user_data(user.id)["letter_draft"] == 0

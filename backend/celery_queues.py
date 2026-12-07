@@ -132,6 +132,11 @@ TASK_QUEUES = {
     # First letters (experiment): the founder's notice about someone who
     # came through an invitation's link (nobody waits for it).
     "backend.tasks.cohort_notices.notify_came_through": _B,
+    # First letters' letter screen: a draft's request (input assembled
+    # from the Community Archive, one batch submitted) and the beat that
+    # collects it and moves the steps on.
+    "backend.tasks.letter_drafts.generate_letter_draft": _B,
+    "backend.tasks.letter_drafts.poll_letter_drafts": _B,
     # The news collector (NEWS_GLEAN_V1, experimental): a GET per feed.
     "backend.tasks.news.fetch_news_feeds": _B,
     # The Sentinel monitor's digest (the World risks glean): two GETs.

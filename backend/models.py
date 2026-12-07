@@ -3703,6 +3703,98 @@ class TrialAlert(db.Model):
                            default=datetime.utcnow)
 
 
+class LetterDraft(db.Model):
+    """First letters (COHORT_V1): the letter screen's work for one X handle
+    in one cohort (utils/letter_drafts.py; docs/experiments/
+    FIRST-LETTERS.md, "The letter screen"). The preparation steps' states
+    (``steps``: ids, times, states and error sentences, never content),
+    and the model's draft: its raw output, the parts parsed from it and
+    the founder's edits, all three encrypted like the invitation's
+    letter. The founder's edits win over a later parse or a newer output
+    (``edited``). Deleted with the account (user_purge._USER_TABLES) and
+    with its invitation (utils/letter_drafts)."""
+    __tablename__ = "letter_draft"
+    __table_args__ = (
+        db.UniqueConstraint("cohort_id", "x_handle",
+                            name="uq_letter_draft_cohort_handle"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    cohort_id = db.Column(db.Integer, db.ForeignKey("cohort.id"),
+                          nullable=False, index=True)
+    # Lowercased, without @; ``handle`` keeps the case the archive (or the
+    # founder) spells it with, for the letter's first line.
+    x_handle = db.Column(db.String(64), nullable=False)
+    handle = db.Column(db.String(64), nullable=True)
+    x_id = db.Column(db.String(64), nullable=True)
+    # The prepared account the letter is made from (and the invited
+    # person's account, once they accept): the cost rows go on it.
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=True, index=True)
+    # The generation: "none" | "generating" | "ready" | "failed".
+    state = db.Column(db.String(16), nullable=False, default="none")
+    # {step: {state, started_at, finished_at, error, note, ids}} for find,
+    # load, tweets, profile, intentions; metadata only.
+    steps = db.Column(db.JSON, nullable=True)
+    # "Run steps 2-6": {"steps": [...], "intentions": bool, "error"}.
+    chain = db.Column(db.JSON, nullable=True)
+    run_id = db.Column(db.String(32), nullable=True)
+    prompt_version = db.Column(db.String(64), nullable=True)
+    model_id = db.Column(db.String(64), nullable=True)
+    batch_id = db.Column(db.String(255), nullable=True)
+    custom_id = db.Column(db.String(64), nullable=True)
+    requested_at = db.Column(db.DateTime, nullable=True)
+    batch_submitted_at = db.Column(db.DateTime, nullable=True)
+    generated_at = db.Column(db.DateTime, nullable=True)
+    raw_output = db.Column(db.Text, nullable=True)
+    parsed = db.Column(db.Text, nullable=True)
+    edited = db.Column(db.Text, nullable=True)
+    edited_at = db.Column(db.DateTime, nullable=True)
+    input_tokens = db.Column(db.Integer, nullable=True)
+    output_tokens = db.Column(db.Integer, nullable=True)
+    # The last run's cost and every run's, in microdollars.
+    last_cost_microdollars = db.Column(db.Integer, nullable=True)
+    cost_microdollars = db.Column(db.Integer, nullable=False, default=0)
+    error = db.Column(db.String(500), nullable=True)
+    invitation_id = db.Column(db.Integer,
+                              db.ForeignKey("cohort_invitation.id"),
+                              nullable=True, index=True)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, nullable=True)
+
+    def _set(self, field, plaintext):
+        setattr(self, field, encrypt_content(plaintext) if plaintext else None)
+
+    def _get(self, field):
+        value = getattr(self, field)
+        return decrypt_content(value) if value else ""
+
+    def set_raw_output(self, plaintext):
+        self._set("raw_output", plaintext)
+
+    def get_raw_output(self):
+        return self._get("raw_output")
+
+    def set_parsed(self, data):
+        import json
+        self._set("parsed", json.dumps(data) if data is not None else None)
+
+    def get_parsed(self):
+        import json
+        text = self._get("parsed")
+        return json.loads(text) if text else None
+
+    def set_edited(self, data):
+        import json
+        self._set("edited", json.dumps(data) if data is not None else None)
+
+    def get_edited(self):
+        import json
+        text = self._get("edited")
+        return json.loads(text) if text else None
+
+
 class Cohort(db.Model):
     """First letters (experiment, COHORT_V1; docs/experiments/
     FIRST-LETTERS.md): a batch of invitations a founder sends in person,

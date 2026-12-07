@@ -522,9 +522,18 @@ def build_profile(user_id):
     refusal = _prefill_refusal_response(user)
     if refusal:
         return refusal
-    if user.profile_batch_pending:
-        return jsonify({"message": "A batch step is already in flight.", "queued": False}), 200
     force = bool((request.get_json(silent=True) or {}).get("force"))
+    body, status = queue_profile_build(user, force)
+    return jsonify(body), status
+
+
+def queue_profile_build(user, force=False):
+    """Build profile's work (the route above, also the letter screen's
+    "Update the profile", utils/letter_drafts): a from-scratch batch
+    build, or nothing while a batch step is in flight. The caller checked
+    prefill_refusal. Returns (body, status)."""
+    if user.profile_batch_pending:
+        return {"message": "A batch step is already in flight.", "queued": False}, 200
     user.profile_needs_full_regen = True
     user.profile_force_batch = True
     db.session.commit()
@@ -538,8 +547,8 @@ def build_profile(user_id):
         seed_profile_batch_for_user.delay(user.id, ignore_backoff=True)
     else:
         seed_profile_batch_for_user.delay(user.id)
-    return jsonify({"message": "Batch profile build queued.", "queued": True,
-                    "force": force}), 202
+    return {"message": "Batch profile build queued.", "queued": True,
+            "force": force}, 202
 
 
 @admin_bp.route("/users/<int:user_id>/infer_intentions", methods=["POST"])
@@ -1325,13 +1334,23 @@ def prefill_from_community_archive(user_id):
     handle = (data.get("handle") or user.username or "").strip().lstrip("@")
     if not handle:
         return jsonify({"error": "Handle is required."}), 400
+    task = start_ca_prefill(
+        user, handle, include_replies=bool(data.get("include_replies", True)),
+        force_parquet=bool(data.get("force_parquet", False)))
+    return jsonify({"task_id": task.id, "handle": handle}), 202
+
+
+def start_ca_prefill(user, handle, include_replies=True, force_parquet=False):
+    """Pre-fill from CA's work (the route above, also the letter screen's
+    "Bring in the newest tweets", utils/letter_drafts): the approval a
+    pre-fill counts as, then the task. The caller checked
+    prefill_refusal. Returns the task's AsyncResult."""
     _approve_with_prefill(user)
     from backend.tasks.imports import prefill_community_archive
-    task = prefill_community_archive.delay(user.id, handle, {
-        "include_replies": bool(data.get("include_replies", True)),
-        "force_parquet": bool(data.get("force_parquet", False)),
+    return prefill_community_archive.delay(user.id, handle, {
+        "include_replies": include_replies,
+        "force_parquet": force_parquet,
     })
-    return jsonify({"task_id": task.id, "handle": handle}), 202
 
 
 @admin_bp.route("/prefill/check", methods=["GET"])

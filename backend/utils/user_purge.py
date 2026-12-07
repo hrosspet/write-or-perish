@@ -80,7 +80,8 @@ from backend.extensions import db
 from backend.models import (
     HIDDEN_ROW_TABLES, APICostLog, ArtifactView, Draft, ExternalAccount,
     ExternalDigestBatchJob, ExternalItem, ExternalItemEmbedding, FeedPick,
-    FeedRender, NewsRender, Node, NodeContextArtifact, NodeEmbedding,
+    FeedRender, LetterDraft, NewsRender, Node, NodeContextArtifact,
+    NodeEmbedding,
     NodeTranscriptChunk,
     NodeVersion, PollDraftBatchJob, PollResponse, PrefillBundleLoad,
     PrefillBundleNodeMap, ProfileBatchJob,
@@ -1032,6 +1033,10 @@ _USER_TABLES = (
     # deleting it is a separate command (docs/PREFILL-BUNDLES.md).
     (PrefillBundleNodeMap, "prefill_bundle_node_map"),
     (PrefillBundleLoad, "prefill_bundle_load"),
+    # First letters' letter screen: the drafts made from the account's
+    # public writing (the invitation itself is the founder's record and
+    # stays, account_deletion.delete_identity).
+    (LetterDraft, "letter_draft"),
 )
 
 # Columns of other users' rows that point at a deleted node and are set

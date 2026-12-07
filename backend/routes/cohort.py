@@ -752,7 +752,15 @@ def admin_create_invitation(cohort_id):
     signed-in account holding the link may accept it (for trying it
     locally)."""
     cohort = _owned_cohort_or_404(cohort_id)
-    data = request.get_json(silent=True) or {}
+    return create_invitation(cohort, request.get_json(silent=True) or {},
+                             payer_id=current_user.id)
+
+
+def create_invitation(cohort, data, payer_id):
+    """The invitation the founder's form makes (admin_create_invitation),
+    also made by the letter screen's Submit (routes/letter_drafts): the
+    same checks and the same answer, ``(response, status)``. Raises
+    CohortError for the whitelist's refusals."""
     try:
         parts = _letter_parts(data)
     except _BadField as e:
@@ -782,7 +790,7 @@ def admin_create_invitation(cohort_id):
                                      f"@{handle} in this cohort."}), 409
         _user, inv.x_id = ch.prepare_invited_account(
             handle, x_lookup=data.get("x_lookup") is True,
-            payer_id=current_user.id)
+            payer_id=payer_id)
     db.session.add(inv)
     db.session.commit()
     body = _admin_invitation_json(inv, cohort)
