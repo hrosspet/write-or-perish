@@ -430,7 +430,7 @@ class User(db.Model, UserMixin):
     # to the creation and the first pre-filled entry).
     prefilled_at = db.Column(db.DateTime, nullable=True)
     # Opt-in answer to "seed your Loore from your public tweets?" asked on
-    # /alpha-thank-you (and once more on /welcome). "yes" | "no" | NULL.
+    # /beta-thank-you (and once more on /welcome). "yes" | "no" | NULL.
     # NULL = never answered / dismissed: the question is deliberately
     # escapable, so "we don't know" is a real state distinct from "no".
     prefill_consent = db.Column(db.String(8), nullable=True)
@@ -467,6 +467,16 @@ class User(db.Model, UserMixin):
     # after the day's count has fallen. Cleared when the account is
     # approved. NULL: never held that way.
     approval_hold_at = db.Column(db.DateTime, nullable=True)
+    # First letters (experiment, COHORT_V1): this account signed in with X
+    # from the page of an invitation made for someone else, and waits for
+    # the founder (utils/cohort.note_link_sign_in). The invitation's id (no
+    # foreign key: an id that no longer resolves reads as none), when, and
+    # whether its X handle is in the Community Archive (NULL: not known,
+    # the lookup failed or was not made). NULL id: did not come that way.
+    came_through_invitation_id = db.Column(db.Integer, nullable=True,
+                                           index=True)
+    came_through_at = db.Column(db.DateTime, nullable=True)
+    came_through_in_archive = db.Column(db.Boolean, nullable=True)
     # Whether the account was approved when the admin blocked it (#697,
     # utils/approval.block), so Unblock restores exactly that. NULL: not
     # blocked by Block (an account deactivated before payments, or none).
@@ -489,9 +499,20 @@ class User(db.Model, UserMixin):
         """A plan that gives the paid feature set by itself (alpha, pro):
         a subscription neither adds to it nor takes from it (#438). An alpha
         tester whose free month is still to come keeps the alpha plan's
-        access until it starts."""
+        access until it starts. An account bound to a live invitation of
+        the first letters, while its cohort is free (COHORT_V1 only,
+        utils/cohort.free_access), counts as set by hand too: let in with
+        full access, AI included, without a card."""
         return ((self.plan or "free") in self.VOICE_MODE_PLANS
-                or self.alpha_free_month_upcoming)
+                or self.alpha_free_month_upcoming
+                or self.cohort_free_access)
+
+    @property
+    def cohort_free_access(self):
+        """Inside a first-letters free period (utils/cohort.free_access).
+        Always False while COHORT_V1 is off, with no query."""
+        from backend.utils.cohort import free_access
+        return free_access(self)
 
     @property
     def subscription_grants_access(self):
@@ -589,14 +610,22 @@ class User(db.Model, UserMixin):
                     cls.alpha_free_until > datetime.utcnow())
 
     @classmethod
+    def cohort_free_clause(cls):
+        """In SQL: inside a first-letters free period (cohort_free_access).
+        Always false while COHORT_V1 is off."""
+        from backend.utils.cohort import free_access_user_ids
+        return cls.id.in_(free_access_user_ids())
+
+    @classmethod
     def paid_features_clause(cls):
         """In SQL: the account may start model calls (an admin, a plan set
-        by hand, a subscription that gives access, or an alpha tester's
-        free month)."""
+        by hand, a subscription that gives access, an alpha tester's free
+        month, or a first-letters free period)."""
         return or_(cls.is_admin.is_(True),
                    cls.plan.in_(list(cls.VOICE_MODE_PLANS)),
                    cls.subscription_grants_access_clause(),
-                   cls.alpha_free_month_clause())
+                   cls.alpha_free_month_clause(),
+                   cls.cohort_free_clause())
 
     def get_id(self):
         return str(self.id)
@@ -659,11 +688,12 @@ class User(db.Model, UserMixin):
         return cls.query.filter(
             cls.approved.is_(True),
             # on_paid_plan in SQL: a plan set by hand, a subscription that
-            # grants the paid feature set (#438), or an alpha tester's free
-            # month.
+            # grants the paid feature set (#438), an alpha tester's free
+            # month, or a first-letters free period.
             or_(cls.plan.in_(list(cls.VOICE_MODE_PLANS)),
                 cls.subscription_grants_access_clause(),
-                cls.alpha_free_month_clause()),
+                cls.alpha_free_month_clause(),
+                cls.cohort_free_clause()),
             cls.default_ai_usage.in_(list(AI_ALLOWED)),
             ~cls.id.in_(llm_authors),
             ~cls.id.in_(purging),
@@ -3671,6 +3701,120 @@ class TrialAlert(db.Model):
     trials = db.Column(db.Integer, nullable=False)
     created_at = db.Column(db.DateTime, nullable=False,
                            default=datetime.utcnow)
+
+
+class Cohort(db.Model):
+    """First letters (experiment, COHORT_V1; docs/experiments/
+    FIRST-LETTERS.md): a batch of invitations a founder sends in person,
+    each a letter at a link. ``about`` is the founder's template for the
+    opening of every new invitation's letter (``[handle]`` in it becomes
+    the invitation's handle); each invitation keeps its own copy, which he
+    edits (CohortInvitation.opening). Plaintext fields are the founder's
+    own words and dates; no user content."""
+    __tablename__ = "cohort"
+    id = db.Column(db.Integer, primary_key=True)
+    slug = db.Column(db.String(64), unique=True, nullable=False)
+    name = db.Column(db.String(80), nullable=False)
+    about = db.Column(db.Text, nullable=True)
+    # The name the founder signs with on the letter page and in the
+    # reflection's prompt; the owner's username when unset (accounts have
+    # no display name).
+    founder_name = db.Column(db.String(64), nullable=True)
+    # Nullable only so that a deleted founder account leaves the row
+    # (account_deletion.delete_identity).
+    owner_user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                              nullable=True, index=True)
+    # Last day (UTC) of the free period; NULL: no free period.
+    free_until = db.Column(db.Date, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow,
+                           nullable=False)
+
+
+class CohortInvitation(db.Model):
+    """One person's letter and invitation. States are timestamps
+    (utils/cohort.invitation_state). The founder sees these and his own
+    letter, never anything the person wrote. The letter's four parts are
+    stored encrypted like node content: the opening, the part written for
+    the person that anyone with the link reads, the private part only the
+    account that accepted the invitation reads, and the question the
+    private reflection opens with. The node id carries no foreign key on
+    purpose: the person's "Delete all my content" deletes that node, and
+    an id that no longer resolves reads as none."""
+    __tablename__ = "cohort_invitation"
+    id = db.Column(db.Integer, primary_key=True)
+    cohort_id = db.Column(db.Integer, db.ForeignKey("cohort.id"),
+                          nullable=False, index=True)
+    code = db.Column(db.String(64), unique=True, nullable=False)
+    # Stored lowercased, without @; NULL for an invitation any signed-in
+    # account may accept with its code (local testing only).
+    x_handle = db.Column(db.String(64), nullable=True)
+    # The X account id the handle resolved to when the invitation was
+    # made: compared at claim when known (a handle can change hands).
+    x_id = db.Column(db.String(64), nullable=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=True, index=True)
+    # The letter's opening, this invitation's own: filled from the
+    # cohort's template when the invitation is made, then the founder's to
+    # edit. NULL (empty): the page falls back to the cohort's template.
+    opening = db.Column(db.Text, nullable=True)
+    # The part written for this person, which anyone with the link reads.
+    letter = db.Column(db.Text, nullable=True)
+    # The private part (the closing included), read only by the account
+    # that accepted the invitation (never at the link, never by anyone
+    # else; the founder wrote it and sees it in his own admin form).
+    letter_private = db.Column(db.Text, nullable=True)
+    # The question the private reflection opens with, word for word;
+    # NULL: the default (utils/cohort.REFLECTION_DEFAULT). Read only by
+    # the model in that person's reflection thread.
+    first_question = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow,
+                           nullable=False)
+    first_opened_at = db.Column(db.DateTime, nullable=True)
+    claimed_at = db.Column(db.DateTime, nullable=True)
+    declined_at = db.Column(db.DateTime, nullable=True)
+    closed_at = db.Column(db.DateTime, nullable=True)
+    # The private reflection: a thread of the person's own, never the
+    # founder's to read.
+    reflection_node_id = db.Column(db.Integer, nullable=True)
+    reflection_started_at = db.Column(db.DateTime, nullable=True)
+    # The banner about the prepared profile is done with: the person
+    # opened their profile page or dismissed it.
+    profile_banner_done_at = db.Column(db.DateTime, nullable=True)
+    __table_args__ = (
+        db.UniqueConstraint("cohort_id", "x_handle",
+                            name="uq_cohort_invitation_cohort_handle"),
+    )
+
+    def _set(self, field, plaintext):
+        setattr(self, field, encrypt_content(plaintext) if plaintext else None)
+
+    def _get(self, field):
+        value = getattr(self, field)
+        return decrypt_content(value) if value else ""
+
+    def set_opening(self, plaintext):
+        self._set("opening", plaintext)
+
+    def get_opening(self):
+        return self._get("opening")
+
+    def set_letter(self, plaintext):
+        self._set("letter", plaintext)
+
+    def get_letter(self):
+        return self._get("letter")
+
+    def set_letter_private(self, plaintext):
+        self._set("letter_private", plaintext)
+
+    def get_letter_private(self):
+        return self._get("letter_private")
+
+    def set_first_question(self, plaintext):
+        self._set("first_question", plaintext)
+
+    def get_first_question(self):
+        return self._get("first_question")
 
 
 # The per-user tables whose rows a waiting "Delete all my content" hides

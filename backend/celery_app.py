@@ -338,3 +338,4 @@ from backend.tasks import anthropic_batch_deletion  # noqa: F401
 from backend.tasks import invites  # noqa: F401
 from backend.tasks import news  # noqa: F401
 from backend.tasks import dependency_check  # noqa: F401
+from backend.tasks import cohort_notices  # noqa: F401

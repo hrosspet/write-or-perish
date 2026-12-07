@@ -90,6 +90,19 @@ PROMPT_DEFAULTS = {
         'admin': True,
         'flag': 'NEWS_GLEAN_V1',
     },
+    # First letters (experiment, COHORT_V1; utils/cohort.py): the section
+    # added after the person's own Voice or Text prompt in the private
+    # reflection an invited person starts from their letter, with
+    # {founder_name}, {invitation_letter} and {first_message} (the stored
+    # question word for word, or the default) filled in when it starts.
+    # Listed on the Prompts page only for a founder and invited people
+    # (`cohort`), readable there and never editable (`fixed`).
+    'cohort_first_reflection': {
+        'title': 'First reflection',
+        'file': 'cohort_first_reflection.txt',
+        'cohort': True,
+        'fixed': True,
+    },
 }
 
 PROMPTS_DIR = os.path.join(

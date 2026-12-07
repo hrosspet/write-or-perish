@@ -595,6 +595,11 @@ def create_app():
         # or the redirect below would loop).
         if request.endpoint and request.endpoint.startswith("public_pages."):
             return
+        # First letters' letter page needs no account (COHORT_V1): its
+        # routes and its preview cards.
+        from backend.utils.cohort import open_without_approval
+        if open_without_approval(request.path):
+            return
 
         # Payments on (#697): an account the admin blocked, or one held as
         # spam (#713), reaches only who it is, its subscription and
@@ -773,6 +778,18 @@ def create_app():
 
     from backend.routes.prompts import prompts_bp
     app.register_blueprint(prompts_bp, url_prefix="/api/prompts")
+
+    # First letters (experiment, dark behind COHORT_V1; every route
+    # answers 404 while it is off): the public letter page, the invited
+    # person's own routes, the founder's admin routes and the letter
+    # page's preview cards.
+    from backend.routes.cohort import (
+        cohort_admin_bp, cohort_bp, invitation_bp, letter_assets_bp)
+    app.register_blueprint(invitation_bp, url_prefix="/api/invitation")
+    app.register_blueprint(cohort_bp, url_prefix="/api/cohort")
+    app.register_blueprint(cohort_admin_bp, url_prefix="/api/admin/cohorts")
+    app.register_blueprint(letter_assets_bp,
+                           url_prefix="/api/letter-assets")
 
     # --------------------------------------------------------------------
     # Voice‑mode media blueprint – serves audio files in dev & tests.

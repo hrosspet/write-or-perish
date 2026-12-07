@@ -671,6 +671,51 @@ def send_admin_signup_info(user):
           best_effort=True)
 
 
+def _yes_no_unknown(value):
+    return "unknown" if value is None else ("yes" if value else "no")
+
+
+def send_admin_came_through_notice(x_handle, username, cohort_name,
+                                   invited_handle, in_archive, has_profile):
+    """First letters (COHORT_V1): someone signed in with X from the page of
+    an invitation made for someone else and now waits on the waiting list
+    (utils/cohort.came_through; Peter, 2026-11-30). To the address of the
+    signup notices, like them. It holds the X handle, the Loore name,
+    which invitation, and whether the handle is in the Community Archive
+    and a profile was prepared: no content the person wrote."""
+    admin_url = "https://loore.org/admin"
+    handle = f"@{x_handle}" if x_handle else "(no X handle)"
+    via = (f"the invitation for @{invited_handle} in {cohort_name}"
+           if invited_handle else f"an invitation in {cohort_name}")
+    archive = _yes_no_unknown(in_archive)
+    profile = "yes" if has_profile else "no"
+    text_body = (
+        f"Came through an invitation link\n\n"
+        f"X: {handle}\n"
+        f"Loore name: {username}\n"
+        f"Came through: {via}\n"
+        f"In the Community Archive: {archive}\n"
+        f"Profile prepared in Loore: {profile}\n\n"
+        f"The account waits on the waiting list. Admin -> Cohorts lists it, "
+        f"with Invite and Activate:\n{admin_url}\n"
+    )
+    html_body = _card(
+        "Came through an invitation link",
+        [f'<strong style="color: #ede8dd;">{escape(handle)}</strong> '
+         f"(Loore name {escape(str(username))}) signed in with X from "
+         f"{escape(via)}, and waits on the waiting list.",
+         f"In the Community Archive: {archive}",
+         f"Profile prepared in Loore: {profile}",
+         "Admin &rarr; Cohorts lists the account, with Invite and "
+         "Activate."],
+        "Open admin dashboard", admin_url)
+    _send("signup@loore.org", f"Came through an invitation link: {handle}",
+          text_body, html_body,
+          f"Came-through notice sent for user {username}",
+          f"Failed to send the came-through notice for user {username}",
+          best_effort=True)
+
+
 def send_admin_prefill_complete_notification(username, handle, versions,
                                              source_tokens, approved):
     """Admin heads-up that a pre-filled account's INITIAL profile chain has

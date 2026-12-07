@@ -1,0 +1,1668 @@
+"""First letters (experiment, COHORT_V1): the letter page, the invited
+person's own routes, the founder's routes, the letter page's preview
+cards, and the rules they keep.
+
+peter is an admin and the founder. mara's account is made by her
+invitation (the admin whitelist's function, with the X lookup stubbed);
+ben and chidi have X accounts already; eve has no X login. Through the
+real routes: the private part reaches only the account that accepted the
+invitation, the opening is the invitation's own (filled from the
+cohort's template), someone else at a link waits on the waiting list,
+the free period, and the private reflection nobody but its author reads.
+In-memory SQLite, ENCRYPTION_DISABLED, the reply task stubbed: no model
+is ever called.
+"""
+import json
+import os
+import sys
+from datetime import date, datetime, timedelta
+from unittest.mock import MagicMock
+
+os.environ["ENCRYPTION_DISABLED"] = "true"
+os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+os.environ.setdefault("SECRET_KEY", "test-secret")
+os.environ.setdefault("TWITTER_API_KEY", "fake")
+os.environ.setdefault("TWITTER_API_SECRET", "fake")
+
+sys.modules.setdefault("celery", MagicMock())
+sys.modules.setdefault("celery.utils", MagicMock())
+sys.modules.setdefault("celery.utils.log", MagicMock())
+sys.modules.setdefault("celery.result", MagicMock())
+sys.modules.setdefault("ffmpeg", MagicMock())
+
+_mock_llm_task_module = MagicMock()
+_mock_task_result = MagicMock()
+_mock_task_result.id = "fake-task-id"
+_mock_llm_task_module.generate_llm_response.delay.return_value = (
+    _mock_task_result
+)
+
+import pytest  # noqa: E402
+from flask import Flask  # noqa: E402
+
+for _mod in ["flask_login", "backend.models", "backend.extensions"]:
+    if _mod in sys.modules and isinstance(sys.modules[_mod], MagicMock):
+        del sys.modules[_mod]
+
+import flask_login as _real_flask_login          # noqa: E402
+from backend.extensions import db as _db         # noqa: E402
+from backend.models import (                     # noqa: E402
+    APICostLog, Cohort, CohortInvitation, Node, User,
+)
+import backend.models as _real_backend_models    # noqa: E402
+from backend.utils import cohort as ch  # noqa: E402
+
+# The notice task module, without booting the app through
+# backend.celery_app (the test_updates pattern).
+_saved_glue = sys.modules.get("backend.celery_app")
+sys.modules["backend.celery_app"] = MagicMock()
+sys.modules.pop("backend.tasks.cohort_notices", None)
+import backend.tasks.cohort_notices as cohort_tasks  # noqa: E402
+if _saved_glue is None:
+    sys.modules.pop("backend.celery_app", None)
+else:
+    sys.modules["backend.celery_app"] = _saved_glue
+
+TEMPLATE = "Dear @[handle],\n\nI build Loore. [handle], read on."
+LETTER = "I read your thread on {user_profile} and on tools."
+X_IDS = {"mara": "900", "ben": "901", "chidi": "902", "dana": "903"}
+PRIVATE_WORDS = "MARA-PRIVATE-PART"
+PRIVATE_LETTER = f"You keep coming back to boats. {PRIVATE_WORDS}."
+QUESTION_WORDS = "MARA-QUESTION"
+QUESTION = f"What would you build if nobody watched? {QUESTION_WORDS}"
+REFLECTION_WORDS = "MARA-REFLECTION-WORDS"
+
+
+def _make_app():
+    from flask_login import LoginManager
+
+    app = Flask(__name__)
+    app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///:memory:"
+    app.config["SECRET_KEY"] = "test-secret"
+    app.config["TESTING"] = True
+    app.config["SHARE_V1"] = True
+    app.config["FRONTEND_BUILD_DIR"] = None
+    app.config["PUBLIC_BASE_URL"] = "https://loore.org"
+    app.config["DEFAULT_LLM_MODEL"] = "gpt-5"
+    app.config["FRONTEND_URL"] = "https://app.example"
+    app.config["TWITTER_API_KEY"] = "fake"
+    app.config["TWITTER_API_SECRET"] = "fake"
+    app.config["SUPPORTED_MODELS"] = {
+        "gpt-5": {"provider": "openai", "api_model": "gpt-5"},
+        "claude-x": {"provider": "anthropic", "api_model": "claude-x"},
+    }
+    _db.init_app(app)
+    login_manager = LoginManager(app)
+
+    @app.before_request
+    def _fresh_login():
+        from flask import g
+        g.pop("_login_user", None)
+
+    @login_manager.user_loader
+    def load_user(user_id):
+        return User.query.get(int(user_id))
+
+    # The subscription gate, as the app installs it (#438).
+    from backend.utils.subscriptions import block_accounts_without_subscription
+    app.before_request(block_accounts_without_subscription)
+
+    from backend.oauth import init_twitter_blueprint
+    from backend.routes.admin import admin_bp
+    from backend.routes.auth import auth_bp
+    app.register_blueprint(auth_bp, url_prefix="/auth")
+    app.register_blueprint(admin_bp, url_prefix="/api/admin")
+    init_twitter_blueprint(app)
+    from backend.routes.cohort import (
+        cohort_admin_bp, cohort_bp, invitation_bp, letter_assets_bp)
+    from backend.routes.dashboard import dashboard_bp
+    from backend.routes.nodes import nodes_bp
+    from backend.routes.prompts import prompts_bp
+    from backend.routes.search import search_bp
+    from backend.routes.textmode import textmode_bp
+    from backend.routes.updates import updates_bp
+    app.register_blueprint(invitation_bp, url_prefix="/api/invitation")
+    app.register_blueprint(cohort_bp, url_prefix="/api/cohort")
+    app.register_blueprint(cohort_admin_bp, url_prefix="/api/admin/cohorts")
+    app.register_blueprint(letter_assets_bp,
+                           url_prefix="/api/letter-assets")
+    app.register_blueprint(dashboard_bp, url_prefix="/api/dashboard")
+    app.register_blueprint(nodes_bp, url_prefix="/api/nodes")
+    app.register_blueprint(prompts_bp, url_prefix="/api/prompts")
+    app.register_blueprint(search_bp, url_prefix="/api")
+    app.register_blueprint(textmode_bp, url_prefix="/api/textmode")
+    app.register_blueprint(updates_bp, url_prefix="/api/updates")
+    return app
+
+
+@pytest.fixture
+def app(tmp_path):
+    _affected = lambda k: (  # noqa: E731
+        k == "flask_login"
+        or k.startswith("backend.routes")
+        or k == "backend.models"
+        or k == "backend.tasks.llm_completion"
+        or k == "backend.tasks.cohort_notices"
+    )
+    saved = {k: sys.modules[k] for k in list(sys.modules) if _affected(k)}
+
+    sys.modules["flask_login"] = _real_flask_login
+    sys.modules["backend.models"] = _real_backend_models
+    sys.modules["backend.tasks.llm_completion"] = _mock_llm_task_module
+    sys.modules["backend.tasks.cohort_notices"] = cohort_tasks
+    for _k in [k for k in list(sys.modules) if k.startswith("backend.routes")]:
+        del sys.modules[_k]
+
+    app = _make_app()
+    with app.app_context():
+        _db.create_all()
+        _db.session.add_all([
+            User(username="peter", default_ai_usage="chat", approved=True,
+                 is_admin=True, email="peter@example.com"),
+            User(username="ben", twitter_id=X_IDS["ben"],
+                 twitter_handle="ben", default_ai_usage="chat",
+                 approved=True),
+            User(username="chidi", twitter_id=X_IDS["chidi"],
+                 twitter_handle="chidi", default_ai_usage="chat",
+                 approved=True),
+            User(username="eve", default_ai_usage="chat", approved=True,
+                 email="eve@example.com"),
+        ])
+        _db.session.commit()
+        app.config["COHORT_V1"] = True
+        # Invitations without a handle, as for trying it locally (the
+        # rule has its own test with the setting off).
+        app.config["COHORT_ALLOW_OPEN_INVITATIONS"] = True
+        app.config["PAYMENTS_ENABLED"] = False
+        app.config["LETTER_ASSETS_DIR"] = str(tmp_path / "letter-assets")
+        yield app
+        _db.session.remove()
+        _db.drop_all()
+
+    for k in [k for k in list(sys.modules) if _affected(k)]:
+        del sys.modules[k]
+    sys.modules.update(saved)
+
+
+@pytest.fixture(autouse=True)
+def _stubs(monkeypatch):
+    """The X lookup answers from X_IDS; the notice task is recorded
+    instead of queued."""
+    from backend.utils import x_identity
+
+    def resolve(handle, **kw):
+        h = handle.lower()
+        if h not in X_IDS:
+            raise x_identity.XIdUnresolved("not-in-archive", "Not found.")
+        return x_identity.ResolvedX(x_id=X_IDS[h], source="community-archive",
+                                    username=handle, display_name=None)
+    monkeypatch.setattr(x_identity, "resolve_x_id", resolve)
+    queued = []
+    monkeypatch.setattr(cohort_tasks, "notify_came_through",
+                        MagicMock(delay=lambda uid: queued.append(uid)))
+    return queued
+
+
+# ── Helpers ─────────────────────────────────────────────────────────────
+
+def _user(name):
+    return User.query.filter_by(username=name).first()
+
+
+def _client(app, name):
+    client = app.test_client()
+    with client.session_transaction() as sess:
+        sess["_user_id"] = str(_user(name).id)
+        sess["_fresh"] = True
+    return client
+
+
+def _cohort(app, free_until=None, about=TEMPLATE):
+    r = _client(app, "peter").post("/api/admin/cohorts", json={
+        "name": "December letters", "about": about, "founder_name": "Peter",
+        "free_until": (free_until or date.today() + timedelta(days=14))
+        .isoformat()})
+    assert r.status_code == 201, r.get_json()
+    return r.get_json()["cohort"]["id"]
+
+
+def _invite(app, cohort_id, handle="mara", letter=LETTER,
+            private=PRIVATE_LETTER, question=QUESTION, **extra):
+    body = {"letter": letter, **extra}
+    if handle:
+        body["x_handle"] = handle
+    if private is not None:
+        body["letter_private"] = private
+    if question is not None:
+        body["first_question"] = question
+    r = _client(app, "peter").post(
+        f"/api/admin/cohorts/{cohort_id}/invitations", json=body)
+    assert r.status_code == 201, r.get_json()
+    return r.get_json()["link"].rsplit("/", 1)[1]
+
+
+def _claim(app, who, code):
+    return _client(app, who).post("/api/cohort/claim", json={"code": code})
+
+
+def _inv(code):
+    return CohortInvitation.query.filter_by(code=code).first()
+
+
+def _reflect(app, who="mara", mode="text"):
+    r = _client(app, who).post("/api/cohort/reflection/start",
+                               json={"mode": mode})
+    assert r.status_code in (200, 202), r.get_json()
+    return r.get_json()
+
+
+def _answer(app, who, parent_id, text, ai_usage="chat"):
+    r = _client(app, who).post("/api/nodes/", json={
+        "content": text, "privacy_level": "private", "ai_usage": ai_usage,
+        "parent_id": parent_id})
+    assert r.status_code == 201, r.get_json()
+    return r.get_json()["id"]
+
+
+# ── The flag ────────────────────────────────────────────────────────────
+
+def test_with_the_flag_off_every_route_is_404_and_nothing_changes(app):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    assert _claim(app, "mara", code).status_code == 200
+    mara = _user("mara")
+    app.config["COHORT_V1"] = False
+    anon = app.test_client()
+    assert anon.get(f"/api/invitation/{code}").status_code == 404
+    assert anon.post(f"/api/invitation/{code}/decline").status_code == 404
+    assert anon.get("/api/letter-assets/previews").status_code == 404
+    assert anon.get(
+        "/api/letter-assets/pictures/a.png").status_code == 404
+    c = _client(app, "mara")
+    for method, path in (("get", "/api/cohort/me"),
+                         ("post", "/api/cohort/claim"),
+                         ("post", "/api/cohort/reflection/start"),
+                         ("post", "/api/cohort/profile-seen")):
+        assert getattr(c, method)(path, json={"code": code}
+                                  ).status_code == 404, path
+    p = _client(app, "peter")
+    assert p.get("/api/admin/cohorts").status_code == 404
+    assert p.post("/api/admin/cohorts", json={"name": "x"}).status_code == 404
+    # No hook: no free access, no prompt, no payload key.
+    mara.plan = "free"
+    _db.session.commit()
+    assert mara.plan_set_by_hand is False
+    keys = [x["prompt_key"] for x in
+            c.get("/api/prompts/").get_json()["prompts"]]
+    assert not [k for k in keys if k.startswith("cohort_")]
+    assert "cohort" not in c.get("/api/dashboard/").get_json()["user"]
+
+
+# ── The page at the link ────────────────────────────────────────────────
+
+def test_the_letter_page_and_its_states(app):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    anon = app.test_client()
+    assert anon.get("/api/invitation/nope").status_code == 404
+    assert anon.get("/api/invitation/nope").get_json() == {"error": "Not found"}
+    r = anon.get(f"/api/invitation/{code}")
+    assert r.status_code == 200
+    assert r.headers["X-Robots-Tag"] == "noindex, nofollow"
+    assert r.headers["Cache-Control"] == "private, no-store"
+    body = r.get_json()
+    assert body["state"] == "open" and body["founder"] == "Peter"
+    assert body["cohort"] == {"name": "December letters"}
+    assert body["opening"] == "Dear @mara,\n\nI build Loore. mara, read on."
+    assert body["letter"] == LETTER and body["for"] == "mara"
+    assert body["has_private"] is True and body["viewer"] is None
+    # The template itself is not served: only this invitation's opening.
+    assert "[handle]" not in r.get_data(as_text=True)
+    inv = _inv(code)
+    first = inv.first_opened_at
+    assert first is not None
+    anon.get(f"/api/invitation/{code}")
+    assert _inv(code).first_opened_at == first
+    assert ch.invitation_state(inv) == "opened"
+
+    # Once claimed, the letter is no longer served at the link.
+    assert _claim(app, "mara", code).status_code == 200
+    body = anon.get(f"/api/invitation/{code}").get_json()
+    assert body["state"] == "claimed"
+    assert "letter" not in body and "opening" not in body
+    me = _client(app, "mara").get("/api/cohort/me").get_json()["invitation"]
+    assert me["letter"] == LETTER and me["state"] == "claimed"
+    assert me["opening"].startswith("Dear @mara,")
+    # Declining needs the account that accepted it now.
+    assert anon.post(f"/api/invitation/{code}/decline").status_code == 401
+    assert _client(app, "ben").post(
+        f"/api/invitation/{code}/decline").status_code == 403
+    assert _client(app, "mara").post(
+        f"/api/invitation/{code}/decline").status_code == 200
+    assert anon.get(f"/api/invitation/{code}").get_json()["state"] == "declined"
+
+
+def test_not_for_me_needs_the_invited_account_signed_in(app):
+    """Peter, 2026-12-04: signed out, anyone holding the link could
+    decline someone else's invitation. Only the invited account, signed
+    in with X, declines it (before or after accepting it)."""
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="chidi")
+    anon = app.test_client()
+    r = anon.post(f"/api/invitation/{code}/decline")
+    assert r.status_code == 401
+    assert r.get_json()["code"] == "cohort_sign_in_first"
+    assert _inv(code).declined_at is None
+    assert anon.get(f"/api/invitation/{code}").get_json()["state"] == "open"
+    r = _client(app, "chidi").post(f"/api/invitation/{code}/decline")
+    assert r.status_code == 200 and r.get_json() == {"state": "declined"}
+    assert ch.invitation_state(_inv(code)) == "declined"
+    assert _claim(app, "chidi", code).status_code == 409
+
+
+# ── The opening: the invitation's own, from the cohort's template ───────
+
+def test_the_opening_is_filled_from_the_template_with_the_handle_as_typed(app):
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="@Mara")
+    inv = _inv(code)
+    # Stored lowercased for matching; the opening keeps it as typed.
+    assert inv.x_handle == "mara"
+    assert inv.get_opening() == "Dear @Mara,\n\nI build Loore. Mara, read on."
+    body = app.test_client().get(f"/api/invitation/{code}").get_json()
+    assert body["opening"] == inv.get_opening()
+    # An opening given with the invitation is used as it is.
+    other = _invite(app, cid, handle="ben", opening="Dear Ben Example,")
+    assert _inv(other).get_opening() == "Dear Ben Example,"
+    # Without a handle (local testing) the token stays for him to edit.
+    open_code = _invite(app, cid, handle=None)
+    assert "[handle]" in _inv(open_code).get_opening()
+
+
+def test_the_founder_edits_every_part_until_the_invitation_is_accepted(app):
+    """The founder changes "@mara" to her name and edits the rest; a
+    later change to the template changes no invitation made already; an
+    emptied opening reads as the template again."""
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    iid = _inv(code).id
+    p = _client(app, "peter")
+    url = f"/api/admin/cohorts/{cid}/invitations/{iid}"
+    r = p.put(url, json={"opening": "Dear Mara Example,\n\nA small edit.",
+                         "letter_private": "Changed private part.",
+                         "first_question": ""})
+    assert r.status_code == 200, r.get_json()
+    row = r.get_json()["invitation"]
+    assert row["opening"] == "Dear Mara Example,\n\nA small edit."
+    assert row["letter"] == LETTER
+    assert row["letter_private"] == "Changed private part."
+    assert row["first_question"] is None
+    assert p.put(url, json={"first_question": "Q" * 2001}).status_code == 400
+    # The template changes; this invitation keeps its own opening.
+    assert p.put(f"/api/admin/cohorts/{cid}", json={
+        "about": "Hello [handle], a new template."}).status_code == 200
+    body = app.test_client().get(f"/api/invitation/{code}").get_json()
+    assert body["opening"] == "Dear Mara Example,\n\nA small edit."
+    # Emptied, the opening falls back to the template, filled.
+    r = p.put(url, json={"opening": ""})
+    assert r.get_json()["invitation"]["opening"] == (
+        "Hello mara, a new template.")
+    assert _inv(code).opening is None
+    # A letter with no text left in any part is refused.
+    assert p.put(f"/api/admin/cohorts/{cid}", json={"about": ""}
+                 ).status_code == 200
+    r = p.put(url, json={"letter": "", "letter_private": ""})
+    assert r.status_code == 400
+    assert _inv(code).get_letter() == LETTER
+    # Accepted: the letter stays as she read it.
+    assert p.put(url, json={"opening": "Dear Mara,"}).status_code == 200
+    _claim(app, "mara", code)
+    r = p.put(url, json={"letter_private": "Too late."})
+    assert r.status_code == 409 and r.get_json()["code"] == "cohort_claimed"
+    me = _client(app, "mara").get("/api/cohort/me").get_json()["invitation"]
+    assert me["opening"] == "Dear Mara,"
+    assert me["letter_private"] == "Changed private part."
+
+
+def test_every_part_of_the_letter_is_stored_encrypted(app, monkeypatch,
+                                                      request):
+    """With encryption on (a stand-in key service), the opening, the part
+    for the person, the private part and the question are ciphertext in
+    their row, and read back as written."""
+    import types
+    from backend.utils import encryption
+
+    class _Keys:
+        def encrypt(self, request):
+            return types.SimpleNamespace(ciphertext=b"w:" + request["plaintext"])
+
+        def decrypt(self, request):
+            return types.SimpleNamespace(plaintext=request["ciphertext"][2:])
+    keys = _Keys()
+    monkeypatch.setenv("ENCRYPTION_DISABLED", "false")
+    monkeypatch.setenv("GCP_KMS_KEY_NAME",
+                       "projects/t/locations/l/keyRings/r/cryptoKeys/k")
+    monkeypatch.setattr(encryption, "_kms_encrypt", keys.encrypt)
+    monkeypatch.setattr(encryption, "_kms_decrypt", keys.decrypt)
+
+    def forget_keys():
+        encryption._dek_cache.clear()
+        del encryption._dek_cache_order[:]
+    forget_keys()
+    request.addfinalizer(forget_keys)
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    row = _db.session.query(
+        CohortInvitation.opening, CohortInvitation.letter,
+        CohortInvitation.letter_private, CohortInvitation.first_question
+    ).filter(CohortInvitation.code == code).one()
+    for raw, plain in zip(row, ("Dear @mara", "thread on", PRIVATE_WORDS,
+                                QUESTION_WORDS)):
+        assert raw.startswith("ENC:") and plain not in raw, plain
+    inv = _inv(code)
+    assert inv.get_opening().startswith("Dear @mara,")
+    assert inv.get_letter() == LETTER
+    assert inv.get_letter_private() == PRIVATE_LETTER
+    assert inv.get_first_question() == QUESTION
+
+
+# ── Claiming ────────────────────────────────────────────────────────────
+
+def test_the_invitation_makes_an_approved_account_for_the_handle(app):
+    cid = _cohort(app)
+    _invite(app, cid, handle="@Mara")
+    mara = _user("mara")
+    assert mara.twitter_id == X_IDS["mara"] and mara.approved is True
+    inv = CohortInvitation.query.one()
+    assert inv.x_handle == "mara" and inv.x_id == X_IDS["mara"]
+    # The same handle twice in one cohort is refused; an existing account
+    # is used as it is.
+    r = _client(app, "peter").post(f"/api/admin/cohorts/{cid}/invitations",
+                                   json={"x_handle": "mara", "letter": "x"})
+    assert r.status_code == 409
+    _invite(app, cid, handle="ben")
+    assert User.query.filter_by(username="ben").count() == 1
+    # A handle nobody has: the whitelist's answer, nothing made.
+    r = _client(app, "peter").post(f"/api/admin/cohorts/{cid}/invitations",
+                                   json={"x_handle": "nobody", "letter": "x"})
+    assert r.status_code == 404 and "x_lookup_cost_usd" in r.get_json()
+    assert CohortInvitation.query.count() == 2
+
+
+def test_claim_with_another_x_account_is_refused(app):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    r = _claim(app, "ben", code)
+    assert r.status_code == 403
+    assert r.get_json()["error"] == ("This invitation is for @mara. Sign in "
+                                     "with that X account to accept it.")
+    r = _claim(app, "eve", code)
+    assert r.status_code == 403
+    assert "Sign in with X as @mara" in r.get_json()["error"]
+    r = _claim(app, "peter", code)
+    assert r.status_code == 409   # the founder's own invitation
+    assert _claim(app, "mara", code).status_code == 200
+    assert _claim(app, "mara", code).status_code == 200   # idempotent
+    assert _claim(app, "ben", code).status_code == 409
+    assert _inv(code).user_id == _user("mara").id
+    assert _client(app, "eve").post("/api/cohort/claim", json={
+        "code": "nope"}).status_code == 404
+
+
+def test_of_two_claims_at_once_one_binds(app):
+    """The second claim loaded the invitation before the first bound it:
+    the conditional update binds it once, and the second is told."""
+    cid = _cohort(app)
+    code = _invite(app, cid, handle=None)
+    inv = _inv(code)
+    from backend.routes import cohort as routes
+    real = routes.ch.claim_refusal
+
+    def first_wins(invitation, user):
+        refused = real(invitation, user)
+        if refused is None and user.username == "eve":
+            CohortInvitation.query.filter_by(id=invitation.id).update(
+                {CohortInvitation.user_id: _user("ben").id})
+            _db.session.commit()
+            # As loaded before ben's claim (a clean value, not an edit).
+            from sqlalchemy.orm.attributes import set_committed_value
+            set_committed_value(invitation, "user_id", None)
+        return refused
+    routes.ch.claim_refusal = first_wins
+    try:
+        r = _claim(app, "eve", code)
+    finally:
+        routes.ch.claim_refusal = real
+    assert r.status_code == 409 and r.get_json()["code"] == "cohort_taken"
+    _db.session.expire_all()
+    assert _db.session.get(CohortInvitation, inv.id).user_id == _user("ben").id
+
+
+def test_an_invitation_accepted_once_is_claimed_without_its_account(app):
+    """claimed_at alone makes it claimed."""
+    cid = _cohort(app)
+    code = _invite(app, cid, handle=None)
+    inv = _inv(code)
+    inv.claimed_at = datetime.utcnow()
+    _db.session.commit()
+    body = app.test_client().get(f"/api/invitation/{code}").get_json()
+    assert body["state"] == "claimed" and "letter" not in body
+    r = _claim(app, "chidi", code)
+    assert r.status_code == 409 and r.get_json()["code"] == "cohort_taken"
+    assert _inv(code).user_id is None
+
+
+def test_an_invitation_needs_a_handle_unless_the_dev_setting_is_on(app):
+    """Without a handle whoever opens the link first would accept it."""
+    app.config["COHORT_ALLOW_OPEN_INVITATIONS"] = False
+    cid = _cohort(app)
+    r = _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/invitations", json={"letter": "Hi"})
+    assert r.status_code == 400
+    assert r.get_json()["code"] == "cohort_handle_required"
+    assert CohortInvitation.query.count() == 0
+    _invite(app, cid, handle="mara")
+    assert CohortInvitation.query.count() == 1
+
+
+# ── The private part and the question ───────────────────────────────────
+
+def _founder_cannot_read(app, node_ids, secret):
+    p = _client(app, "peter")
+    for nid in node_ids:
+        assert p.get(f"/api/nodes/{nid}").status_code in (403, 404), nid
+        assert p.get(f"/api/textmode/from-node/{nid}").status_code in (
+            403, 404), nid
+        assert p.post(f"/api/nodes/{nid}/llm", json={}).status_code in (
+            403, 404), nid
+        r = p.get(f"/api/nodes/{nid}/llm-status")
+        assert r.status_code in (403, 404), nid
+        assert secret not in r.get_data(as_text=True)
+    assert secret not in p.get("/api/updates").get_data(as_text=True)
+    r = p.get(f"/api/search?q={secret}")
+    assert r.status_code == 200 and secret not in r.get_data(as_text=True)
+    from backend.routes.export_data import build_user_export_content
+    out = build_user_export_content(_user("peter"), filter_ai_usage=False)
+    assert secret not in (out or "")
+    # The founder's routes: states and his letter, no node, no text.
+    cid = Cohort.query.one().id
+    data = p.get(f"/api/admin/cohorts/{cid}/invitations").get_json()
+    assert secret not in json.dumps(data)
+    for row in data["invitations"]:
+        assert not [k for k in row if "node" in k], row
+
+
+def test_the_private_part_and_the_question_reach_only_her_after_claim(app):
+    """The private part of the letter and the stored question go only to
+    the invited account once it has accepted the invitation: not at the
+    link (signed out, as someone else, as the founder, as the invited
+    account before it accepts), not to another account's routes, not to
+    another admin. The founder wrote them, and his own admin form shows
+    them."""
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    anon = app.test_client()
+
+    def leaks(response):
+        text = response.get_data(as_text=True)
+        return PRIVATE_WORDS in text or QUESTION_WORDS in text
+
+    r = anon.get(f"/api/invitation/{code}")
+    assert r.get_json()["has_private"] is True and not leaks(r)
+    for who in ("ben", "peter", "mara", "eve"):
+        c = _client(app, who)
+        assert not leaks(c.get(f"/api/invitation/{code}")), who
+        assert not leaks(c.get("/api/cohort/me")), who
+        assert not leaks(c.get("/api/dashboard/")), who
+    assert _client(app, "mara").get("/api/cohort/me").get_json()[
+        "invitation"] is None
+    eve = _user("eve")
+    eve.is_admin = True
+    _db.session.commit()
+    r = _client(app, "eve").get(f"/api/admin/cohorts/{cid}/invitations")
+    assert r.status_code == 404 and not leaks(r)
+    assert not leaks(_client(app, "eve").get("/api/admin/cohorts"))
+    row = _client(app, "peter").get(
+        f"/api/admin/cohorts/{cid}/invitations").get_json()["invitations"][0]
+    assert row["letter_private"] == PRIVATE_LETTER
+    assert row["first_question"] == QUESTION
+
+    assert _claim(app, "mara", code).status_code == 200
+    me = _client(app, "mara").get("/api/cohort/me").get_json()["invitation"]
+    assert me["letter_private"] == PRIVATE_LETTER
+    assert me["code"] == code
+    # The question itself stays out of every page: only that there is one.
+    assert me["has_question"] is True
+    assert QUESTION_WORDS not in json.dumps(me)
+    for who in ("ben", "peter", "eve"):
+        c = _client(app, who)
+        assert not leaks(c.get(f"/api/invitation/{code}")), who
+        assert not leaks(c.get("/api/cohort/me")), who
+    assert not leaks(anon.get(f"/api/invitation/{code}"))
+    # The founder never reads the reflection.
+    started = _reflect(app)
+    root = started["reflection_node_id"]
+    assert QUESTION_WORDS in _db.session.get(Node, root).get_content()
+    opening = _db.session.get(Node, started["opening_node_id"])
+    opening.set_content(f"This is private. {QUESTION}")
+    opening.llm_task_status = "completed"
+    _db.session.commit()
+    answer = _answer(app, "mara", opening.id, REFLECTION_WORDS)
+    _founder_cannot_read(app, [root, opening.id, answer], REFLECTION_WORDS)
+
+
+def test_the_placeholder_says_nothing_about_the_private_parts_length(app):
+    cid = _cohort(app, about="The same opening for everyone.")
+    short = _invite(app, cid, handle="mara", private="Short.")
+    long_ = _invite(app, cid, handle="ben", private="Long. " * 2000)
+    anon = app.test_client()
+    a = anon.get(f"/api/invitation/{short}").get_json()
+    b = anon.get(f"/api/invitation/{long_}").get_json()
+    for body in (a, b):
+        body.pop("for")
+    assert a == b
+    assert a["has_private"] is True
+    none = _invite(app, cid, handle="chidi", private=None)
+    assert anon.get(f"/api/invitation/{none}").get_json()[
+        "has_private"] is False
+
+
+# ── The private reflection ──────────────────────────────────────────────
+
+def test_the_reflection_opens_with_her_question_word_for_word(app):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _claim(app, "mara", code)
+    c = _client(app, "mara")
+    r = c.post("/api/cohort/reflection/start", json={"mode": "text"})
+    assert r.status_code == 202, r.get_json()
+    started = r.get_json()
+    root = _db.session.get(Node, started["reflection_node_id"])
+    mara = _user("mara")
+    assert root.get_prompt_key() == "cohort_first_reflection"
+    assert root.privacy_level == "private" and root.parent_id is None
+    assert (root.user_id, root.human_owner_id) == (mara.id, mara.id)
+    text = root.get_content()
+    # Her own agentic prompt, then the reflection section, the question
+    # word for word in the first-message instruction.
+    assert "{user_profile}" in text
+    assert "## This session is a first reflection" in text
+    instruction = ch.reflection_opening_instruction(
+        _db.session.get(Cohort, cid), _inv(code))
+    assert QUESTION in instruction
+    assert "word for word" in instruction
+    assert "prepared for them from their public tweets" in instruction
+    assert instruction in text
+    assert "{first_message}" not in text and "{first_question}" not in text
+    assert PRIVATE_WORDS in text
+    # The part for her is in it, its braces made plain.
+    assert "I read your thread on (user_profile)" in text
+    opening = _db.session.get(Node, started["opening_node_id"])
+    assert opening.parent_id == root.id and opening.node_type == "llm"
+    assert started["open"]["text"] == (
+        f"/node/{opening.id}?awaitLlm={opening.id}")
+    inv = _inv(code)
+    assert inv.reflection_node_id == root.id
+    assert inv.reflection_started_at is not None
+    assert ch.invitation_state(inv) == "reflection_started"
+    # Idempotent.
+    again = c.post("/api/cohort/reflection/start", json={"mode": "text"})
+    assert again.status_code == 200
+    assert again.get_json()["created"] is False
+    assert Node.query.filter_by(parent_id=root.id).count() == 1
+    from backend.utils.session_helpers import chain_has_agentic_prompt
+    assert chain_has_agentic_prompt([root])
+    me = c.get("/api/cohort/me").get_json()["invitation"]
+    assert me["reflection"]["node_id"] == root.id
+    assert me["reflection"]["tip_node_id"] == opening.id
+    # The founder sees that it began, never what it holds.
+    row = _client(app, "peter").get(
+        f"/api/admin/cohorts/{cid}/invitations").get_json()["invitations"][0]
+    assert row["reflection_started_at"] is not None
+    assert row["state"] == "reflection_started"
+    assert not [k for k in row if "node" in k]
+
+
+def test_without_a_question_the_reflection_asks_the_default(app):
+    cid = _cohort(app)
+    code = _invite(app, cid, question=None)
+    _claim(app, "mara", code)
+    me = _client(app, "mara").get("/api/cohort/me").get_json()["invitation"]
+    assert me["has_question"] is False
+    started = _reflect(app)
+    text = _db.session.get(Node, started["reflection_node_id"]).get_content()
+    assert ("reflect on what brought them into this moment in time, and "
+            "what their expectations from, or hopes for, Loore are") in text
+    assert "prepared for them from their public tweets" not in text
+
+
+def test_a_failed_opening_is_asked_for_again(app):
+    """The letter page's Try again: a thread that ends in a failed AI
+    reply gets a new one under the same parent; GET /me says why."""
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _claim(app, "mara", code)
+    started = _reflect(app)
+    root = started["reflection_node_id"]
+    failed = _db.session.get(Node, started["opening_node_id"])
+    failed.llm_task_status = "failed"
+    failed.llm_task_error = "The model's provider did not answer."
+    _db.session.commit()
+    me = _client(app, "mara").get("/api/cohort/me").get_json()["invitation"]
+    assert me["reflection"]["tip_status"] == "failed"
+    assert me["reflection"]["tip_is_opening"] is True
+    assert me["reflection"]["tip_error"] == "The model's provider did not answer."
+    again = _reflect(app)
+    assert again["created"] is False and again["opening_node_id"] is not None
+    assert again["opening_node_id"] != failed.id
+    assert _db.session.get(Node, again["opening_node_id"]).parent_id == root
+
+
+def test_the_reflection_needs_ai_and_a_live_invitation(app):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    c = _client(app, "mara")
+    r = c.post("/api/cohort/reflection/start", json={"mode": "text"})
+    assert r.status_code == 404 and r.get_json()["code"] == "cohort_none"
+    _claim(app, "mara", code)
+    assert c.post("/api/cohort/reflection/start",
+                  json={"mode": "video"}).status_code == 400
+    mara = _user("mara")
+    mara.default_ai_usage = "none"
+    _db.session.commit()
+    r = c.post("/api/cohort/reflection/start", json={"mode": "text"})
+    assert r.status_code == 403 and r.get_json()["code"] == "ai_usage_none"
+    mara = _user("mara")
+    mara.default_ai_usage = "chat"
+    _db.session.commit()
+    _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/invitations/{_inv(code).id}/close")
+    r = c.post("/api/cohort/reflection/start", json={"mode": "text"})
+    assert r.status_code == 409 and r.get_json()["code"] == "cohort_not_open"
+
+
+def test_a_question_with_braces_is_asked_word_for_word(app):
+    cid = _cohort(app)
+    code = _invite(app, cid, question="What does {home} mean to you now?")
+    _claim(app, "mara", code)
+    started = _reflect(app)
+    text = _db.session.get(Node, started["reflection_node_id"]).get_content()
+    assert "What does {home} mean to you now?" in text
+    # A token the prompt layer would act on stays inert, nested and
+    # unbalanced forms included, and the reply's filling expands nothing.
+    from backend.utils import placeholders as ph
+    for who, raw in (("ben", "{user_export?max_export_tokens=1&{}"),
+                     ("chidi", "{user_export?max_export_tokens=1&{user_x}}")):
+        code2 = _invite(app, cid, handle=who, question=raw)
+        _claim(app, who, code2)
+        started = _reflect(app, who)
+        prompt = _db.session.get(
+            Node, started["reflection_node_id"]).get_content()
+        assert not ph.USER_EXPORT_PATTERN.search(prompt), raw
+        filled = ph.fill_placeholders(prompt, {"{user_profile}": "PROFILE"},
+                                      patterns=((ph.USER_EXPORT_PATTERN,
+                                                 lambda _m: "SECRET-EXPORT"),))
+        assert "SECRET-EXPORT" not in filled, raw
+        assert raw in prompt.replace(ph.WORD_JOINER, ""), raw
+
+
+def test_the_reflection_prompt_is_listed_for_cohort_people_and_not_editable(
+        app):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _claim(app, "mara", code)
+    keys = {x["prompt_key"]: x for x in _client(app, "mara").get(
+        "/api/prompts/").get_json()["prompts"]}
+    assert keys["cohort_first_reflection"]["editable"] is False
+    r = _client(app, "mara").put("/api/prompts/cohort_first_reflection",
+                                 json={"content": "mine"})
+    assert r.status_code == 403
+    assert keys["textmode"]["editable"] is True
+    founder_keys = [x["prompt_key"] for x in _client(app, "peter").get(
+        "/api/prompts/").get_json()["prompts"]]
+    assert "cohort_first_reflection" in founder_keys
+    ben_keys = [x["prompt_key"] for x in _client(app, "ben").get(
+        "/api/prompts/").get_json()["prompts"]]
+    assert "cohort_first_reflection" not in ben_keys
+
+
+def test_the_profile_banner_shows_after_the_first_reflection_until_seen(app):
+    from backend.models import UserProfile
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _claim(app, "mara", code)
+    c = _client(app, "mara")
+
+    def fields():
+        cohort = c.get("/api/dashboard/").get_json()["user"]["cohort"]
+        return cohort["profile_seen"], cohort["profile_banner"]
+    assert fields() == (True, False)
+    _db.session.add(UserProfile(user_id=_user("mara").id,
+                                content="Mara, a boat builder.",
+                                generated_by="gpt-5", ai_usage="chat"))
+    _db.session.commit()
+    assert fields() == (False, False)
+    _reflect(app)
+    assert fields() == (False, True)
+    r = c.post("/api/cohort/profile-seen")
+    assert r.status_code == 200
+    assert r.get_json() == {"profile_seen": True, "profile_banner": False}
+    assert fields() == (True, False)
+    user = c.get("/api/dashboard/").get_json()["user"]
+    assert user["cohort"]["role"] == "invited"
+    assert user["cohort"]["code"] == code
+    # Accounts outside an invitation: null.
+    assert _client(app, "ben").get("/api/dashboard/").get_json()["user"][
+        "cohort"] is None
+    assert _client(app, "ben").post(
+        "/api/cohort/profile-seen").status_code == 404
+    founder = _client(app, "peter").get("/api/dashboard/").get_json()["user"]
+    assert founder["cohort"]["role"] == "founder"
+    assert founder["cohort"]["code"] is None
+
+
+# ── The free period ─────────────────────────────────────────────────────
+
+def test_the_subscription_gate_lets_a_live_invitee_in_until_free_until(app):
+    app.config["PAYMENTS_ENABLED"] = True
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    mara = _user("mara")
+    mara.plan = "free"
+    _db.session.commit()
+    c = _client(app, "mara")
+
+    def write():
+        return c.post("/api/nodes/", json={"content": "hello",
+                                           "privacy_level": "private",
+                                           "ai_usage": "chat"})
+    # Not claimed yet: not let in, but the claim, the page and its cards
+    # are open.
+    assert write().status_code == 402
+    assert c.get("/api/cohort/me").status_code == 200
+    assert c.get(f"/api/invitation/{code}").status_code == 200
+    assert c.get("/api/letter-assets/previews").status_code == 200
+    assert c.post("/api/cohort/reflection/start",
+                  json={"mode": "text"}).status_code == 402
+
+    def background():
+        """The background jobs' view (profile updates, embeddings)."""
+        eligible = {u.id for u in User.profile_eligible_query()}
+        paid = {u.id for u in User.query.filter(User.paid_features_clause())}
+        return mara.id in eligible, mara.id in paid
+    assert background() == (False, False)
+    assert _claim(app, "mara", code).status_code == 200
+    assert write().status_code == 201
+    assert background() == (True, True)
+    dash = c.get("/api/dashboard/").get_json()["user"]
+    assert dash["subscription"]["state"] == "set_by_hand"
+    assert dash["subscription"]["cohort_free_until"] == (
+        date.today() + timedelta(days=14)).isoformat()
+    assert dash["cohort"]["role"] == "invited"
+    # The free period ends.
+    cohort = _db.session.get(Cohort, cid)
+    cohort.free_until = date.today() - timedelta(days=1)
+    _db.session.commit()
+    assert write().status_code == 402
+    assert background() == (False, False)
+    cohort.free_until = date.today()
+    _db.session.commit()
+    assert write().status_code == 201
+    # A closed invitation lets nobody in.
+    _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/invitations/{_inv(code).id}/close")
+    assert write().status_code == 402
+
+
+def test_an_invitee_who_pays_keeps_their_own_subscription(app):
+    """The free period counts as a plan set by hand only for an account
+    with no subscription of its own."""
+    app.config["PAYMENTS_ENABLED"] = True
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    mara = _user("mara")
+    mara.plan = "free"
+    mara.subscription_level = "standard"
+    mara.subscription_status = "active"
+    _db.session.commit()
+    assert _claim(app, "mara", code).status_code == 200
+    mara = _user("mara")
+    assert mara.plan_set_by_hand is False
+    assert mara.cohort_free_access is False
+    sub = _client(app, "mara").get("/api/dashboard/").get_json()[
+        "user"]["subscription"]
+    assert sub["state"] == "active" and sub["cohort_free_until"] is None
+    app.config["SUBSCRIPTION_SPEND_LIMIT_USD_STANDARD"] = 50.0
+    from backend.utils.subscriptions import subscription_spend_limit_usd
+    assert subscription_spend_limit_usd(mara) == 50.0
+    mara.subscription_status = "ended"
+    _db.session.commit()
+    assert _user("mara").plan_set_by_hand is True
+
+
+def _spend(user_id, usd, at):
+    _db.session.add(APICostLog(user_id=user_id, model_id="gpt-5",
+                               request_type="chat", created_at=at,
+                               cost_microdollars=int(usd * 1_000_000)))
+    _db.session.commit()
+
+
+def test_the_free_period_has_the_trials_ceiling_from_acceptance(app):
+    """$30 in all (SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD), counted from the
+    moment she accepted the invitation; the block names the founder,
+    never a payment; an admin's own limit for her replaces it; it ends
+    with the free period."""
+    from backend.tasks import streaming_transcription as st
+    from backend.utils import spend
+    app.config["PAYMENTS_ENABLED"] = True
+    app.config["SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD"] = 30.0
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _claim(app, "mara", code)
+    mara = _user("mara")
+    accepted = _inv(code).claimed_at
+    assert mara.plan_set_by_hand
+    assert spend.trial_ceiling_start(mara) == accepted
+    assert spend.trial_limit_usd(mara, app.config) == 30.0
+    _spend(mara.id, 25, accepted - timedelta(days=2))
+    _spend(mara.id, 20, accepted + timedelta(minutes=5))
+    sent = []
+    spend.enforce_user_spend_cap(mara.id, app.config,
+                                 send_email=lambda **kw: sent.append(kw))
+    _db.session.expire_all()
+    mara = _user("mara")
+    assert not spend.user_is_capped(mara)
+    _spend(mara.id, 11, accepted + timedelta(minutes=9))
+    spend.enforce_user_spend_cap(mara.id, app.config,
+                                 send_email=lambda **kw: sent.append(kw))
+    _db.session.expire_all()
+    mara = _user("mara")
+    assert spend.user_is_capped(mara)
+    assert len(sent) == 1 and sent[0]["limit_usd"] == 30.0
+    assert spend.cap_lifts_with_founder(mara)
+    assert not spend.cap_lifts_with_payment(mara)
+    with app.test_request_context():
+        body = spend.spend_cap_payload(mara)
+        fields = spend.spend_capped_fields(mara)
+    assert body["lifts_with_founder"] is True
+    assert "lifts_with_payment" not in body and body["lifts_on"] is None
+    assert body["message"] == ("You've reached the usage limit of your free "
+                               "period. Write to Peter about it.")
+    assert fields["spend_cap_lifts_with_founder"] is True
+    assert fields["spend_cap_message"] == body["message"]
+    assert st.voice_reply_skipped_spend_cap(mara.id) == \
+        st.VOICE_REPLY_SKIPPED_SPEND_CAP_FREE_PERIOD
+    r = _client(app, "mara").post("/api/cohort/reflection/start",
+                                  json={"mode": "text"})
+    assert r.status_code == 402, r.get_json()
+    assert r.get_json()["lifts_with_founder"] is True
+    assert "Write to Peter" in r.get_json()["message"]
+    user = _client(app, "mara").get("/api/dashboard/").get_json()["user"]
+    assert user["spend_blocked"] is True
+    assert user["spend_cap_lifts_with_founder"] is True
+    assert "spend_cap_lifts_with_payment" not in user
+    mara.monthly_spend_limit_usd = 100.0
+    _db.session.commit()
+    assert spend.trial_limit_usd(mara, app.config) == 0
+    mara.monthly_spend_limit_usd = None
+    _db.session.commit()
+    cohort = _db.session.get(Cohort, cid)
+    cohort.free_until = date.today() - timedelta(days=1)
+    _db.session.commit()
+    mara = _user("mara")
+    assert spend.cohort_free_since(mara) is None
+    assert not spend.under_trial_ceiling(mara)
+
+
+def test_the_free_periods_ceiling_leaves_everyone_else_as_they_were(app):
+    from backend.utils import spend
+    app.config["PAYMENTS_ENABLED"] = True
+    assert spend.cohort_free_since(_user("ben")) is None
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _claim(app, "mara", code)
+    assert spend.cohort_free_since(_user("mara")) is not None
+    app.config["COHORT_V1"] = False
+    ch.forget_cohort_cache()
+    assert spend.cohort_free_since(_user("mara")) is None
+    assert spend.trial_limit_usd(_user("mara"), app.config) == 0
+
+
+def _capped_invitee(app, who="mara", handle="mara"):
+    from backend.utils import spend
+    app.config["PAYMENTS_ENABLED"] = True
+    app.config["SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD"] = 30.0
+    cid = _cohort(app)
+    code = _invite(app, cid, handle=handle)
+    assert _claim(app, who, code).status_code == 200
+    _spend(_user(who).id, 31, _inv(code).claimed_at + timedelta(minutes=5))
+    spend.enforce_user_spend_cap(_user(who).id, app.config,
+                                 send_email=lambda **kw: None)
+    _db.session.expire_all()
+    assert spend.user_is_capped(_user(who))
+    return cid, code
+
+
+def test_the_admins_limit_or_plan_lifts_the_free_periods_block_at_once(app):
+    from backend.utils import spend
+    _capped_invitee(app)
+    mara = _user("mara")
+    r = _client(app, "peter").put(
+        f"/api/admin/users/{mara.id}/update_spend_limit",
+        json={"limit_usd": 500})
+    assert r.status_code == 200, r.get_json()
+    _db.session.expire_all()
+    mara = _user("mara")
+    assert not mara.subscription_trial_capped
+    assert not spend.user_is_capped(mara)
+    assert _client(app, "mara").post("/api/cohort/reflection/start",
+                                     json={"mode": "text"}).status_code == 202
+
+
+def test_a_plan_set_by_hand_lifts_the_free_periods_block(app):
+    from backend.utils import spend
+    _capped_invitee(app)
+    mara = _user("mara")
+    r = _client(app, "peter").put(f"/api/admin/users/{mara.id}/update_plan",
+                                  json={"plan": "pro"})
+    assert r.status_code == 200, r.get_json()
+    _db.session.expire_all()
+    assert not spend.user_is_capped(_user("mara"))
+
+
+def test_a_trial_block_lifts_at_once_with_the_admins_limit(app):
+    from backend.utils import spend
+    app.config["PAYMENTS_ENABLED"] = True
+    chidi = _user("chidi")
+    chidi.plan = "free"
+    chidi.subscription_status = "trialing"
+    chidi.subscription_level = "standard"
+    chidi.subscription_trial_start = datetime.utcnow() - timedelta(days=3)
+    chidi.subscription_trial_capped = True
+    _db.session.commit()
+    assert spend.user_is_capped(chidi)
+    r = _client(app, "peter").put(
+        f"/api/admin/users/{chidi.id}/update_spend_limit",
+        json={"limit_usd": 100})
+    assert r.status_code == 200
+    _db.session.expire_all()
+    assert not spend.user_is_capped(_user("chidi"))
+
+
+def test_a_block_left_by_an_earlier_ceiling_does_not_stop_an_invitee(app):
+    from backend.utils import spend
+    app.config["PAYMENTS_ENABLED"] = True
+    app.config["SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD"] = 30.0
+    ben = _user("ben")
+    ben.plan = "free"
+    ben.subscription_trial_capped = True
+    ben.alpha_free_granted_at = datetime.utcnow() - timedelta(days=60)
+    ben.alpha_free_start = datetime.utcnow() - timedelta(days=60)
+    ben.alpha_free_until = datetime.utcnow() - timedelta(days=30)
+    _db.session.commit()
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="ben")
+    assert _claim(app, "ben", code).status_code == 200
+    _db.session.expire_all()
+    ben = _user("ben")
+    assert not ben.subscription_trial_capped
+    assert not spend.user_is_capped(ben)
+    assert spend.trial_ceiling_start(ben) == _inv(code).claimed_at
+    assert _client(app, "ben").post("/api/cohort/reflection/start",
+                                    json={"mode": "text"}).status_code == 202
+
+
+def test_an_invitee_whose_plan_was_set_by_hand_gets_no_free_period_ceiling(
+        app):
+    from backend.utils import spend
+    app.config["PAYMENTS_ENABLED"] = True
+    app.config["SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD"] = 30.0
+    ben = _user("ben")
+    ben.plan = "pro"
+    _db.session.commit()
+    assert spend.trial_limit_usd(ben, app.config) == 0
+    cid = _cohort(app)
+    ben_code = _invite(app, cid, handle="ben")
+    mara_code = _invite(app, cid, handle="mara")
+    assert _claim(app, "ben", ben_code).status_code == 200
+    assert _claim(app, "mara", mara_code).status_code == 200
+    _db.session.expire_all()
+    ben, mara = _user("ben"), _user("mara")
+    assert ben.plan_set_by_hand and mara.plan_set_by_hand
+    assert spend.cohort_free_since(ben) is None
+    assert spend.trial_limit_usd(ben, app.config) == 0
+    assert spend.cohort_free_since(mara) == _inv(mara_code).claimed_at
+    assert spend.trial_limit_usd(mara, app.config) == 30.0
+    for who, code in (("ben", ben_code), ("mara", mara_code)):
+        _spend(_user(who).id, 31,
+               _inv(code).claimed_at + timedelta(minutes=1))
+        spend.enforce_user_spend_cap(_user(who).id, app.config,
+                                     send_email=lambda **kw: None)
+    _db.session.expire_all()
+    assert not spend.user_is_capped(_user("ben"))
+    assert spend.user_is_capped(_user("mara"))
+    ben = _user("ben")
+    ben.plan = "alpha"
+    _db.session.commit()
+    assert spend.cohort_free_since(ben) is None
+
+
+def test_free_until_edited_later_reconciles_the_invitees_block(app):
+    from backend.utils import spend
+    cid, _code = _capped_invitee(app)
+    mara = _user("mara")
+    mara.subscription_trial_capped = True
+    _db.session.commit()
+    _client(app, "peter").put(f"/api/admin/cohorts/{cid}", json={
+        "free_until": (date.today() - timedelta(days=1)).isoformat()})
+    _db.session.expire_all()
+    assert not _user("mara").subscription_trial_capped
+    assert not spend.under_trial_ceiling(_user("mara"))
+
+
+# ── The founder's routes ────────────────────────────────────────────────
+
+def test_founder_routes_are_his_own_and_states_follow_the_steps(app):
+    cid = _cohort(app)
+    eve = _user("eve")
+    eve.is_admin = True
+    _db.session.commit()
+    # Another admin does not see this cohort; a non-admin is refused.
+    assert _client(app, "eve").get("/api/admin/cohorts").get_json()[
+        "cohorts"] == []
+    r = _client(app, "eve").get(f"/api/admin/cohorts/{cid}/invitations")
+    assert r.status_code == 404 and r.get_json() == {"error": "Not found"}
+    r = _client(app, "ben").get("/api/admin/cohorts")
+    assert r.status_code == 403 and r.get_json() == {"error": "Forbidden"}
+    p = _client(app, "peter")
+    code = _invite(app, cid)
+    iid = _inv(code).id
+    assert p.put(f"/api/admin/cohorts/{cid}/invitations/{iid}",
+                 json={"letter": "New letter"}).status_code == 200
+    _claim(app, "mara", code)
+    rows = p.get(f"/api/admin/cohorts/{cid}/invitations").get_json()[
+        "invitations"]
+    assert rows[0]["state"] == "claimed" and rows[0]["username"] == "mara"
+    assert rows[0]["letter"] == "New letter"
+    assert rows[0]["link"] == f"/invitation/{code}"
+    assert p.put(f"/api/admin/cohorts/{cid}", json={
+        "free_until": "soon"}).status_code == 400
+    assert p.put(f"/api/admin/cohorts/{cid}", json={
+        "name": ""}).status_code == 400
+    body = p.get(f"/api/admin/cohorts/{cid}").get_json()["cohort"]
+    assert body["state_counts"] == {"claimed": 1}
+    assert body["about"] == TEMPLATE
+    lst = p.get("/api/admin/cohorts").get_json()
+    assert lst["free_days"] == 14 and len(lst["cohorts"]) == 1
+
+
+def test_the_admin_row_says_when_the_account_is_scheduled_for_deletion(app):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _claim(app, "mara", code)
+    p = _client(app, "peter")
+    rows = p.get(f"/api/admin/cohorts/{cid}/invitations").get_json()[
+        "invitations"]
+    assert rows[0]["account_deleted"] is False
+    _user("mara").deleted_at = datetime.utcnow()
+    _db.session.commit()
+    rows = p.get(f"/api/admin/cohorts/{cid}/invitations").get_json()[
+        "invitations"]
+    assert rows[0]["account_deleted"] is True
+
+
+def test_invitation_state_order():
+    inv = CohortInvitation(code="x", cohort_id=1)
+    assert ch.invitation_state(inv) == "invited"
+    t = datetime(2026, 11, 1)
+    for field, state in (("first_opened_at", "opened"),
+                         ("claimed_at", "claimed"),
+                         ("reflection_started_at", "reflection_started"),
+                         ("closed_at", "closed"),
+                         ("declined_at", "declined")):
+        t += timedelta(minutes=1)
+        setattr(inv, field, t)
+        assert ch.invitation_state(inv) == state, field
+
+
+def test_a_mistaken_not_for_me_can_be_reopened_by_the_founder(app):
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="chidi")
+    iid = _inv(code).id
+    anon = app.test_client()
+    assert _client(app, "chidi").post(
+        f"/api/invitation/{code}/decline").status_code == 200
+    p = _client(app, "peter")
+    assert _client(app, "eve").post(
+        f"/api/admin/cohorts/{cid}/invitations/{iid}/reopen"
+    ).status_code == 403
+    r = p.post(f"/api/admin/cohorts/{cid}/invitations/{iid}/reopen")
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["invitation"]["declined_at"] is None
+    body = anon.get(f"/api/invitation/{code}").get_json()
+    assert body["state"] == "open" and body["letter"] == LETTER
+    assert _claim(app, "chidi", code).status_code == 200
+    r = p.post(f"/api/admin/cohorts/{cid}/invitations/{iid}/reopen")
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "cohort_not_reopenable"
+
+
+def test_close_ends_the_link_and_the_free_period(app):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    iid = _inv(code).id
+    r = _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/invitations/{iid}/close")
+    assert r.status_code == 200
+    assert r.get_json()["invitation"]["state"] == "closed"
+    body = app.test_client().get(f"/api/invitation/{code}").get_json()
+    assert body["state"] == "closed" and "letter" not in body
+    assert _claim(app, "mara", code).status_code == 409
+
+
+def test_a_deleted_account_leaves_the_invitation_without_it(app):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _claim(app, "mara", code)
+    mara_id = _user("mara").id
+    from backend.utils.account_deletion import (
+        delete_identity, references_to_user)
+    assert references_to_user(mara_id) == {"cohort_invitation.user_id": 1}
+    counts, _after = delete_identity(mara_id, notify=False,
+                                     reserve_handles=False)
+    _db.session.commit()
+    assert counts["cohort_invitation.user_id"] == 1
+    assert counts["cohort_invitation.closed"] == 1
+    assert _db.session.get(User, mara_id) is None
+    inv = _inv(code)
+    assert inv.user_id is None and inv.claimed_at is not None
+    assert inv.closed_at is not None
+    body = app.test_client().get(f"/api/invitation/{code}").get_json()
+    assert body["state"] == "closed" and "letter" not in body
+    assert _claim(app, "chidi", code).status_code == 409
+
+
+def test_a_deleted_founder_leaves_the_cohort_without_an_owner(app):
+    cid = _cohort(app)
+    _invite(app, cid)
+    peter = _user("peter")
+    from backend.utils.account_deletion import (
+        delete_identity, references_to_user)
+    assert references_to_user(peter.id) == {"cohort.owner_user_id": 1}
+    # The last admin may not be deleted: another admin first.
+    eve = _user("eve")
+    eve.is_admin = True
+    _db.session.commit()
+    counts, _after = delete_identity(peter.id, notify=False,
+                                     reserve_handles=False)
+    _db.session.commit()
+    assert counts["cohort.owner_user_id"] == 1
+    assert _db.session.get(Cohort, cid).owner_user_id is None
+
+
+# ── Someone else at an invitation's link ────────────────────────────────
+
+def _x(x_id, screen_name, authorized=True):
+    x = MagicMock()
+    x.authorized = authorized
+    x.get.return_value = MagicMock(
+        ok=True, json=lambda: {"id": x_id, "screen_name": screen_name})
+    return x
+
+
+def _x_sign_in(app, code, x_id, screen_name, next_url=None):
+    """Sign in with X from a letter's page: the start carries the code,
+    X's return makes or finds the account. Returns (client, the
+    redirect)."""
+    from unittest.mock import patch
+    next_url = next_url or f"/invitation/{code}"
+    client = app.test_client()
+    with patch("backend.routes.auth.twitter",
+               _x(x_id, screen_name, authorized=False)):
+        client.get(f"/auth/login?next={next_url}&cohort={code}")
+    with patch("backend.routes.auth.twitter", _x(x_id, screen_name)):
+        r = client.get("/auth/login")
+    assert r.status_code == 302, r.data
+    return client, r.headers["Location"]
+
+
+@pytest.fixture
+def notices(monkeypatch, _stubs):
+    """The archive answers from a table; the email is recorded."""
+    sent = []
+    from backend.utils import community_archive, email
+    archive = {"zed": "950"}
+
+    def fetch(handle, timeout=None):
+        assert timeout == ch.ARCHIVE_LOOKUP_SECONDS
+        x_id = archive.get(handle.lower())
+        return {"account_id": x_id, "username": handle} if x_id else None
+    monkeypatch.setattr(community_archive, "fetch_account", fetch)
+    monkeypatch.setattr(email, "send_admin_came_through_notice",
+                        lambda **kw: sent.append(kw))
+    return {"queued": _stubs, "sent": sent, "archive": archive}
+
+
+def test_someone_else_signing_in_from_the_link_waits_and_the_founder_is_told(
+        app, notices):
+    """Payments on. Zed, whom the invitation is not for, signs in with X
+    from Mara's link: his account is made and waits on the waiting list
+    (not let in by the gate, so no trial of his own), it records the
+    link it came through, and the founder's notice says his handle, the
+    invitation, that he is in the Community Archive and has no profile.
+    Nothing of the letter is in the notice."""
+    from backend.utils import approval
+    app.config["PAYMENTS_ENABLED"] = True
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    client, location = _x_sign_in(app, code, "950", "zed")
+    assert location.endswith(f"/invitation/{code}")
+    zed = User.query.filter_by(twitter_id="950").one()
+    assert zed.came_through_invitation_id == _inv(code).id
+    assert zed.came_through_at is not None
+    assert not zed.approved and zed.approval_hold_at is not None
+    assert approval.let_in_at_gate(zed) is False
+    assert not zed.approved
+    assert notices["queued"] == [zed.id]
+
+    assert ch.send_came_through_notice(zed.id) is True
+    (notice,) = notices["sent"]
+    assert notice == {"x_handle": "zed", "username": zed.username,
+                      "cohort_name": "December letters",
+                      "invited_handle": "mara",
+                      "in_archive": True, "has_profile": False}
+    assert _db.session.get(User, zed.id).came_through_in_archive is True
+    assert LETTER not in json.dumps(notice)
+
+    me = client.get("/api/dashboard/").get_json()["user"]
+    assert me["cohort_waitlist"] == {"cohort": "December letters",
+                                     "founder": "Peter"}
+    body = client.get(f"/api/invitation/{code}").get_json()
+    assert body["for"] == "mara"
+    assert body["viewer"] == {"invited": False, "founder": False,
+                              "let_in": False, "on_waitlist": True}
+
+    data = _client(app, "peter").get(
+        f"/api/admin/cohorts/{cid}/invitations").get_json()
+    (row,) = data["came_through"]
+    assert row["username"] == zed.username and row["x_handle"] == "zed"
+    assert row["invitation_for"] == "mara"
+    assert row["status"] == "waiting" and row["in_archive"] is True
+    assert row["has_profile"] is False and row["invited"] is False
+    assert LETTER not in json.dumps(row)
+    activate = f"/api/admin/cohorts/{cid}/came_through/{zed.id}/activate"
+    for _ in range(2):
+        r = _client(app, "peter").post(activate)
+        assert r.status_code == 200, r.get_json()
+        assert r.get_json() == {"status": "let_in"}
+        _db.session.expire_all()
+        zed = _db.session.get(User, zed.id)
+        assert zed.approved and zed.approval_hold_at is None
+        assert zed.let_in_at is None
+    assert ch.waitlist_fields(zed) is None
+    (row,) = _client(app, "peter").get(
+        f"/api/admin/cohorts/{cid}/invitations").get_json()["came_through"]
+    assert row["status"] == "let_in"
+    assert _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/came_through/{_user('ben').id}/activate"
+    ).status_code == 404
+
+
+def test_a_failed_archive_lookup_says_unknown_and_never_blocks_the_sign_in(
+        app, notices, monkeypatch):
+    from backend.utils import community_archive
+    cid = _cohort(app)
+    code = _invite(app, cid)
+
+    def down(handle, timeout=None):
+        raise community_archive.CommunityArchiveError("no key")
+    monkeypatch.setattr(community_archive, "fetch_account", down)
+    monkeypatch.setattr(cohort_tasks, "notify_came_through",
+                        MagicMock(delay=MagicMock(
+                            side_effect=ConnectionError("no broker"))))
+    _client_, location = _x_sign_in(app, code, "951", "yan")
+    assert location.endswith(f"/invitation/{code}")
+    yan = User.query.filter_by(twitter_id="951").one()
+    assert yan.came_through_invitation_id == _inv(code).id
+    assert ch.send_came_through_notice(yan.id) is True
+    assert notices["sent"][0]["in_archive"] is None
+    assert _db.session.get(User, yan.id).came_through_in_archive is None
+    from backend.utils.email import _yes_no_unknown
+    assert _yes_no_unknown(None) == "unknown"
+
+
+def test_the_invited_person_signing_in_from_the_link_is_not_on_the_list(
+        app, notices):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    client, location = _x_sign_in(app, code, X_IDS["mara"], "mara")
+    assert location.endswith(f"/invitation/{code}")
+    mara = _user("mara")
+    assert mara.came_through_invitation_id is None and mara.approved
+    assert notices["queued"] == []
+    assert client.post("/api/cohort/claim", json={"code": code}
+                       ).status_code == 200
+    assert ch.came_through(_user("peter"), _inv(code)) is False
+    assert ch.came_through(_user("ben"), _inv(code)) is False
+    app.config["COHORT_V1"] = False
+    _x_sign_in(app, code, "952", "xia")
+    assert User.query.filter_by(
+        twitter_id="952").one().came_through_invitation_id is None
+
+
+def test_payments_off_someone_else_waits_as_in_the_alpha(app, notices):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _x_sign_in(app, code, "953", "wil")
+    wil = User.query.filter_by(twitter_id="953").one()
+    assert not wil.approved and wil.came_through_invitation_id is not None
+    assert notices["queued"] == [wil.id]
+    _x_sign_in(app, code, "953", "wil")
+    assert notices["queued"] == [wil.id]
+
+
+def test_a_signed_in_account_that_is_not_invited_waits_at_once(app, notices):
+    """Signed in with an account that is not the invited one, the page
+    itself puts it on the waiting list (no button to press), Not for me
+    is refused, and the founder's notice goes once per account."""
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    other = _invite(app, cid, handle="chidi")
+    vic = User(username="vic", twitter_id="954", twitter_handle="vic",
+               default_ai_usage="chat", approved=False)
+    _db.session.add(vic)
+    _db.session.commit()
+    c = _client(app, "vic")
+    # The GET reads only: another page could make a browser fetch it.
+    for _ in range(2):
+        body = c.get(f"/api/invitation/{code}").get_json()
+    assert body["letter"] == LETTER and body["for"] == "mara"
+    assert body["viewer"] == {"invited": False, "founder": False,
+                              "let_in": False, "on_waitlist": False}
+    assert _user("vic").came_through_invitation_id is None
+    assert notices["queued"] == []
+    # The page's own POST on load, with a JSON body, marks the account.
+    assert c.post(f"/api/invitation/{code}/waitlist",
+                  data="{}").status_code == 400
+    r = c.post(f"/api/invitation/{code}/waitlist", json={})
+    assert r.status_code == 200
+    assert r.get_json()["viewer"]["on_waitlist"] is True
+    vic = _user("vic")
+    assert vic.came_through_invitation_id == _inv(code).id
+    assert vic.approval_hold_at is not None
+    assert notices["queued"] == [vic.id]
+    for link in (code, code, other):
+        r = c.post(f"/api/invitation/{link}/waitlist", json={})
+        assert r.get_json()["viewer"]["on_waitlist"] is True
+    assert notices["queued"] == [vic.id]
+    assert app.test_client().post(f"/api/invitation/{code}/waitlist",
+                                  json={}).status_code == 401
+    r = c.post(f"/api/invitation/{code}/decline")
+    assert r.status_code == 403 and r.get_json()["code"] == "cohort_not_yours"
+    b = _client(app, "ben")
+    assert b.post(f"/api/invitation/{code}/waitlist", json={}).get_json()[
+        "viewer"] == {"invited": False, "founder": False, "let_in": True,
+                      "on_waitlist": False}
+    assert _user("ben").came_through_invitation_id is None
+    p = _client(app, "peter")
+    assert p.post(f"/api/invitation/{code}/waitlist", json={}).get_json()[
+        "viewer"]["founder"] is True
+    assert p.post(f"/api/invitation/{code}/decline").status_code == 403
+    assert _claim(app, "mara", code).status_code == 200
+    # A closed invitation puts nobody on the list.
+    wes = User(username="wes", twitter_id="956", twitter_handle="wes",
+               default_ai_usage="chat", approved=False)
+    _db.session.add(wes)
+    _db.session.commit()
+    closed = _invite(app, cid, handle="dana")
+    assert _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/invitations/{_inv(closed).id}/close"
+    ).status_code == 200
+    r = _client(app, "wes").post(f"/api/invitation/{closed}/waitlist",
+                                 json={})
+    assert r.get_json()["viewer"]["on_waitlist"] is False
+    _x_sign_in(app, closed, "956", "wes")
+    assert _user("wes").came_through_invitation_id is None
+    assert notices["queued"] == [_user("vic").id]
+
+
+def test_the_founder_invites_someone_who_came_through_the_link(app, notices):
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _x_sign_in(app, code, X_IDS["dana"], "dana")
+    dana = User.query.filter_by(twitter_id=X_IDS["dana"]).one()
+    assert not dana.approved
+    new_code = _invite(app, cid, handle="dana")
+    _db.session.expire_all()
+    dana = _db.session.get(User, dana.id)
+    assert dana.approved
+    (row,) = _client(app, "peter").get(
+        f"/api/admin/cohorts/{cid}/invitations").get_json()["came_through"]
+    assert row["invited"] is True and row["status"] == "let_in"
+    assert _claim(app, "dana", new_code).status_code == 200
+
+
+def test_a_blocked_account_that_came_through_is_never_let_in_from_the_list(
+        app, notices):
+    from backend.utils import approval
+    app.config["PAYMENTS_ENABLED"] = True
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _x_sign_in(app, code, "955", "uma")
+    uma = User.query.filter_by(twitter_id="955").one()
+    approval.block(uma)
+    _db.session.commit()
+    (row,) = _client(app, "peter").get(
+        f"/api/admin/cohorts/{cid}/invitations").get_json()["came_through"]
+    assert row["status"] == "blocked"
+    r = _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/came_through/{uma.id}/activate")
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "cohort_account_blocked"
+    _db.session.expire_all()
+    uma = _db.session.get(User, uma.id)
+    assert not uma.approved and approval.is_blocked(uma)
+
+
+# ── The letter page's preview cards (server data, never in git) ────────
+
+PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00"
+       b"\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89")
+
+
+_WRITES = []
+
+
+def _assets(app, table=None, files=()):
+    root = app.config["LETTER_ASSETS_DIR"]
+    os.makedirs(root, exist_ok=True)
+    if table is not None:
+        path = os.path.join(root, "previews.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(table if isinstance(table, str) else json.dumps(table))
+        # A new mtime for every write, however fast the test runs.
+        _WRITES.append(path)
+        stamp = 1_000_000 + len(_WRITES)
+        os.utime(path, (stamp, stamp))
+    for name, data in files:
+        with open(os.path.join(root, name), "wb") as f:
+            f.write(data)
+    return root
+
+
+def test_the_preview_table_comes_from_the_server_file(app):
+    anon = app.test_client()
+    # No folder, no file: no cards, and the page still works.
+    r = anon.get("/api/letter-assets/previews")
+    assert r.status_code == 200
+    assert r.get_json() == {"links": {}, "notes": {}}
+    _assets(app, {
+        "links": {
+            "x.com/someone/status/1": {
+                "site": "X", "kind": "post", "handle": "someone",
+                "name": "Some One", "text": "A post.", "date": "Jan 1, 2026",
+                "avatar": "avatar-someone.png", "image": "../secret.png",
+                "quoted": {"name": "Other", "handle": "other",
+                           "text": "Quoted.", "avatar": "avatar-other.jpg"},
+                "script": "<b>dropped</b>", "number": 3,
+            },
+            "x.com/broken": "not an entry",
+        },
+        "notes": {
+            "feeds": {"kind": "note", "text": "like:", "items": [
+                {"text": "an archive", "href": "https://archive.example"},
+                {"text": "a bad link", "href": "javascript:alert(1)"},
+                {"before": "no", "after": "text"},
+            ]},
+        },
+    })
+    body = anon.get("/api/letter-assets/previews").get_json()
+    entry = body["links"]["x.com/someone/status/1"]
+    assert entry["avatar"] == "/api/letter-assets/pictures/avatar-someone.png"
+    assert "image" not in entry   # not one plain file name
+    assert entry["quoted"]["avatar"] == (
+        "/api/letter-assets/pictures/avatar-other.jpg")
+    assert "script" not in entry and "number" not in entry
+    assert entry["text"] == "A post."
+    assert "x.com/broken" not in body["links"]
+    items = body["notes"]["feeds"]["items"]
+    assert items == [{"text": "an archive", "href": "https://archive.example"},
+                     {"text": "a bad link"}]
+    # A changed file is read again.
+    _assets(app, {"links": {}, "notes": {"one": {"kind": "note",
+                                                 "text": "Hi."}}})
+    body = anon.get("/api/letter-assets/previews").get_json()
+    assert body == {"links": {}, "notes": {"one": {"kind": "note",
+                                                   "text": "Hi."}}}
+    # A broken file: no cards, no error.
+    _assets(app, "{not json")
+    r = anon.get("/api/letter-assets/previews")
+    assert r.status_code == 200 and r.get_json() == {"links": {}, "notes": {}}
+
+
+def test_pictures_are_served_by_one_plain_file_name_only(app, tmp_path):
+    root = _assets(app, files=[("avatar-someone.png", PNG),
+                               ("notes.txt", b"text"),
+                               ("Upper.JPG", b"\xff\xd8\xff")])
+    (tmp_path / "outside.png").write_bytes(PNG)
+    os.symlink(str(tmp_path / "outside.png"), os.path.join(root, "link.png"))
+    os.makedirs(os.path.join(root, "sub"))
+    with open(os.path.join(root, "sub", "in-sub.png"), "wb") as f:
+        f.write(PNG)
+    anon = app.test_client()
+    r = anon.get("/api/letter-assets/pictures/avatar-someone.png")
+    assert r.status_code == 200 and r.data == PNG
+    assert r.mimetype == "image/png"
+    assert "max-age=3600" in r.headers["Cache-Control"]
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+    assert anon.get("/api/letter-assets/pictures/Upper.JPG").status_code == 200
+    for bad in ("notes.txt", "missing.png", "link.png", "..%2Foutside.png",
+                "sub%2Fin-sub.png", ".hidden.png", "a..png", "previews.json"):
+        assert anon.get(f"/api/letter-assets/pictures/{bad}"
+                        ).status_code == 404, bad
+    assert anon.get("/api/letter-assets/pictures/sub/in-sub.png"
+                    ).status_code == 404
+    from backend.utils.letter_assets import picture_path
+    for bad in ("../outside.png", "/etc/passwd", "sub/in-sub.png", "",
+                None, "x.png\x00.txt"):
+        assert picture_path(app.config, bad) is None, bad

@@ -563,6 +563,27 @@ class Config:
     SHARE_V1 = os.environ.get(
         "SHARE_V1", "true").lower() in ("1", "true", "yes")
 
+    # --- First letters (experiment, docs/experiments/FIRST-LETTERS.md) ---
+    # Dark, default off. Off: every /api/invitation, /api/cohort,
+    # /api/admin/cohorts and /api/letter-assets route answers 404 and no
+    # rule of the experiment changes anything else.
+    COHORT_V1 = os.environ.get(
+        "COHORT_V1", "false").lower() in ("1", "true", "yes")
+    # For trying it locally only: an invitation without an X handle, which
+    # any signed-in account holding the link may accept (local accounts
+    # sign in by email). Off, the founder's route requires a handle: such
+    # a link would give free access to whoever opens it first.
+    COHORT_ALLOW_OPEN_INVITATIONS = os.environ.get(
+        "COHORT_ALLOW_OPEN_INVITATIONS", "false").lower() in (
+        "1", "true", "yes")
+    # Where the letter page's preview cards and their pictures live on the
+    # server: previews.json and picture files, never in git (they hold
+    # other people's names, posts and pictures). Missing: the page shows
+    # no cards. (`or` fallback: compose passes unset vars as empty.)
+    LETTER_ASSETS_DIR = os.environ.get("LETTER_ASSETS_DIR") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "data", "letter-assets")
+
     # --- Replies while they are written (#367) ---
     # STREAMING_REPLIES: an LLM reply's text shows on its node as it
     # arrives (Node.streaming_content + the llm-stream SSE). On by
