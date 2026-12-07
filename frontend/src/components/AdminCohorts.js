@@ -6,6 +6,7 @@ import {
   ConfirmDialog, accentButton, plainButton, quietButton,
 } from './cohort/cohortUi';
 import MarkdownEditor from './cohort/MarkdownEditor';
+import LetterDrafts from './cohort/LetterDrafts';
 import { LetterCover, RevealMarkdown } from './cohort/LetterView';
 import { coverLine } from '../pages/InvitationPage';
 import useSubmitShortcut from '../hooks/useSubmitShortcut';
@@ -862,6 +863,7 @@ export default function AdminCohorts() {
       <CohortForm key={cohortId || 'new'} cohort={cohort} onSaved={onSaved} freeDays={freeDays} />
       {cohort && (
         <>
+          <LetterDrafts cohort={cohort} Preview={LetterPreview} onSubmitted={refresh} />
           <NewInvitation cohort={cohort} onAdded={refresh} fill={fill} />
           <div style={{ ...boxStyle, maxWidth: 'none' }}>
             <h2 style={h2Style}>Invitations</h2>
