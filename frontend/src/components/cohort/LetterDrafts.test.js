@@ -254,6 +254,19 @@ test('submit shows the link to send and says Loore sends nothing', async () => {
   expect(onSubmitted).toHaveBeenCalled();
 });
 
+test('no Submit while the intentions step runs, with the reason beside the button', async () => {
+  const inferring = draft({ generation: { state: 'ready', estimate_usd: 0.17, error: null }, review: review(),
+    steps: { ...draft().steps, intentions: { state: 'running', path: 'windows', phase: 'windows' } } });
+  serve([{ id: 5, handle: 'Rowan_K' }], inferring);
+  await renderScreen();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: /@Rowan_K/ }));
+  });
+  expect(screen.getByRole('button', { name: 'Submit: make the invitation' })).toBeDisabled();
+  expect(screen.getByText('The intentions are being inferred: Submit waits until the step ends.'))
+    .toBeInTheDocument();
+});
+
 test('Generate again: the screen asks again while it runs and fills the fields with the new draft', async () => {
   jest.useFakeTimers();
   try {

@@ -12,9 +12,12 @@ that survives a page reload (``LetterDraft.steps``):
    the handle (the whitelist's function) when the bucket has nothing;
 3. tweets: brings in the newest tweets (the admin's "Pre-fill from CA");
 4. profile: updates the profile (the admin's "Build profile");
-5. intentions: infers intentions (the admin's "Infer intentions"; off by
-   default, Peter 2026-12-07: it reads the whole archive on the account's
-   model and costs several dollars);
+5. intentions: infers intentions from the account's public posts read in
+   windows on the cheap model the profile windows use, then one merge on
+   the account's own model (utils/intentions_windows, #846); saved as
+   the admin's "Infer intentions" saves, which is unchanged. Off by
+   default in "Run steps 2-6" (Peter 2026-12-07, when the step read the
+   whole archive on the account's model at several dollars);
 6. generate: the letter prompt (backend/prompts/first_letter.md) over the
    account's profile without its shadow map, its intentions when it has
    an inferred list, and its newest public tweets from the Community
@@ -105,6 +108,8 @@ BUSY = "Wait until the step under way ends."
 NO_OUTPUT = "There is no draft to submit yet."
 GENERATING = ("A new draft is being generated. Submit once it has arrived "
               "(or failed).")
+INFERRING = ("The intentions are being inferred. Submit once the step has "
+             "ended (done or failed).")
 
 
 class LetterError(Exception):
@@ -490,6 +495,14 @@ def _step(draft, name):
     return dict((draft.steps or {}).get(name) or {})
 
 
+def fresh_steps(draft):
+    """Read the draft's steps again and lock its row until the commit, so
+    a step the background work wrote meanwhile (the intentions windows'
+    task and the beat, utils/intentions_windows) is not written back with
+    an older copy. Call it right before changing ``steps``."""
+    db.session.refresh(draft, ["steps"], with_for_update=True)
+
+
 def _put_step(draft, name, **values):
     steps = dict(draft.steps or {})
     step = dict(steps.get(name) or {})
@@ -588,6 +601,9 @@ def find(draft):
             used = {"code": refusal[0], "message": refusal[1]}
     existing = CohortInvitation.query.filter_by(
         cohort_id=draft.cohort_id, x_handle=draft.x_handle).first()
+    # The lookups above can take seconds, while a step's background work
+    # writes its own step.
+    fresh_steps(draft)
     _new_step(draft, "find", "done",
               bundle=bundle,
               bundle_error=None if bundle else check.get("error"),
@@ -669,9 +685,13 @@ def _start_profile(user):
     return body
 
 
-def _start_intentions(user, confirmed=None):
-    from backend.tasks.intentions import infer_intentions
-    return infer_intentions.delay(user.id, "batch", confirmed).id
+def _start_intentions(draft, user, confirmed=None):
+    from backend.utils import intentions_windows as iw
+    try:
+        return iw.start(draft, user, confirmed)
+    except iw.Refused as e:
+        db.session.rollback()
+        raise LetterError(str(e), 409, "letter_provider")
 
 
 def _dispatch_generation(draft_id, run_id):
@@ -765,17 +785,18 @@ def start_profile(draft, admin_id=None):
 
 
 def start_intentions(draft, admin_id=None):
-    """Step 5: the admin's Infer intentions, in a batch."""
+    """Step 5: the intentions read in windows on the cheap model, then
+    merged on the account's model (utils/intentions_windows, #846). The
+    step is set running and its task queued; the beat moves it on."""
     user = _guard(draft, "intentions")
     from backend.utils.intentions_versions import (
         confirmation, protected_version)
     # A list no inference run wrote (a prepared one without its token
     # count): no person wrote it either (_guard), so it may be replaced;
-    # the run carries the confirmation the route asks the admin for.
+    # the run carries the confirmation the admin's route asks for, and the
+    # save checks it again (the user's edit wins).
     kept = protected_version(user.id)
-    task_id = _start_intentions(user, confirmation(kept) if kept else None)
-    _new_step(draft, "intentions", "running", task_id=task_id)
-    db.session.commit()
+    _start_intentions(draft, user, confirmation(kept) if kept else None)
     return draft
 
 
@@ -929,10 +950,17 @@ def _profile_running(draft, step):
 
 
 def _refresh_intentions(draft, step, user):
-    """Done when an inferred intentions version was saved since the step
-    started; failed when the task failed, or the run ended without one."""
+    """A run read in windows (utils/intentions_windows) is moved on by
+    the beat alone, which makes the provider calls; nothing to do here.
+    A run of the earlier path (one call through the admin's task, started
+    before #846): done when an inferred intentions version was saved
+    since the step started; failed when the task failed, or the run ended
+    without one."""
     from backend.models import ProfileBatchJob
     from backend.utils.intentions_versions import is_inferred
+    from backend.utils.intentions_windows import is_windows_step
+    if is_windows_step(step):
+        return step
     if user is None:
         return _settle(draft, "intentions", "failed", error=NO_ACCOUNT)
     since = _started(step)
@@ -1229,12 +1257,15 @@ def withdraw_batch(draft):
     """A batch still out for *draft* that nobody will collect (the draft
     is deleted): cancelled at Anthropic (best effort; an item that ran
     before is billed) and registered, so the hourly sweep deletes it.
-    The draft forgets it. Returns whether there was one. The caller
-    commits."""
+    The draft forgets it. The batches of its intentions run go the same
+    way (intentions_windows.withdraw). Returns whether there was one. The
+    caller commits."""
     from backend.utils import anthropic_batch_deletion
+    from backend.utils import intentions_windows
     from backend.utils.llm_batch import anthropic_batch_cancel_one
+    had_intentions = intentions_windows.withdraw(draft) > 0
     if not draft.batch_id:
-        return False
+        return had_intentions
     batch_id = draft.batch_id
     try:
         anthropic_batch_cancel_one(_anthropic_key(), batch_id)
@@ -1317,15 +1348,19 @@ def collect_generation(draft):
 
 
 def drafts_at_work():
-    """The drafts the beat looks at: a batch still out (whatever else
-    holds, so its cost is logged and it is deleted), a generation under
-    way, a step running, or "Run steps 2-6" not done. One query."""
+    """The drafts the beat looks at: a batch still out or an intentions
+    step running (whatever else holds, even after Submit, so its batches
+    are collected, its cost logged and the batches deleted, or the run
+    ends at its timeout), a generation under way, a step running, or "Run
+    steps 2-6" not done. One query."""
     from sqlalchemy.orm import defer
+    intentions_state = LetterDraft.steps[("intentions", "state")].as_string()
     rows = LetterDraft.query.options(
         defer(LetterDraft.raw_output), defer(LetterDraft.parsed),
         defer(LetterDraft.edited), defer(LetterDraft.unused_output)).filter(
         or_(LetterDraft.invitation_id.is_(None),
-            LetterDraft.batch_id.isnot(None))).all()
+            LetterDraft.batch_id.isnot(None),
+            intentions_state == "running")).order_by(LetterDraft.id).all()
     out = []
     for d in rows:
         if d.batch_id or d.state == "generating" \
@@ -1339,21 +1374,32 @@ def poll():
     """The beat's pass (tasks/letter_drafts.poll_letter_drafts): each
     draft at work is brought up to date and its batch collected. Nothing
     while COHORT_V1 is off."""
+    from backend.utils import intentions_windows
     from backend.utils.cohort import cohort_enabled
     if not cohort_enabled():
         return {"skipped": "off"}
+    from backend.utils import soft_limit
     counts = {}
-    for draft in drafts_at_work():
+    # The ids read now: after a rollback a draft deleted meanwhile can no
+    # longer tell its id, and one draft's failure must not end the pass.
+    for draft_id, draft in [(d.id, d) for d in drafts_at_work()]:
         try:
             if draft.batch_id:
                 outcome = collect_generation(draft)
                 counts[outcome] = counts.get(outcome, 0) + 1
+            if intentions_windows.running(draft):
+                outcome = intentions_windows.advance(draft)
+                key = f"intentions_{outcome}"
+                counts[key] = counts.get(key, 0) + 1
             refresh(draft)
         except Exception as e:  # noqa: BLE001 - the next pass tries again
-            from backend.utils import soft_limit
             soft_limit.reraise(e)
-            db.session.rollback()
-            logger.exception("Letter draft %s: poll failed", draft.id)
+            try:
+                db.session.rollback()
+            except Exception as again:  # noqa: BLE001 - the next draft
+                soft_limit.reraise(again)
+            logger.exception("Letter draft %s: poll failed", draft_id)
+            counts["failed_looks"] = counts.get("failed_looks", 0) + 1
     return counts
 
 
@@ -1513,8 +1559,12 @@ def summary_json(draft):
 def draft_json(draft):
     """The screen's view of one draft. Steps carry states, times, ids and
     sentences; the draft's text is the founder's material (made only
-    from a public-only account, source_refusal)."""
+    from a public-only account, source_refusal). The intentions step
+    shows its state, times, sentences, phase, models and cost, not its
+    batch ids, dates or confirmation (intentions_windows.public_step)."""
+    from backend.utils.intentions_windows import public_step
     steps = {name: _step(draft, name) for name in ("find",) + STEPS[:-1]}
+    steps["intentions"] = public_step(steps["intentions"])
     gen = {
         "state": draft.state,
         "model": MODEL_ID,

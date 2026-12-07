@@ -187,6 +187,11 @@ def submit(cohort_id, draft_id):
         # Its batch is collected into this draft first (its cost logged,
         # the batch deleted); Submit waits for it.
         raise ld.LetterError(ld.GENERATING, 409, "letter_busy")
+    if ld.state_of(draft, "intentions") == "running":
+        # The run ends first (its lists collected, its cost logged, its
+        # batches deleted); Submit waits for it. Should one still run
+        # after Submit, the beat moves it on all the same.
+        raise ld.LetterError(ld.INFERRING, 409, "letter_busy")
     if not draft.get_raw_output():
         raise ld.LetterError(ld.NO_OUTPUT, 409, "letter_no_draft")
     body = ld.invitation_body(draft)
