@@ -54,8 +54,8 @@ export function rehypeWordSpans() {
  * A note in the letter (Peter, 2026-12-07): words with a card of their own
  * that lead nowhere. The text writes one as a link to "#note-<name>"; here
  * it becomes a span the keyboard can reach, which LinkPreviews gives the
- * card named <name> in the server's table (GET /api/letter-assets/previews,
- * its "notes").
+ * card named <name> in the letter's cards (GET
+ * /api/invitation/<code>/previews, its "notes").
  */
 export function rehypeNotes() {
   return (tree) => {

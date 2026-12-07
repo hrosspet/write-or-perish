@@ -84,7 +84,7 @@ beforeEach(() => {
     get: {
       [`/invitation/${CODE}`]: OPEN,
       '/dashboard': { user: {} },
-      '/letter-assets/previews': { links: {}, notes: {} },
+      [`/invitation/${CODE}/previews`]: { links: {}, notes: {} },
     },
     post: {},
   };
@@ -132,8 +132,8 @@ async function renderPage() {
 test('signed out: the opening, the part for her, and the private part covered', async () => {
   await renderPage();
   expect(mockGet).toHaveBeenCalledWith(`/invitation/${CODE}`);
-  // The preview cards come from the server, never from the app's code.
-  expect(mockGet).toHaveBeenCalledWith('/letter-assets/previews');
+  // The preview cards come from the server, for this letter only.
+  expect(mockGet).toHaveBeenCalledWith(`/invitation/${CODE}/previews`);
   expect(screen.getByRole('heading', { name: 'A letter from Peter' })).toBeInTheDocument();
   expect(document.title).toBe('A letter from Peter · Loore');
   expect(screen.getByText('Dear Mara, I am Peter. Loore keeps what you say.')).toBeInTheDocument();
@@ -407,6 +407,10 @@ test('accepted already: the whole letter and the reflection; Reflect in text ope
   await renderPage();
   expect(screen.getByText(/You wrote about \*\*doubt\*\* in public/)).toBeInTheDocument();
   expect(screen.getByText(PRIVATE)).toBeInTheDocument();
+  // The letter's cards are read again with the private part: its cards
+  // come only to the account that accepted it.
+  expect(mockGet.mock.calls.filter(([url]) => url === `/invitation/${CODE}/previews`))
+    .toHaveLength(2);
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reflect in text' }));
   });

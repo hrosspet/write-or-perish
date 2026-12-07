@@ -15,7 +15,7 @@ const TABLE = {
   'x.com/someone/status/1': {
     site: 'X', kind: 'post', handle: 'someone', name: 'Some One',
     text: 'A post of some kind.', date: 'Jan 1, 2026',
-    avatar: '/api/letter-assets/pictures/avatar-someone.png',
+    avatar: '/api/invitation/CODE1234/assets/avatar-someone.png',
   },
   'x.com/someone': { site: 'X', kind: 'profile', handle: 'someone', name: 'Some One' },
 };
@@ -74,7 +74,7 @@ test('a mouse resting on a known link shows where it goes, and leaving hides it'
   expect(card).toHaveTextContent('@someone');
   expect(card).toHaveTextContent('Post on X, Jan 1, 2026');
   expect(card.querySelector('img').getAttribute('src'))
-    .toBe('/api/letter-assets/pictures/avatar-someone.png');
+    .toBe('/api/invitation/CODE1234/assets/avatar-someone.png');
   expect(link).toHaveAttribute('aria-describedby', card.id);
   // The link stays an ordinary link.
   expect(link).toHaveAttribute('href', KNOWN);

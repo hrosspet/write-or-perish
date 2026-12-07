@@ -8,8 +8,8 @@ import { previewFor, previewSiteLine } from './letterLinks';
 // (pointer-events: none) and lies below the line the link is on, or above
 // it near the bottom of the window, so the line itself stays readable.
 // Nothing on a touch screen (a tap follows the link), nothing for a link
-// not in the table (the server's, GET /api/letter-assets/previews; see
-// letterLinks.js), nothing in the covered part, and nothing for words not
+// not in the table (the server's cards for this letter, GET
+// /api/invitation/<code>/previews; see letterLinks.js), nothing in the covered part, and nothing for words not
 // written out yet.
 
 // How long the pointer rests on a link before the card shows, so that

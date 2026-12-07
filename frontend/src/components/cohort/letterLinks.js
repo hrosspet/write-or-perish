@@ -3,8 +3,9 @@
 // we know what we're linking ...) in the letter for mouseover"). The cards
 // are server data, never part of the app's code (they name other people
 // and carry their posts and pictures): the letter page reads them from
-// GET /api/letter-assets/previews, `{ links, notes }`, which the server
-// reads from its own folder (backend/utils/letter_assets.py). Nothing is
+// GET /api/invitation/<code>/previews, `{ links, notes }`, only the cards
+// of the parts of that letter the reader may read, which the server takes
+// from its own folder (backend/utils/letter_assets.py). Nothing is
 // fetched from the linked site or from any preview service, and no image
 // comes from outside Loore. A link that is not in the table shows nothing.
 //
@@ -12,7 +13,7 @@
 // "note"), `handle` and `name` (the author, for X), and, where known,
 // `title` and `description` (one or two lines), `text` (a post's own
 // words), `date`, `avatar` and `image` (URLs the server gives, under
-// /api/letter-assets/pictures/), `quoted` (the post it quotes: name,
+// /api/invitation/<code>/assets/), `quoted` (the post it quotes: name,
 // handle, date, text, avatar) and, for a note, `items` (lines of a list,
 // each with `before`, `text`, `after` and an optional `href`).
 
