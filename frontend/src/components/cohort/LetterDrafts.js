@@ -516,7 +516,7 @@ function DraftView({ cohort, draft, setDraft, Preview, onSubmitted, estimate }) 
         <label style={{ ...hintStyle, display: 'flex', gap: '6px', alignItems: 'center' }}>
           <input type="checkbox" checked={withIntentions} disabled={blocked}
             onChange={(e) => setWithIntentions(e.target.checked)} />
-          with step 5, Infer intentions (it reads the whole archive: several dollars a person)
+          with step 5, Infer intentions (windows on a cheap model, then one merge: cents a person)
         </label>
         {chainRunning && (
           <button type="button" style={quietButton} disabled={!!busy}

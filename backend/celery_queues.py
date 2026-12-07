@@ -137,6 +137,9 @@ TASK_QUEUES = {
     # collects it and moves the steps on.
     "backend.tasks.letter_drafts.generate_letter_draft": _B,
     "backend.tasks.letter_drafts.poll_letter_drafts": _B,
+    # Its intentions, read in windows (#846): the task that renders and
+    # sends the windows of one run.
+    "backend.tasks.intentions_windows.render_intentions_windows": _B,
     # The news collector (NEWS_GLEAN_V1, experimental): a GET per feed.
     "backend.tasks.news.fetch_news_feeds": _B,
     # The Sentinel monitor's digest (the World risks glean): two GETs.

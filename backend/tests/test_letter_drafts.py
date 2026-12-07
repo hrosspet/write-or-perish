@@ -45,6 +45,7 @@ from backend.utils import letter_drafts as ld    # noqa: E402
 from backend.utils import letter_output as lo    # noqa: E402
 
 LD = "backend.utils.letter_drafts"
+IW = "backend.utils.intentions_windows"
 LO = "backend.utils.letter_output"
 CA = "backend.utils.community_archive"
 
@@ -135,6 +136,16 @@ Sage
 High."""
 
 
+def _window_result(custom_id):
+    """A window's list as the window prompt asks for it (made up)."""
+    return {"content": ("## Sail across\n- kind: endorsed\n- what: to sail "
+                        "across one day\n- evidenced: 2024-01-03 to "
+                        "2024-01-20, 3 tweets\n- quote: 2024-01-03 — "
+                        f"\"I want to sail across\" ({custom_id})"),
+            "input_tokens": 50_000, "output_tokens": 2_000,
+            "batch": True, "truncated": False, "refused": False}
+
+
 def _make_app():
     from flask_login import LoginManager
 
@@ -147,13 +158,27 @@ def _make_app():
     app.config["TWITTER_API_KEY"] = "fake"
     app.config["TWITTER_API_SECRET"] = "fake"
     app.config["ANTHROPIC_API_KEY"] = "test-key-not-real"
+    from backend.config import Config
     app.config["SUPPORTED_MODELS"] = {
         "claude-opus-4.5": {"provider": "anthropic",
                             "api_model": "claude-opus-4-5-20251101",
                             "input_price_per_mtok": 5.0,
                             "output_price_per_mtok": 25.0},
         "gpt-5": {"provider": "openai", "api_model": "gpt-5"},
+        # The intentions step (#846): the account's model (the merge) and
+        # the profile windows' models, as configured.
+        **{k: Config.SUPPORTED_MODELS[k] for k in (
+            "claude-opus-5.5", "claude-haiku-5.5", "gpt-6-luna",
+            "gpt-6.2-astra", "gpt-6.1-sol")},
     }
+    app.config.update(
+        PROFILE_VERSION_MODEL_ANTHROPIC="claude-haiku-5.5",
+        PROFILE_MERGE_MODEL_ANTHROPIC="claude-opus-5.5",
+        PROFILE_VERSION_MODEL_OPENAI="gpt-6-luna",
+        PROFILE_MERGE_MODEL_OPENAI="gpt-6.1-sol",
+        PROFILE_VERSION_MODEL_CROSS_PROVIDER="gpt-6-luna",
+        PROFILE_MERGE_MODEL_CROSS_PROVIDER="claude-opus-5.5",
+        PROFILE_MERGE_REASONING_EFFORT_OPENAI="")
     _db.init_app(app)
     login_manager = LoginManager(app)
 
@@ -246,6 +271,69 @@ def _patch_all(monkeypatch, name, attr, value):
         monkeypatch.setattr(module, attr, value)
 
 
+def _intentions_stubs(patch, s):
+    """The intentions windows' Batch submissions and collects (#846), and
+    the OpenAI merge's one-item batch."""
+    def batch_submit(requests_by_provider, keys, phase=None, tag=None):
+        from backend.utils.llm_batch import SubmittedBatches, openai_batch_key
+        out = SubmittedBatches()
+        for provider, reqs in requests_by_provider.items():
+            key = ("anthropic" if provider == "anthropic" else
+                   openai_batch_key(reqs[0]["api_model"],
+                                    reqs[0].get("endpoint")))
+            batch_id = f"winbatch_{len(s['window_batches']) + 1}"
+            s["window_batches"].append({"key": key, "id": batch_id,
+                                        "requests": reqs, "phase": phase})
+            out[key] = batch_id
+        return out
+    patch("backend.utils.llm_batch", "batch_submit", batch_submit)
+    patch("backend.utils.llm_batch", "retrieve_batch",
+          lambda key, batch_id, keys: {"id": batch_id})
+    patch("backend.utils.llm_batch", "batch_ended",
+          lambda key, batch: s["windows_ended"])
+
+    def check_and_collect(batch_ids, keys, known=None):
+        from backend.utils.llm_batch import CollectedResults
+        res = CollectedResults()
+        for key, batch_id in batch_ids.items():
+            sent = next(b for b in s["window_batches"] if b["id"] == batch_id)
+            for req in sent["requests"]:
+                cid = req["custom_id"]
+                if cid in s["blocked"]:
+                    res.blocked[cid] = "bio_policy"
+                    continue
+                result = s["window_result"](cid)
+                if result is not None:
+                    res[cid] = result
+            if key == "anthropic":
+                res.anthropic_batches.append(batch_id)
+            else:
+                res.batch_files.append(f"file-{batch_id}")
+        return res, {}, {}
+    patch("backend.utils.llm_batch", "batch_check_and_collect",
+          check_and_collect)
+    patch("backend.utils.llm_batch", "delete_collected_batch_files",
+          lambda results, keys: s["files_deleted"].extend(
+              getattr(results, "batch_files", [])))
+    patch("backend.utils.llm_batch", "drop_openai_batch",
+          lambda key, batch_id: s["dropped"].append(batch_id))
+    patch("backend.utils.llm_batch", "delete_openai_batch_files_by_id",
+          lambda key, batch_id: s["files_deleted"].append(batch_id))
+
+    def openai_submit_one(key, custom_id, api_model, messages, max_tokens,
+                          **kw):
+        s["submitted"].append({"custom_id": custom_id, "api_model": api_model,
+                               "messages": messages, "max_tokens": max_tokens,
+                               "user_id": kw.get("user_id"),
+                               "provider": "openai"})
+        return "batch_openai_merge_1"
+    patch("backend.utils.llm_batch", "openai_batch_submit_one",
+          openai_submit_one)
+    patch("backend.utils.llm_batch", "openai_batch_collect_one",
+          lambda key, batch_id, custom_id: s["merge_collect"]
+          or ("in_progress", None))
+
+
 @pytest.fixture(autouse=True)
 def stubs(monkeypatch):
     """Every path that would leave this machine, stubbed: the archive's
@@ -270,7 +358,13 @@ def stubs(monkeypatch):
     s = {"dispatched": Calls(), "tweets": Calls(), "profile": Calls(),
          "intentions": Calls(), "loads": Calls(), "submitted": [],
          "deleted": Calls(), "task_states": {}, "archive": [],
-         "collect": None, "cancelled": [], "tokens": 50_000}
+         "collect": None, "cancelled": [], "tokens": 50_000,
+         # The intentions step (#846): the window batches sent, their
+         # results, the merge's batch and what was dropped or deleted.
+         "window_batches": [], "windows_ended": True,
+         "window_result": _window_result, "blocked": set(),
+         "merge_collect": None, "dropped": [], "files_deleted": [],
+         "counted": None}
     patch(LD, "_dispatch_generation", s["dispatched"])
 
     def start_tweets(user, handle):
@@ -285,10 +379,10 @@ def stubs(monkeypatch):
         return {"queued": True}
     patch(LD, "_start_profile", start_profile)
 
-    def start_intentions(user, confirmed=None):
-        s["intentions"](user.id, confirmed)
-        return "task-intentions"
-    patch(LD, "_start_intentions", start_intentions)
+    def dispatch_render(draft_id, run_id, part):
+        s["intentions"](draft_id, part)
+        return f"task-render-{part}"
+    patch(IW, "_dispatch_render", dispatch_render)
     patch(LD, "_task_state",
           lambda tid: s["task_states"].get(tid, ("PENDING", None)))
     patch(LD, "_chain_continues", lambda user, latest: False)
@@ -330,18 +424,27 @@ def stubs(monkeypatch):
     def submit_one(key, custom_id, api_model, messages, max_tokens, **kw):
         s["submitted"].append({"custom_id": custom_id, "api_model": api_model,
                                "text": messages[0]["content"],
+                               "messages": messages,
                                "max_tokens": max_tokens})
-        return "msgbatch_test_1"
+        return ("msgbatch_merge_1" if custom_id.startswith("intm-")
+                else "msgbatch_test_1")
     patch("backend.utils.llm_batch", "anthropic_batch_submit_one", submit_one)
 
     def collect_one(key, batch_id, custom_id):
-        if isinstance(s["collect"], Exception):
-            raise s["collect"]
-        return s["collect"] or ("in_progress", None)
+        source = (s["merge_collect"] if custom_id.startswith("intm-")
+                  else s["collect"])
+        if isinstance(source, Exception):
+            raise source
+        return source or ("in_progress", None)
     patch("backend.utils.llm_batch", "anthropic_batch_collect_one", collect_one)
     patch("backend.utils.anthropic_batch_deletion", "delete_now", s["deleted"])
     patch("backend.utils.llm_batch", "anthropic_batch_cancel_one",
           lambda key, batch_id, **kw: s["cancelled"].append(batch_id))
+
+    _intentions_stubs(patch, s)
+    import backend.llm_providers as lp
+    monkeypatch.setattr(lp.LLMProvider, "count_tokens", staticmethod(
+        lambda model_id, messages, keys: s["counted"]))
     return s
 
 
@@ -812,11 +915,20 @@ def test_tweets_profile_and_intentions_steps(app, stubs):
         "done"
 
     d = c.post(f"{url}/steps/intentions").get_json()["draft"]
-    assert stubs["intentions"].items == [((user.id, None), {})]
-    stubs["task_states"]["task-intentions"] = ("FAILURE", "No key.")
+    # Read in windows (#846): the step runs and its task is queued.
+    assert stubs["intentions"].items == [((did, 0), {})]
+    step = d["steps"]["intentions"]
+    assert step["state"] == "running" and step["phase"] == "rendering"
+    assert step["models"] == {"windows": "claude-haiku-5.5",
+                              "merge": "claude-opus-5.5"}
+    stubs["task_states"]["task-render-0"] = ("FAILURE", "No key.")
+    # A page's request makes no provider call; the beat records it.
+    assert c.get(url).get_json()["draft"]["steps"]["intentions"][
+        "state"] == "running"
+    ld.poll()
     d = c.get(url).get_json()["draft"]
-    assert d["steps"]["intentions"] == {**d["steps"]["intentions"],
-                                        "state": "failed", "error": "No key."}
+    assert d["steps"]["intentions"]["state"] == "failed"
+    assert "No key." in d["steps"]["intentions"]["error"]
 
 
 def test_a_profile_build_that_ends_without_a_version_fails(app, stubs):
@@ -1347,3 +1459,552 @@ def test_an_input_too_long_is_refused_without_a_request(app, stubs):
     draft = _db.session.get(LetterDraft, did)
     assert draft.state == "failed" and "Nothing was sent" in draft.error
     assert ld.input_limit() == 200_000 - ld.MAX_TOKENS
+
+
+# ── Step 5: intentions read in windows, then one merge (#846) ───────────
+
+MERGED = """# Endorsed
+## Sail across
+*evidenced 2024-01-03 to 2024-10-20 — active*
+Rowan wants to sail across, one long trip at a time.
+- in their words: "I want to sail across"
+
+# Inferred
+## Teach strangers the water
+*evidenced 2024-02-01 to 2024-09-30 — inferred, unconfirmed*
+Teaching others to sail keeps coming back.
+- noticed from posts about lessons on the coast"""
+
+T0 = datetime(2024, 1, 1)
+
+
+class _Tweets:
+    """The account's public posts as the profile planner counts and
+    renders them (a stand-in for the export builder): rows of ``units``
+    units, one a day from T0. Every rendered post carries POST-TEXT, so a
+    test can tell whether posts reached a request."""
+
+    def __init__(self, n=0, units=1000):
+        self.rows = [(T0 + timedelta(days=i), units) for i in range(n)]
+        self.renders = []
+
+    def _sel(self, after, before):
+        return [(t, u) for t, u in self.rows
+                if (after is None or t > after)
+                and (before is None or t < before)]
+
+    def count(self, uid, created_after=None, created_before=None):
+        return sum(u for _t, u in self._sel(created_after, created_before))
+
+    def export(self, user, max_tokens=None, *, created_after=None,
+               created_before=None, **kw):
+        budget = (max_tokens or 10**12) - 100
+        picked, total = [], 0
+        for t, u in self._sel(created_after, created_before):
+            if picked and total + u > budget:
+                break
+            picked.append((t, u))
+            total += u
+        if not picked:
+            return None
+        self.renders.append((created_after, max_tokens))
+        return {"content": "\n".join(f"[{t:%Y-%m-%d}] POST-TEXT {i}"
+                                     for i, (t, _u) in enumerate(picked)),
+                "token_count": total, "unit_count": total,
+                "latest_node_created_at": picked[-1][0],
+                "earliest_node_created_at": picked[0][0],
+                "node_count": len(picked), "node_ids": set(),
+                "origin_stats": {"twitter": {"nodes": len(picked),
+                                             "tokens": total}}}
+
+
+@pytest.fixture
+def tweets(app, monkeypatch):
+    t = _Tweets()
+    # Every exports module the planner may reach: the one in sys.modules,
+    # its package's attribute, and the one profile_windows holds (an
+    # earlier test file can leave them apart).
+    found = {id(m): m for m in _modules("backend.tasks.exports")}
+    for pw in _modules("backend.tasks.profile_windows"):
+        found[id(pw._exports)] = pw._exports
+    for ex in found.values():
+        monkeypatch.setattr(
+            ex, "count_remaining_units",
+            lambda uid, created_after=None, created_before=None:
+            t.count(uid, created_after, created_before))
+        monkeypatch.setattr(ex, "build_user_export_content",
+                            lambda *a, **k: t.export(*a, **k))
+        # No read of the node table: the pass counts and renders through
+        # the two stand-ins above.
+        monkeypatch.setattr(ex, "window_scope", lambda *a, **k: None)
+    return t
+
+
+def _iw():
+    from backend.utils import intentions_windows
+    return intentions_windows
+
+
+def _start_windows(app, cid, did):
+    """Step 5 started on the screen; returns the run's id."""
+    r = _client(app, "peter").post(f"{_base(cid)}/{did}/steps/intentions")
+    assert r.status_code == 202, r.get_json()
+    return _db.session.get(LetterDraft, did).steps["intentions"]["run_id"]
+
+
+def _istep(did):
+    return dict(_db.session.get(LetterDraft, did).steps["intentions"])
+
+
+def _windows_sent(app, cid, did, stubs):
+    run_id = _start_windows(app, cid, did)
+    outcome = _iw().render(did, run_id, 0)
+    assert outcome == "sent", _istep(did).get("error")
+    return run_id
+
+
+def _merge_done(stubs, content=MERGED, usage=(24_000, 5_000)):
+    stubs["merge_collect"] = ("ended", {
+        "content": content, "input_tokens": usage[0],
+        "output_tokens": usage[1], "batch": True, "truncated": False,
+        "refused": False})
+
+
+def test_intentions_are_read_in_windows_merged_once_and_saved(
+        app, stubs, tweets):
+    tweets.rows = _Tweets(300).rows
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    c = _client(app, "peter")
+    url = f"{_base(cid)}/{did}"
+    run_id = _start_windows(app, cid, did)
+    shown = c.get(url).get_json()["draft"]["steps"]["intentions"]
+    # The screen sees states, sentences and models, never the ids, the
+    # dates or the confirmation.
+    assert set(shown) <= {"state", "started_at", "finished_at", "note",
+                          "error", "path", "phase", "models", "cost_usd"}
+    assert _iw().render(did, run_id, 0) == "sent"
+
+    # The windows: the profile planner's equal split at Haiku 5.5's cap,
+    # in one Batch submission on the account's provider, one request each.
+    [sent] = stubs["window_batches"]
+    assert sent["key"] == "anthropic"
+    reqs = sent["requests"]
+    assert len(reqs) >= 3
+    assert {r["api_model"] for r in reqs} == {"claude-haiku-5-5"}
+    assert all(r["one_shot"] and r["user_id"] == user.id for r in reqs)
+    template = _iw().prompt_text(_iw().WINDOW_PROMPT_FILE)
+    first = reqs[0]["messages"][0]["content"][0]["text"]
+    assert first.startswith(template.split("{window_start}")[0])
+    assert "list them all" in first and "POST-TEXT" in first
+    assert "{user_export}" not in first and "{window_start}" not in first
+    step = _istep(did)
+    windows = step["windows"]
+    # Independent windows covering every post once, oldest first.
+    assert [w["n"] for w in windows] == list(range(1, len(reqs) + 1))
+    assert sum(w["posts"] for w in windows) == 300
+    assert windows[0]["after"] is None
+    assert all(a["cutoff"] == b["after"] for a, b in zip(windows, windows[1:]))
+    assert step["phase"] == "windows"
+    from backend.models import AnthropicBatchDeletion
+    row = AnthropicBatchDeletion.query.filter_by(batch_id="winbatch_1").one()
+    assert row.source == "letter_intentions"
+
+    # Waiting while a window batch runs.
+    stubs["windows_ended"] = False
+    ld.poll()
+    assert _istep(did)["phase"] == "windows"
+    assert not APICostLog.query.filter_by(
+        request_type="intentions_window").all()
+
+    stubs["windows_ended"] = True
+    ld.poll()
+    rows = APICostLog.query.filter_by(request_type="intentions_window").all()
+    assert len(rows) == len(reqs)
+    assert {r.model_id for r in rows} == {"claude-haiku-5.5"}
+    assert {r.user_id for r in rows} == {user.id}
+    # One merge on the account's own model, from the window lists alone.
+    [merge] = [s for s in stubs["submitted"]
+               if s["custom_id"].startswith("intm-")]
+    assert merge["api_model"] == "claude-opus-5-5"
+    texts = [m["content"][0]["text"] for m in merge["messages"]]
+    assert len(texts) == len(reqs) + 1
+    assert texts[0].startswith(
+        "Window No. 1\n- Covers the writing from 2024-01-01 to ")
+    assert " tweets a month)\n\n## Sail across" in texts[0]
+    assert all("POST-TEXT" not in t for t in texts)
+    prompt = texts[-1]
+    assert prompt.startswith(f"Above are **{len(reqs)} window lists**")
+    assert "from 2024-01-01 to 2024-10-26" in prompt
+    assert "{" not in prompt.split("# Output format")[0]
+    # The window batches go once the merge is out.
+    assert ((["winbatch_1"], "letter_intentions"), {}) in \
+        stubs["deleted"].items
+    step = _istep(did)
+    assert step["phase"] == "merge" and step["batches"] == []
+
+    stubs["merge_collect"] = None
+    ld.poll()
+    assert _istep(did)["phase"] == "merge"
+    _merge_done(stubs)
+    ld.poll()
+    d = c.get(url).get_json()["draft"]
+    step = d["steps"]["intentions"]
+    assert step["state"] == "done", step
+    assert "Saved as intentions version 2" in step["note"]
+    latest = UserArtifact.latest_for(user.id, "intentions")
+    assert latest.get_content() == MERGED
+    assert latest.generated_by == "claude-opus-5.5"
+    windows_tokens = len(reqs) * 52_000
+    assert latest.tokens_used == windows_tokens + 29_000
+    merge_row = APICostLog.query.filter_by(
+        request_type="intentions_infer").one()
+    assert merge_row.model_id == "claude-opus-5.5"
+    assert ((["msgbatch_merge_1"], "letter_intentions"), {}) in \
+        stubs["deleted"].items
+    # The cost on the step: every window and the merge, at batch prices.
+    total = sum(r.cost_microdollars for r in rows) + \
+        merge_row.cost_microdollars
+    assert step["cost_usd"] == round(total / 1e6, 4)
+    # The letter's input reads it unchanged, time stamps and all.
+    assert ld.intentions_text(user.id) == MERGED
+    assert "*evidenced 2024-01-03 to 2024-10-20 — active*" in \
+        ld.build_input(user, HANDLE)[0]
+
+
+def test_public_only_writing_is_read_on_luna_and_merged_on_the_accounts_model(
+        app, stubs, tweets):
+    tweets.rows = _Tweets(40).rows
+    cid = _cohort()
+    user = _prepared()
+    # Public-only as a profile pass decides it (writing_is_public_only): no
+    # prompt row, profile rows that read pre-filled tweets alone.
+    UserPrompt.query.filter_by(user_id=user.id).delete()
+    for p in UserProfile.query.filter_by(user_id=user.id).all():
+        p.source_origin_stats = {"twitter": {"nodes": 2, "tokens": 20}}
+    _db.session.commit()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _windows_sent(app, cid, did, stubs)
+    [sent] = stubs["window_batches"]
+    assert sent["key"] == "openai:gpt-6-luna"
+    assert _istep(did)["models"] == {"windows": "gpt-6-luna",
+                                     "merge": "claude-opus-5.5"}
+    ld.poll()
+    [merge] = [s for s in stubs["submitted"]
+               if s["custom_id"].startswith("intm-")]
+    assert merge["api_model"] == "claude-opus-5-5"
+    # An OpenAI batch's files go once it has been read.
+    assert stubs["files_deleted"] == ["file-winbatch_1"]
+
+
+def test_an_openai_account_stays_with_openai(app, stubs, tweets):
+    tweets.rows = _Tweets(40).rows
+    cid = _cohort()
+    user = _prepared()
+    user.preferred_model = "gpt-6.2-astra"
+    _db.session.commit()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _windows_sent(app, cid, did, stubs)
+    # The windows on its provider's cheap model, the merge on its own.
+    [sent] = stubs["window_batches"]
+    assert sent["key"] == "openai:gpt-6-luna"
+    assert _istep(did)["models"] == {"windows": "gpt-6-luna",
+                                     "merge": "gpt-6.2-astra"}
+    ld.poll()
+    [merge] = [s for s in stubs["submitted"]
+               if s["custom_id"].startswith("intm-")]
+    assert merge["provider"] == "openai" and merge["user_id"] == user.id
+    assert merge["api_model"] == "gpt-6.2-astra"
+    _merge_done(stubs)
+    ld.poll()
+    assert _istep(did)["state"] == "done"
+    latest = UserArtifact.latest_for(user.id, "intentions")
+    assert latest.generated_by == "gpt-6.2-astra"
+    assert stubs["files_deleted"] == ["file-winbatch_1",
+                                      "batch_openai_merge_1"]
+
+
+def test_no_model_of_the_accounts_provider_means_no_run(app, stubs, tweets):
+    cid = _cohort()
+    user = _prepared()
+    user.preferred_model = "gpt-6.2-astra"
+    _db.session.commit()
+    app.config["PROFILE_VERSION_MODEL_OPENAI"] = "claude-haiku-5.5"
+    did = _find(app, cid).get_json()["draft"]["id"]
+    r = _client(app, "peter").post(f"{_base(cid)}/{did}/steps/intentions")
+    # Never another provider's model, not even as a fallback.
+    assert r.status_code == 409, r.get_json()
+    assert r.get_json()["code"] == "letter_provider"
+    assert not stubs["intentions"].items
+    assert "intentions" not in (_db.session.get(LetterDraft, did).steps
+                                or {})
+
+
+def test_a_window_without_a_list_fails_the_step_and_logs_what_ran(
+        app, stubs, tweets):
+    tweets.rows = _Tweets(300).rows
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _windows_sent(app, cid, did, stubs)
+    missing = _istep(did)["windows"][1]["custom_id"]
+    stubs["window_result"] = lambda cid_: (
+        None if cid_ == missing else _window_result(cid_))
+    ld.poll()
+    step = _istep(did)
+    assert step["state"] == "failed"
+    assert "window 2: it did not come back" in step["error"]
+    n = len(step["windows"])
+    assert len(APICostLog.query.filter_by(
+        request_type="intentions_window").all()) == n - 1
+    assert not [s for s in stubs["submitted"]
+                if s["custom_id"].startswith("intm-")]
+    assert ((["winbatch_1"], "letter_intentions"), {}) in \
+        stubs["deleted"].items
+    # The step can be started again.
+    assert _client(app, "peter").post(
+        f"{_base(cid)}/{did}/steps/intentions").status_code == 202
+
+
+def test_a_window_the_filter_blocked_is_not_read_and_the_merge_is_told(
+        app, stubs, tweets):
+    tweets.rows = _Tweets(300).rows
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _windows_sent(app, cid, did, stubs)
+    blocked = _istep(did)["windows"][0]["custom_id"]
+    stubs["blocked"] = {blocked}
+    ld.poll()
+    step = _istep(did)
+    assert step["phase"] == "merge", step.get("error")
+    assert step["windows"][0]["skipped"] == "blocked"
+    [merge] = [s for s in stubs["submitted"]
+               if s["custom_id"].startswith("intm-")]
+    first = merge["messages"][0]["content"][0]["text"]
+    assert first.startswith("Window No. 1\n")
+    assert _iw().NOT_READ["blocked"] in first
+
+
+def test_a_merge_input_over_the_limit_is_not_sent(app, stubs, tweets):
+    tweets.rows = _Tweets(40).rows
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _windows_sent(app, cid, did, stubs)
+    stubs["counted"] = 2_000_000
+    ld.poll()
+    step = _istep(did)
+    assert step["state"] == "failed" and "Nothing was sent" in step["error"]
+    assert not [s for s in stubs["submitted"]
+                if s["custom_id"].startswith("intm-")]
+
+
+def test_an_account_someone_used_meanwhile_gets_no_list(app, stubs, tweets):
+    tweets.rows = _Tweets(40).rows
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _windows_sent(app, cid, did, stubs)
+    ld.poll()
+    assert _istep(did)["phase"] == "merge"
+    # The person signs in while the merge is out: nothing of the run is
+    # saved into their account; its cost is logged.
+    user = _db.session.get(User, user.id)
+    user.last_seen_at = datetime.utcnow()
+    _db.session.commit()
+    _merge_done(stubs)
+    ld.poll()
+    step = _istep(did)
+    assert step["state"] == "failed" and "by hand" in step["error"]
+    assert UserArtifact.latest_for(user.id, "intentions").get_content() == \
+        INTENTIONS
+    assert APICostLog.query.filter_by(request_type="intentions_infer").one()
+
+
+def test_a_prepared_list_without_its_token_count_is_replaced(app, stubs,
+                                                             tweets):
+    tweets.rows = _Tweets(40).rows
+    cid = _cohort()
+    user = _prepared()
+    art = UserArtifact.query.filter_by(user_id=user.id).one()
+    art.tokens_used = 0   # loaded from the bucket without its token count
+    _db.session.commit()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _windows_sent(app, cid, did, stubs)
+    assert _istep(did)["confirmed"]["version_id"] == art.id
+    ld.poll()
+    _merge_done(stubs)
+    ld.poll()
+    assert _istep(did)["state"] == "done"
+    assert UserArtifact.latest_for(user.id, "intentions").get_content() == \
+        MERGED
+    # The earlier list stays as a version.
+    assert UserArtifact.version_count(user.id, "intentions") == 2
+
+
+def test_a_declined_or_empty_merge_saves_nothing(app, stubs, tweets):
+    tweets.rows = _Tweets(40).rows
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _windows_sent(app, cid, did, stubs)
+    ld.poll()
+    stubs["merge_collect"] = ("ended", {
+        "content": "", "input_tokens": 100, "output_tokens": 10,
+        "batch": True, "truncated": False, "refused": True})
+    ld.poll()
+    step = _istep(did)
+    assert step["state"] == "failed" and "declined" in step["error"]
+    assert UserArtifact.version_count(user.id, "intentions") == 1
+
+
+def test_a_run_ends_after_its_timeout_and_what_is_out_is_cancelled(
+        app, stubs, tweets):
+    from backend.utils import anthropic_batch_deletion as abd
+    tweets.rows = _Tweets(40).rows
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _windows_sent(app, cid, did, stubs)
+    stubs["windows_ended"] = False
+    row = AnthropicBatchDeletionRow("winbatch_1")
+    assert abd.still_needed(row()) is True
+    draft = _db.session.get(LetterDraft, did)
+    steps = dict(draft.steps)
+    steps["intentions"] = dict(steps["intentions"], started_at=(
+        datetime.utcnow() - _iw().STEP_TIMEOUT
+        - timedelta(minutes=1)).isoformat() + "Z")
+    draft.steps = steps
+    _db.session.commit()
+    ld.poll()
+    step = _istep(did)
+    assert step["state"] == "failed" and "48 hours" in step["error"]
+    assert stubs["cancelled"] == ["winbatch_1"]
+    assert step["batches"] == []
+    assert abd.still_needed(row()) is False
+
+
+class AnthropicBatchDeletionRow:
+    def __init__(self, batch_id):
+        self.batch_id = batch_id
+
+    def __call__(self):
+        from backend.models import AnthropicBatchDeletion
+        return AnthropicBatchDeletion.query.filter_by(
+            batch_id=self.batch_id).one()
+
+
+def test_the_render_goes_on_in_a_new_task_when_its_budget_is_used(
+        app, stubs, tweets):
+    tweets.rows = _Tweets(300).rows
+    app.config["PROFILE_WINDOW_RENDER_SECONDS"] = 0
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    run_id = _start_windows(app, cid, did)
+    iw = _iw()
+    part = 0
+    while iw.render(did, run_id, part) == "partial":
+        part += 1
+        assert stubs["intentions"].items[-1] == ((did, part), {})
+        assert _istep(did)["task_id"] == f"task-render-{part}"
+    assert part >= 2
+    step = _istep(did)
+    assert step["phase"] == "windows"
+    windows = step["windows"]
+    # One batch a part, every window once, the numbers going on.
+    assert len(stubs["window_batches"]) == part + 1
+    assert [w["n"] for w in windows] == list(range(1, len(windows) + 1))
+    assert sum(w["posts"] for w in windows) == 300
+    assert all(a["cutoff"] == b["after"] for a, b in zip(windows, windows[1:]))
+    # A part delivered twice does nothing.
+    assert iw.render(did, run_id, 0) == "stale"
+
+
+def test_deleting_the_draft_withdraws_its_intentions_batches(app, stubs,
+                                                             tweets):
+    tweets.rows = _Tweets(40).rows
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _windows_sent(app, cid, did, stubs)
+    r = _client(app, "peter").delete(f"{_base(cid)}/{did}")
+    assert r.status_code == 200
+    assert stubs["cancelled"] == ["winbatch_1"]
+
+
+def test_a_draft_deleted_while_its_windows_go_out_leaves_no_batch(
+        app, stubs, tweets, monkeypatch):
+    from backend.utils import llm_batch
+    tweets.rows = _Tweets(40).rows
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    run_id = _start_windows(app, cid, did)
+    stub = llm_batch.batch_submit
+
+    def submit_then_delete(*a, **kw):
+        out = stub(*a, **kw)
+        _db.session.delete(_db.session.get(LetterDraft, did))
+        _db.session.commit()
+        return out
+    _patch_all(monkeypatch, "backend.utils.llm_batch", "batch_submit",
+               submit_then_delete)
+    with pytest.raises(Exception):
+        _iw().render(did, run_id, 0)
+    # Nobody will read the batch: it is cancelled, not left behind.
+    assert stubs["cancelled"] == ["winbatch_1"]
+
+
+def test_deleting_the_account_withdraws_its_intentions_batches(
+        app, stubs, tweets, monkeypatch):
+    tweets.rows = _Tweets(40).rows
+    cancelled = []
+    up = _purge_stubs(monkeypatch, cancelled)
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _windows_sent(app, cid, did, stubs)
+    result = up.stop_in_flight(user.id)
+    assert result.counts["provider_batches_cancelled"] >= 1
+    assert stubs["cancelled"] == ["winbatch_1"]
+    step = _istep(did)
+    assert step["state"] == "failed" and step["batches"] == []
+
+
+def test_the_prompts_are_in_git_and_not_on_the_prompts_page():
+    from backend.utils.prompts import PROMPT_DEFAULTS
+    iw = _iw()
+    files = {m["file"] for m in PROMPT_DEFAULTS.values()}
+    assert iw.WINDOW_PROMPT_FILE not in files
+    assert iw.MERGE_PROMPT_FILE not in files
+    window = iw.prompt_text(iw.WINDOW_PROMPT_FILE)
+    for placeholder in ("{window_start}", "{window_end}", "{user_export}"):
+        assert window.count(placeholder) == 1
+    # Every intention, its dates, its posts, an ending only on evidence.
+    assert "listing **every intention**" in window
+    assert "Silence is not an ending." in window
+    merge = iw.prompt_text(iw.MERGE_PROMPT_FILE)
+    for placeholder in ("{n_windows}", "{archive_start}", "{archive_end}"):
+        assert placeholder in merge
+    assert "{user_export}" not in merge
+    # Each merged intention keeps a time stamp.
+    assert "*evidenced <YYYY-MM-DD> to <YYYY-MM-DD> — active*" in merge
+    assert "*evidenced <YYYY-MM-DD> to <YYYY-MM-DD> — inferred, " \
+        "unconfirmed*" in merge
+
+
+def test_a_window_label_gives_its_span_posts_and_rate():
+    label = _iw().window_label({
+        "n": 1, "first": "2024-01-01T00:00:00", "last": "2024-03-31T00:00:00",
+        "posts": 91})
+    assert label == ("Window No. 1\n- Covers the writing from 2024-01-01 to "
+                     "2024-03-31: 91 tweets over 90 days (about 31 tweets a "
+                     "month)")
+    blocked = _iw().window_label({"n": 2, "after": None,
+                                  "cutoff": "2024-05-01T00:00:00",
+                                  "skipped": "blocked"})
+    assert blocked == ("Window No. 2\n- Covers the writing from the start "
+                       "to 2024-05-01")

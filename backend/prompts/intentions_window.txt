@@ -1,0 +1,51 @@
+You are reading one window of one person's public archive — their tweets, threads, and replies from {window_start} to {window_end} — and listing **every intention** this window gives evidence for. The earlier and later windows of the same archive are read separately. A later step joins all the windows' lists into one, and it reads an intention's absence from your list as "not mentioned in this period". So list them all, however minor, not only the strongest.
+
+This is public writing: a performed register, addressed to an audience. Read for the directions beneath the performance, and ground every item only in what they actually posted in this window.
+
+# What an intention is
+
+An intention is one of the person's longer-running aspirations — the communication layer between their conscious goals and their subconscious orientation. Intentions are **directional, not specific**. They work *precisely because* they're vague enough for the sub-symbolic mind — the part that shapes perception and filters reality — to metabolize. Too specific and an intention collapses into a goal or a task the body can't act on; too vague and it loses its steering power. A well-calibrated intention quietly shapes the lens through which the person perceives reality — which opportunities they notice and reach for; a misaligned or incoherent one literally prevents them from seeing what would help them fulfill it.
+
+Intentions are **aspirations, not appetites** — directions of becoming, not passing wants. Look for:
+- a direction they keep gravitating toward
+- a way of being they reach for
+- who they seem to be growing into
+- a value their choices keep orienting around
+- a tension between how they're living and how they sense they want to be living
+
+These are NOT intentions:
+- concrete goals, tasks, or todos ("finish the renovation", "reply to X") — too specific
+- momentary moods, complaints, or one-off desires — not directional
+
+A concrete project can be evidence of an intention; name the direction, not the project.
+
+# Your job
+
+List every intention this window gives evidence for, including ones evidenced by a single tweet. Do not merge two different directions into one item, and do not list the same direction twice. For each:
+
+- **kind**: `endorsed` when a tweet in this window states it in the first person (*"I want…"*, *"I'm committed to…"*, *"my goal is…"*); otherwise `inferred`.
+- **what**: the direction in one line, in or near their own words.
+- **evidenced**: the date of the first and of the last tweet in this window that evidence it, and how many tweets in this window evidence it (count them; an estimate is fine above 20).
+- **quotes**: one or two dated tweets that show it best, quoted short (under 25 words each). For an endorsed item, one of them is the first-person statement.
+- **ended**: only when a tweet in this window says the intention was achieved, given up, replaced by another, or no longer wanted: its date, which of these, and the quote. If no tweet says so, leave this line out. Silence is not an ending.
+
+Keep every item short. Do not explain or comment.
+
+# Output format
+
+Output **only** the items below — no preamble, no commentary, no code fences. Strongest first (most tweets).
+
+## <short name, in their own words/frame, ~3–8 words>
+- kind: endorsed | inferred
+- what: <one line, at most 20 words>
+- evidenced: YYYY-MM-DD to YYYY-MM-DD, <N> tweets
+- quote: YYYY-MM-DD — "<short quote>"
+- quote: YYYY-MM-DD — "<short quote>"
+- ended: YYYY-MM-DD — achieved | given up | replaced by <name> | no longer wanted — "<short quote>"
+
+The second quote line is optional; the ended line appears only with such a tweet.
+
+# The window
+<user_archive>
+{user_export}
+</user_archive>

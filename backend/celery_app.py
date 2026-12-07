@@ -347,3 +347,4 @@ from backend.tasks import news  # noqa: F401
 from backend.tasks import dependency_check  # noqa: F401
 from backend.tasks import cohort_notices  # noqa: F401
 from backend.tasks import letter_drafts  # noqa: F401
+from backend.tasks import intentions_windows  # noqa: F401
