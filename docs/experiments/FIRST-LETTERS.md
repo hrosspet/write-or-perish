@@ -107,7 +107,7 @@ States, in order of precedence: `declined` > `closed` > `reflection_started` > `
 - `Cohort`: `name`, `about` (the letter template, the founder's own words, plain text), `founder_name`, `owner_user_id`, `free_until`, `created_at`.
 - `CohortInvitation`: `cohort_id`, `code` (32 characters), `x_handle` (lowercased), `x_id`, `user_id`, `opening`, `letter`, `letter_private`, `first_question` (all four encrypted like node content), `created_at`, `first_opened_at`, `claimed_at`, `declined_at`, `closed_at`, `reflection_node_id`, `reflection_started_at`, `profile_banner_done_at`.
 - `User.came_through_invitation_id`, `came_through_at`, `came_through_in_archive`.
-- A deleted account closes its invitations and leaves them without it; a deleted founder leaves the cohort without an owner.
+- A deleted account closes its invitations and leaves them without it, and the letter written for the person (opening, both parts, the question) is emptied on every invitation bound to the account or made for its X id; the X handle, the X id and the times stay, so that the founder can see not to write to this person again; a deleted founder leaves the cohort without an owner.
 - `LetterEvent` (the reading record, below): `invitation_id` (ON DELETE CASCADE), `at`, `kind`, `reader`, `detail` (JSON).
 - The deploy generates the migration from the models.
 

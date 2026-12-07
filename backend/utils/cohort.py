@@ -28,7 +28,7 @@ import re
 import secrets
 from datetime import datetime
 
-from sqlalchemy import event, func
+from sqlalchemy import event, func, or_
 
 from backend.extensions import db
 from backend.models import Cohort, CohortInvitation, Node, User, UserPrompt
@@ -839,17 +839,31 @@ def thread_path(root_id, user_id):
 
 # ── A deleted account ───────────────────────────────────────────────────
 
-def close_for_deleted_account(user_id, now=None):
-    """The account bound to these invitations is being deleted
+def close_for_deleted_account(user_id, now=None, x_id=None):
+    """The account bound to these invitations, or the account they were
+    made for (its X id), is being deleted
     (account_deletion.delete_identity): each live one is closed, so it can
-    never be accepted again. Returns how many were closed. The caller
-    commits."""
+    never be accepted again, and the letter written for the person is
+    emptied on every one of them, declined ones included (Peter,
+    2026-12-07). What stays is the least that says not to write to this
+    person again: the X handle, the X id and the times. Returns how many
+    were closed. The caller commits."""
     now = now or datetime.utcnow()
+    whose = [CohortInvitation.user_id == user_id]
+    if x_id:
+        whose.append(CohortInvitation.x_id == str(x_id))
+    whose = or_(*whose)
     closed = CohortInvitation.query.filter(
-        CohortInvitation.user_id == user_id,
+        whose,
         CohortInvitation.declined_at.is_(None),
         CohortInvitation.closed_at.is_(None)).update(
         {CohortInvitation.closed_at: now}, synchronize_session=False)
+    CohortInvitation.query.filter(whose).update(
+        {CohortInvitation.opening: None,
+         CohortInvitation.letter: None,
+         CohortInvitation.letter_private: None,
+         CohortInvitation.first_question: None},
+        synchronize_session=False)
     db.session.flush()
     return closed
 

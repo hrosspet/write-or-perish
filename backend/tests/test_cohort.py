@@ -1277,6 +1277,11 @@ def test_a_deleted_account_leaves_the_invitation_without_it(app):
     inv = _inv(code)
     assert inv.user_id is None and inv.claimed_at is not None
     assert inv.closed_at is not None
+    # The letter written for the person goes with the account; the
+    # handle and the times stay.
+    assert (inv.opening, inv.letter, inv.letter_private,
+            inv.first_question) == (None, None, None, None)
+    assert inv.x_handle
     body = app.test_client().get(f"/api/invitation/{code}").get_json()
     assert body["state"] == "closed" and "letter" not in body
     assert _claim(app, "chidi", code).status_code == 409

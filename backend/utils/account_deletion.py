@@ -758,7 +758,8 @@ def delete_identity(user_id, *, notify=True, reserve_handles=True):
     # to (utils/letter_tracking).
     from backend.utils.letter_tracking import delete_for_account
     counts["letter_event"] += delete_for_account(U, user.twitter_id)
-    counts["cohort_invitation.closed"] += close_for_deleted_account(U, now)
+    counts["cohort_invitation.closed"] += close_for_deleted_account(
+        U, now, x_id=user.twitter_id)
     counts["cohort_invitation.user_id"] += CohortInvitation.query.filter(
         CohortInvitation.user_id == U).update(
         {CohortInvitation.user_id: None,
