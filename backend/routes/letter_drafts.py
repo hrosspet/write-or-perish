@@ -132,11 +132,12 @@ def start_step(cohort_id, draft_id, step):
     "/<int:cohort_id>/letter-drafts/<int:draft_id>/run", methods=["POST"])
 @_answers
 def run_steps(cohort_id, draft_id):
-    """"Run steps 2-6": {intentions: bool (default false)}."""
+    """"Run steps 2-6": {intentions: bool (default true; false leaves
+    step 5 out)}."""
     _c, draft = _draft(cohort_id, draft_id)
     data = request.get_json(silent=True) or {}
     ld.start_chain(draft, current_user.id,
-                   intentions=data.get("intentions") is True)
+                   intentions=data.get("intentions") is not False)
     return _answer(draft, 202)
 
 
