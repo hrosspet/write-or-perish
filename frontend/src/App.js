@@ -18,7 +18,7 @@ import NodeOpeningSpinner from "./components/NodeOpeningSpinner";
 import useNodePrefetch from "./hooks/useNodePrefetch";
 import LoginPage from "./components/LoginPage";
 import ProtectedRoute from "./components/ProtectedRoute";
-import PendingDestination, { useRememberArrival } from "./components/PendingDestination";
+import PendingDestination, { ForgetArrivalHere, useRememberArrival } from "./components/PendingDestination";
 import VisionPage from "./pages/VisionPage";
 import WhyLoorePage from "./pages/WhyLoorePage";
 import HowToPage from "./pages/HowToPage";
@@ -211,10 +211,13 @@ function App() {
   // for everyone (signed out, not let in yet, or let in).
   if (pathname.startsWith('/invitation/')) {
     return (
-      <Routes>
-        <Route path="/invitation/:code" element={<InvitationPage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      <>
+        <ForgetArrivalHere />
+        <Routes>
+          <Route path="/invitation/:code" element={<InvitationPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </>
     );
   }
 

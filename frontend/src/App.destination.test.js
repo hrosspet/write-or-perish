@@ -347,3 +347,25 @@ describe('payments on: terms, then the subscribe page, then the entry', () => {
     expect(screen.queryByText('subscribe-page')).toBeNull();
   });
 });
+
+// A letter's page (first letters) is shown without the app around it, so
+// <PendingDestination /> is not there to forget an arrival on it.
+jest.mock('./pages/InvitationPage', () => () => <div>letter-page</div>);
+
+test('an arrival on a letter is forgotten there, so the next load is not sent back to it', () => {
+  mockUser = { id: 1, approved: true, accepted_terms_at: 'x', has_own_entries: true };
+  const first = renderAt('/invitation/abc');
+  expect(screen.getByText('letter-page')).toBeInTheDocument();
+  expect(kept()).toBeNull();
+  first.unmount();
+  renderAt('/');
+  expect(where()).toBe('/');
+});
+
+test('a letter kept by an earlier load is forgotten when the person is on it', () => {
+  mockUser = { id: 1, approved: true, accepted_terms_at: 'x', has_own_entries: true };
+  window.sessionStorage.setItem(KEY, JSON.stringify(
+    { path: '/invitation/abc', load: 'an-earlier-load', at: Date.now() }));
+  renderAt('/invitation/abc');
+  expect(kept()).toBeNull();
+});

@@ -29,6 +29,23 @@ export function useRememberArrival() {
   }, [user, loading]);
 }
 
+// On a letter's page (/invitation/<code>), which the app shows without
+// anything of its own around it: an arrival kept for this very page is
+// forgotten, as <PendingDestination /> does for the app's pages. Without
+// it the next page load, anywhere, sent the person back to the letter.
+// Never opens anything: a letter is not left for a kept page.
+export function ForgetArrivalHere() {
+  const { user, loading } = useUser();
+  const location = useLocation();
+  const current = here(location);
+  useEffect(() => {
+    if (loading) return;
+    const pending = peekPending();
+    if (pending && (!user || isAt(current, pending.path))) forgetPending();
+  }, [user, loading, current]);
+  return null;
+}
+
 // Mounted with the app itself (not with a step page). An arrival from an
 // earlier page load is opened, and forgotten once the person is there; one
 // from this load is where the person is already. Signed out, or waiting
