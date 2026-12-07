@@ -19,8 +19,10 @@ import { LetterTimeline, TrackingLine, useLetterSummaries } from './cohort/Lette
 // and one free period), adds an invitation (an X handle and the letter),
 // edits every part of each letter until it is accepted, copies its link to
 // send it himself, and follows each invitation by its state and times,
-// with Close and Reopen. The server answers states, timestamps and the
-// founder's own letters only: nothing anyone wrote in Loore is here.
+// with Close and Reopen, and how each letter was read (a line and a
+// Timeline, cohort/LetterTimeline.js). The server answers states,
+// timestamps, counts and the founder's own letters only: nothing anyone
+// wrote in Loore is here.
 // Below the invitations, the accounts that came through one of the
 // cohort's links without being the person invited (Peter, 2026-11-30):
 // they wait on the waiting list, and each row offers a letter of their own

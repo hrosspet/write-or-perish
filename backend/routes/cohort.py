@@ -217,9 +217,11 @@ def _my_live_invitation():
 
 @invitation_bp.route("/<code>", methods=["GET"])
 def get_invitation(code):
-    """The letter page. Opening it is recorded once, as a time; nothing
-    else about the visitor. Once accepted the letter is no longer served
-    here (the person reads it through /api/cohort/me)."""
+    """The letter page. The first opening is kept as a time, and each one
+    in the reading record (utils/letter_tracking: when, the invitation's
+    state, and whether the reader was signed out, the invited account or
+    another; nothing else about the visitor). Once accepted the letter is
+    no longer served here (the person reads it through /api/cohort/me)."""
     inv = ch.invitation_by_code(code)
     if inv is None:
         return _no_store(_not_found()[0]), 404

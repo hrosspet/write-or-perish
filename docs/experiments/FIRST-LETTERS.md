@@ -73,7 +73,7 @@ All routes answer `404 {"error": "Not found"}` while `COHORT_V1` is off. Refusal
 
 ### The letter page (no sign-in)
 
-- `GET /api/invitation/<code>`: `{cohort: {name}, founder, state: "open"|"claimed"|"declined"|"closed", viewer}`; while open also `opening`, `letter`, `for` (the X handle, or null) and `has_private` (never the private text or its length). `viewer` is null signed out, else `{invited, founder, let_in, on_waitlist}`. Records the first opening as a time. Headers `X-Robots-Tag: noindex, nofollow` and `Cache-Control: private, no-store`. Reads only.
+- `GET /api/invitation/<code>`: `{cohort: {name}, founder, state: "open"|"claimed"|"declined"|"closed", viewer}`; while open also `opening`, `letter`, `for` (the X handle, or null) and `has_private` (never the private text or its length). `viewer` is null signed out, else `{invited, founder, let_in, on_waitlist}`. Records the first opening as a time, and each opening in the reading record (below). Headers `X-Robots-Tag: noindex, nofollow` and `Cache-Control: private, no-store`. Changes nothing else.
 - `POST /api/invitation/<code>/decline`: "Not for me". The invited account only (401 `cohort_sign_in_first` signed out, 403 `cohort_not_yours`, 409 `cohort_not_open`). `{state: "declined"}`.
 - `POST /api/invitation/<code>/waitlist` with a JSON body: sent by the page when it loads for a signed-in account that is not the invited one; puts it on the waiting list once (live invitations only) and queues the founder's notice. `{viewer}`.
 - `GET /api/letter-assets/previews`: `{links, notes}` as above. `GET /api/letter-assets/pictures/<name>`: the picture, cached an hour, or 404.

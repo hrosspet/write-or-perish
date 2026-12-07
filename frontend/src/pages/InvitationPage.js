@@ -22,8 +22,9 @@ import {
 
 // /invitation/<code>: the founder's letter to one invited person (first
 // letters, docs/experiments/FIRST-LETTERS.md). Public, no navigation bar,
-// readable signed out; the server records the first opening as a time and
-// nothing else.
+// readable signed out. How the letter is read (each visit, how far and how
+// long, the cards and links, the choice at the end) goes to the founder's
+// reading record (letterTracking.js), never anything the reader writes.
 //
 // The letter has three parts: the opening (this invitation's own, made
 // from the cohort's template and edited by the founder), the part written

@@ -313,9 +313,9 @@ def test_nothing_of_a_nodes_content_reaches_an_event_or_the_founder(tapp):
     _db.session.commit()
     # Everything that records, with the secret offered wherever a client
     # could put it.
-    _post(m, code, [{"kind": k, "detail": {"link": SECRET, "note": SECRET,
-                                          "from": SECRET, "device": SECRET,
-                                          "text": SECRET}}
+    offered = {"link": SECRET, "note": SECRET, "from": SECRET,
+               "device": SECRET, "text": SECRET}
+    _post(m, code, [{"kind": k, "detail": offered}
                     for k in ("visit", "preview_shown", "note_opened",
                               "link_clicked", "choice")])
     _post(m, code, [{"kind": "visit", "detail": {"device": "phone",
