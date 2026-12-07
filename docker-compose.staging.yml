@@ -34,6 +34,8 @@ services:
       - SHARE_V1=true
       - STREAMING_VOICE_TTS=true
       - SEMANTIC_SEARCH_AGENTIC=true
+      # First letters (docs/experiments/FIRST-LETTERS.md).
+      - COHORT_V1=true
       # Server-rendered public pages read the built SPA shell.
       - FRONTEND_BUILD_DIR=/app/frontend/build-staging
     volumes:
@@ -54,6 +56,7 @@ services:
       - SHARE_V1=true
       - STREAMING_VOICE_TTS=true
       - SEMANTIC_SEARCH_AGENTIC=true
+      - COHORT_V1=true
       # As the backend: no KMS key on staging.
       - ENCRYPTION_DISABLED=true
     deploy:
@@ -75,6 +78,7 @@ services:
     command: celery -A backend.celery_app.celery beat --loglevel=warning
     environment:
       - ENCRYPTION_DISABLED=true
+      - COHORT_V1=true
     deploy:
       resources:
         limits:
