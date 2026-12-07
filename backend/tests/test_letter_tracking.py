@@ -22,6 +22,9 @@ from backend.tests.test_cohort import (  # noqa: F401 - fixtures
     LETTER, X_IDS, _answer, _assets, _claim, _client, _cohort, _db, _inv,
     _invite, _reflect, _stubs, _user, _x_sign_in, app, notices,
 )
+from backend.tests.test_payments_gate import (  # noqa: F401 - fixture
+    _client as _real_client, real_app,
+)
 
 SECRET = "MARA-WROTE-THIS-SENTINEL"
 LINKED = ("I read [your thread](https://twitter.com/Mara/status/42/?s=1) and "
@@ -279,16 +282,20 @@ def test_after_the_founders_reopen_the_line_says_so(tapp):
     r = _client(tapp, "peter").post(
         f"/api/admin/cohorts/{cid}/invitations/{_inv(code).id}/reopen")
     assert r.status_code == 200, r.get_json()
-    line = _timeline(tapp, cid, code)["summary"]
-    assert (line["chose"], line["reopened"]) == ("decline", True)
-    # She goes on: the record keeps both, the line her latest choice.
+    # The line says how it stands now; the record keeps when.
+    tl = _timeline(tapp, cid, code)
+    assert (tl["summary"]["chose"], tl["summary"]["reopened"]) == (
+        None, True)
+    (reopened,) = [e for e in tl["events"] if e["kind"] == "reopened"]
+    assert (reopened["reader"], reopened["visit"]) == ("founder", None)
+    # She goes on: the record keeps all of it, the line her latest choice.
     _post(_client(tapp, "mara"), code, [
         {"kind": "choice", "detail": {"button": "text", "verb": "reflect"}}])
     tl = _timeline(tapp, cid, code)
     assert (tl["summary"]["chose"], tl["summary"]["reopened"]) == (
         "text", False)
-    assert [e["kind"] for e in tl["events"]][-3:] == [
-        "accepted", "declined", "choice"]
+    assert [e["kind"] for e in tl["events"]][-4:] == [
+        "accepted", "declined", "reopened", "choice"]
 
 
 def test_the_choice_at_the_end_is_the_invited_accounts(tapp):
@@ -346,10 +353,12 @@ def test_reflection_signals_only_from_the_persons_own_reflection(tapp):
     signals = [e for e in _events(code)
                if e.kind in ("reply_heard", "recording_started",
                              "draft_started")]
-    assert [(e.kind, e.reader, e.detail) for e in signals] == [
-        ("reply_heard", "invited", None),
-        ("recording_started", "invited", None),
-        ("draft_started", "invited", None)]
+    # No time, no node: the turn of hers they came before (one write so
+    # far in the thread, so her second).
+    assert [(e.kind, e.reader, e.detail, e.at) for e in signals] == [
+        ("reply_heard", "invited", {"turn": 2}, None),
+        ("recording_started", "invited", {"turn": 2}, None),
+        ("draft_started", "invited", {"turn": 2}, None)]
     assert not [e for e in _events(code) if e.kind in ("keystroke",)]
 
 
@@ -581,3 +590,119 @@ def test_the_record_goes_with_the_invited_account_and_the_invitation(tapp):
     _db.session.commit()
     assert LetterEvent.query.count() == 0
     assert CohortInvitation.query.count() == 2
+
+
+# ── After the review ────────────────────────────────────────────────────
+
+def test_signals_go_with_their_turn_and_times_are_to_the_minute(tapp):
+    """A signal keeps no time, only the turn it came before; a turn's time
+    reaches the founder to the minute: nothing tells how long a turn took
+    to say or type."""
+    cid = _cohort(tapp)
+    code = _invite(tapp, cid)
+    _claim(tapp, "mara", code)
+    m = _client(tapp, "mara")
+    started = _reflect(tapp)
+    opening = _db.session.get(Node, started["opening_node_id"])
+    opening.llm_task_status = "completed"
+    opening.created_at = datetime(2026, 12, 7, 10, 5, 42, 123456)
+    _db.session.commit()
+    _signal(m, opening.id, "reply_heard")
+    _signal(m, opening.id, "recording_started")
+    reply = _answer(tapp, "mara", opening.id, "One.")
+    _db.session.get(Node, reply).created_at = datetime(
+        2026, 12, 7, 10, 9, 17, 500000)
+    _db.session.commit()
+    _signal(m, reply, "draft_started")
+    r = _timeline(tapp, cid, code)["reflection"]
+    assert r["turns"] == [
+        {"at": "2026-12-07T10:05:00Z", "by": "loore", "failed": False},
+        {"at": "2026-12-07T10:09:00Z", "by": "person", "n": 1,
+         "voice": False, "signals": ["reply_heard", "recording_started"]},
+    ]
+    assert r["next_turn"] == {"n": 2, "signals": ["draft_started"]}
+    assert "signals" not in r
+    text = json.dumps(r)
+    assert ":42" not in text and ":17" not in text
+    assert all(e.at is None for e in _events(code)
+               if e.kind in ("reply_heard", "recording_started",
+                             "draft_started"))
+
+
+def test_nothing_is_recorded_once_the_invitation_is_closed(tapp):
+    cid = _cohort(tapp)
+    code = _invite(tapp, cid)
+    _claim(tapp, "mara", code)
+    started = _reflect(tapp)
+    anon = tapp.test_client()
+    visit = [{"kind": "visit", "detail": {"device": "phone", "from": "t.co"}},
+             {"kind": "visible", "detail": {"seconds": 40}}]
+    before = len(_events(code))
+    r = _client(tapp, "peter").post(
+        f"/api/admin/cohorts/{cid}/invitations/{_inv(code).id}/close")
+    assert r.status_code == 200
+    anon.get(f"/api/invitation/{code}")
+    assert _post(anon, code, visit).status_code == 204
+    m = _client(tapp, "mara")
+    m.get(f"/api/invitation/{code}")
+    _post(m, code, visit)
+    _signal(m, started["opening_node_id"], "recording_started")
+    assert len(_events(code)) == before
+
+    # Closed because the account that accepted it was deleted.
+    other = _invite(tapp, cid, handle="chidi")
+    _claim(tapp, "chidi", other)
+    from backend.utils.account_deletion import delete_identity
+    delete_identity(_user("chidi").id, notify=False, reserve_handles=False)
+    _db.session.commit()
+    anon.get(f"/api/invitation/{other}")
+    _post(anon, other, visit)
+    assert _events(other) == []
+
+
+def test_the_record_leaves_the_activity_tabs_place_alone(real_app):
+    """The real app's touch_last_seen hook: the letter page's events and
+    the reflection's signals keep last_seen_at current but never become
+    "where they last were"."""
+    from backend.models import Cohort, User
+    real_app.config["COHORT_V1"] = True
+    real_app.config["PAYMENTS_ENABLED"] = False
+    mara = User(username="mara", approved=True, accepted_terms_version="x",
+                default_ai_usage="chat")
+    founder = User(username="peter", approved=True, is_admin=True,
+                   accepted_terms_version="x")
+    _db.session.add_all([mara, founder])
+    _db.session.commit()
+    cohort = Cohort(name="December letters", owner_user_id=founder.id)
+    _db.session.add(cohort)
+    _db.session.commit()
+    code = "C" * 32
+    _db.session.add(CohortInvitation(cohort_id=cohort.id, code=code))
+    long_ago = datetime.utcnow() - timedelta(minutes=30)
+    mara.last_seen_at, mara.last_seen_path = long_ago, "/api/voice"
+    _db.session.commit()
+    mara_id = mara.id
+    body = json.dumps({"events": [{"kind": "visit",
+                                   "detail": {"device": "phone"}}]})
+
+    def place(send):
+        user = _db.session.get(User, mara_id)
+        user.last_seen_at = long_ago
+        _db.session.commit()
+        send(_real_client(real_app, user))
+        _db.session.expire_all()
+        user = _db.session.get(User, mara_id)
+        return user.last_seen_path, user.last_seen_at > long_ago
+
+    assert place(lambda c: c.post(
+        f"/api/invitation/{code}/events", data=body,
+        content_type="text/plain")) == ("/api/voice", True)
+    assert place(lambda c: c.post(
+        "/api/cohort/reflection/signals",
+        json={"node_id": 1, "kind": "draft_started"})) == ("/api/voice", True)
+    assert place(lambda c: c.get(
+        "/api/cohort/reflection/tracking?node=1")) == ("/api/voice", True)
+    # The hook itself is on: the letter's own page is a place.
+    assert place(lambda c: c.get(f"/api/invitation/{code}")) == (
+        f"/api/invitation/{code}", True)
+    assert LetterEvent.query.filter_by(kind="visit").count() == 1

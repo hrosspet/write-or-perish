@@ -3836,8 +3836,9 @@ class LetterEvent(db.Model):
     docs/experiments/FIRST-LETTERS.md, "The reading record";
     utils/letter_tracking): one thing that happened on an invitation's
     letter page or in its private reflection, for the cohort's founder.
-    A time, a kind, who the reader was ("signed_out", "invited", "other")
-    and a small detail of allow-listed fields. Never anything anyone
+    A time, a kind, who the reader was ("signed_out", "invited", "other";
+    "founder" only for his Reopen) and a small detail of allow-listed
+    fields. Never anything anyone
     wrote or said, never an IP address, a user agent, a user id or a node
     id. Goes with its invitation (ON DELETE CASCADE, and the relationship
     below for the ORM) and with the invited account
@@ -3847,7 +3848,9 @@ class LetterEvent(db.Model):
     invitation_id = db.Column(
         db.Integer, db.ForeignKey("cohort_invitation.id", ondelete="CASCADE"),
         nullable=False, index=True)
-    at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    # NULL for the reflection's signals, which keep no time (only the turn
+    # they came before, in ``detail``).
+    at = db.Column(db.DateTime, nullable=True)
     kind = db.Column(db.String(32), nullable=False)
     reader = db.Column(db.String(16), nullable=False)
     detail = db.Column(db.JSON, nullable=True)

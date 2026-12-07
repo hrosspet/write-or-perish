@@ -31,7 +31,15 @@ TOUCH_INTERVAL = timedelta(minutes=5)
 # refresh last_seen_at).
 UNINFORMATIVE_PREFIXES = ("/api/dashboard", "/api/notifications", "/api/ready",
                           "/api/health", "/api/terms", "/api/changelog",
-                          "/api/updates")  # App.js fetches /updates once per load
+                          "/api/updates",  # App.js fetches /updates once per load
+                          # First letters' reading record: the Voice and
+                          # Text pages' signals, sent from wherever the
+                          # person is (utils/letter_tracking).
+                          "/api/cohort/reflection/tracking",
+                          "/api/cohort/reflection/signals")
+# The letter page's events, sent as the page goes (a beacon can arrive
+# after the person moved on): /api/invitation/<code>/events.
+_UNINFORMATIVE_PATH = re.compile(r"^/api/invitation/[^/]+/events/?$")
 # User-initiated cost rows — what the person actually did. Everything
 # else in api_cost_log is automation (profile/batch/embedding/summaries,
 # pre-fill, bookmarks, polls, cache warming).
@@ -74,7 +82,8 @@ def touch_last_seen(user, path, now=None):
     /api/dashboard bootstrap fired a moment earlier), otherwise at most
     once per TOUCH_INTERVAL. Returns True when it wrote. Never raises."""
     now = now or datetime.utcnow()
-    informative = bool(path) and not path.startswith(UNINFORMATIVE_PREFIXES)
+    informative = (bool(path) and not path.startswith(UNINFORMATIVE_PREFIXES)
+                   and not _UNINFORMATIVE_PATH.match(path))
     area = redact_artifact_path(path)[:128] if informative else None
     moved = informative and area != user.last_seen_path
     if not moved and user.last_seen_at and now - user.last_seen_at < TOUCH_INTERVAL:

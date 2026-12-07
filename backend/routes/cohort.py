@@ -850,6 +850,8 @@ def admin_reopen(cohort_id, invitation_id):
     if inv.user_id is not None:
         # The free period's ceiling applies again at once.
         _reconcile_free_ceiling([inv.user_id])
+    # The reading record: when the Not for me was undone (the founder's).
+    _letter_event(inv, "reopened")
     return jsonify({"invitation": _admin_invitation_json(inv, cohort)}), 200
 
 

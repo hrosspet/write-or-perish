@@ -78,7 +78,11 @@ READERS = ("signed_out", "invited", "other")
 
 # Recorded by the server, never accepted from a browser.
 SERVER_KINDS = ("opened", "sign_in_started", "signed_in", "accepted",
-                "declined", "reflection_start")
+                "declined", "reflection_start", "reopened")
+# The founder's own act on an invitation, recorded with the reader
+# "founder" (his openings never are): the timeline says when he undid a
+# Not for me.
+FOUNDER_KINDS = ("reopened",)
 # The letter page's own (POST /api/invitation/<code>/events).
 BROWSER_KINDS = ("visit", "preview_shown", "note_opened", "link_clicked",
                  "quotes_seen", "quotes_more", "read_to", "visible",
@@ -88,7 +92,8 @@ BROWSER_KINDS = ("visit", "preview_shown", "note_opened", "link_clicked",
 REFLECTION_KINDS = ("reply_heard", "recording_started", "draft_started")
 # Each is one act of a signed-in person (and most happen once): never
 # held back by the cap, so a full table still shows how it ended.
-UNCAPPED_KINDS = ("signed_in", "accepted", "declined", "reflection_start")
+UNCAPPED_KINDS = ("signed_in", "accepted", "declined", "reflection_start",
+                  "reopened")
 
 # The parts of the letter page, top to bottom (the page names them).
 PARTS = ("opening", "quotes", "opening_after", "personal", "cover",
@@ -130,25 +135,37 @@ def _room(inv_id):
     return max(0, MAX_EVENTS_PER_INVITATION - n)
 
 
-def record(inv, kind, detail=None, *, user=CURRENT, reader=None, at=None):
+def recording(inv):
+    """Whether *inv* still gets a reading record: not once it is closed
+    (the founder's Close, or the account that accepted it deleted)."""
+    return inv is not None and inv.closed_at is None and ch.cohort_enabled()
+
+
+def record(inv, kind, detail=None, *, user=CURRENT, reader=None,
+           timeless=False):
     """Record *kind* on *inv* (a server event, or a reflection signal
     already checked). The reader is *reader*, else worked out from
-    *user* (by default the request's). Nothing for the founder, while
-    COHORT_V1 is off, or past the cap. Commits only its own row: call it
-    after the route's own commit. Never raises; True when recorded."""
-    if inv is None or not ch.cohort_enabled():
+    *user* (by default the request's); "founder" for his own Reopen.
+    *timeless*: stored without a time (the reflection's signals). Nothing
+    for the founder's reading, while COHORT_V1 is off, once the
+    invitation is closed, or past the cap. Commits only its own row:
+    call it after the route's own commit. Never raises; True when
+    recorded."""
+    if not recording(inv):
         return False
     try:
-        if reader is None:
+        if kind in FOUNDER_KINDS:
+            reader = "founder"
+        elif reader is None:
             reader = reader_of(inv, _current_user() if user is CURRENT
                                else user)
-        if reader not in READERS:
+        if reader not in READERS and kind not in FOUNDER_KINDS:
             return False
         if kind not in UNCAPPED_KINDS and _room(inv.id) <= 0:
             return False
         db.session.add(LetterEvent(
-            invitation_id=inv.id, at=at or datetime.utcnow(), kind=kind,
-            reader=reader, detail=detail or None))
+            invitation_id=inv.id, at=None if timeless else datetime.utcnow(),
+            kind=kind, reader=reader, detail=detail or None))
         db.session.commit()
         return True
     except Exception:  # noqa: BLE001 - the letter goes on without it
@@ -360,7 +377,7 @@ def _accept_browser_events(code, raw, user):
     if not raw or len(raw) > MAX_BODY_BYTES:
         return 0
     inv = ch.invitation_by_code(code)
-    if inv is None:
+    if not recording(inv):
         return 0
     try:
         data = json.loads(raw)
@@ -392,9 +409,11 @@ def _accept_browser_events(code, raw, user):
         rows.append(LetterEvent(invitation_id=inv.id, kind=kind,
                                 reader=reader, detail=detail,
                                 at=now - timedelta(milliseconds=ago)))
-    if rows:
-        db.session.add_all(rows)
-        db.session.commit()
+    # A batch kept and a batch refused take the same steps to here, and
+    # both end with a commit. (What a reader can get kept is only ever
+    # what that reader can read: clean_detail.)
+    db.session.add_all(rows)
+    db.session.commit()
     return len(rows)
 
 
@@ -437,18 +456,23 @@ def in_reflection(user, node_id):
 def accept_reflection_signal(user, node_id, kind):
     """A signal from the reflection's Voice or Text page: recorded when
     *kind* is allow-listed and *node_id* is in *user*'s own reflection
-    thread. No detail, no node id is kept. Never raises."""
+    thread. Kept without a time and without the node id: only the turn
+    of the person's it came before (their writes in the thread so far,
+    plus one), so that nothing tells how long a turn took to say or type.
+    Never raises."""
     if kind not in REFLECTION_KINDS:
         return False
     try:
         inv = in_reflection(user, node_id)
+        rows = _reflection_rows(inv) if inv is not None else None
     except Exception:  # noqa: BLE001
         logger.exception("Reflection signal %s not checked", kind)
         db.session.rollback()
         return False
-    if inv is None:
+    if inv is None or rows is None:
         return False
-    return record(inv, kind, reader="invited")
+    return record(inv, kind, {"turn": len(rows["writes"]) + 1},
+                  reader="invited", timeless=True)
 
 
 # ── Deletion ────────────────────────────────────────────────────────────
@@ -511,7 +535,8 @@ def group_visits(events):
             visits.append(visit)
             current[e.reader] = visit
             continue
-        visit = None if e.kind == "signed_in" else current.get(e.reader)
+        visit = (None if e.kind in ("signed_in",) + FOUNDER_KINDS
+                 else current.get(e.reader))
         if e.kind in _VISIT_FIELDS:
             if visit is None:
                 continue
@@ -569,20 +594,44 @@ def _reflection_rows(inv):
     return {"writes": writes, "voice": voice, "replies": replies}
 
 
+def _to_minute(at):
+    """A turn's time as the founder sees it: to the minute. To the
+    second, beside the signals, it would tell how long a turn took to say
+    or type."""
+    return at.replace(second=0, microsecond=0) if at else None
+
+
+def _signals_by_turn(signals):
+    """{turn number: [kinds]} of the reflection's signals, in the order
+    they came."""
+    by_turn = {}
+    for e in sorted(signals, key=lambda e: e.id or 0):
+        turn = (e.detail or {}).get("turn")
+        if isinstance(turn, int) and not isinstance(turn, bool) and turn > 0:
+            by_turn.setdefault(turn, []).append(e.kind)
+    return by_turn
+
+
 def reflection_record(inv, signals=()):
     """The private reflection as the founder sees it: when it began, how
     many writes the person made in it (and how many recorded), Loore's
-    replies, each turn's time, and the signals of its Voice and Text
-    pages. Counts and times only. None before it began."""
+    replies, each turn's time to the minute, and the signals of its Voice
+    and Text pages with the turn they came before (they keep no time).
+    Signals of a turn not sent (yet) are ``next_turn``. Counts and coarse
+    times only. None before it began."""
     if not inv.reflection_started_at:
         return None
     rows = _reflection_rows(inv)
+    by_turn = _signals_by_turn(signals)
     turns = []
     writes = voice = replies = failed = 0
     if rows is not None:
-        for r in rows["writes"]:
-            turns.append({"at": r.created_at, "by": "person",
-                          "voice": r.id in rows["voice"]})
+        ordered = sorted(rows["writes"],
+                         key=lambda r: (r.created_at or datetime.min, r.id))
+        for n, r in enumerate(ordered, start=1):
+            turns.append({"at": r.created_at, "by": "person", "n": n,
+                          "voice": r.id in rows["voice"],
+                          "signals": by_turn.get(n, [])})
         for r in rows["replies"]:
             not_written = r.llm_task_status in ("failed", "cancelled")
             turns.append({"at": r.created_at, "by": "loore",
@@ -591,8 +640,12 @@ def reflection_record(inv, signals=()):
         writes = len(rows["writes"])
         voice = len(rows["voice"])
         replies = len(rows["replies"]) - failed
+    # Ordered by the real times, shown to the minute.
     turns.sort(key=lambda t: (t["at"] or datetime.min, t["by"]))
-    listed = [{**t, "at": iso_utc(t["at"])} for t in turns[:MAX_TURNS_LISTED]]
+    listed = [{**t, "at": iso_utc(_to_minute(t["at"]))}
+              for t in turns[:MAX_TURNS_LISTED]]
+    later = [k for turn, kinds in sorted(by_turn.items()) if turn > writes
+             for k in kinds]
     return {
         "started_at": iso_utc(inv.reflection_started_at),
         # The thread is gone (the person deleted it, or their content).
@@ -600,7 +653,8 @@ def reflection_record(inv, signals=()):
         "writes": writes, "voice": voice, "replies": replies,
         "failed_replies": failed,
         "turns": listed, "turns_cut": len(turns) > len(listed),
-        "signals": [{"at": iso_utc(e.at), "kind": e.kind} for e in signals],
+        "next_turn": ({"n": writes + 1, "signals": later}
+                      if later and rows is not None else None),
     }
 
 
@@ -669,22 +723,28 @@ def summary(inv, events, reflection=None):
         "other": sum(1 for e in listed
                      if e["kind"] == "signed_in" and e["reader"] == "other"),
     }
-    chose = None
+    # The choice as it stands now: the founder's Reopen undoes a "Not for
+    # me" (also one given after acceptance), so after it there is no
+    # choice until a new one; the record keeps both.
+    chose, reopened = None, False
     for e in listed:
+        if e["kind"] == "reopened":
+            if chose == "decline":
+                chose, reopened = None, True
+            continue
         if e["reader"] != "invited":
             continue
         if e["kind"] == "choice":
-            chose = e["detail"].get("button")
+            chose, reopened = e["detail"].get("button"), False
         elif e["kind"] == "declined":
-            chose = "decline"
+            chose, reopened = "decline", False
         elif e["kind"] == "reflection_start":
-            chose = e["detail"].get("mode") or chose
-    if chose is None and inv.declined_at:
-        chose = "decline"
-    # The founder's Reopen undoes a "Not for me" (also one given after
-    # acceptance): the choice stays in the record, and the line says the
-    # invitation is open again.
-    reopened = chose == "decline" and inv.declined_at is None
+            chose, reopened = e["detail"].get("mode") or chose, False
+    if inv.declined_at:
+        chose, reopened = "decline", False
+    elif chose == "decline" and inv.declined_at is None:
+        # Reopened with no event of it (the record was full, say).
+        chose, reopened = None, True
     previews = {e["detail"].get("link") for e in listed
                 if e["kind"] == "preview_shown"}
     previews |= {"note:" + str(e["detail"].get("note")) for e in listed
@@ -712,6 +772,8 @@ def _events_of(inv_ids):
         return by_inv
     for e in (LetterEvent.query.filter(
             LetterEvent.invitation_id.in_(list(inv_ids)))
+            # The reflection's signals have no time; they are ordered by
+            # their turn, apart (reflection_record).
             .order_by(LetterEvent.at.asc(), LetterEvent.id.asc())):
         by_inv[e.invitation_id].append(e)
     return by_inv
