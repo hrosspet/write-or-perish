@@ -414,7 +414,8 @@ def claim_refusal(inv, user):
             return None
         return CohortError(TAKEN, 409, code="cohort_taken")
     cohort = db.session.get(Cohort, inv.cohort_id)
-    if cohort is not None and cohort.owner_user_id == user.id:
+    if (cohort is not None and cohort.owner_user_id == user.id
+            and not to_himself(inv, user)):
         return CohortError(OWNER_CLAIM, 409, code="cohort_owner")
     if inv.x_handle:
         handle = inv.x_handle
@@ -488,10 +489,23 @@ def invitation_is_for(inv, user):
     return (user.twitter_handle or "").lower() == inv.x_handle
 
 
+def to_himself(inv, user):
+    """The founder made *inv* for his own X account, to go through a
+    letter as the person it is for (Peter, 2026-12-07: "test it on
+    myself"). On that invitation he is the invited person and nothing
+    else: he accepts it, his openings are recorded, the page shows him
+    what an invited person sees. Never an invitation without a handle."""
+    return bool(inv is not None and inv.x_handle
+                and invitation_is_for(inv, user))
+
+
 def is_founder_of(inv, user):
+    """*user* owns the cohort of *inv*, and the invitation is not one he
+    made for himself (to_himself)."""
     cohort = db.session.get(Cohort, inv.cohort_id) if inv else None
     return bool(cohort is not None and user is not None
-                and cohort.owner_user_id == user.id)
+                and cohort.owner_user_id == user.id
+                and not to_himself(inv, user))
 
 
 def came_through(user, inv, now=None):

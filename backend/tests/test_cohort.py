@@ -1624,6 +1624,28 @@ def test_the_founder_opening_his_own_link_does_not_mark_it_opened(app):
     assert _inv(code).first_opened_at is not None
 
 
+def test_the_founder_goes_through_an_invitation_made_for_himself(app):
+    """Made for his own X account, the invitation treats him as the
+    invited person: he accepts it and his opening is recorded. Another
+    person's invitation still refuses him."""
+    peter = _user("peter")
+    peter.twitter_id, peter.twitter_handle = X_IDS["dana"], "dana"
+    _db.session.commit()
+    cid = _cohort(app)
+    own = _invite(app, cid, handle="dana")
+    r = _client(app, "peter").get(f"/api/invitation/{own}")
+    assert r.get_json()["viewer"]["founder"] is False
+    assert r.get_json()["viewer"]["invited"] is True
+    assert _inv(own).first_opened_at is not None
+    assert _claim(app, "peter", own).status_code == 200
+    assert _inv(own).user_id == _user("peter").id
+    other = _invite(app, cid, handle="mara")
+    r = _claim(app, "peter", other)
+    assert r.status_code == 409 and r.get_json()["code"] == "cohort_owner"
+    assert _client(app, "peter").get(
+        f"/api/invitation/{other}").get_json()["viewer"]["founder"] is True
+
+
 # ── The letter page's preview cards (server data, per letter) ───────────
 
 PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00"
