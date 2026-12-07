@@ -177,7 +177,7 @@ Both are his own cohorts' only (another admin gets 404), and like every route he
 
 ### Deletion
 
-An invitation's events go with it (the foreign key's ON DELETE CASCADE, and the ORM relationship's cascade). When the invited account is deleted (after its grace period, `account_deletion.delete_identity`), every event of the invitations bound to it or made for its X id goes. "Delete all my content" leaves the events, as it leaves `reflection_started_at`; the turns, counted from the thread, are gone with the thread.
+An invitation's events go with it (the foreign key's ON DELETE CASCADE, and the ORM relationship's cascade). When the invited account is deleted (after its grace period, `account_deletion.delete_identity`), every event of the invitations bound to it or made for its X id goes. "Delete all my content" leaves the events, as it leaves `reflection_started_at`; the turns, counted from the thread, are gone with the thread, and the invitation's first message and question are emptied at its purge (above, "The first reflection").
 
 ### What the record cannot tell
 
@@ -217,7 +217,7 @@ Without a question: the same welcome and privacy, then "ask them to reflect on w
 
 **The press.** "Reflect by voice" opens Voice on the reply (`/voice?resume=<reply>&parent=<reply>`): it plays the audio made ahead at once; when it is missing (a failed run), Voice asks for it then, and the text is shown meanwhile. "Reflect in text" opens the thread at the reply. No model request and no speech request otherwise. A thread the person deleted is made again from the stored first message. Without a stored first message the person's own model writes it at the press (`first_reflection.run_opening`, the same instruction, the reply waited for as before); a failure there is asked for again by the cards' Try again.
 
-**Deletion.** The thread is the account's own: "Delete all my content" and an account's deletion purge it with the rest; `FirstMessageDraft` is in `user_purge._USER_TABLES`; a deleted account empties the invitation's first message with the letter (`close_for_deleted_account`).
+**Deletion.** The first message and its audio hold the person's information (Peter, 2026-12-07). The thread is the account's own: "Delete all my content" hides it at once with the rest, and its purge deletes the prompt node, the reply, the prompt version and the audio files, and empties the copy of the first message on the invitation and the question it asks (`cohort.forget_reflection_texts`, called by `user_purge`; the rest of the letter stays the founder's). An account's deletion does the same in its purge, and `close_for_deleted_account` then empties the whole letter. `FirstMessageDraft` is in `user_purge._USER_TABLES`.
 
 ### Numbers chosen for the first reflection
 

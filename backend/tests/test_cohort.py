@@ -1650,11 +1650,15 @@ def test_a_deleted_account_leaves_the_invitation_without_it(
     from backend.utils import user_purge
     monkeypatch.setattr(user_purge, "stop_in_flight",
                         lambda *a, **k: MagicMock(counts={}))
-    user_purge.purge_user_content(mara_id)
+    counts = user_purge.purge_user_content(mara_id)
     _db.session.commit()
     _db.session.expire_all()
     assert [_db.session.get(Node, i) for i in ids] == [None, None]
     assert FirstMessageDraft.query.count() == 0
+    # The first message and its question go at the purge already.
+    assert counts["cohort_invitation.first_message"] == 1
+    assert (_inv(code).first_message, _inv(code).first_question) == (
+        None, None)
     from backend.utils.account_deletion import (
         delete_identity, references_to_user)
     assert references_to_user(mara_id) == {"cohort_invitation.user_id": 1}
@@ -1678,6 +1682,49 @@ def test_a_deleted_account_leaves_the_invitation_without_it(
     body = app.test_client().get(f"/api/invitation/{code}").get_json()
     assert body["state"] == "closed" and "letter" not in body
     assert _claim(app, "chidi", code).status_code == 409
+
+
+def test_delete_all_my_content_removes_the_first_message_everywhere(
+        app, monkeypatch, tmp_path):
+    """Peter, 2026-12-07: the first message and its audio hold the
+    person's information. "Delete all my content" removes the thread made
+    ahead (the prompt node, the reply, the audio file) and empties the
+    copy of the first message on the invitation and the question it asks;
+    the rest of the founder's letter stays."""
+    from backend.utils import audio_storage, user_purge
+    monkeypatch.setattr(audio_storage, "AUDIO_STORAGE_ROOT", tmp_path)
+    monkeypatch.setattr(user_purge, "stop_in_flight",
+                        lambda *a, **k: MagicMock(counts={}))
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _claim(app, "mara", code)
+    _reflect(app)
+    root, reply = _thread(code)
+    ids = [root.id, reply.id]
+    audio = tmp_path / "user" / str(reply.user_id) / "node" / str(reply.id)
+    audio.mkdir(parents=True)
+    (audio / "tts.mp3").write_bytes(b"ENC:speech")
+    reply.audio_tts_url = f"/media/user/{reply.user_id}/node/{reply.id}/tts.mp3"
+    _db.session.commit()
+    mara = _user("mara")
+    job, _ = user_purge.schedule_purge(mara, requested_by_id=mara.id,
+                                       source="self")
+    # Hidden at once, as all her writing; deleted at the purge.
+    assert _db.session.get(Node, root.id).deleted_at is not None
+    counts = user_purge.purge_user_content(
+        mara.id, scope=user_purge.scope_of(job))
+    _db.session.commit()
+    _db.session.expire_all()
+    assert [_db.session.get(Node, i) for i in ids] == [None, None]
+    assert not (audio / "tts.mp3").exists()
+    assert UserPrompt.query.filter_by(user_id=mara.id).count() == 0
+    inv = _inv(code)
+    assert inv.first_message is None and inv.first_question is None
+    assert inv.reflection_node_id is None
+    assert inv.reflection_reply_node_id is None
+    assert counts["cohort_invitation.first_message"] == 1
+    assert inv.get_letter() == LETTER
+    assert inv.get_letter_private() == PRIVATE_LETTER
 
 
 def test_a_deleted_founder_leaves_the_cohort_without_an_owner(app):

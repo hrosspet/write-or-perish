@@ -836,6 +836,47 @@ def close_for_deleted_account(user_id, now=None, x_id=None):
     return closed
 
 
+def _reflection_texts_of(user_id, x_id):
+    whose = [CohortInvitation.user_id == user_id]
+    if x_id:
+        whose.append(CohortInvitation.x_id == str(x_id))
+    return CohortInvitation.query.filter(or_(*whose))
+
+
+def reflection_texts_count(user_id, x_id=None):
+    """How many invitations of the account (bound to it, or made for its
+    X id) still hold a first message or a question: what
+    forget_reflection_texts empties (the purge's dry run and its check
+    that nothing is left)."""
+    return _reflection_texts_of(user_id, x_id).filter(or_(
+        CohortInvitation.first_message.isnot(None),
+        CohortInvitation.first_question.isnot(None))).count()
+
+
+def forget_reflection_texts(user_id, x_id=None):
+    """The person's content is being deleted ("Delete all my content" or
+    the account's deletion, at its purge; utils/user_purge): the first
+    message of their reflection and the question it asks (Peter,
+    2026-12-07: they hold the person's personal information) are emptied
+    on every invitation bound to the account or made for its X id, the
+    letter itself stays the founder's. The ids of a thread made ahead that
+    the purge took are cleared. Returns how many invitations held a first
+    message or a question. The caller commits."""
+    rows = _reflection_texts_of(user_id, x_id).all()
+    emptied = 0
+    for inv in rows:
+        if inv.first_message is not None or inv.first_question is not None:
+            emptied += 1
+        inv.first_message = None
+        inv.first_question = None
+        for column in ("reflection_node_id", "reflection_reply_node_id"):
+            node_id = getattr(inv, column)
+            if node_id and db.session.get(Node, node_id) is None:
+                setattr(inv, column, None)
+    db.session.flush()
+    return emptied
+
+
 # ── The signed-in user's payload ────────────────────────────────────────
 
 def user_fields(user):

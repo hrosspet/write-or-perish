@@ -1147,6 +1147,9 @@ def _count_user_data(user_id, plan, scope):
         c[key] = _count(model, scope.rows(model))
 
     user = db.session.get(User, U)
+    from backend.utils.cohort import reflection_texts_count
+    c["cohort_invitation.first_message"] = reflection_texts_count(
+        U, user.twitter_id if user else None)
     dirs, extra_files = _scope_files(scope, user)
     files = _files_in(_node_dirs(plan, plan.parents) + dirs)
     files |= {f for f in extra_files if os.path.lexists(f)}
@@ -1417,6 +1420,13 @@ def _purge_round(user, plan, counts, heartbeat):
         if model is ExternalAccount:
             continue
         counts[key] += _delete(model, scope.rows(model))
+    # First letters: the reflection's first message and the question it
+    # asks, kept on the founder's invitation, hold the person's
+    # information too (Peter, 2026-12-07); the thread made ahead went with
+    # the nodes above.
+    from backend.utils.cohort import forget_reflection_texts
+    counts["cohort_invitation.first_message"] += forget_reflection_texts(
+        user.id, user.twitter_id)
     db.session.commit()
     _beat(heartbeat)
 
