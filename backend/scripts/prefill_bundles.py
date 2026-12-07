@@ -190,9 +190,12 @@ def holds_other_material(user_id):
     from backend.models import Node, UserArtifact, UserProfile, UserTodo
     from backend.utils.prefill_bundle_load import (
         ARTIFACT_KINDS, PERSON_MADE, account_node_exists)
+    from backend.utils.cohort import made_ahead_node_ids
     from backend.utils.privacy import PREFILL_PROVENANCES
+    # A first letters' reflection made ahead is Loore's, not theirs.
+    made_ahead = sorted(made_ahead_node_ids(user_id)) or [-1]
     if account_node_exists(
-            user_id, Node.deleted_at.is_(None),
+            user_id, Node.deleted_at.is_(None), Node.id.notin_(made_ahead),
             or_(func.coalesce(Node.origin, "") != "twitter",
                 func.coalesce(Node.provenance, "").notin_(PREFILL_PROVENANCES),
                 Node.source_key.is_(None), Node.node_type != "user")):

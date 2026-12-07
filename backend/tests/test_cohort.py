@@ -1119,8 +1119,9 @@ def test_draft_it_runs_on_her_model_for_an_account_nobody_uses(
     assert r.get_json()["code"] == "first_message_no_account"
     code = _invite(app, cid, first_message=None)
     mara = _user("mara")
-    _db.session.add(UserProfile(user_id=mara.id, content="PROFILE-OF-MARA",
-                                generated_by="gpt-5", ai_usage="chat"))
+    _db.session.add(UserProfile(
+        user_id=mara.id, generated_by="gpt-5", ai_usage="chat",
+        content="### SURFACE MAP\nPROFILE-OF-MARA\n\n### SHADOW MAP\nHERS"))
     intentions = UserArtifact(user_id=mara.id, kind="intentions",
                               title="Intentions", generated_by="gpt-5",
                               ai_usage="chat")
@@ -1742,6 +1743,221 @@ def test_a_thread_made_ahead_is_no_sign_of_use_for_unclaimed_accounts(
     _reflect(app)
     _answer(app, "mara", _thread(code)[1].id, "Mine.")
     assert "an entry of their own" in person_signals(_user("mara"))
+
+
+def test_after_acceptance_no_founder_route_answers_the_first_message(
+        app, fr_calls):
+    """Review fix: the "Draft it" request and the letter screen's copy
+    answer the first message only until the invitation is accepted; at
+    acceptance the founder's copies nothing needs go."""
+    from backend.models import LetterDraft
+    from backend.utils import first_reflection as fr
+    from backend.utils import letter_drafts as ld
+    cid = _cohort(app)
+    code = _invite(app, cid, first_message=None)
+    inv = _inv(code)
+    p = _client(app, "peter")
+    r = p.post(f"/api/admin/cohorts/{cid}/first-message",
+               json={"invitation_id": inv.id})
+    job_id = r.get_json()["job"]["id"]
+    assert fr.run_job(job_id) == "done"
+    assert p.get(f"/api/admin/cohorts/{cid}/first-message/{job_id}"
+                 ).get_json()["job"]["text"] == fr_calls.answer
+    p.put(f"/api/admin/cohorts/{cid}/invitations/{inv.id}",
+          json={"first_message": fr_calls.answer})
+    mara = _user("mara")
+    draft = LetterDraft(cohort_id=cid, x_handle="mara", user_id=mara.id,
+                        invitation_id=inv.id)
+    draft.set_raw_output("LETTER RAW")
+    draft.set_first_message(fr_calls.answer)
+    _db.session.add(draft)
+    _db.session.commit()
+    assert _claim(app, "mara", code).status_code == 200
+    r = p.get(f"/api/admin/cohorts/{cid}/first-message/{job_id}")
+    assert r.status_code == 404 or r.get_json()["job"]["text"] is None
+    assert FirstMessageDraft.query.count() == 0
+    body = ld.draft_json(_db.session.get(LetterDraft, draft.id))
+    assert body["review"]["first_message"] == ""
+    assert fr_calls.answer not in json.dumps(body)
+    assert _db.session.get(LetterDraft, draft.id).first_message is None
+    # A request that ends after the acceptance keeps nothing, and one
+    # left from before is answered without its text.
+    late = FirstMessageDraft(cohort_id=cid, user_id=mara.id,
+                             state="drafting", model_id="gpt-5",
+                             created_at=datetime.utcnow())
+    late.set_material(fr.material_of(_inv(code)))
+    _db.session.add(late)
+    _db.session.commit()
+    late_id = late.id
+    assert fr.run_job(late_id) == "accepted"
+    assert _db.session.get(FirstMessageDraft, late_id) is None
+    left = FirstMessageDraft(cohort_id=cid, user_id=mara.id, state="done",
+                             created_at=datetime.utcnow())
+    left.set_text(fr_calls.answer)
+    _db.session.add(left)
+    _db.session.commit()
+    r = p.get(f"/api/admin/cohorts/{cid}/first-message/{left.id}")
+    assert r.get_json()["job"]["text"] is None
+    assert fr_calls.answer not in r.get_data(as_text=True)
+
+
+def test_a_thread_made_ahead_is_not_the_accounts_own_writing(app, fr_calls):
+    """Review fix: the bundle load's own-writing rule, the public-only
+    rule of profile builds (and the private mark a pass sets), the
+    backfill's mark, prepared accounts' writing and the bundle export's
+    check all leave the thread made ahead out."""
+    from backend.utils.prefill_bundle_load import own_writing_reason
+    from backend.utils.prepared_accounts import holds_writing
+    from backend.utils.profile_providers import (
+        entries_public_only, needs_private_mark, note_private_read,
+        writing_is_public_only)
+    cid = _cohort(app)
+    code = _invite(app, cid, first_message=None)
+    mara = _user("mara")
+    tweet = Node(user_id=mara.id, human_owner_id=mara.id, node_type="user",
+                 origin="twitter", provenance="prefill_ca", source_key="t1",
+                 privacy_level="private", ai_usage="chat")
+    tweet.set_content("a public tweet")
+    _db.session.add(tweet)
+    _db.session.commit()
+    before = (own_writing_reason(mara.id), writing_is_public_only(mara),
+              entries_public_only(mara), needs_private_mark(mara))
+    r = _client(app, "peter").put(
+        f"/api/admin/cohorts/{cid}/invitations/{_inv(code).id}",
+        json={"first_message": FIRST_MESSAGE})
+    assert r.status_code == 200 and _thread(code)[1] is not None
+    mara = _user("mara")
+    after = (own_writing_reason(mara.id), writing_is_public_only(mara),
+             entries_public_only(mara), needs_private_mark(mara))
+    assert before == (None, True, True, False)
+    assert after == before
+    note_private_read(mara)
+    assert not mara.profile_private_read
+    # Only the thread: no writing of a person's.
+    tweet = _db.session.get(Node, tweet.id)
+    _db.session.delete(tweet)
+    _db.session.commit()
+    assert holds_writing(mara.id) is False
+    from backend.scripts.prefill_bundles import holds_other_material
+    assert holds_other_material(mara.id) is False
+    # Her own answer, once she opened it, is hers.
+    _claim(app, "mara", code)
+    _reflect(app)
+    _answer(app, "mara", _thread(code)[1].id, "Mine.")
+    assert own_writing_reason(mara.id) == "own_writing"
+    assert holds_writing(mara.id) is True
+
+
+def test_draft_it_leaves_the_shadow_map_out(app, fr_calls):
+    """Review fix (Peter's rule for the letter draft, which the founder
+    reads): the "Draft it" request gets the profile without its SHADOW MAP
+    part, and refuses a profile whose parts can't be told apart; the
+    thread's prompt and the first message written at her press keep the
+    whole profile."""
+    from backend.models import UserProfile
+    from backend.utils import first_reflection as fr
+    cid = _cohort(app)
+    code = _invite(app, cid, first_message=None)
+    mara = _user("mara")
+    _db.session.add(UserProfile(
+        user_id=mara.id, generated_by="gpt-5", ai_usage="chat",
+        content=("### SURFACE MAP\nSURFACE-OF-MARA\n\n### SHADOW MAP\n"
+                 "SHADOW-OF-MARA\n\n### LIGHT MAP\nLIGHT-OF-MARA")))
+    _db.session.commit()
+    p = _client(app, "peter")
+    url = f"/api/admin/cohorts/{cid}/first-message"
+    r = p.post(url, json={"invitation_id": _inv(code).id})
+    assert r.status_code == 202, r.get_json()
+    assert fr.run_job(r.get_json()["job"]["id"]) == "done"
+    system = fr_calls.model[-1]["messages"][0]["content"]
+    assert "SURFACE-OF-MARA" in system and "LIGHT-OF-MARA" in system
+    assert "SHADOW-OF-MARA" not in system
+    # Written at her press, in her own thread: the whole profile.
+    _claim(app, "mara", code)
+    started = _reflect(app)
+    assert fr.run_opening(_inv(code).id, started["opening_node_id"]) == "done"
+    assert "SHADOW-OF-MARA" in fr_calls.model[-1]["messages"][0]["content"]
+    # A profile without the heading is never sent whole for the founder.
+    code_c = _invite(app, cid, handle="chidi", first_message=None)
+    chidi = _user("chidi")
+    chidi.twitter_handle = None   # an account nobody used, for this test
+    _db.session.add(UserProfile(user_id=chidi.id, generated_by="gpt-5",
+                                ai_usage="chat", content="One flat profile."))
+    _db.session.commit()
+    from unittest import mock
+    with mock.patch("backend.utils.letter_drafts.source_refusal",
+                    return_value=None):
+        r = p.post(url, json={"invitation_id": _inv(code_c).id})
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "first_message_profile"
+
+
+def test_speech_that_exists_plays_whatever_the_cap(app, fr_calls,
+                                                    monkeypatch):
+    """Review fix: POST /nodes/<id>/tts answers speech that exists, or is
+    being made, for an account at its spend cap; only a new run is
+    refused (402)."""
+    from backend.utils import spend
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _claim(app, "mara", code)
+    _root, reply = _thread(code)
+    reply.audio_tts_url = "/media/user/1/node/2/tts.mp3"
+    _db.session.commit()
+    monkeypatch.setattr(spend, "user_is_capped", lambda user: True)
+    c = _client(app, "mara")
+    r = c.post(f"/api/nodes/{reply.id}/tts")
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["tts_url"] == "/media/user/1/node/2/tts.mp3"
+    reply = _db.session.get(Node, reply.id)
+    reply.audio_tts_url = None
+    reply.tts_task_status = "processing"
+    _db.session.commit()
+    assert c.post(f"/api/nodes/{reply.id}/tts").status_code == 202
+    reply = _db.session.get(Node, reply.id)
+    reply.tts_task_status = "failed"
+    _db.session.commit()
+    assert c.post(f"/api/nodes/{reply.id}/tts").status_code == 402
+
+
+def test_speech_stuck_on_its_way_is_asked_for_again(app, fr_calls):
+    """Review fix: speech pending or being made with no change for
+    AUDIO_STALE_AFTER (its task died without saying so) shows as stalled
+    with "Make the audio again", is asked for again at acceptance, and at
+    the press, which opens the text whatever happens to it."""
+    from backend.utils import first_reflection as fr
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    iid = _inv(code).id
+    p = _client(app, "peter")
+    _root, reply = _thread(code)
+
+    def stall():
+        r = _db.session.get(Node, reply.id)
+        r.tts_task_status = "processing"
+        r.updated_at = datetime.utcnow() - fr.AUDIO_STALE_AFTER \
+            - timedelta(minutes=1)
+        _db.session.commit()
+
+    def audio():
+        return p.get(f"/api/admin/cohorts/{cid}/invitations").get_json()[
+            "invitations"][0]["first_message_audio"]
+    assert audio() == "making"
+    stall()
+    assert audio() == "stalled"
+    tts = len(fr_calls.tts)
+    r = p.post(f"/api/admin/cohorts/{cid}/invitations/{iid}"
+               "/first-message/audio")
+    assert r.get_json()["invitation"]["first_message_audio"] == "making"
+    assert len(fr_calls.tts) == tts + 1
+    stall()
+    _claim(app, "mara", code)
+    assert len(fr_calls.tts) == tts + 2
+    stall()
+    started = _reflect(app, mode="voice")
+    assert started["open"]["text"] == f"/node/{reply.id}"
+    assert len(fr_calls.tts) == tts + 3
+    assert _db.session.get(Node, reply.id).tts_task_status == "pending"
 
 
 def test_a_deleted_founder_leaves_the_cohort_without_an_owner(app):

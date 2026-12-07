@@ -762,7 +762,7 @@ def reflection_prompt_version(user_id, text):
     version = UserPrompt(
         user_id=user_id, prompt_key=REFLECTION_KEY,
         title=PROMPT_DEFAULTS[REFLECTION_KEY]["title"],
-        generated_by="cohort",
+        generated_by=LOORE_PROMPT_WRITER,
         based_on_default_hash=default_prompt_hash(REFLECTION_KEY))
     version.set_content(text)
     db.session.add(version)
@@ -850,12 +850,24 @@ def close_for_deleted_account(user_id, now=None, x_id=None):
     return closed
 
 
+# The prompt versions a first reflection made ahead saves in the person's
+# account (reflection_prompt_version): Loore's, never a person's.
+LOORE_PROMPT_WRITER = "cohort"
+
+
 def made_ahead_node_ids(user):
     """The ids of the first reflection threads made ahead in *user*'s
-    account for an invitation its person has not opened yet (the prompt
-    node and the reply with the first message; utils/first_reflection):
-    Loore's, not signs of a person (the letter screen's privacy rule, the
-    unclaimed accounts' signals). Ids only."""
+    account (a User, or its id) for an invitation its person has not
+    opened yet (the prompt node and the reply with the first message;
+    utils/first_reflection): Loore's, not the account's own writing or a
+    sign that someone used it, wherever that is asked (the letter screen's
+    privacy rule, the bundle load's own-writing rule, the public-only
+    rule of profile builds and their private mark, the unclaimed
+    accounts' signals, prepared accounts' writing). Ids only."""
+    if not hasattr(user, "id"):
+        user = db.session.get(User, user)
+        if user is None:
+            return set()
     whose = [CohortInvitation.user_id == user.id]
     if user.twitter_id:
         whose.append(CohortInvitation.x_id == str(user.twitter_id))

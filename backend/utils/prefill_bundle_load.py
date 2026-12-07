@@ -259,8 +259,13 @@ def own_writing_reason(user_id):
     with no provenance (pre-fills made before 2026-09-21 left it empty).
     Those cannot be told apart from an upload without guessing: PR
     #691's labelling settles them. Metadata only."""
+    from backend.utils.cohort import made_ahead_node_ids
     from backend.utils.privacy import PREFILL_PROVENANCES
     own = (Node.deleted_at.is_(None), Node.node_type != "llm")
+    # A first letters' reflection made ahead is Loore's, not theirs.
+    made_ahead = sorted(made_ahead_node_ids(user_id))
+    if made_ahead:
+        own += (Node.id.notin_(made_ahead),)
     unlabelled = (Node.origin == "twitter") & Node.provenance.is_(None)
     # Spelled out, not ~unlabelled: NOT of a NULL comparison (no origin)
     # would drop the row.

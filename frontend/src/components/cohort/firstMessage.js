@@ -46,8 +46,15 @@ export function firstMessageLine(inv) {
     case 'ready': return 'First message ready in their account, with its audio.';
     case 'making': return 'First message ready in their account; its audio is being made.';
     case 'missing': return 'First message ready in their account; its audio is missing.';
+    case 'stalled': return 'First message ready in their account; its audio has been on its way too long.';
     default: return 'First message ready; it is made in their account when they accept the invitation.';
   }
+}
+
+/** Whether the row offers "Make the audio again": missing, or stalled
+ * (pending or being made with no change for a while: its run was lost). */
+export function audioCanBeMadeAgain(inv) {
+  return !!inv && ['missing', 'stalled'].includes(inv.first_message_audio);
 }
 
 /**

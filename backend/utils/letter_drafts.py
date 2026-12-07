@@ -1620,6 +1620,13 @@ def draft_json(draft):
         # empty, or after Submit); the draft's own output is in review.
         "unused_output": draft.get_unused_output() or None,
     }
+    # Once the invitation made from it is accepted, the first message is
+    # the person's: the founder's screen answers none of it.
+    accepted = False
+    if draft.invitation_id:
+        from backend.utils.cohort import is_claimed
+        made = db.session.get(CohortInvitation, draft.invitation_id)
+        accepted = made is not None and is_claimed(made)
     review = None
     raw = draft.get_raw_output()
     if raw:
@@ -1646,7 +1653,8 @@ def draft_json(draft):
                                  and draft.generated_at > draft.edited_at),
             # The first message of the person's reflection (utils/
             # first_reflection): drafted here, or written by the founder.
-            "first_message": draft.get_first_message() or "",
+            "first_message": ("" if accepted
+                              else draft.get_first_message() or ""),
             "first_message_at": _iso(draft.first_message_at),
         }
     invitation = None

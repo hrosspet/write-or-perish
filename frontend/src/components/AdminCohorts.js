@@ -15,7 +15,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { errorSentence } from '../utils/cohort';
 import { LetterTimeline, TrackingLine, useLetterSummaries } from './cohort/LetterTimeline';
 import {
-  FirstMessageField, firstMessageLine, useFirstMessageDraft,
+  FirstMessageField, audioCanBeMadeAgain, firstMessageLine, useFirstMessageDraft,
 } from './cohort/firstMessage';
 
 // Admin -> Cohorts (first letters, docs/experiments/FIRST-LETTERS.md): the
@@ -602,7 +602,7 @@ function InvitationTable({ cohort, invitations, onChanged, onShowActivity }) {
     return (
       <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', marginTop: '4px' }}>
         <span style={{ color: 'var(--text-secondary)', fontSize: '0.8rem' }}>{line}</span>
-        {inv.first_message_audio === 'missing' && (
+        {audioCanBeMadeAgain(inv) && (
           <button type="button" style={smallButton} disabled={busyId === inv.id}
             onClick={() => act(inv, 'first-message/audio')}>
             Make the audio again

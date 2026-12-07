@@ -391,6 +391,8 @@ def claim():
             # in at submit, its speech asked for at once (they are still
             # reading the private part).
             fr.prepare_on_accept(inv, current_user._get_current_object())
+            # The founder's copies of the first message nothing needs now.
+            fr.prepare_quietly(inv, fr.forget_on_accept)
     return jsonify({"invitation": _me_json(inv)}), 200
 
 
@@ -462,6 +464,11 @@ def start_reflection():
         # The reply holding the first message, when the thread opens at it.
         at_opening = (tip is not None and tip.node_type == "llm"
                       and tip.parent_id == root.id)
+        if at_opening and fr.audio_stalled(tip):
+            # Its speech was lost on the way (a task that died): asked for
+            # again now, so Voice does not wait for a run that never ends.
+            # The text shows whatever happens to the speech.
+            fr.request_audio(tip, user.id, again=True)
         body = {"created": first_press, "reflection_node_id": root.id,
                 "opening_node_id": tip.id if at_opening else None,
                 "task_id": None, "mode": mode,

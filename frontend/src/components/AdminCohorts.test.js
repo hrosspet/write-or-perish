@@ -371,3 +371,15 @@ test('after acceptance the line says nothing of the first message', async () => 
   await act(async () => { render(<AdminCohorts />); });
   expect(screen.queryByText(/^(First message ready|No first message)/)).toBeNull();
 });
+
+test('audio stuck on its way is offered again, as missing audio is', async () => {
+  serve({ invitations: [row({ first_message_audio: 'stalled' })] });
+  mockPost.mockResolvedValue({ data: {} });
+  await act(async () => { render(<AdminCohorts />); });
+  expect(screen.getByText('First message ready in their account; its audio has been on its way too long.'))
+    .toBeInTheDocument();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Make the audio again' }));
+  });
+  expect(mockPost).toHaveBeenCalledWith('/admin/cohorts/1/invitations/7/first-message/audio');
+});

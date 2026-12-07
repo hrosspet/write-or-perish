@@ -65,6 +65,11 @@ MAX_FIRST_MESSAGE_CHARS = 4_000
 # A drafting request that has not ended this long after it was asked for
 # is failed (a lost message, a killed worker), so "Draft it" works again.
 JOB_TIMEOUT = timedelta(minutes=30)
+# The speech of the first message (a few sentences, made in seconds) that
+# is still pending or being made this long after its last change is taken
+# as lost (its task died without saying so): the founder may make it
+# again, acceptance asks for it again, and the press does not wait for it.
+AUDIO_STALE_AFTER = timedelta(minutes=15)
 
 # The cost rows on the invited person's account: the drafting request,
 # and the speech of the first message made ahead (tasks/tts.log_tts_cost;
@@ -182,14 +187,36 @@ def _intentions_text(user_id):
     return row.get_content() or ""
 
 
-def drafting_messages(user, mat):
+def founder_profile_text(user_id):
+    """The profile as a request whose result the founder reads gets it:
+    without its SHADOW MAP part, as the letter screen's draft gets it
+    (letter_drafts.profile_without_shadow; Peter's rule for that draft).
+    A profile whose parts can't be told apart (no SHADOW MAP heading) is
+    refused rather than sent whole. "" without a profile."""
+    from backend.utils import letter_drafts as ld
+    text = _profile_text(user_id)
+    if not text.strip():
+        return ""
+    try:
+        return ld.profile_without_shadow(text)
+    except ld.LetterInputError as e:
+        raise FirstMessageError(str(e), 409, "first_message_profile")
+
+
+def drafting_messages(user, mat, founder_reads=True):
     """The one drafting request: the thread's prompt, its profile and
     intentions filled in with the account's current ones, as the system
-    prompt; the drafting instruction as the message."""
+    prompt; the drafting instruction as the message. *founder_reads*:
+    the founder reads what it writes ("Draft it"), so the profile goes
+    without its shadow map; the thread's own prompt, and the first message
+    written at the person's press (in their own thread, nobody else reads
+    it), keep the whole profile."""
     from backend.utils.placeholders import fill_placeholders
     prompt = ch.reflection_prompt_text(mat["founder"], mat["letter"])
+    profile = (founder_profile_text(user.id) if founder_reads
+               else _profile_text(user.id))
     prompt = fill_placeholders(prompt, {
-        "{user_profile}": _profile_text(user.id),
+        "{user_profile}": profile,
         "{user_intentions}": _intentions_text(user.id),
     })
     return [{"role": "system", "content": prompt.rstrip()},
@@ -298,10 +325,11 @@ def _call_model(model_id, messages, api_keys, user_id):
                                       user_id=user_id, one_shot=True)
 
 
-def draft_text(user, mat, request_ref):
+def draft_text(user, mat, request_ref, founder_reads=True):
     """ONE request for the first message on *user*'s model, its cost on
-    their account. Returns (text, model_id, cost in microdollars). Raises
-    FirstMessageError with a sentence."""
+    their account (drafting_messages: *founder_reads*). Returns (text,
+    model_id, cost in microdollars). Raises FirstMessageError with a
+    sentence."""
     from flask import current_app
     from backend.llm_providers import is_empty_truncated
     from backend.utils.api_keys import get_api_keys_for_usage
@@ -309,9 +337,9 @@ def draft_text(user, mat, request_ref):
     from backend.utils.timefmt import strip_edge_timestamps
     model_id = drafting_model(user)
     keys = get_api_keys_for_usage(current_app.config, "chat")
+    messages = drafting_messages(user, mat, founder_reads=founder_reads)
     try:
-        resp = _call_model(model_id, drafting_messages(user, mat), keys,
-                           user.id)
+        resp = _call_model(model_id, messages, keys, user.id)
     except Exception as e:  # noqa: BLE001 - a sentence for the founder
         from backend.utils import soft_limit
         soft_limit.reraise(e)
@@ -345,6 +373,7 @@ def start_job(cohort, user, mat, invitation_id=None, letter_draft_id=None):
         code, sentence = refusal
         raise FirstMessageError(sentence, 409, f"first_message_{code}")
     model_id = drafting_model(user)
+    founder_profile_text(user.id)   # refused now, not in the background
     FirstMessageDraft.query.filter_by(cohort_id=cohort.id,
                                       user_id=user.id).delete()
     job = FirstMessageDraft(cohort_id=cohort.id, user_id=user.id,
@@ -396,6 +425,11 @@ def run_job(job_id):
     job = FirstMessageDraft.query.filter_by(id=job_id).first()
     if job is None or job.state != "drafting":
         return "replaced"
+    if accepted_for(job.cohort_id, job.user_id):
+        # Accepted meanwhile: the message is theirs now; nothing is kept.
+        db.session.delete(job)
+        db.session.commit()
+        return "accepted"
     job.set_text(text)
     job.state = "done"
     job.model_id = model_id
@@ -411,19 +445,50 @@ def run_job(job_id):
     return "done"
 
 
+def accepted_for(cohort_id, user_id):
+    """Whether *user_id*'s invitation in the cohort (bound to the account,
+    or made for its X id) has been accepted: from then on the first
+    message is theirs, and no founder route answers it."""
+    from sqlalchemy import or_
+    user = db.session.get(User, user_id)
+    whose = [CohortInvitation.user_id == user_id]
+    if user is not None and user.twitter_id:
+        whose.append(CohortInvitation.x_id == str(user.twitter_id))
+    return db.session.query(CohortInvitation.id).filter(
+        CohortInvitation.cohort_id == cohort_id, or_(*whose),
+        or_(CohortInvitation.user_id.isnot(None),
+            CohortInvitation.claimed_at.isnot(None))).first() is not None
+
+
+def forget_on_accept(inv):
+    """The invitation was accepted: the founder's copies of the first
+    message that nothing needs any more go (the "Draft it" requests of the
+    account in the cohort, the letter screen's copy on its draft); the
+    invitation's own copy stays, never answered to him again. Commits."""
+    if inv.user_id is not None:
+        FirstMessageDraft.query.filter_by(cohort_id=inv.cohort_id,
+                                          user_id=inv.user_id).delete()
+    for draft in LetterDraft.query.filter_by(invitation_id=inv.id):
+        draft.set_first_message(None)
+    db.session.commit()
+
+
 def job_json(job):
-    """A drafting request as the founder's page reads it. A request that
-    has run for too long is failed first."""
+    """A drafting request as the founder's page reads it, its text only
+    until the invitation is accepted. A request that has run for too long
+    is failed first."""
     if job is None:
         return None
     if job.state == "drafting" and job.created_at \
             and job.created_at < _now() - JOB_TIMEOUT:
         _fail(job, TIMED_OUT)
     from backend.utils.timefmt import iso_utc
+    shown = job.state == "done" and not accepted_for(job.cohort_id,
+                                                      job.user_id)
     return {
         "id": job.id,
         "state": job.state,
-        "text": job.get_text() if job.state == "done" else None,
+        "text": job.get_text() if shown else None,
         "error": job.error,
         "model": job.model_id,
         "cost_usd": (round(job.cost_microdollars / 1e6, 4)
@@ -559,8 +624,10 @@ def request_audio(reply, user_id, again=False):
             {Node.tts_task_status: "failed"}, synchronize_session=False)
         db.session.commit()
         return False
+    # Its time too: audio_stalled counts from the run's last change.
     Node.query.filter(Node.id == reply.id).update(
-        {Node.tts_task_id: task_id}, synchronize_session=False)
+        {Node.tts_task_id: task_id, Node.updated_at: _now()},
+        synchronize_session=False)
     db.session.commit()
     db.session.refresh(reply)
     return True
@@ -688,8 +755,22 @@ def rebuild_thread(inv, speak=True):
     return build_thread(inv, speak=speak)
 
 
-def audio_state(inv):
+def audio_stalled(reply, now=None):
+    """Whether the speech of *reply* is pending or being made but has not
+    moved for AUDIO_STALE_AFTER (its last change, Node.updated_at, which
+    the claim and every step of the speech task move): its task is
+    taken as lost."""
+    from backend.utils.audio_storage import TTS_RUNNING
+    if reply is None or reply.audio_tts_url \
+            or reply.tts_task_status not in TTS_RUNNING:
+        return False
+    moved = reply.updated_at or reply.created_at
+    return moved is None or moved < (now or _now()) - AUDIO_STALE_AFTER
+
+
+def audio_state(inv, now=None):
     """The speech of the first message made ahead: "ready", "making",
+    "stalled" (pending or being made with no change for AUDIO_STALE_AFTER),
     "missing" (failed, or never asked for), or None without the thread.
     States only."""
     reply = reply_of(inv)
@@ -697,6 +778,8 @@ def audio_state(inv):
         return None
     if reply.audio_tts_url:
         return "ready"
+    if audio_stalled(reply, now):
+        return "stalled"
     from backend.utils.audio_storage import TTS_RUNNING
     if reply.tts_task_status in TTS_RUNNING:
         return "making"
@@ -712,8 +795,9 @@ def prepare_on_accept(inv, user):
         reply = reply_of(inv)
         if reply is None and not ch.reflection_root(inv, user.id):
             build_thread(inv, user=user, speak=True)
-        elif reply is not None and audio_state(inv) == "missing":
-            request_audio(reply, user.id)
+        elif reply is not None and audio_state(inv) in ("missing",
+                                                         "stalled"):
+            request_audio(reply, user.id, again=True)
     except Exception:  # noqa: BLE001 - the press still works without it
         db.session.rollback()
         logger.exception("First reflection of invitation %s not made at "
@@ -788,7 +872,8 @@ def run_opening(invitation_id, node_id):
     db.session.commit()
     try:
         text, model_id, _cost = draft_text(user, material_of(inv),
-                                           f"cohort_invitation:{inv.id}")
+                                           f"cohort_invitation:{inv.id}",
+                                           founder_reads=False)
     except FirstMessageError:
         # The founder's sentences say what to do by hand: the person gets
         # the generic one, and the letter page offers Try again.
