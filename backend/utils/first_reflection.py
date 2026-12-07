@@ -531,9 +531,9 @@ def _audio_root():
 
 def _dispatch_tts(node_id, user_id):
     from backend.tasks.tts import generate_tts_audio
-    return generate_tts_audio.delay(node_id, _audio_root(),
-                                    requesting_user_id=user_id,
-                                    cost_type=TTS_COST_TYPE).id
+    return str(generate_tts_audio.delay(node_id, _audio_root(),
+                                        requesting_user_id=user_id,
+                                        cost_type=TTS_COST_TYPE).id)
 
 
 def request_audio(reply, user_id, again=False):

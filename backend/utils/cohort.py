@@ -836,6 +836,21 @@ def close_for_deleted_account(user_id, now=None, x_id=None):
     return closed
 
 
+def made_ahead_node_ids(user):
+    """The ids of the first reflection threads made ahead in *user*'s
+    account for an invitation its person has not opened yet (the prompt
+    node and the reply with the first message; utils/first_reflection):
+    Loore's, not signs of a person (the letter screen's privacy rule, the
+    unclaimed accounts' signals). Ids only."""
+    whose = [CohortInvitation.user_id == user.id]
+    if user.twitter_id:
+        whose.append(CohortInvitation.x_id == str(user.twitter_id))
+    rows = db.session.query(CohortInvitation.reflection_node_id,
+                            CohortInvitation.reflection_reply_node_id).filter(
+        or_(*whose), CohortInvitation.reflection_started_at.is_(None))
+    return {i for row in rows for i in row if i}
+
+
 def _reflection_texts_of(user_id, x_id):
     whose = [CohortInvitation.user_id == user_id]
     if x_id:

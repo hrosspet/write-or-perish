@@ -1727,6 +1727,23 @@ def test_delete_all_my_content_removes_the_first_message_everywhere(
     assert inv.get_letter_private() == PRIVATE_LETTER
 
 
+def test_a_thread_made_ahead_is_no_sign_of_use_for_unclaimed_accounts(
+        app, fr_calls):
+    """An invitation's thread made ahead is Loore's, not a sign that
+    someone used the pre-filled account: the unclaimed accounts' 90 days
+    still apply to an invitation nobody answered. Her own answer is."""
+    from backend.utils.unclaimed_accounts import person_signals
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    mara = _user("mara")
+    assert _thread(code)[1] is not None
+    assert person_signals(mara) == []
+    _claim(app, "mara", code)
+    _reflect(app)
+    _answer(app, "mara", _thread(code)[1].id, "Mine.")
+    assert "an entry of their own" in person_signals(_user("mara"))
+
+
 def test_a_deleted_founder_leaves_the_cohort_without_an_owner(app):
     cid = _cohort(app)
     _invite(app, cid)

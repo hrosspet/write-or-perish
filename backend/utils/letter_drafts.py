@@ -192,17 +192,10 @@ def _rows_of_a_person(user_id):
 
 
 def _made_ahead(user):
-    """The ids of the first reflection threads made ahead in *user*'s
-    account for an invitation not yet opened by its person (the prompt
-    node and the reply with the first message; utils/first_reflection):
-    the founder's, not a person's. Ids only."""
-    whose = [CohortInvitation.user_id == user.id]
-    if user.twitter_id:
-        whose.append(CohortInvitation.x_id == str(user.twitter_id))
-    rows = db.session.query(CohortInvitation.reflection_node_id,
-                            CohortInvitation.reflection_reply_node_id).filter(
-        or_(*whose), CohortInvitation.reflection_started_at.is_(None))
-    return {i for row in rows for i in row if i}
+    """The first reflection threads made ahead in the account
+    (cohort.made_ahead_node_ids): the founder's, not a person's."""
+    from backend.utils.cohort import made_ahead_node_ids
+    return made_ahead_node_ids(user)
 
 
 def _writing_of_a_person(user_id, made_ahead=frozenset()):
