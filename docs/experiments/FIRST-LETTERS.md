@@ -120,6 +120,56 @@ To switch it off: `COHORT_V1=false` and a restart. Invitations, reflections and 
 
 `COHORT_V1=true` and `COHORT_ALLOW_OPEN_INVITATIONS=true` in the root `.env` (local accounts sign in by email, so invitations there have no handle). Sync the schema with `db.create_all()` in a flask shell; never `flask db migrate` locally. In the Docker stack, `data/` is a named volume inside the backend container: copy the assets folder into it (`docker compose cp letter-assets backend:/app/data/`) or point `LETTER_ASSETS_DIR` at a mounted path. Sign in with X can't be done locally: open the link, then sign in with a sign-in link that comes back to it (`make_link_token(<email>, next_url="/invitation/<code>")` from `backend.utils.sign_in_links`). Local model calls bill a real key.
 
+## The letter screen (A.155)
+
+Admin → Cohorts → "A letter from prepared material", above "Add an invitation", for the founder's own cohorts while `COHORT_V1` is on. For one X handle, each step with its state (not started, running, done, skipped, failed with the reason), kept on the server, so a reload or another browser shows where it is:
+
+1. **Find.** What the bucket holds for the handle (the "Make ready" check: counts and dates), the Loore account with that X id (the bucket's, else the Community Archive's), whether anyone has signed in to it, and whether the cohort already has an invitation for it. "Check again" asks once more.
+2. **Make the account ready.** From the bucket, through the admin's "Make ready" (`prefill_bundle_load.start_admin_load`, never forced, without the final merge: step 4 builds the profile again). When the bucket has nothing and there is no account, one is opened for the handle as the whitelist opens one; when the account exists, the step is skipped and says so. Skipped, with the sentence, for an account someone uses.
+3. **Bring in the newest tweets.** The admin's "Pre-fill from CA" for the account (`admin.start_ca_prefill`).
+4. **Update the profile.** The admin's "Build profile" (`admin.queue_profile_build`, a from-scratch batch build). A batch step already in flight (the pre-fill starts an update when enough is new) is waited for instead. Done when nothing is in flight and the account's current profile is a version saved since the step started.
+5. **Infer intentions.** The admin's "Infer intentions", in a batch. Optional and off by default in "Run steps 2–6" (Peter, 2026-12-07: it reads the whole archive on the account's model and costs several dollars a person).
+6. **Generate the draft.** A background task assembles the input as Peter's `build_input.py` did and sends ONE request to Opus 4.5 (`claude-opus-4.5`, 12,000 output tokens) through the Anthropic Batch API; the beat collects it. The input: the prompt (`backend/prompts/first_letter.md`), `# The person: @<handle as the archive spells it>`, the account's intentions list (its newest version, two heading levels down, under "## Their intentions list") or "There is no intentions list.", the current profile's SURFACE MAP and LIGHT MAP parts (the SHADOW MAP part is left out; a profile without that heading is refused), and the newest 400 public tweets from the Community Archive's API v1 with the tweets they replied to (the format below). The state, the last run's cost and every run's cost show; "Generate again" shows the approximate price beside it (the last run's tokens, else the estimate below) and asks nothing more. The draft shown stays until the new one arrives.
+7. **Review and edit.** Left: the letter's four parts as editable fields (the opening, the public part, the covered part, the closing), "Preview the letter page" (the same preview as the manual form, signed out and signed in), and the three candidate questions, each editable, with the model's pick chosen and "No prepared question" (Loore's default). Right, read only: the tweets to reply under, the notes for the first message, the evidence and confidence, the read-through line, and the raw output. An output that cannot be read into the four parts shows its raw text open and empty fields; the raw output is always kept. Save keeps the founder's edits; they win over the parse and over a newer output, which the screen then offers ("Use the newer draft", in a dialog).
+8. **Submit.** Makes the invitation through the manual form's own code (`routes/cohort.create_invitation`): the opening, the public part as the letter, the covered part, a blank line and the closing as the private part, the chosen question. It shows the link with a copy button: Loore sends nothing. A submitted draft shows its invitation's link and can no longer be changed (the invitation is edited in its row).
+
+"Run steps 2–6" runs them in order with the same calls as their buttons; a step that fails stops it with its sentence, and "Stop after this step" ends it. The beat (`poll-letter-drafts`, every minute) starts each next step; a page's request only records where the chain is.
+
+**The privacy rule** (`letter_drafts.source_refusal`, checked by every step from 2 to 6, again by the task right before it reads anything, and shown by Find). The screen reads or changes an account only while it is public-only: nobody ever signed in to it (no sign-in or terms on record, no X sign-in, no connected X, no answer to the tweet-seed question, not an admin, no draft, token, feedback, poll answer, to-do list or saved prompt of a person's), it is not being deleted or purged, it allows AI, every entry in it is a pre-filled public tweet (provenance `prefill_ca` or `prefill_x`, deleted ones included) whose text nobody changed, no other account's entry hangs above or below one of its own, no profile version was written by a person, and its only artifacts are intentions lists a model made, never edited in place. For any other account the steps refuse with that sentence and the screen says to write the letter by hand in "Add an invitation". It differs from `profile_providers.writing_is_public_only`, which can't serve here: that one also requires `profile_private_read` unset (a bundle load sets it on every account it fills) and every profile row to name pre-filled tweets as its only source, and it refuses the "default" prompt rows a profile build saves. An account whose saved model is another provider's is refused too (a user's provider is never switched).
+
+**The tweets as the prompt reads them.** `# @handle (display name)`, a blank line, `Bio:`, `Location:`, `Website:`, `Followers: N | Following: N | Tweets in CA: N | Likes: N` ("unknown" where the archive has no number), a blank line, then one line per tweet, newest first: `YYYY-MM-DD HH:MM | [reply to @x] [RT] text | likes N` (UTC; the tweet's own line breaks kept), each reply followed by the tweet it replied to, every line of it as `    > …`. Read as Peter's script read them: `GET /accounts?usernames=` (exact, and it must hold the account's X id), `GET /accounts/{id}/tweets?order=desc&limit=200` pages, `GET /tweets?ids=` in groups of 100.
+
+**Cost.** One row in `APICostLog` per collected run, on the invited person's account (`request_type` `letter_draft`, `request_ref` `letter_draft:<id>`), at the batch price. The per-user spend cap reads it as any other row of the account: with `PER_USER_MONTHLY_LIMIT_USD` set (or payments on), the row schedules the cap check, which counts the account's calendar month (the preparation's pre-fill, profile, intentions and letter rows together) against that limit and blocks the account for the rest of the month when they reach it. The free period's own ceiling counts only from the invitation's acceptance, so preparation costs never count against it.
+
+**Data.** `LetterDraft` (one per cohort and handle): the handle, X id and account, the steps' states (`steps`, `chain`: states, ids, times, sentences), the generation (state, run, model, prompt version = the SHA-256 of the prompt file, batch, times, tokens, the last and the total cost, the error), the raw output, the parsed parts and the founder's edits (all three encrypted like the invitation's letter), and the invitation once submitted. Deleting the account deletes its drafts (`user_purge._USER_TABLES`, which "Delete all my content" also runs); deleting an invitation deletes its draft (a `before_delete` hook).
+
+**Deploying it.** The deploy generates the migration for the new table. Restart the web service, both workers and the beat (a new task module, `backend.tasks.letter_drafts`, and the `poll-letter-drafts` beat). It needs `COMMUNITY_ARCHIVE_API_KEY` (the tweets), the Anthropic key, and, for step 2 from the bucket, `PREFILL_BUNDLES_ENABLED` and `PREFILL_BUNDLE_LOCATION` (docs/PREFILL-BUNDLES.md); without the bucket, step 2 opens an account and step 3 brings in the whole archive.
+
+### The API
+
+Under `/api/admin/cohorts/<cohort_id>/letter-drafts`, admins only, the founder's own cohorts (404 otherwise and while `COHORT_V1` is off). Refusals: `{error, code}`.
+
+- `GET` → `{drafts: [{id, x_handle, handle, state, submitted, updated_at}], model, estimate_usd}`.
+- `POST {x_handle}` → 201 `{draft}`: Find; the handle's draft, made now or the one there is.
+- `GET /<id>`, `POST /<id>/find` → `{draft}`: `{id, handle, x_id, account, used: {code, message} | null, steps: {find, load, tweets, profile, intentions}, chain, generation: {state, model, prompt_version, requested_at, submitted_at, generated_at, error, cost_usd, total_cost_usd, estimate_usd, input_tokens, output_tokens}, review: null | {raw, letter_found, problems, parts, questions, question_notes, chosen, model_pick, pick_note, sections, edited_at, newer_output}, invitation: null | {id, link, state}}`.
+- `POST /<id>/steps/<load|tweets|profile|intentions|generate>` → 202; `POST /<id>/run {intentions}` → 202; `POST /<id>/stop`.
+- `PUT /<id> {parts, questions, chosen}` saves the edits; `DELETE /<id>/edits` drops them.
+- `POST /<id>/submit` → 201 with `draft.invitation`, or the manual form's own refusals. `DELETE /<id>` deletes the draft (not while its batch is out).
+- Codes: `letter_used`, `letter_no_account`, `letter_deleted`, `letter_ai_opt_out`, `letter_prefill_declined`, `letter_provider`, `letter_busy`, `letter_submitted`, `letter_no_draft`, `letter_handle`, `letter_field`, `letter_storage`.
+
+### Numbers chosen for the letter screen
+
+| Number | What | Where |
+|---|---|---|
+| `claude-opus-4.5`, 12,000 tokens | the model and the output allowance (Peter's runs wrote about 5,500 to 5,800) | `utils/letter_drafts.MODEL_ID`, `MAX_TOKENS` |
+| 400 | tweets read (Peter, 2026-12-07) | `TWEET_COUNT` |
+| 200 / 100 | tweets per page of the timeline / ids per lookup of the replied-to tweets | `TWEET_PAGE`, `IDS_PER_LOOKUP` |
+| 50,000 / 6,000 tokens | the estimate shown before a first run (Peter's two runs read 77,000 and 91,000 tokens with 800 tweets) | `ESTIMATED_INPUT_TOKENS`, `ESTIMATED_OUTPUT_TOKENS` |
+| 30 minutes | a request whose task never sent its batch is failed | `SUBMIT_TIMEOUT` |
+| 25 hours | a step's task that answers nothing is failed (a Celery result is kept 24 hours) | `STEP_TIMEOUT` |
+| 60 s | the beat that collects and moves the steps on | `celery_app` `poll-letter-drafts` |
+| 5 s | how often the open draft is asked for while a step runs | `LetterDrafts.POLL_MS` (web) |
+
 ## Numbers chosen (heuristics)
 
 | Number | What | Where |
