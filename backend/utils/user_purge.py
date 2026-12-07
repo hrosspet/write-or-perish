@@ -851,6 +851,13 @@ def _node_batch_entries(plan=None, job_id=None):
     return out
 
 
+def _letter_batches(user_id):
+    """The user's first-letter drafts still waiting for their batch
+    (utils/letter_drafts; one request each, on Anthropic)."""
+    return LetterDraft.query.filter(LetterDraft.user_id == user_id,
+                                    LetterDraft.batch_id.isnot(None)).all()
+
+
 def _strip_batch_jobs(model, belongs, dry_run, now, counts, key):
     """Take the user's items out of a batch job table (``belongs(item,
     job)``). A pending job that carried only theirs is cancelled at the
@@ -922,6 +929,8 @@ def _stop_in_flight(user_id, dry_run, plan, scope):
     counts["celery_tasks_revoked"] = len(task_ids)
     node_batches = _node_batch_entries(plan)
     counts["provider_batches_cancelled"] += len(node_batches)
+    letter_drafts = _letter_batches(user_id)
+    counts["provider_batches_cancelled"] += len(letter_drafts)
     response_ids = {r for (r,) in db.session.query(PollResponse.id).filter(
         scope.rows(PollResponse))}
 
@@ -962,6 +971,16 @@ def _stop_in_flight(user_id, dry_run, plan, scope):
             entry.get("provider") or "anthropic", entry["batch_id"],
             anthropic_batch_deletion.PURGE_SOURCE,
             key_type=entry.get("key_type") or "chat")
+    # A first letter's draft whose batch is still out: cancelled and
+    # registered as a Read's; the draft forgets it (the purge deletes
+    # the draft, and the sweep then deletes the batch).
+    for draft in letter_drafts:
+        _cancel_provider_batch("anthropic", draft.batch_id)
+        anthropic_batch_deletion.register(
+            "anthropic", draft.batch_id,
+            anthropic_batch_deletion.PURGE_SOURCE)
+        draft.batch_id = None
+        draft.state = "failed"
 
     lock_busy = False
     # The pipelines whose collectors save per-user results under a lock.
@@ -1797,6 +1816,11 @@ def cancel_batches_read_before(user_id, job_id, cutoff):
             if _cancel_provider_batch(entry.get("provider") or "anthropic",
                                       entry["batch_id"],
                                       entry.get("key_type") or "chat") is None:
+                cancelled += 1
+        # A first letter's draft waiting for its batch: cancelled the same
+        # way; the beat still collects what ran (and logs its cost).
+        for draft in _letter_batches(user_id):
+            if _cancel_provider_batch("anthropic", draft.batch_id) is None:
                 cancelled += 1
     if cancelled:
         logger.info("content deletion of user %s: %d provider batch(es) "

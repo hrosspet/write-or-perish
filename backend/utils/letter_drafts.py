@@ -76,6 +76,11 @@ SUBMIT_TIMEOUT = timedelta(minutes=30)
 # A step whose task answers nothing for this long is failed (a Celery
 # result is kept 24 hours, celery_app.result_expires).
 STEP_TIMEOUT = timedelta(hours=25)
+# A profile build that has not ended this long after its step started is
+# failed, so the step can be started again and the other steps are free:
+# a batch can take up to 24 hours, and a rebuild has at least two of
+# them (the windows, then the merge).
+PROFILE_STEP_TIMEOUT = timedelta(hours=48)
 
 PROMPT_FILE = "first_letter.md"
 REQUEST_TYPE = "letter_draft"
@@ -98,6 +103,8 @@ NO_ACCOUNT = "There is no account for this handle yet: make it ready first."
 SUBMITTED = "This letter was submitted; its invitation is below."
 BUSY = "Wait until the step under way ends."
 NO_OUTPUT = "There is no draft to submit yet."
+GENERATING = ("A new draft is being generated. Submit once it has arrived "
+              "(or failed).")
 
 
 class LetterError(Exception):
@@ -888,7 +895,7 @@ def _refresh_profile(draft, step, user):
         return _settle(draft, "profile", "failed", error=(
             "The account's spend limit holds the build."))
     if user.profile_batch_pending or user.profile_needs_full_regen:
-        return step
+        return _profile_running(draft, step)
     latest = current_profile_query(user.id).first()
     since = _started(step)
     if latest is None or (since and latest.created_at
@@ -903,8 +910,22 @@ def _refresh_profile(draft, step, user):
                    and latest.generation_type == "initial"))
     if not at_rest or (latest.generation_type != "integration"
                        and _chain_continues(user, latest)):
-        return step
+        return _profile_running(draft, step)
     return _settle(draft, "profile", "done")
+
+
+def _profile_running(draft, step):
+    """The build is still under way, unless PROFILE_STEP_TIMEOUT has
+    passed since the step started: then the step fails, so it can be
+    started again and the other steps are free."""
+    started = _started(step)
+    if started is not None and _now() - started > PROFILE_STEP_TIMEOUT:
+        hours = int(PROFILE_STEP_TIMEOUT.total_seconds() // 3600)
+        return _settle(draft, "profile", "failed", error=(
+            f"The profile build has not ended {hours} hours after it "
+            "started. Update the profile again, or look at the account in "
+            "Users."))
+    return step
 
 
 def _refresh_intentions(draft, step, user):
@@ -1132,11 +1153,19 @@ def submit_generation(draft_id, run_id):
     except LetterInputError as e:
         _fail_generation(draft, str(e))
         return "no_input"
+    messages = [{"role": "user", "content": text}]
+    tokens, limit = _input_tokens(messages, key), input_limit()
+    if tokens > limit:
+        # Nothing is cut to make it fit: the founder decides what to do.
+        _fail_generation(draft, (
+            f"The input is about {tokens:,} tokens, more than the {limit:,} "
+            f"Opus 4.5 can read with room for the letter. Nothing was "
+            f"sent."))
+        return "too_long"
     custom_id = f"letter-{draft.id}-{run_id}"
     try:
         batch_id = anthropic_batch_submit_one(
-            key, custom_id, api_model,
-            [{"role": "user", "content": text}], MAX_TOKENS)
+            key, custom_id, api_model, messages, MAX_TOKENS)
     except Exception as e:  # noqa: BLE001 - a sentence for the founder
         from backend.utils import soft_limit
         soft_limit.reraise(e)
@@ -1153,14 +1182,74 @@ def submit_generation(draft_id, run_id):
     draft.model_id = MODEL_ID
     draft.prompt_version = prompt_version()
     draft.updated_at = _now()
+    # Registered with the draft (#693): the hourly sweep deletes it at
+    # Anthropic once no draft waits for it (collected, or the draft
+    # deleted), and cancels it first if it still runs then.
+    from backend.utils import anthropic_batch_deletion
+    anthropic_batch_deletion.register(
+        "anthropic", batch_id, anthropic_batch_deletion.LETTER_SOURCE)
     db.session.commit()
     logger.info("Letter draft %s: batch %s submitted", draft.id, batch_id)
     return "submitted"
 
 
+def input_limit():
+    """The most input tokens one request may carry: Opus 4.5's context
+    window less the output allowance."""
+    from flask import current_app
+    from backend.llm_providers import model_input_cap
+    cfg = (current_app.config.get("SUPPORTED_MODELS") or {}).get(MODEL_ID)
+    return model_input_cap(cfg, MAX_TOKENS, price_tier=False)
+
+
+def _input_tokens(messages, key):
+    """The input's tokens: Anthropic's count (free, exact), else the
+    local estimate when the count can't be had."""
+    from backend.llm_providers import LLMProvider
+    from backend.utils.tokens import approximate_token_count
+    try:
+        counted = LLMProvider.count_tokens(MODEL_ID, messages,
+                                           {"anthropic": key})
+    except Exception as e:  # noqa: BLE001 - the estimate decides then
+        from backend.utils import soft_limit
+        soft_limit.reraise(e)
+        counted = None
+    if counted:
+        return counted
+    return approximate_token_count(messages[0]["content"])
+
+
 def _delete_batch(batch_id):
     from backend.utils import anthropic_batch_deletion
-    anthropic_batch_deletion.delete_now([batch_id], REQUEST_TYPE)
+    anthropic_batch_deletion.delete_now(
+        [batch_id], anthropic_batch_deletion.LETTER_SOURCE)
+
+
+def withdraw_batch(draft):
+    """A batch still out for *draft* that nobody will collect (the draft
+    is deleted): cancelled at Anthropic (best effort; an item that ran
+    before is billed) and registered, so the hourly sweep deletes it.
+    The draft forgets it. Returns whether there was one. The caller
+    commits."""
+    from backend.utils import anthropic_batch_deletion
+    from backend.utils.llm_batch import anthropic_batch_cancel_one
+    if not draft.batch_id:
+        return False
+    batch_id = draft.batch_id
+    try:
+        anthropic_batch_cancel_one(_anthropic_key(), batch_id)
+    except Exception as e:  # noqa: BLE001 - the sweep cancels it then
+        from backend.utils import soft_limit
+        soft_limit.reraise(e)
+        logger.warning("Letter draft %s: cancel of batch %s failed (%s)",
+                       draft.id, batch_id, type(e).__name__)
+    anthropic_batch_deletion.register(
+        "anthropic", batch_id, anthropic_batch_deletion.PURGE_SOURCE)
+    draft.batch_id = None
+    if draft.state == "generating":
+        draft.state = "failed"
+        draft.error = "The request was withdrawn."
+    return True
 
 
 def collect_generation(draft):
@@ -1181,6 +1270,7 @@ def collect_generation(draft):
     except BatchItemFailed as e:
         logger.warning("Letter draft %s: batch %s failed (%s)", draft.id,
                        batch_id, type(e).__name__)
+        draft.batch_id = None
         _fail_generation(draft, "The provider did not write the draft "
                                 "(the batch item failed). Generate again.")
         _delete_batch(batch_id)
@@ -1201,15 +1291,22 @@ def collect_generation(draft):
     draft.output_tokens = fields["output_tokens"]
     draft.batch_id = None
     draft.updated_at = _now()
-    if resp.get("refused") or not raw.strip():
-        draft.state = "failed"
-        draft.error = ("The model declined to write the draft." if
-                       resp.get("refused") else "The model wrote nothing.")
-        if raw.strip():
-            draft.set_raw_output(raw)
+    if resp.get("refused") or not raw.strip() or draft.invitation_id:
+        # Not the draft: the draft's own raw output and parts stay as
+        # they are, and this run's text is kept beside them.
+        draft.set_unused_output(raw if raw.strip() else None)
+        if draft.invitation_id:
+            draft.state = "ready" if draft.get_raw_output() else "failed"
+            draft.error = ("A run arrived after the letter was submitted; "
+                           "its text is kept beside the draft.")
+        else:
+            draft.state = "failed"
+            draft.error = ("The model declined to write the draft." if
+                           resp.get("refused") else "The model wrote nothing.")
     else:
         draft.set_raw_output(raw)
         draft.set_parsed(parse_output(raw))
+        draft.set_unused_output(None)
         draft.generated_at = _now()
         draft.state = "ready"
         draft.error = ("The output was cut off at the token limit; its end "
@@ -1220,16 +1317,19 @@ def collect_generation(draft):
 
 
 def drafts_at_work():
-    """The drafts the beat looks at: a generation under way, a step
-    running, or "Run steps 2-6" not done. One query."""
+    """The drafts the beat looks at: a batch still out (whatever else
+    holds, so its cost is logged and it is deleted), a generation under
+    way, a step running, or "Run steps 2-6" not done. One query."""
     from sqlalchemy.orm import defer
     rows = LetterDraft.query.options(
         defer(LetterDraft.raw_output), defer(LetterDraft.parsed),
-        defer(LetterDraft.edited)).filter(
-        LetterDraft.invitation_id.is_(None)).all()
+        defer(LetterDraft.edited), defer(LetterDraft.unused_output)).filter(
+        or_(LetterDraft.invitation_id.is_(None),
+            LetterDraft.batch_id.isnot(None))).all()
     out = []
     for d in rows:
-        if d.state == "generating" or (d.chain and not d.chain.get("done")) \
+        if d.batch_id or d.state == "generating" \
+                or (d.chain and not d.chain.get("done")) \
                 or any(state_of(d, s) == "running" for s in STEPS[:-1]):
             out.append(d)
     return out
@@ -1245,7 +1345,7 @@ def poll():
     counts = {}
     for draft in drafts_at_work():
         try:
-            if draft.state == "generating" and draft.batch_id:
+            if draft.batch_id:
                 outcome = collect_generation(draft)
                 counts[outcome] = counts.get(outcome, 0) + 1
             refresh(draft)
@@ -1428,6 +1528,9 @@ def draft_json(draft):
         "estimate_usd": price_estimate_usd(draft),
         "input_tokens": draft.input_tokens,
         "output_tokens": draft.output_tokens,
+        # The newest run's text when it did not become the draft (refused,
+        # empty, or after Submit); the draft's own output is in review.
+        "unused_output": draft.get_unused_output() or None,
     }
     review = None
     raw = draft.get_raw_output()

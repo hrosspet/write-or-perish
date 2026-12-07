@@ -3750,6 +3750,10 @@ class LetterDraft(db.Model):
     parsed = db.Column(db.Text, nullable=True)
     edited = db.Column(db.Text, nullable=True)
     edited_at = db.Column(db.DateTime, nullable=True)
+    # The text of the newest run that did not become the draft (refused,
+    # empty, or arrived after the letter was submitted), encrypted; the
+    # draft's own raw output stays as it was.
+    unused_output = db.Column(db.Text, nullable=True)
     input_tokens = db.Column(db.Integer, nullable=True)
     output_tokens = db.Column(db.Integer, nullable=True)
     # The last run's cost and every run's, in microdollars.
@@ -3775,6 +3779,12 @@ class LetterDraft(db.Model):
 
     def get_raw_output(self):
         return self._get("raw_output")
+
+    def set_unused_output(self, plaintext):
+        self._set("unused_output", plaintext)
+
+    def get_unused_output(self):
+        return self._get("unused_output")
 
     def set_parsed(self, data):
         import json

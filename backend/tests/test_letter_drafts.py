@@ -270,7 +270,7 @@ def stubs(monkeypatch):
     s = {"dispatched": Calls(), "tweets": Calls(), "profile": Calls(),
          "intentions": Calls(), "loads": Calls(), "submitted": [],
          "deleted": Calls(), "task_states": {}, "archive": [],
-         "collect": None}
+         "collect": None, "cancelled": [], "tokens": 50_000}
     patch(LD, "_dispatch_generation", s["dispatched"])
 
     def start_tweets(user, handle):
@@ -292,6 +292,7 @@ def stubs(monkeypatch):
     patch(LD, "_task_state",
           lambda tid: s["task_states"].get(tid, ("PENDING", None)))
     patch(LD, "_chain_continues", lambda user, latest: False)
+    patch(LD, "_input_tokens", lambda messages, key: s["tokens"])
 
     def v1_get(path, params=None, **kw):
         s["archive"].append((path, dict(params or {})))
@@ -339,6 +340,8 @@ def stubs(monkeypatch):
         return s["collect"] or ("in_progress", None)
     patch("backend.utils.llm_batch", "anthropic_batch_collect_one", collect_one)
     patch("backend.utils.anthropic_batch_deletion", "delete_now", s["deleted"])
+    patch("backend.utils.llm_batch", "anthropic_batch_cancel_one",
+          lambda key, batch_id, **kw: s["cancelled"].append(batch_id))
     return s
 
 
@@ -1128,3 +1131,219 @@ def test_nobody_else_gets_a_drafts_cards(app, stubs, tmp_path):
     assert anon.get(f"{url}/assets/avatar-ours.png").status_code == 401
     app.config["COHORT_V1"] = False
     assert _client(app, "peter").get(f"{url}/previews").status_code == 404
+
+
+# ── Batches: always collected, registered, withdrawn with their draft ───
+
+def _send_again(app, cid, did):
+    """Generate again, its batch submitted and still out."""
+    r = _client(app, "peter").post(f"{_base(cid)}/{did}/steps/generate")
+    assert r.status_code == 202, r.get_json()
+    draft = _db.session.get(LetterDraft, did)
+    assert ld.submit_generation(did, draft.run_id) == "submitted"
+    return _db.session.get(LetterDraft, did)
+
+
+def _batch_row(batch_id="msgbatch_test_1"):
+    from backend.models import AnthropicBatchDeletion
+    return AnthropicBatchDeletion.query.filter_by(batch_id=batch_id).first()
+
+
+def test_submit_waits_for_a_generation_and_every_batch_is_collected(app,
+                                                                    stubs):
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _generate(app, cid, did, stubs)
+    stubs["collect"] = None
+    _send_again(app, cid, did)
+    r = _client(app, "peter").post(f"{_base(cid)}/{did}/submit")
+    assert r.status_code == 409 and r.get_json()["code"] == "letter_busy"
+    # A draft that has an invitation and still a batch out (made before
+    # this rule) is collected all the same: its cost logged, its batch
+    # deleted, its text kept beside the submitted draft.
+    draft = _db.session.get(LetterDraft, did)
+    inv = CohortInvitation(cohort_id=cid, code="c" * 32, x_handle="rowan_k")
+    _db.session.add(inv)
+    _db.session.flush()
+    draft.invitation_id = inv.id
+    _db.session.commit()
+    stubs["deleted"].items.clear()
+    stubs["collect"] = ("ended", {"content": "A LATE DRAFT",
+                                  "input_tokens": 10, "output_tokens": 10,
+                                  "batch": True})
+    ld.poll()
+    draft = _db.session.get(LetterDraft, did)
+    assert draft.batch_id is None
+    assert APICostLog.query.filter_by(
+        user_id=user.id, request_type="letter_draft").count() == 2
+    assert stubs["deleted"].items == [((["msgbatch_test_1"],
+                                        "letter_draft"), {})]
+    assert draft.get_raw_output() == OUTPUT
+    assert draft.get_unused_output() == "A LATE DRAFT"
+    assert ld.drafts_at_work() == []
+
+
+def test_the_batch_is_registered_and_needed_while_a_draft_waits(app, stubs):
+    from backend.utils import anthropic_batch_deletion as abd
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _send_again(app, cid, did)
+    row = _batch_row()
+    assert row is not None and row.source == "letter_draft"
+    assert abd.still_needed(row) is True
+    stubs["collect"] = ("ended", {"content": OUTPUT, "input_tokens": 10,
+                                  "output_tokens": 10, "batch": True})
+    ld.poll()
+    assert abd.still_needed(_batch_row()) is False
+
+
+def test_deleting_a_draft_withdraws_its_batch(app, stubs):
+    from backend.utils import anthropic_batch_deletion as abd
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _send_again(app, cid, did)
+    r = _client(app, "peter").delete(f"{_base(cid)}/{did}")
+    assert r.status_code == 200
+    assert stubs["cancelled"] == ["msgbatch_test_1"]
+    assert _db.session.get(LetterDraft, did) is None
+    assert abd.still_needed(_batch_row()) is False
+
+
+def test_a_deleted_invitations_draft_leaves_its_batch_to_the_sweep(app,
+                                                                   stubs):
+    from backend.utils import anthropic_batch_deletion as abd
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _send_again(app, cid, did)
+    inv = CohortInvitation(cohort_id=cid, code="d" * 32, x_handle="x")
+    _db.session.add(inv)
+    _db.session.flush()
+    _db.session.get(LetterDraft, did).invitation_id = inv.id
+    _db.session.commit()
+    _db.session.delete(inv)
+    _db.session.commit()
+    assert _db.session.get(LetterDraft, did) is None
+    # Registered when it was sent; no draft waits for it now, so the
+    # hourly sweep cancels and deletes it.
+    assert abd.still_needed(_batch_row()) is False
+
+
+def _purge_stubs(monkeypatch, cancelled):
+    from contextlib import contextmanager
+    from backend.utils import user_purge as up
+
+    @contextmanager
+    def lock():
+        yield True
+    monkeypatch.setattr(up, "_revoke_tasks", lambda ids: None)
+    monkeypatch.setattr(up, "_running_tasks", lambda ids: [])
+    monkeypatch.setattr(up, "_profile_batch_lock", lock)
+    monkeypatch.setattr(up, "_recent_context_batch_lock", lock)
+    monkeypatch.setattr(up, "_cancel_provider_batch",
+                        lambda provider, batch_id, key_type="chat":
+                        cancelled.append((provider, batch_id)))
+    return up
+
+
+def test_deleting_the_account_withdraws_a_letter_batch(app, stubs,
+                                                       monkeypatch):
+    from backend.utils import anthropic_batch_deletion as abd
+    cancelled = []
+    up = _purge_stubs(monkeypatch, cancelled)
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _send_again(app, cid, did)
+    result = up.stop_in_flight(user.id)
+    assert ("anthropic", "msgbatch_test_1") in cancelled
+    assert result.counts["provider_batches_cancelled"] >= 1
+    assert _db.session.get(LetterDraft, did).batch_id is None
+    up.purge_user_content(user.id)
+    assert _db.session.get(LetterDraft, did) is None
+    assert abd.still_needed(_batch_row()) is False
+
+
+def test_delete_all_my_content_cancels_a_letter_batch(app, stubs,
+                                                      monkeypatch):
+    from backend.models import UserDataPurge
+    cancelled = []
+    up = _purge_stubs(monkeypatch, cancelled)
+    cid = _cohort()
+    user = _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _send_again(app, cid, did)
+    now = datetime.utcnow()
+    job = UserDataPurge(user_id=user.id, source="user", scope="content",
+                        status="scheduled", requested_at=now,
+                        scheduled_for=now + timedelta(days=30))
+    _db.session.add(job)
+    _db.session.commit()
+    assert up.cancel_batches_read_before(user.id, job.id, now) >= 1
+    assert ("anthropic", "msgbatch_test_1") in cancelled
+    # As for the other batches: the beat still collects what ran, with
+    # its cost; the purge then deletes the draft.
+    assert _db.session.get(LetterDraft, did).batch_id == "msgbatch_test_1"
+
+
+def test_a_refused_run_never_replaces_a_good_output(app, stubs):
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    _generate(app, cid, did, stubs)
+    _send_again(app, cid, did)
+    stubs["collect"] = ("ended", {"content": "I won't write this.",
+                                  "input_tokens": 10, "output_tokens": 10,
+                                  "batch": True, "refused": True})
+    ld.poll()
+    d = _client(app, "peter").get(f"{_base(cid)}/{did}").get_json()["draft"]
+    assert d["generation"]["state"] == "failed"
+    assert "declined" in d["generation"]["error"]
+    assert d["generation"]["unused_output"] == "I won't write this."
+    assert d["review"]["raw"] == OUTPUT
+    assert d["review"]["parts"]["public"].startswith("@Rowan_K, you have")
+    # The next good run takes its place and clears the unused text.
+    _send_again(app, cid, did)
+    stubs["collect"] = ("ended", {"content": OUTPUT, "input_tokens": 10,
+                                  "output_tokens": 10, "batch": True})
+    ld.poll()
+    assert _db.session.get(LetterDraft, did).get_unused_output() == ""
+
+
+def test_the_profile_step_fails_after_its_timeout(app, stubs):
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    c = _client(app, "peter")
+    url = f"{_base(cid)}/{did}"
+    c.post(f"{url}/steps/profile")
+    assert c.post(f"{url}/steps/generate").status_code == 409
+    draft = _db.session.get(LetterDraft, did)
+    steps = dict(draft.steps)
+    steps["profile"] = dict(steps["profile"], started_at=(
+        datetime.utcnow() - ld.PROFILE_STEP_TIMEOUT
+        - timedelta(minutes=1)).isoformat() + "Z")
+    draft.steps = steps
+    _db.session.commit()
+    step = c.get(url).get_json()["draft"]["steps"]["profile"]
+    assert step["state"] == "failed" and "48 hours" in step["error"]
+    assert c.post(f"{url}/steps/generate").status_code == 202
+    assert c.post(f"{url}/steps/profile").status_code == 409  # generating
+
+
+def test_an_input_too_long_is_refused_without_a_request(app, stubs):
+    cid = _cohort()
+    _prepared()
+    did = _find(app, cid).get_json()["draft"]["id"]
+    stubs["tokens"] = ld.input_limit() + 1
+    r = _client(app, "peter").post(f"{_base(cid)}/{did}/steps/generate")
+    assert r.status_code == 202
+    draft = _db.session.get(LetterDraft, did)
+    assert ld.submit_generation(did, draft.run_id) == "too_long"
+    assert stubs["submitted"] == []
+    draft = _db.session.get(LetterDraft, did)
+    assert draft.state == "failed" and "Nothing was sent" in draft.error
+    assert ld.input_limit() == 200_000 - ld.MAX_TOKENS

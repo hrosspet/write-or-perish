@@ -61,6 +61,9 @@ READ_SOURCE = "read"
 # an account purge cancelled, and the admin backfill script's.
 PURGE_SOURCE = "purge"
 SCRIPT_SOURCE = "backfill_intentions"
+# A first letter's draft (utils/letter_drafts): needed while a draft
+# still waits for the batch (LetterDraft.batch_id).
+LETTER_SOURCE = "letter_draft"
 # The batch id a profile job records for a submission that never went
 # out (tasks/profile_batch): no batch.
 NOT_A_BATCH = ("unsubmitted",)
@@ -163,6 +166,10 @@ def still_needed(row, now=None):
         status = db.session.query(Node.llm_task_status).filter(
             Node.id == row.node_id).scalar()
         return status in NODE_IN_FLIGHT
+    if row.source == LETTER_SOURCE:
+        from backend.models import LetterDraft
+        return db.session.query(LetterDraft.id).filter(
+            LetterDraft.batch_id == row.batch_id).first() is not None
     return False
 
 

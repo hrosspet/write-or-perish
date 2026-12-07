@@ -325,6 +325,9 @@ function Review({ draft, cohort, Preview, onChanged, isMobile }) {
   }, [cohort.id, draft.id, dirty, form, onChanged]);
 
   const submitted = !!draft.invitation;
+  // A generation under way: its batch must be collected before the draft
+  // becomes an invitation (the server refuses Submit meanwhile too).
+  const generating = draft.generation.state === 'generating';
   const setPart = (key) => (value) => setForm((f) => ({ ...f, parts: { ...f.parts, [key]: value } }));
   const templateOpening = openingFromTemplate(cohort.about, draft.handle);
 
@@ -423,12 +426,13 @@ function Review({ draft, cohort, Preview, onChanged, isMobile }) {
         <SubmittedLink invitation={draft.invitation} />
       ) : (
         <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <button type="button" style={accentButton} disabled={!!busy} onClick={submit}>
+          <button type="button" style={accentButton} disabled={!!busy || generating} onClick={submit}>
             {busy === 'submit' ? 'Making the invitation…' : 'Submit: make the invitation'}
           </button>
           <span style={hintStyle}>
-            Makes the invitation as &quot;Add an invitation&quot; does: the private part is the covered
-            part and the closing; the question is the one chosen.
+            {generating
+              ? 'A new draft is being generated: Submit waits until it arrives.'
+              : 'Makes the invitation as "Add an invitation" does: the private part is the covered part and the closing; the question is the one chosen.'}
           </span>
         </div>
       )}
@@ -520,6 +524,14 @@ function DraftView({ cohort, draft, setDraft, Preview, onSubmitted, estimate }) 
         )}
       </div>
       {draft.chain && draft.chain.error && <p role="alert" style={errorStyle}>{draft.chain.error}</p>}
+      {draft.generation.unused_output && (
+        <details>
+          <summary style={hintStyle}>The last run&apos;s text, which did not become the draft</summary>
+          <pre data-testid="unused-output" style={{ ...readOnlyStyle, whiteSpace: 'pre-wrap', fontFamily: 'var(--mono, monospace)' }}>
+            {draft.generation.unused_output}
+          </pre>
+        </details>
+      )}
       {error && <p role="alert" style={errorStyle}>{error}</p>}
       {draft.review && (
         <Review key={draft.id} draft={draft} cohort={cohort} Preview={Preview}

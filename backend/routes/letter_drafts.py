@@ -183,6 +183,10 @@ def submit(cohort_id, draft_id):
     cohort, draft = _draft(cohort_id, draft_id)
     if draft.invitation_id:
         raise ld.LetterError(ld.SUBMITTED, 409, "letter_submitted")
+    if draft.state == "generating":
+        # Its batch is collected into this draft first (its cost logged,
+        # the batch deleted); Submit waits for it.
+        raise ld.LetterError(ld.GENERATING, 409, "letter_busy")
     if not draft.get_raw_output():
         raise ld.LetterError(ld.NO_OUTPUT, 409, "letter_no_draft")
     body = ld.invitation_body(draft)
@@ -200,10 +204,10 @@ def submit(cohort_id, draft_id):
                         methods=["DELETE"])
 @_answers
 def delete(cohort_id, draft_id):
-    """Deletes the draft (an invitation made from it stays)."""
+    """Deletes the draft (an invitation made from it stays). A batch
+    still out for it is cancelled and registered for deletion first."""
     _c, draft = _draft(cohort_id, draft_id)
-    if draft.state == "generating" and draft.batch_id:
-        raise ld.LetterError(ld.BUSY, 409, "letter_busy")
+    ld.withdraw_batch(draft)
     db.session.delete(draft)
     db.session.commit()
     return jsonify({"deleted": True}), 200

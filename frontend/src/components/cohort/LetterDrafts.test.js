@@ -204,6 +204,20 @@ test("an opening that differs from the cohort's template can be replaced by it",
   expect(screen.queryByRole('button', { name: "Use the cohort's template" })).toBeNull();
 });
 
+test("a refused run's text shows beside the draft, which stays", async () => {
+  const kept = draft({ generation: { state: 'failed', estimate_usd: 0.17,
+    error: 'The model declined to write the draft.', unused_output: 'I WILL NOT' }, review: review() });
+  serve([{ id: 5, handle: 'Rowan_K' }], kept);
+  await renderScreen();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: /@Rowan_K/ }));
+  });
+  expect(screen.getByTestId('unused-output')).toHaveTextContent('I WILL NOT');
+  expect(screen.getByTestId('raw-output')).toHaveTextContent('RAW OUTPUT TEXT');
+  expect(screen.getByLabelText(/For you, public/)).toHaveValue('@Rowan_K, you build boats.');
+  expect(screen.getByText('The model declined to write the draft.')).toBeInTheDocument();
+});
+
 test('an output that could not be read: the raw text shows and the fields are empty', async () => {
   const bad = draft({ generation: { state: 'ready', estimate_usd: 0.17, error: null },
     review: review({ letter_found: false, problems: ['no public block'], raw: 'SOMETHING ELSE',
@@ -256,6 +270,9 @@ test('Generate again: the screen asks again while it runs and fills the fields w
       fireEvent.click(screen.getByRole('button', { name: 'Generate again (about $0.17)' }));
     });
     expect(mockPost).toHaveBeenLastCalledWith('/admin/cohorts/1/letter-drafts/5/steps/generate', undefined);
+    // No Submit while the new draft's batch is out.
+    expect(screen.getByRole('button', { name: 'Submit: make the invitation' })).toBeDisabled();
+    expect(screen.getByText(/Submit waits until it arrives/)).toBeInTheDocument();
     const second = { ...first, generation: { ...first.generation, generated_at: '2026-12-07T11:00:00Z' },
       review: review({ parts: { ...review().parts, public: '@Rowan_K, THE NEW DRAFT.' } }) };
     serve([{ id: 5, handle: 'Rowan_K' }], second);
