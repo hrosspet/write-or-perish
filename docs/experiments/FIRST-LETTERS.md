@@ -115,7 +115,7 @@ States, in order of precedence: `declined` > `closed` > `reflection_started` > `
 
 Peter, 2026-12-07: "a detailed tracking of the initial user experience, where did the user go, ideally at what timestamp". The founder sees, on each invitation in Admin → Cohorts, a line (opened N×, read to …, how long, signed in as …, chose …, N turns) and a **Timeline**: each visit (one load of the letter page) with its reader, phone or computer, the site it came from, its visible time, how far it got and the testimonial cards seen; what happened in it, each at its time; the private reflection's turns and signals; and the days after the first reflection, in the Activity tab's terms, with a button to that account's line in the Activity tab.
 
-Each event is a `LetterEvent`: a time, a kind, who the reader was and a small detail. The reader is `signed_out`, `invited` (the account the invitation is for or bound to) or `other` (another signed-in account); the founder's own openings are not recorded. Code: `backend/utils/letter_tracking.py`, `backend/routes/letter_tracking.py`, `frontend/src/components/cohort/letterTracking.js`, `reflectionSignals.js`, `LetterTimeline.js`.
+Each event is a `LetterEvent`: a time, a kind, who the reader was and a small detail. The reader is `signed_out`, `invited` (the account the invitation is for or bound to) or `other` (another signed-in account); the founder's own openings are not recorded (his Reopen is, with the reader `founder`: the only event of his). Nothing is recorded once the invitation is closed (by the founder's Close, or because the account that accepted it was deleted). Code: `backend/utils/letter_tracking.py`, `backend/routes/letter_tracking.py`, `frontend/src/components/cohort/letterTracking.js`, `reflectionSignals.js`, `LetterTimeline.js`.
 
 **Never stored:** anything anyone wrote or said (no text, transcript, draft, word count or length), an IP address, a user agent, a user id, a node id, anything kept in the reader's browser (no cookie, no storage key). The device is decided in the browser and sent as one word; the site as its host only. A visit is one page load; the server tells visits apart by time (each `opened` starts one for its reader; the page's events of the same reader until that reader's next `opened` are its own).
 
@@ -129,6 +129,7 @@ Each event is a `LetterEvent`: a time, a kind, who the reader was and a small de
 | `accepted` | `POST /api/cohort/claim` bound the invitation | none |
 | `declined` | Not for me | none |
 | `reflection_start` | `POST /api/cohort/reflection/start` | `mode`: voice / text; `how`: new / retry / going |
+| `reopened` | the founder's Reopen undid a Not for me (reader `founder`) | none |
 
 ### Sent by the letter page
 
@@ -146,26 +147,26 @@ Each event is a `LetterEvent`: a time, a kind, who the reader was and a small de
 | `visible` | the page hidden or left | `seconds` it was visible (1–3,600 per event) |
 | `choice` | a card at the end pressed (the invited account only) | `button`: voice / text / decline; `verb`: reflect / continue / try_again |
 
-The endpoint is public and answers `204` with an empty body to everything: a code that does not exist, a refused event, a body over 8,192 bytes, a batch over 25 events, the founder's events. Only these kinds are accepted (never the server's); each detail is checked (a link key against the links in the parts of this letter the reader may read and in their notes' cards, the same parts the reader gets cards for (`utils/cohort.letter_texts_for`), so the covered part's links count only for the account that accepted the invitation; numbers against their ranges; the choice only from the invited account). The answer is the same whether an event was kept or not, so it tells nobody which links the covered part has. An invitation keeps at most 2,000 events; past that every new event is dropped except `signed_in`, `accepted`, `declined` and `reflection_start` (one act each of a signed-in person), so a full record still shows how it ended. With `COHORT_V1` off it answers 404 like every route of the experiment. A request from another site carries no session (the cookie is SameSite=Lax), so it can only ever be recorded as signed out.
+The endpoint is public and answers `204` with an empty body to everything: a code that does not exist, a refused event, a body over 8,192 bytes, a batch over 25 events, the founder's events. Only these kinds are accepted (never the server's); each detail is checked (a link key against the links in the parts of this letter the reader may read and in their notes' cards, the same parts the reader gets cards for (`utils/cohort.letter_texts_for`), so the covered part's links count only for the account that accepted the invitation; numbers against their ranges; the choice only from the invited account). The answer is the same whether an event was kept or not, so it tells nobody which links the covered part has. An invitation keeps at most 2,000 events; past that every new event is dropped except `signed_in`, `accepted`, `declined` and `reflection_start` (one act each of a signed-in person), so a full record still shows how it ended. The endpoint has no rate limit of its own (it costs about what the letter's own GET costs), and refused events do not count against the cap, so anyone holding the link can fill the cap with accepted events in about 80 requests; the timeline then says the record is full. The cap is counted before the rows are written, so concurrent requests can pass it by up to 25 events each. A refused event and an accepted one take the same steps up to the write (both end with a commit), and every event a reader can get kept names only what that reader can read. With `COHORT_V1` off it answers 404 like every route of the experiment. A request from another site carries no session (the cookie is SameSite=Lax), so it can only ever be recorded as signed out.
 
 ### Sent by the reflection's Voice and Text pages
 
-Only for an invited account (the current user's `cohort.role`) and only in its reflection thread: the Text page knows it from the thread's root (`prompt_key` `cohort_first_reflection`); the Voice page asks once, `GET /api/cohort/reflection/tracking?node=<id>` → `{tracking}`. Then `POST /api/cohort/reflection/signals {node_id, kind}` (204 always; the server checks the node is in the caller's own reflection thread and keeps neither the node id nor anything else sent):
+Only for an invited account (the current user's `cohort.role`) and only in its reflection thread: the Text page knows it from the thread's root (`prompt_key` `cohort_first_reflection`); the Voice page asks once, `GET /api/cohort/reflection/tracking?node=<id>` → `{tracking}`. Then `POST /api/cohort/reflection/signals {node_id, kind}` (204 always; the server checks the node is in the caller's own reflection thread and keeps neither the node id nor anything else sent). Such a signal is stored without a time: only the turn of the person's it came before (their writes in the thread so far, plus one). A signal sent before the Voice page's question is answered waits for the answer.
 
 | Kind | When | Detail |
 |---|---|---|
-| `reply_heard` | Voice: Loore's reply played to its end (the player's queue finished) | none |
-| `recording_started` | Voice: a recording started | none |
-| `draft_started` | Text: the first input in the reply form on a node | none |
+| `reply_heard` | Voice: Loore's reply played to its end (the player's queue finished; a reply that failed partway and whose audio so far played to its end counts too) | `turn` |
+| `recording_started` | Voice: a recording started | `turn` |
+| `draft_started` | Text: the first input in the reply form on a node | `turn` |
 
 ### Counted when the founder opens it, never stored
 
-- **The reflection's turns**: from the thread's rows below its root, by the Activity tab's definitions (`utils/activity.write_filters`, `voice_filters`): the person's writes (and how many were recorded), Loore's replies (and how many did not come), each with its time; ids, types and times only, never a content column. A thread its writer deleted shows as gone.
+- **The reflection's turns**: from the thread's rows below its root, by the Activity tab's definitions (`utils/activity.write_filters`, `voice_filters`): the person's writes (and how many were recorded), Loore's replies (and how many did not come), each with its time to the minute (a time to the second beside a signal's would tell how long a turn took to say or type); the signals are shown with the turn they came before, and those of a turn not sent as "not sent"; ids, types and times only, never a content column. A thread its writer deleted shows as gone.
 - **After the first reflection**: on how many of the 14 UTC days after the day it began the person used Loore, with that tab's own function (`utils/activity.user_day_counts`: a write or an ask makes an active day), its writes, asks and voice and the tab's day strip (`components/ActivityStrip.js`, now shared by both).
 
 ### Founder's routes
 
-- `GET /api/admin/cohorts/<id>/letter-tracking` → `{summaries: {<invitation id>: {opened, opened_by, last_opened_at, read_to, seconds (by reader), sign_in {started, invited, other}, chose, reopened (a Not for me the founder has reopened since), previews, clicks, quotes, writes, voice}}}`.
+- `GET /api/admin/cohorts/<id>/letter-tracking` → `{summaries: {<invitation id>: {opened, opened_by, last_opened_at, read_to, seconds (by reader), sign_in {started, invited, other}, chose (null after the founder's Reopen until a new choice), reopened (a Not for me he reopened since), previews, clicks, quotes, writes, voice}}}`.
 - `GET /api/admin/cohorts/<id>/invitations/<iid>/timeline` → `{summary, visits, events, reflection, after_reflection, cap, full}`.
 
 Both are his own cohorts' only (another admin gets 404), and like every route here they carry states, times and counts, never anything the person wrote.
@@ -173,6 +174,10 @@ Both are his own cohorts' only (another admin gets 404), and like every route he
 ### Deletion
 
 An invitation's events go with it (the foreign key's ON DELETE CASCADE, and the ORM relationship's cascade). When the invited account is deleted (after its grace period, `account_deletion.delete_identity`), every event of the invitations bound to it or made for its X id goes. "Delete all my content" leaves the events, as it leaves `reflection_started_at`; the turns, counted from the thread, are gone with the thread.
+
+### What the record cannot tell
+
+Visible time is wall-clock time while the browser says the page is visible; Safari and Firefox say so for a desktop window behind other windows, so a page left open can count for hours. A tab restored from the back/forward cache makes no new `opened`, so its events join that reader's latest visit. None of the record's requests changes the Activity tab's "where they last were" (`utils/activity.UNINFORMATIVE_PREFIXES` and the events path).
 
 ## Deploying it
 
@@ -213,6 +218,7 @@ To switch it off: `COHORT_V1=false` and a restart. Invitations, reflections and 
 | 200 / 100 / 64 characters; 50 cards | a link's key, a site's host, a note's name; testimonial cards counted | `MAX_KEY_CHARS`, `MAX_HOST_CHARS`, `MAX_NOTE_CHARS`, `MAX_QUOTES` |
 | 14 days | the days after the day of the first reflection whose use is counted | `utils/letter_tracking.DAYS_AFTER_REFLECTION` |
 | 200 turns | the reflection's turns listed one by one in the timeline (all are counted) | `MAX_TURNS_LISTED` |
+| 1 minute | the resolution of a reflection turn's time in the founder's timeline (its signals keep none) | `utils/letter_tracking._to_minute` |
 | 10 s | events wait this long to go out together while the page is open | `letterTracking.FLUSH_MS` |
 | 10 % steps; 20 % of the window | how far down the letter is counted; a part counts as reached once its top is this far above the window's bottom | `PCT_STEP`, `PART_REACHED_SHARE` |
 | 60 % | the share of a testimonial card on screen that counts it as seen | `QUOTE_SEEN_SHARE` |
