@@ -50,6 +50,11 @@ enum MarkdownEdits {
         var occurrence: Int
         /// How many checklist lines in all have the same key.
         var count: Int
+
+        /// Where the line's "-" is, in UTF-16 units.
+        var marker: Int { start + indent.jsLength }
+        /// The line from its "-" on.
+        var fromMarker: Substring.UTF16View { line.utf16.dropFirst(indent.utf16.count) }
     }
 
     /// `/^(\s*)- \[([ xX])\]\s+(.+)/` with JS `\s` and `.` (as `TodoSections`).
@@ -128,15 +133,17 @@ enum MarkdownEdits {
     /// - `text`: the string the view was given
     /// - `whole`: the whole text a tick edits; `text` is the piece of it that
     ///   starts at UTF-16 offset `offset` (`QuotedContentView` renders the
-    ///   pieces between quotes as separate documents)
+    ///   pieces between quotes as separate documents, and a thread shows only
+    ///   an entry's trimmed text above a proposal card with ticks)
     ///
-    /// A line is placed only when the same line, starting at the same place,
-    /// is a checklist line of `whole`; its ref is then `whole`'s. A piece that
-    /// begins in the middle of a line leaves that line out; a piece that ends
-    /// in the middle of a checklist line names the whole line. When the repair
-    /// changed which checklist lines `rendered` has, or `rendered` has a lone
-    /// "\r" (a line end for swift-markdown, not for these line lists), nothing
-    /// is placed.
+    /// A line is placed only when a checklist line of `whole` has its "-" at
+    /// the same place and goes on with the same text; its ref is then
+    /// `whole`'s. The piece's line may lack indent the whole line has (a
+    /// trimmed first line). A piece that begins in the middle of a line after
+    /// other text leaves that line out; a piece that ends in the middle of a
+    /// checklist line names the whole line. When the repair changed which
+    /// checklist lines `rendered` has, or `rendered` has a lone "\r" (a line
+    /// end for swift-markdown, not for these line lists), nothing is placed.
     static func checklistRefs(rendered: String, text: String, whole: String,
                               offset: Int = 0) -> [Int: RenderedChecklistLine] {
         var refs: [Int: RenderedChecklistLine] = [:]
@@ -145,10 +152,10 @@ enum MarkdownEdits {
         let own = rendered == text ? shown : checklistLines(text)
         guard own.count == shown.count, zip(own, shown).allSatisfy({ $0.key == $1.key }) else { return refs }
         let docLines = whole == text && offset == 0 ? own : checklistLines(whole)
-        var byStart: [Int: ChecklistLine] = [:]
-        for line in docLines { byStart[line.start] = line }
+        var byMarker: [Int: ChecklistLine] = [:]
+        for line in docLines { byMarker[line.marker] = line }
         for (k, line) in own.enumerated() {
-            guard let d = byStart[offset + line.start], d.line.utf16.starts(with: line.line.utf16) else { continue }
+            guard let d = byMarker[offset + line.marker], d.fromMarker.starts(with: line.fromMarker) else { continue }
             refs[shown[k].index + 1] = RenderedChecklistLine(
                 ref: LineRef(key: d.key, occurrence: d.occurrence, count: d.count),
                 column: shown[k].indent.utf8.count + 1)

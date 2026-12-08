@@ -21,6 +21,11 @@ struct QuotedContentView: View {
     var nodeId: Int?
     var style: MarkdownStyle = .focal
     var checklist: ChecklistActions?
+    /// When `content` is only a part of the text ticks edit (a thread's text
+    /// above a proposal card): that text and where `content` starts in it
+    /// (UTF-16), so ticks count over all of it.
+    var checklistText: String?
+    var checklistOffset = 0
     var onExternalReadChange: ((Int, Date?) -> Void)?
     var onExternalFeedbackChange: ((Int, String?) -> Void)?
     /// A gleaning pick's verdict on its intro changed (#502).
@@ -33,15 +38,21 @@ struct QuotedContentView: View {
     var body: some View {
         let text = ContentSegmenter.applyGuidance(content, shareGuidance: contextArtifacts?.shareGuidance,
                                                   externalGuidance: contextArtifacts?.externalContentGuidance)
-        // Ticks count checklist lines over all of `text` (the guidance texts
-        // put in have no `- [ ]` lines), so each piece gets where it starts.
+        // Ticks count checklist lines over the caller's whole text when
+        // `content` is a part of it, else over `text` (the guidance texts put
+        // in have no `- [ ]` lines); each piece gets where it starts. When a
+        // guidance text was put into a part, its offsets no longer match the
+        // caller's text, so the part counts alone.
+        let outer = text == content ? checklistText : nil
+        let whole = outer ?? text
+        let wholeOffset = outer == nil ? 0 : checklistOffset
         let segments = ContentSegmenter.placedSegments(text)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(segments.enumerated()), id: \.offset) { _, placed in
                 switch placed.segment {
                 case .text(let piece):
                     MarkdownView(markdown: piece, style: style, checklist: checklist,
-                                 checklistText: text, checklistOffset: placed.start)
+                                 checklistText: whole, checklistOffset: wholeOffset + placed.start)
                 case .quote(let id):
                     InlineQuoteBubble(quote: quotes.quotes[id] ?? nil, loaded: quotes.loaded) { quoteId in
                         NodePrefetch.shared.openThread(quoteId, app: app)  // opens once the node is in

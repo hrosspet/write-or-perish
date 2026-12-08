@@ -1442,6 +1442,14 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
     : null;
   const displayContent = showProposal ? proposalSplit.before : node.content;
   const proposalAfter = showProposal ? proposalSplit.after : '';
+  // A tick above the card edits the whole entry, so it counts the lines
+  // with its text over the whole entry (also those below the card and in
+  // the card's blocks). The text above the card is the entry's first lines,
+  // trimmed, so it is found in the entry where its first non-blank starts.
+  const displayOffset = showProposal && displayContent ? node.content.indexOf(displayContent) : -1;
+  const displayChecklist = displayOffset >= 0
+    ? { checklistText: node.content, checklistOffset: displayOffset }
+    : {};
   // Inline input is always available to any viewer (reply + branch from
   // someone else's public node → new thread owned by the replier). The
   // only way to add a child text node since "Add Text" was removed. On
@@ -1912,6 +1920,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
                 onQuoteClick={handleBubbleClick}
                 onCheckboxToggle={isOwner ? handleCheckboxToggle : undefined}
                 onAddTask={isOwner ? handleTaskInsert : undefined}
+                {...displayChecklist}
               />
             </div>
           )

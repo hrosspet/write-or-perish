@@ -202,6 +202,49 @@ final class ChecklistLineTests: XCTestCase {
         XCTAssertEqual(tapped("- [ ] Done.", whole: "{quote:1}- [ ] Done.", offset: 9), [nil])
     }
 
+    // MARK: Text above a proposal card (PR #854 review)
+
+    /// What a tap on each task item above the card names, as `ThreadView`
+    /// renders it: the trimmed text above the card, counted over the entry.
+    private func tappedAboveCard(_ entry: String) -> [Ref?] {
+        let before = ProposalParser.splitProposalText(entry, shareOnly: true).before
+        guard let offset = ProposalParser.beforeOffset(before, in: entry) else { return [] }
+        return tapped(before, whole: entry, offset: offset)
+    }
+
+    private let split = [
+        "## Morning", "- [ ] Stretch", "- [ ] Done.", "",
+        ":::share", "A post for later", ":::", "",
+        "## Evening", "- [ ] Done.",
+    ].joined(separator: "\n")
+
+    func testATickAboveTheCardCountsTheLinesBelowIt() {
+        XCTAssertEqual(tappedAboveCard(split), [Ref(key: "Stretch", occurrence: 0, count: 1), done(0, of: 2)])
+        let out = MarkdownEdits.toggleCheckbox(split, done(0, of: 2), currentChecked: false)
+        XCTAssertEqual(changedLines(split, out), [2])
+    }
+
+    func testThePlusAboveTheCardAddsBelowThatRow() {
+        guard let ref = tappedAboveCard(split)[1] else { return XCTFail("not named") }
+        let out = MarkdownEdits.insertItemAfter(split, afterItemText: ref.key, newText: "Coffee",
+                                                occurrence: ref.occurrence, count: ref.count)
+        XCTAssertEqual(out, split.replacingOccurrences(of: "- [ ] Done.\n\n:::share", with: "- [ ] Done.\n- [ ] Coffee\n\n:::share"))
+    }
+
+    func testALabelInsideTheShareBlockCountsToo() {
+        let inBlock = split.replacingOccurrences(of: "A post for later", with: "A post for later\n- [ ] Done.")
+        XCTAssertEqual(tappedAboveCard(inBlock)[1], done(0, of: 3))
+        let out = MarkdownEdits.toggleCheckbox(inBlock, done(0, of: 3), currentChecked: false)
+        XCTAssertEqual(changedLines(inBlock, out), [2])
+    }
+
+    func testAnIndentedFirstLineLostToTheTrimIsStillNamed() {
+        let indented = "\n  - [ ] Done.\n- [ ] Done.\n\n:::share\nA post\n:::\n\n- [ ] Done."
+        XCTAssertEqual(tappedAboveCard(indented), [done(0, of: 3), done(1, of: 3)])
+        XCTAssertEqual(MarkdownEdits.toggleCheckbox(indented, done(0, of: 3), currentChecked: false),
+                       indented.replacingOccurrences(of: "  - [ ] Done.", with: "  - [x] Done."))
+    }
+
     // MARK: Todo page
 
     func testTodoItemsCarryTheirLine() {

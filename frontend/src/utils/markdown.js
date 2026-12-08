@@ -136,16 +136,18 @@ export function toggleCheckbox(content, itemText, currentChecked, occurrence, co
  *   text      the string MarkdownBody was given; `rendered` differs from it
  *             only when normalizeLinkedImages repaired a broken image link
  *   whole     the whole text a tick edits; `text` is a piece of it starting
- *             at offset `offset` (QuotedContent renders the pieces between
- *             quotes as separate bodies)
+ *             at offset `offset`: QuotedContent renders the pieces between
+ *             quotes as separate bodies, and an entry with a proposal card
+ *             shows only its (trimmed) text above the card with ticks
  *
- * A line is in the map only when the same line, starting at the same place,
- * is a checklist line of `whole`; the key, occurrence and count are then
- * those of `whole`, counted over all of it. A piece that begins in the
- * middle of a line leaves that line out; a piece that ends in the middle of
- * a checklist line (a quote after its label) names the whole line. If the
- * repair changed which checklist lines `rendered` has, the map is empty: no
- * line can be named for sure.
+ * A line is in the map only when a checklist line of `whole` has its "-" at
+ * the same place and goes on with the same text; the key, occurrence and
+ * count are then those of `whole`, counted over all of it. The piece's line
+ * may lack indent the whole line has (a trimmed first line). A piece that
+ * begins in the middle of a line after other text leaves that line out; a
+ * piece that ends in the middle of a checklist line (a quote after its
+ * label) names the whole line. If the repair changed which checklist lines
+ * `rendered` has, the map is empty: no line can be named for sure.
  */
 export function checklistRefs(rendered, text = rendered, whole = text, offset = 0) {
   const refs = new Map();
@@ -154,10 +156,12 @@ export function checklistRefs(rendered, text = rendered, whole = text, offset = 
   const own = rendered === text ? shown : checklistLines(text);
   if (own.length !== shown.length || own.some((l, k) => l.key !== shown[k].key)) return refs;
   const docLines = whole === text && offset === 0 ? own : checklistLines(whole);
-  const byStart = new Map(docLines.map((l) => [l.start, l]));
+  const byMarker = new Map(docLines.map((l) => [l.marker, l]));
+  // A line from its "-" on.
+  const fromMarker = (l) => l.line.slice(l.marker - l.start);
   own.forEach((l, k) => {
-    const d = byStart.get(offset + l.start);
-    if (d && d.line.startsWith(l.line)) {
+    const d = byMarker.get(offset + l.marker);
+    if (d && fromMarker(d).startsWith(fromMarker(l))) {
       refs.set(shown[k].marker, { key: d.key, occurrence: d.occurrence, count: d.count });
     }
   });

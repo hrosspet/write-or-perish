@@ -227,6 +227,18 @@ describe('checklistRefs', () => {
     expect(checklistRefs(parts[6], parts[6], whole, startOf(6)).size).toBe(0);
   });
 
+  test('the trimmed text above a proposal card counts over the whole entry', () => {
+    const whole = '\n  - [ ] Done.\n- [ ] Done.\n\n:::share\n- [ ] Done.\n:::\n\n- [ ] Done.';
+    const above = '- [ ] Done.\n- [ ] Done.';
+    const refs = checklistRefs(above, above, whole, whole.indexOf(above));
+    // The first line lost its indent to the trim and is still named.
+    expect([...refs.entries()]).toEqual([
+      [0, { key: 'Done.', occurrence: 0, count: 4 }],
+      [12, { key: 'Done.', occurrence: 1, count: 4 }],
+    ]);
+    expect(toggleCheckbox(whole, 'Done.', false, 0, 4)).toBe(whole.replace('  - [ ] Done.', '  - [x] Done.'));
+  });
+
   test('a repaired image link: positions in the repaired text, lines of the stored one', () => {
     const stored = '[\n\n![a](https://example.com/a.png)\n\n](https://example.com)\n- [ ] Done.\n- [ ] Done.';
     const repaired = '[![a](https://example.com/a.png)](https://example.com)\n- [ ] Done.\n- [ ] Done.';
