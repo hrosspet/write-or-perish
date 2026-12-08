@@ -27,7 +27,7 @@ PUBLIC_PROVENANCES = ("prefill_ca", "prefill_x")
 PREFILL_ORIGIN = "twitter"
 
 
-def entries_public_only(user, public_privacy=True):
+def entries_public_only(user, public_privacy=True, prompts=True):
     """Whether every entry a build can read for this user is public:
 
     - each entry of the user (their own and the AI replies they own,
@@ -42,7 +42,10 @@ def entries_public_only(user, public_privacy=True):
 
     A user with no entries is not public-only. ``public_privacy=False``
     counts only fetched entries as public (the backfill's reading of the
-    writing before this rule existed)."""
+    writing before this rule existed). ``prompts=False`` leaves the last
+    rule out: the intentions run asks only whether the writing it reads is
+    tweets alone, to choose the wording of its prompts
+    (utils/intentions_windows.tweets_only), never which model reads it."""
     from backend.utils.cohort import LOORE_PROMPT_WRITER, made_ahead_node_ids
     from backend.utils.privacy import PrivacyLevel
     mine = or_(Node.user_id == user.id, Node.human_owner_id == user.id)
@@ -82,6 +85,8 @@ def entries_public_only(user, public_privacy=True):
             other, other.parent_id == Node.id).filter(
             mine, owner != user.id).first():
         return False
+    if not prompts:
+        return True
     return UserPrompt.query.filter(
         UserPrompt.user_id == user.id,
         UserPrompt.generated_by != LOORE_PROMPT_WRITER).first() is None

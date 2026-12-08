@@ -1,13 +1,14 @@
-"""Intentions run on the user's own model, never another provider's.
+"""Intentions are written on the user's own model, never another
+provider's.
 
 They were pinned to Opus 4.8 for every user, so OpenAI users' intentions
-ran on Anthropic. Now every way in (the admin button's batch and sync
-runs, the poller's collect and resubmit, the backfill script) uses the
-model the user's other background work runs on (default_model_for),
-priced at its provider's rates. "A user's model is theirs" (Peter,
-2026-10-02): no provider switch, not even as a fallback. No real LLM is
-called: the `wired` fixture mocks the export, the count, the batch
-submit and the completion."""
+ran on Anthropic. Now every way in (a run's merge, A.161; the poller's
+collect of a batch of the earlier path; the backfill script) uses the
+model the user's other background work runs on (default_model_for,
+through tasks/intentions.model_for_user), priced at its provider's
+rates. "A user's model is theirs" (Peter, 2026-10-02): no provider
+switch, not even as a fallback. The windows' model of a run:
+test_letter_drafts_intentions_runs.py. No real LLM is called."""
 import importlib
 import sys
 from unittest.mock import MagicMock
@@ -16,7 +17,7 @@ import pytest
 
 from backend.tests.test_twitter_import import app, _make_user, _db  # noqa: F401
 from backend.tests.test_intentions_task import wired  # noqa: F401
-from backend.models import UserArtifact, APICostLog, ProfileBatchJob
+from backend.models import UserArtifact, APICostLog
 
 
 @pytest.fixture
@@ -39,63 +40,22 @@ def _item(u, **extra):
 
 # ── Which model ────────────────────────────────────────────────────────────
 
-def test_an_openai_user_is_submitted_to_openai_on_their_model(app, wired, it):  # noqa: F811
+def test_an_openai_user_is_written_on_their_openai_model(app, wired, it):  # noqa: F811
     u = _openai_user("oa_batch")
-    kind, ref = it.start_infer_intentions_impl(u.id)
-    assert kind == "batch"
-    assert list(wired[0]) == ["openai"]
-    req = wired[0]["openai"][0]
-    assert req["model_id"] == "gpt-6.2-astra" and req["api_model"] == "gpt-6.2-astra"
-    # Room for reasoning and the answer, as the other background jobs.
-    assert req["max_tokens"] == 32000
-    assert ref["provider_key"] == "openai:gpt-6.2-astra"
-    job = ProfileBatchJob.query.filter_by(batch_id=ref["batch_id"]).one()
-    assert job.provider_key == "openai:gpt-6.2-astra"
-    assert job.items[0]["model_id"] == "gpt-6.2-astra"
-    # A 500k-token prompt is sent whole: the whole archive is read, over
-    # the 272k price tier (no shrink, the full cap).
-    assert ref["item"]["budget"] == 1_000_000
-
-
-def test_an_openai_prompt_is_sized_to_openais_input_ceiling(app, wired, it, monkeypatch):  # noqa: F811
-    """950k counted tokens fit Opus 5.5's window but not GPT-6.2 Astra's
-    922k input ceiling, so only the OpenAI run shrinks."""
-    import backend.llm_providers as lp
-    import backend.tasks.recent_context as rc
-    monkeypatch.setattr(rc, "_count_total_eligible_tokens", lambda uid: 900_000)
-    counts = []
-
-    def count(model_id, messages, keys):
-        counts.append(model_id)
-        return 950_000 if len(counts) == 1 else 800_000
-    monkeypatch.setattr(lp.LLMProvider, "count_tokens", staticmethod(count))
-    u = _openai_user("oa_ceiling")
-    _kind, ref = it.start_infer_intentions_impl(u.id)
-    assert counts == ["gpt-6.2-astra", "gpt-6.2-astra"]
-    # min(1M, 900k corpus) * 922k / 950k * 0.99 ≈ 865k
-    assert 850_000 < ref["item"]["budget"] < 880_000
-
-    counts.clear()
-    claude = _make_user("claude_ceiling")
-    _db.session.commit()
-    _kind, ref = it.start_infer_intentions_impl(claude.id)
-    assert counts == ["claude-opus-5.5"]          # 950k < 968k: fits at once
-    assert ref["item"]["budget"] == 1_000_000
+    assert it.model_for_user(u) == "gpt-6.2-astra"
 
 
 def test_no_saved_model_runs_on_llm_name(app, wired, it):  # noqa: F811
     u = _make_user("no_pref")
     _db.session.commit()
-    it.start_infer_intentions_impl(u.id)
-    assert wired[0]["anthropic"][0]["model_id"] == "claude-opus-5.5"
+    assert it.model_for_user(u) == "claude-opus-5.5"
 
 
 def test_a_retired_anthropic_model_runs_on_llm_name(app, wired, it):  # noqa: F811
     """Opus 4.8 (the old pin) saved as the preference, now deprecated: the
     same provider's LLM_NAME, as for the user's other background work."""
     u = _openai_user("old_claude", model="claude-opus-4.8")
-    it.start_infer_intentions_impl(u.id)
-    assert wired[0]["anthropic"][0]["model_id"] == "claude-opus-5.5"
+    assert it.model_for_user(u) == "claude-opus-5.5"
 
 
 # Provider of each test model (test_intentions_task.MODELS).
@@ -104,57 +64,21 @@ MODEL_PROVIDER = {"claude-opus-5.5": "anthropic", "claude-opus-4.8": "anthropic"
                   "gpt-5.5": "openai"}
 
 
-def test_a_retired_openai_model_never_moves_the_run_to_anthropic(app, wired, it, monkeypatch):  # noqa: F811
+def test_a_retired_openai_model_never_moves_the_run_to_anthropic(app, wired, it):  # noqa: F811
     """GPT-5.5 saved, now deprecated, while LLM_NAME is Anthropic's. Where
-    default_model_for falls back to LLM_NAME, the run is refused before
-    anything is built or sent; where it gives the provider's own
-    replacement (#555), the run goes there. Never to Anthropic, in batch
-    or sync mode."""
-    import backend.llm_providers as lp
-    calls = []
-    monkeypatch.setattr(lp.LLMProvider, "get_completion", staticmethod(
-        lambda model_id, messages, keys, **kw: calls.append(model_id) or {
-            "content": "# Endorsed\n- x", "input_tokens": 10,
-            "output_tokens": 1, "total_tokens": 11}))
+    default_model_for falls back to LLM_NAME, the model is refused (the
+    run then refuses before anything is read or sent); where it gives the
+    provider's own replacement (#555), that one. Never Anthropic's."""
     u = _openai_user("old_gpt", model="gpt-5.5")
-    refused = 0
-    for run in (it.start_infer_intentions_impl, it.run_infer_intentions_sync_impl):
-        try:
-            run(u.id)
-        except RuntimeError as e:
-            assert "another provider's model" in str(e)
-            refused += 1
-    sent = [r["model_id"] for by in wired for reqs in by.values() for r in reqs]
-    sent += calls
-    assert all(MODEL_PROVIDER[m] == "openai" for m in sent), sent
-    assert len(sent) + refused == 2
-    assert all(log.model_id != "claude-opus-5.5" for log in APICostLog.query.all())
+    try:
+        model_id = it.model_for_user(u)
+    except RuntimeError as e:
+        assert "another provider's model" in str(e)
+    else:
+        assert MODEL_PROVIDER[model_id] == "openai"
 
 
-# ── Sync runs and collected batches are saved and priced as what ran ──────
-
-def test_sync_run_calls_and_prices_the_users_openai_model(app, wired, it, monkeypatch):  # noqa: F811
-    import backend.llm_providers as lp
-    calls = []
-    monkeypatch.setattr(lp.LLMProvider, "get_completion", staticmethod(
-        lambda model_id, messages, keys, **kw: calls.append((model_id, kw)) or {
-            "content": "# Endorsed\n- Y", "total_tokens": 502_000,
-            "input_tokens": 500_000, "output_tokens": 2_000}))
-    u = _openai_user("oa_sync")
-    stages = []
-    saved = it.run_infer_intentions_sync_impl(u.id, progress=stages.append)
-    assert calls == [("gpt-6.2-astra", {"max_tokens": 32000, "user_id": u.id,
-                                        "one_shot": True})]
-    assert "gpt-6.2-astra" in stages[0]
-    assert saved["model_id"] == "gpt-6.2-astra" and saved["version"] == 1
-    log = APICostLog.query.filter_by(user_id=u.id).one()
-    assert log.model_id == "gpt-6.2-astra"
-    # Over 272k input: the whole request at 2x input and 1.5x output.
-    assert log.cost_microdollars == int(500_000 * 16.0 + 2_000 * 60.0)
-    art = UserArtifact.query.filter_by(user_id=u.id, kind="intentions").one()
-    assert art.generated_by == "gpt-6.2-astra"
-    assert wired == []
-
+# ── Collected batches are saved and priced as what ran ────────────────────
 
 def test_collected_batch_is_priced_as_the_model_it_ran_on(app, wired, it):  # noqa: F811
     """The item's model, not the user's model at collect time: the user
@@ -182,25 +106,6 @@ def test_a_refused_openai_result_logs_the_openai_model(app, wired, it):  # noqa:
             "input_tokens": 100_000, "output_tokens": 32_000})
     assert "model=gpt-6-astra" in str(ei.value)
     assert APICostLog.query.filter_by(user_id=u.id).one().model_id == "gpt-6-astra"
-
-
-def test_a_resubmit_runs_on_the_users_model_now(app, wired, it, monkeypatch):  # noqa: F811
-    """A failed item from the pinned days (no model_id, Opus 4.8) of a
-    user on OpenAI: the one resubmit goes to their OpenAI model."""
-    from datetime import datetime
-    u = _openai_user("oa_resubmit")
-    job = ProfileBatchJob(provider_key="anthropic", batch_id="b-old",
-                          status="pending", items=[_item(u)],
-                          submitted_at=datetime.utcnow())
-    _db.session.add(job)
-    _db.session.commit()
-    monkeypatch.setattr(it, "_failed_item_tokens", lambda pk, bid, cid, keys: (None, None))
-    it.handle_failed_intentions_item(u, job.items[0], job, {})
-    assert list(wired[0]) == ["openai"]
-    new = ProfileBatchJob.query.filter(ProfileBatchJob.batch_id != "b-old").one()
-    assert new.provider_key == "openai:gpt-6.2-astra"
-    assert new.items[0]["model_id"] == "gpt-6.2-astra"
-    assert new.items[0]["resubmitted"] is True
 
 
 # ── Limits ──────────────────────────────────────────────────────────────────

@@ -382,11 +382,13 @@ def stubs(monkeypatch):
         return {"queued": True}
     patch(LD, "_start_profile", start_profile)
 
-    def dispatch_render(draft_id, run_id, part):
-        s["intentions"](draft_id, part)
+    def dispatch_render(run_id, part):
+        s["intentions"](run_id, part)
         return f"task-render-{part}"
     patch(IW, "_dispatch_render", dispatch_render)
     patch(LD, "_task_state",
+          lambda tid: s["task_states"].get(tid, ("PENDING", None)))
+    patch(IW, "_task_state",
           lambda tid: s["task_states"].get(tid, ("PENDING", None)))
     patch(LD, "_chain_continues", lambda user, latest: False)
     patch(LD, "_input_tokens", lambda messages, key: s["tokens"])
@@ -503,6 +505,20 @@ def _prepared(tweets=2, intentions=True):
                         title="Profile Generation", generated_by="default")
     prompt.set_content("x")
     _db.session.add(prompt)
+    _db.session.commit()
+    return user
+
+
+def _prepared_public(**kw):
+    """A prepared account whose writing a profile pass reads as public
+    only (profile_providers.writing_is_public_only): its profile rows
+    record pre-filled tweets as their only source and no prompt row is
+    there. The profile's rule reads its intentions windows with GPT-6
+    Luna (A.161)."""
+    user = _prepared(**kw)
+    UserPrompt.query.filter_by(user_id=user.id).delete()
+    for p in UserProfile.query.filter_by(user_id=user.id).all():
+        p.source_origin_stats = {"twitter": {"nodes": 2, "tokens": 20}}
     _db.session.commit()
     return user
 
@@ -893,7 +909,7 @@ def test_without_material_the_load_opens_an_account(app, stubs, monkeypatch):
 
 def test_tweets_profile_and_intentions_steps(app, stubs):
     cid = _cohort()
-    user = _prepared()
+    user = _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
     c = _client(app, "peter")
     url = f"{_base(cid)}/{did}"
@@ -911,8 +927,12 @@ def test_tweets_profile_and_intentions_steps(app, stubs):
     assert d["steps"]["profile"]["state"] == "running"
     user = _db.session.get(User, user.id)
     user.profile_needs_full_regen = False
+    # A build that read pre-filled tweets alone says so, which keeps the
+    # account public-only for the profile's rule.
     new = UserProfile(user_id=user.id, generated_by="claude-opus-5.5",
                       generation_type="integration",
+                      source_origin_stats={"twitter": {"nodes": 2,
+                                                       "tokens": 20}},
                       created_at=datetime.utcnow() + timedelta(seconds=5))
     new.set_content(PROFILE)
     _db.session.add(new)
@@ -921,8 +941,10 @@ def test_tweets_profile_and_intentions_steps(app, stubs):
         "done"
 
     d = c.post(f"{url}/steps/intentions").get_json()["draft"]
-    # Read in windows (#846): the step runs and its task is queued.
-    assert stubs["intentions"].items == [((did, 0), {})]
+    # Read in windows (#846): the account's run starts (A.161), the step
+    # names it, and its task is queued.
+    run_id = _db.session.get(LetterDraft, did).steps["intentions"]["run"]
+    assert stubs["intentions"].items == [((run_id, 0), {})]
     step = d["steps"]["intentions"]
     assert step["state"] == "running" and step["phase"] == "rendering"
     assert step["models"] == {"windows": "gpt-6-luna",
@@ -1567,19 +1589,29 @@ def _iw():
 
 
 def _start_windows(app, cid, did):
-    """Step 5 started on the screen; returns the run's id."""
+    """Step 5 started on the screen; returns the id of the run its step
+    names (A.161)."""
     r = _client(app, "peter").post(f"{_base(cid)}/{did}/steps/intentions")
     assert r.status_code == 202, r.get_json()
-    return _db.session.get(LetterDraft, did).steps["intentions"]["run_id"]
+    return _db.session.get(LetterDraft, did).steps["intentions"]["run"]
+
+
+def _run(did):
+    from backend.models import IntentionsRun
+    run_id = _db.session.get(LetterDraft, did).steps["intentions"]["run"]
+    return _db.session.get(IntentionsRun, run_id)
 
 
 def _istep(did):
-    return dict(_db.session.get(LetterDraft, did).steps["intentions"])
+    """The run of the draft's step 5: its details and its state."""
+    run = _run(did)
+    _db.session.refresh(run)
+    return dict(run.details or {}, state=run.state)
 
 
 def _windows_sent(app, cid, did, stubs):
     run_id = _start_windows(app, cid, did)
-    outcome = _iw().render(did, run_id, 0)
+    outcome = _iw().render(run_id, 0)
     assert outcome == "sent", _istep(did).get("error")
     return run_id
 
@@ -1595,21 +1627,21 @@ def test_intentions_are_read_in_windows_merged_once_and_saved(
         app, stubs, tweets):
     tweets.rows = _Tweets(300).rows
     cid = _cohort()
-    user = _prepared()
+    user = _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
     c = _client(app, "peter")
     url = f"{_base(cid)}/{did}"
     run_id = _start_windows(app, cid, did)
     shown = c.get(url).get_json()["draft"]["steps"]["intentions"]
-    # The screen sees states, sentences and models, never the ids, the
-    # dates or the confirmation.
+    # The screen sees states, sentences and models, never the ids or the
+    # dates.
     assert set(shown) <= {"state", "started_at", "finished_at", "note",
                           "error", "path", "phase", "models", "cost_usd"}
-    assert _iw().render(did, run_id, 0) == "sent"
+    assert _iw().render(run_id, 0) == "sent"
 
     # The windows: the profile planner's equal split at GPT-6 Luna's cap,
-    # in one Batch submission to OpenAI (Peter's choice for this step,
-    # whatever the account's provider), one request each.
+    # in one Batch submission to OpenAI (the profile's rule for writing
+    # that is public only, A.161), one request each.
     [sent] = stubs["window_batches"]
     assert sent["key"] == "openai:gpt-6-luna"
     reqs = sent["requests"]
@@ -1679,7 +1711,7 @@ def test_intentions_are_read_in_windows_merged_once_and_saved(
     merge_row = APICostLog.query.filter_by(
         request_type="intentions_infer").one()
     assert merge_row.model_id == "claude-opus-5.5"
-    assert ((["msgbatch_merge_1"], "letter_intentions"), {}) in \
+    assert ((["msgbatch_merge_1"], "intentions_run"), {}) in \
         stubs["deleted"].items
     # The cost on the step: every window and the merge, at batch prices.
     total = sum(r.cost_microdollars for r in rows) + \
@@ -1691,58 +1723,66 @@ def test_intentions_are_read_in_windows_merged_once_and_saved(
         ld.build_input(user, HANDLE)[0]
 
 
-@pytest.mark.parametrize("account", ["public_only", "from_the_bucket"])
-def test_every_prepared_accounts_windows_are_read_on_luna(app, stubs, tweets,
-                                                          account):
+@pytest.mark.parametrize("account,rows,windows", [
+    # Public-only as a profile pass decides it (writing_is_public_only):
+    # GPT-6 Luna, as the experiment read its windows.
+    ("public_only", (40, 1000), "gpt-6-luna"),
+    # Loaded from the bucket: private for the profile's model choice
+    # (#687), so its own provider's models read it (A.161): the account's
+    # chat model when it all fits one window of it, else Haiku 5.5.
+    ("from_the_bucket", (40, 1000), "claude-opus-5.5"),
+    ("from_the_bucket", (400, 5_000), "claude-haiku-5.5"),
+])
+def test_the_windows_model_follows_the_profiles_rule(app, stubs, tweets,
+                                                     account, rows, windows):
     from backend.tasks import profile_windows as pw
-    tweets.rows = _Tweets(40).rows
+    tweets.rows = _Tweets(*rows).rows
     cid = _cohort()
-    user = _prepared()
-    if account == "public_only":
-        # Public-only as a profile pass decides it (writing_is_public_only):
-        # no prompt row, profile rows that read pre-filled tweets alone.
-        UserPrompt.query.filter_by(user_id=user.id).delete()
-        for p in UserProfile.query.filter_by(user_id=user.id).all():
-            p.source_origin_stats = {"twitter": {"nodes": 2, "tokens": 20}}
-    else:
-        # Loaded from the bucket: private for the profile's model choice
-        # (#687), which stays so; this step reads it on Luna all the same
-        # (Peter, 2026-12-07).
+    user = (_prepared_public() if account == "public_only"
+            else _prepared())
+    if account == "from_the_bucket":
         user.profile_private_read = True
-    _db.session.commit()
-    profile_models = pw.profile_models_for(
-        user, cross=pw.cross_provider_allowed(user))
-    assert profile_models.version == (
-        "gpt-6-luna" if account == "public_only" else "claude-haiku-5.5")
+        _db.session.commit()
+    assert pw.cross_provider_allowed(user) is (account == "public_only")
     did = _find(app, cid).get_json()["draft"]["id"]
     _windows_sent(app, cid, did, stubs)
-    [sent] = stubs["window_batches"]
-    assert sent["key"] == "openai:gpt-6-luna"
-    assert {r["api_model"] for r in sent["requests"]} == {"gpt-6-luna"}
-    assert _istep(did)["models"] == {"windows": "gpt-6-luna",
+    sent = stubs["window_batches"]
+    keys = {b["key"] for b in sent}
+    assert keys == ({"openai:gpt-6-luna"} if account == "public_only"
+                    else {"anthropic"})
+    assert {r["model_id"] for b in sent for r in b["requests"]} == {windows}
+    assert _istep(did)["models"] == {"windows": windows,
                                      "merge": "claude-opus-5.5"}
     ld.poll()
     # The merge on the account's own model, never switched.
     [merge] = [s for s in stubs["submitted"]
                if s["custom_id"].startswith("intm-")]
     assert merge["api_model"] == "claude-opus-5-5"
-    # An OpenAI batch's files go once it has been read.
-    assert stubs["files_deleted"] == ["file-winbatch_1"]
+    if account == "public_only":
+        # An OpenAI batch's files go once it has been read.
+        assert stubs["files_deleted"] == ["file-winbatch_1"]
+    else:
+        # Nothing of a private account went to OpenAI.
+        assert not [s for s in stubs["submitted"]
+                    if s.get("provider") == "openai"]
 
 
-def test_an_openai_account_stays_with_openai(app, stubs, tweets):
+@pytest.mark.parametrize("public", [True, False])
+def test_an_openai_account_stays_with_openai(app, stubs, tweets, public):
     tweets.rows = _Tweets(40).rows
     cid = _cohort()
-    user = _prepared()
+    user = _prepared_public() if public else _prepared()
     user.preferred_model = "gpt-6.2-astra"
     _db.session.commit()
     did = _find(app, cid).get_json()["draft"]["id"]
     _windows_sent(app, cid, did, stubs)
-    # The windows on GPT-6 Luna as for every account, the merge on its
-    # own model.
+    # The windows on GPT-6 Luna for public-only writing, else on the
+    # account's own chat model (all of it fits one window); the merge on
+    # its own model.
+    windows = "gpt-6-luna" if public else "gpt-6.2-astra"
     [sent] = stubs["window_batches"]
-    assert sent["key"] == "openai:gpt-6-luna"
-    assert _istep(did)["models"] == {"windows": "gpt-6-luna",
+    assert sent["key"] == f"openai:{windows}"
+    assert _istep(did)["models"] == {"windows": windows,
                                      "merge": "gpt-6.2-astra"}
     ld.poll()
     [merge] = [s for s in stubs["submitted"]
@@ -1759,10 +1799,10 @@ def test_an_openai_account_stays_with_openai(app, stubs, tweets):
 
 
 @pytest.mark.parametrize("missing", ["key", "model", "deprecated"])
-def test_without_luna_the_step_is_refused_and_no_other_model_reads(
+def test_without_the_windows_model_the_step_is_refused(
         app, stubs, tweets, missing):
     cid = _cohort()
-    _prepared()
+    _prepared_public()
     if missing == "key":
         app.config["OPENAI_API_KEY"] = None
     elif missing == "model":
@@ -1775,7 +1815,11 @@ def test_without_luna_the_step_is_refused_and_no_other_model_reads(
     # No fallback to another model: the step does not run.
     assert r.status_code == 409, r.get_json()
     assert r.get_json()["code"] == "letter_provider"
-    assert r.get_json()["error"] == _iw().NO_WINDOW_MODEL
+    error = r.get_json()["error"]
+    assert error == (_iw().no_window_model("gpt-6-luna")
+                     if missing != "model" else
+                     "No model may read this account's windows (profile "
+                     "model 'gpt-6-luna' is not set up).")
     assert not stubs["intentions"].items
     assert "intentions" not in (_db.session.get(LetterDraft, did).steps
                                 or {})
@@ -1785,7 +1829,7 @@ def test_a_window_without_a_list_fails_the_step_and_logs_what_ran(
         app, stubs, tweets):
     tweets.rows = _Tweets(300).rows
     cid = _cohort()
-    _prepared()
+    _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
     _windows_sent(app, cid, did, stubs)
     missing = _istep(did)["windows"][1]["custom_id"]
@@ -1810,7 +1854,7 @@ def test_a_window_the_filter_blocked_is_not_read_and_the_merge_is_told(
         app, stubs, tweets):
     tweets.rows = _Tweets(300).rows
     cid = _cohort()
-    _prepared()
+    _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
     _windows_sent(app, cid, did, stubs)
     blocked = _istep(did)["windows"][0]["custom_id"]
@@ -1829,7 +1873,7 @@ def test_a_window_the_filter_blocked_is_not_read_and_the_merge_is_told(
 def test_a_merge_input_over_the_limit_is_not_sent(app, stubs, tweets):
     tweets.rows = _Tweets(40).rows
     cid = _cohort()
-    _prepared()
+    _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
     _windows_sent(app, cid, did, stubs)
     stubs["counted"] = 2_000_000
@@ -1843,7 +1887,7 @@ def test_a_merge_input_over_the_limit_is_not_sent(app, stubs, tweets):
 def test_an_account_someone_used_meanwhile_gets_no_list(app, stubs, tweets):
     tweets.rows = _Tweets(40).rows
     cid = _cohort()
-    user = _prepared()
+    user = _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
     _windows_sent(app, cid, did, stubs)
     ld.poll()
@@ -1866,14 +1910,20 @@ def test_a_prepared_list_without_its_token_count_is_replaced(app, stubs,
                                                              tweets):
     tweets.rows = _Tweets(40).rows
     cid = _cohort()
-    user = _prepared()
+    user = _prepared_public()
     art = UserArtifact.query.filter_by(user_id=user.id).one()
     art.tokens_used = 0   # loaded from the bucket without its token count
     _db.session.commit()
     did = _find(app, cid).get_json()["draft"]["id"]
     _windows_sent(app, cid, did, stubs)
-    assert _istep(did)["confirmed"]["version_id"] == art.id
     ld.poll()
+    # Nobody ever signed in to the account, so a list there is no
+    # person's own: the merge reads the window lists alone (A.161).
+    [merge] = [s for s in stubs["submitted"]
+               if s["custom_id"].startswith("intm-")]
+    assert not [m for m in merge["messages"] if m["content"][0][
+        "text"].startswith("Their own list")]
+    assert _istep(did)["merge"]["own_lists"] == 0
     _merge_done(stubs)
     ld.poll()
     assert _istep(did)["state"] == "done"
@@ -1886,7 +1936,7 @@ def test_a_prepared_list_without_its_token_count_is_replaced(app, stubs,
 def test_a_declined_or_empty_merge_saves_nothing(app, stubs, tweets):
     tweets.rows = _Tweets(40).rows
     cid = _cohort()
-    user = _prepared()
+    user = _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
     _windows_sent(app, cid, did, stubs)
     ld.poll()
@@ -1903,16 +1953,13 @@ def test_a_run_ends_after_its_timeout_and_what_is_out_is_cancelled(
         app, stubs, tweets):
     tweets.rows = _Tweets(40).rows
     cid = _cohort()
-    _prepared()
+    _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
     _windows_sent(app, cid, did, stubs)
     stubs["windows_ended"] = False
-    draft = _db.session.get(LetterDraft, did)
-    steps = dict(draft.steps)
-    steps["intentions"] = dict(steps["intentions"], started_at=(
-        datetime.utcnow() - _iw().STEP_TIMEOUT
-        - timedelta(minutes=1)).isoformat() + "Z")
-    draft.steps = steps
+    run = _run(did)
+    run.started_at = (datetime.utcnow() - _iw().STEP_TIMEOUT
+                      - timedelta(minutes=1))
     _db.session.commit()
     ld.poll()
     step = _istep(did)
@@ -1920,6 +1967,10 @@ def test_a_run_ends_after_its_timeout_and_what_is_out_is_cancelled(
     # The OpenAI batch is cancelled and its files deleted.
     assert stubs["dropped"] == ["winbatch_1"]
     assert step["batches"] == []
+    # The draft's step follows its run.
+    d = _db.session.get(LetterDraft, did)
+    assert d.steps["intentions"]["state"] == "failed"
+    assert "48 hours" in d.steps["intentions"]["error"]
 
 
 class AnthropicBatchDeletionRow:
@@ -1937,14 +1988,14 @@ def test_the_render_goes_on_in_a_new_task_when_its_budget_is_used(
     tweets.rows = _Tweets(300).rows
     app.config["PROFILE_WINDOW_RENDER_SECONDS"] = 0
     cid = _cohort()
-    _prepared()
+    _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
     run_id = _start_windows(app, cid, did)
     iw = _iw()
     part = 0
-    while iw.render(did, run_id, part) == "partial":
+    while iw.render(run_id, part) == "partial":
         part += 1
-        assert stubs["intentions"].items[-1] == ((did, part), {})
+        assert stubs["intentions"].items[-1] == ((run_id, part), {})
         assert _istep(did)["task_id"] == f"task-render-{part}"
     assert part >= 2
     step = _istep(did)
@@ -1956,14 +2007,14 @@ def test_the_render_goes_on_in_a_new_task_when_its_budget_is_used(
     assert sum(w["posts"] for w in windows) == 300
     assert all(a["cutoff"] == b["after"] for a, b in zip(windows, windows[1:]))
     # A part delivered twice does nothing.
-    assert iw.render(did, run_id, 0) == "stale"
+    assert iw.render(run_id, 0) == "stale"
 
 
 def test_deleting_the_draft_withdraws_its_intentions_batches(app, stubs,
                                                              tweets):
     tweets.rows = _Tweets(40).rows
     cid = _cohort()
-    _prepared()
+    _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
     _windows_sent(app, cid, did, stubs)
     r = _client(app, "peter").delete(f"{_base(cid)}/{did}")
@@ -1971,25 +2022,29 @@ def test_deleting_the_draft_withdraws_its_intentions_batches(app, stubs,
     assert stubs["dropped"] == ["winbatch_1"]
 
 
-def test_a_draft_deleted_while_its_windows_go_out_leaves_no_batch(
+def test_a_run_deleted_while_its_windows_go_out_leaves_no_batch(
         app, stubs, tweets, monkeypatch):
+    from sqlalchemy.orm import Session
+    from backend.models import IntentionsRun
     from backend.utils import llm_batch
     tweets.rows = _Tweets(40).rows
     cid = _cohort()
-    _prepared()
+    _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
     run_id = _start_windows(app, cid, did)
     stub = llm_batch.batch_submit
 
     def submit_then_delete(*a, **kw):
         out = stub(*a, **kw)
-        _db.session.delete(_db.session.get(LetterDraft, did))
-        _db.session.commit()
+        # The account's purge deletes the run while its slice goes out.
+        with Session(_db.engine) as elsewhere:
+            elsewhere.delete(elsewhere.get(IntentionsRun, run_id))
+            elsewhere.commit()
         return out
     _patch_all(monkeypatch, "backend.utils.llm_batch", "batch_submit",
                submit_then_delete)
     with pytest.raises(Exception):
-        _iw().render(did, run_id, 0)
+        _iw().render(run_id, 0)
     # Nobody will read the batch: it is cancelled, not left behind.
     assert stubs["dropped"] == ["winbatch_1"]
 
@@ -2000,7 +2055,7 @@ def test_deleting_the_account_withdraws_its_intentions_batches(
     cancelled = []
     up = _purge_stubs(monkeypatch, cancelled)
     cid = _cohort()
-    user = _prepared()
+    user = _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
     _windows_sent(app, cid, did, stubs)
     result = up.stop_in_flight(user.id)
@@ -2008,6 +2063,10 @@ def test_deleting_the_account_withdraws_its_intentions_batches(
     assert stubs["dropped"] == ["winbatch_1"]
     step = _istep(did)
     assert step["state"] == "failed" and step["batches"] == []
+    # The purge deletes the account's runs with its other rows.
+    from backend.models import IntentionsRun
+    up.purge_user_content(user.id)
+    assert IntentionsRun.query.filter_by(user_id=user.id).count() == 0
 
 
 def test_the_prompts_are_in_git_and_not_on_the_prompts_page():
@@ -2057,7 +2116,7 @@ def test_submit_waits_for_the_intentions_step_and_the_beat_ends_a_run_after(
         app, stubs, tweets):
     tweets.rows = _Tweets(40).rows
     cid = _cohort()
-    user = _prepared()
+    user = _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
     _generate(app, cid, did, stubs)
     _windows_sent(app, cid, did, stubs)
@@ -2085,21 +2144,21 @@ def test_submit_waits_for_the_intentions_step_and_the_beat_ends_a_run_after(
     _merge_done(stubs)
     ld.poll()
     assert _istep(did)["state"] == "done"
-    assert ((["msgbatch_merge_1"], "letter_intentions"), {}) in \
+    assert ((["msgbatch_merge_1"], "intentions_run"), {}) in \
         stubs["deleted"].items
     assert ld.drafts_at_work() == []
 
 
-def test_a_draft_deleted_while_its_merge_goes_out_and_the_pass_goes_on(
+def test_a_run_deleted_while_its_merge_goes_out_and_the_pass_goes_on(
         app, stubs, tweets, monkeypatch):
     from sqlalchemy.orm import Session
-    from backend.models import AnthropicBatchDeletion
+    from backend.models import AnthropicBatchDeletion, IntentionsRun
     from backend.utils import llm_batch
     tweets.rows = _Tweets(40).rows
     cid = _cohort()
-    _prepared()
+    _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
-    _windows_sent(app, cid, did, stubs)
+    run_id = _windows_sent(app, cid, did, stubs)
     # A second draft, in another cohort, with its letter's batch out: the
     # beat reaches it in the same pass.
     other_cid = _cohort()
@@ -2112,9 +2171,9 @@ def test_a_draft_deleted_while_its_merge_goes_out_and_the_pass_goes_on(
 
     def submit_then_delete(*a, **kw):
         out = stub(*a, **kw)
-        # The founder deletes the first draft while the merge goes out.
+        # The account's purge deletes the run while the merge goes out.
         with Session(_db.engine) as elsewhere:
-            elsewhere.delete(elsewhere.get(LetterDraft, did))
+            elsewhere.delete(elsewhere.get(IntentionsRun, run_id))
             elsewhere.commit()
         return out
     _patch_all(monkeypatch, "backend.utils.llm_batch",
@@ -2139,7 +2198,7 @@ def test_the_merge_is_never_sent_twice_when_its_record_fails(
     from backend.utils import anthropic_batch_deletion as abd
     tweets.rows = _Tweets(40).rows
     cid = _cohort()
-    _prepared()
+    _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
     _windows_sent(app, cid, did, stubs)
     real = abd.register
@@ -2147,7 +2206,7 @@ def test_the_merge_is_never_sent_twice_when_its_record_fails(
 
     def register(provider_key, batch_id, source, **kw):
         if batch_id == "msgbatch_merge_1" and source == \
-                abd.LETTER_INTENTIONS_SOURCE and not failed:
+                abd.INTENTIONS_RUN_SOURCE and not failed:
             failed.append(batch_id)
             raise OperationalError("INSERT", {}, Exception("connection lost"))
         return real(provider_key, batch_id, source, **kw)
@@ -2183,7 +2242,7 @@ def test_the_privacy_rule_and_models_are_checked_before_every_slice(
     # Every window its own slice, all in one part.
     app.config["PROFILE_BATCH_MAX_BYTES"] = 1
     cid = _cohort()
-    user = _prepared()
+    user = _prepared_public()
     uid = user.id
     did = _find(app, cid).get_json()["draft"]["id"]
     run_id = _start_windows(app, cid, did)
@@ -2199,7 +2258,7 @@ def test_the_privacy_rule_and_models_are_checked_before_every_slice(
         return out
     _patch_all(monkeypatch, "backend.utils.llm_batch", "batch_submit",
                submit_then_change)
-    assert _iw().render(did, run_id, 0) == "failed"
+    assert _iw().render(run_id, 0) == "failed"
     # One slice went out before the change; none after it.
     assert [b["id"] for b in stubs["window_batches"]] == ["winbatch_1"]
     step = _istep(did)
@@ -2214,7 +2273,7 @@ def test_the_merge_model_is_resolved_again_when_the_merge_is_sent(
         Config.SUPPORTED_MODELS["claude-fable-5.2"]
     tweets.rows = _Tweets(40).rows
     cid = _cohort()
-    user = _prepared()
+    user = _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
     _windows_sent(app, cid, did, stubs)
     assert _istep(did)["models"]["merge"] == "claude-opus-5.5"
@@ -2239,7 +2298,7 @@ def test_a_merge_model_of_another_provider_refuses_the_step(app, stubs,
                                                             tweets):
     tweets.rows = _Tweets(40).rows
     cid = _cohort()
-    user = _prepared()
+    user = _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
     _windows_sent(app, cid, did, stubs)
     # The account moves to OpenAI while its windows are out: the lists go

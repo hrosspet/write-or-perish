@@ -161,24 +161,36 @@ def _profile_backoff_map():
 
 def _intentions_status_map():
     """{user_id: {state, versions, last_created_at}} for the Users-tab
-    Profile column: "generating" while a kind="intentions" batch item is
-    pending (persisted ProfileBatchJob — survives restarts); "failed" when
-    the latest run gave up (overflow twice / batch error) or its output was
-    refused (cut off before any text, batch or sync — its cost row is
-    marked refused, #368) and no artifact version postdates it; "kept"
-    when the latest run's result was dropped because the user's version was
-    current (#412) and no version postdates that; else "complete" when at
-    least one intentions artifact version exists."""
-    from backend.models import ProfileBatchJob, UserArtifact
+    Profile column: "generating" while an intentions run is under way
+    (IntentionsRun, A.161: ``run`` carries its phase and start) or a
+    kind="intentions" batch of the earlier one-call path is pending
+    (``batch``); "failed" when the latest run ended without a list (a run's
+    failure, with its sentence as ``error``; a batch that gave up; an
+    output refused or cut off before any text, its cost row marked
+    refused, #368) and no artifact version postdates it; "kept" when the
+    latest run's list was not saved because the person saved their own
+    version while it was out (#412) and no version postdates that; else
+    "complete" when at least one intentions artifact version exists. A run
+    the admin cancelled changes nothing here."""
+    from backend.models import IntentionsRun, ProfileBatchJob, UserArtifact
+    from backend.utils import intentions_windows
     from backend.utils.intentions_versions import KEPT_USER_EDIT_REF
     from backend.utils.refusal_backoff import REFUSED_REF
     pending, ended = {}, {}
 
-    def run_ended(uid, when, state):
+    def run_ended(uid, when, state, error=None):
         # The latest run that ended without saving a version decides.
         if when is not None and (uid not in ended or ended[uid][0] < when):
-            ended[uid] = (when, state)
+            ended[uid] = (when, state, error)
 
+    runs = {}
+    for run in IntentionsRun.query.filter(IntentionsRun.state.in_(
+            ("running", "failed", "kept"))).order_by(IntentionsRun.id).all():
+        if run.state == "running":
+            runs[run.user_id] = intentions_windows.public_view(run)
+        else:
+            run_ended(run.user_id, run.finished_at, run.state,
+                      (run.details or {}).get("error"))
     for job in ProfileBatchJob.query.order_by(ProfileBatchJob.submitted_at).all():
         for item in job.items:
             if item.get("kind") != "intentions":
@@ -209,15 +221,22 @@ def _intentions_status_map():
     out = {uid: {"state": "complete", "versions": n,
                  "last_created_at": iso_utc(last)}
            for uid, n, last in rows}
-    for uid, (when, state) in ended.items():
+    for uid, (when, state, error) in ended.items():
         newer = last_artifact.get(uid)
         if newer is None or newer < when:
             entry = out.setdefault(uid, {"versions": 0, "last_created_at": None})
             entry["state"] = state
+            if error:
+                entry["error"] = error
     for uid, flight in pending.items():
         entry = out.setdefault(uid, {"versions": 0, "last_created_at": None})
         entry["state"] = "generating"
         entry["batch"] = flight   # so the row can show how long it's been in flight
+    for uid, view in runs.items():
+        entry = out.setdefault(uid, {"versions": 0, "last_created_at": None})
+        entry["state"] = "generating"
+        entry.pop("error", None)
+        entry["run"] = view
     return out
 
 
@@ -555,92 +574,61 @@ def queue_profile_build(user, force=False):
 @login_required
 @admin_required
 def infer_intentions_route(user_id):
-    """Generate the intentions artifact from a pre-filled account's public
-    tweets (public fork of the tested intentions_detection prompt; whole
-    corpus, newest-kept shrink loop).
+    """Make the account's intentions list as the profile is made (A.161,
+    utils/intentions_windows): its writing, tweets and private entries,
+    read in windows by the model the profile's rule chooses, then one
+    merge on the account's own model with the person's own versions of
+    the list at their dates. Through the Batch API; the beat moves the
+    run on, and the Users tab's Profile column shows it.
 
-    JSON body (all optional):
-      mode: "batch" (default; ~50% cheaper, collected by the poller,
-            can take hours) | "sync" (one synchronous call at full price,
-            saved within minutes — for when the person is waiting).
-      cancel_pending: true — cancel this user's in-flight intentions
-            batch first (provider-side + job row), then start the run.
-      replace_version_id, replace_changed_at: the version_id and
-            changed_at the 409 below named, sent after the admin confirmed
-            replacing that version in the dialog.
-    Returns {"task_id", "mode", "cancelled"} — poll
-    /admin/prefill/status/<task_id>.
+    Nothing of the person's is replaced, so nothing is asked: their own
+    versions go into the merge, and a version they save while the merge
+    is out is kept (the run's list is then not saved).
 
-    The user's edit wins (#412): when the current intentions version was
-    written by the user or a conversation, the run is refused with a 409
-    (code "intentions_edited") naming the version, who made it and when it
-    last changed, never its text, unless the body names that version and
-    that change. The run then carries the version's id and stored state,
-    which the task checks again at start and at save. Checked before
-    cancel_pending, so a refused click cancels nothing."""
+    JSON body (optional): cancel_pending: true — cancel this user's run
+    under way (and any batch of the earlier one-call path) first.
+    Returns 202 {"run_id", "run", "cancelled", "errors"}; 400 with the
+    refusal's code for an account set to no AI or that declined the tweet
+    seed; 409 {"error", "code"} when the run can't start ("intentions_
+    running" while another is under way, else "intentions_refused")."""
     user = User.query.get_or_404(user_id)
     refusal = _prefill_refusal_response(user)
     if refusal:
         return refusal
     data = request.get_json(silent=True) or {}
-    mode = data.get("mode") or "batch"
-    if mode not in ("batch", "sync"):
-        return jsonify({"error": "mode must be 'batch' or 'sync'."}), 400
-    from backend.utils.intentions_versions import (
-        changed_at, confirmation, protected_version)
-    kept = protected_version(user.id)
-    confirmed = None
-    if kept is not None:
-        replace_id = data.get("replace_version_id")
-        if not (replace_id == kept.id and not isinstance(replace_id, bool)
-                and data.get("replace_changed_at") == iso_utc(changed_at(kept))):
-            return _intentions_edited_response(kept)
-        confirmed = confirmation(kept)
-    from backend.tasks.intentions import infer_intentions, cancel_pending_intentions
+    if (data.get("mode") or "batch") != "batch":
+        return jsonify({
+            "error": ("Intentions are read in windows through the Batch "
+                      "API; there is no synchronous run."),
+            "code": "intentions_no_sync"}), 400
+    from backend.tasks.intentions import cancel_pending_intentions
+    from backend.utils import intentions_windows
     cancelled = {"cancelled": 0, "errors": []}
     if data.get("cancel_pending"):
         cancelled = cancel_pending_intentions(user.id)
-    task = infer_intentions.delay(user.id, mode, confirmed)
-    return jsonify({"task_id": task.id, "mode": mode, **cancelled}), 202
-
-
-def _intentions_edited_response(version):
-    """The 409 the admin panel shows as the "Replace their intentions?"
-    dialog (#412): that the user's version exists, how it came about and
-    when it last changed. Metadata only: admins never read the user's
-    text."""
-    from backend.utils.intentions_versions import changed_at, changed_by
-    by = changed_by(version)
-    what = {
-        "user": "edited their intentions",
-        "revert": "restored an earlier version of their intentions",
-        "conversation": "had their intentions updated in a conversation",
-    }[by]
-    last = changed_at(version)
-    when = f" on {last:%Y-%m-%d}" if last else ""
-    return jsonify({
-        "error": (f"This user {what}{when}. Inferring would replace "
-                  "their version."),
-        "code": "intentions_edited",
-        "version_id": version.id,
-        "changed_by": by,
-        "changed_at": iso_utc(last),
-    }), 409
+    try:
+        run = intentions_windows.start_run(user)
+    except intentions_windows.Refused as e:
+        db.session.rollback()
+        return jsonify({"error": str(e), "code": e.code, **cancelled}), 409
+    return jsonify({"run_id": run.id,
+                    "run": intentions_windows.public_view(run),
+                    **cancelled}), 202
 
 
 @admin_bp.route("/users/<int:user_id>/cancel_intentions", methods=["POST"])
 @login_required
 @admin_required
 def cancel_intentions_route(user_id):
-    """Cancel this user's in-flight intentions batch(es): provider-side
-    (best-effort — items already being processed may still bill) and the
-    persisted job row, so the poller never collects or resubmits it.
-    Returns {"cancelled": n, "errors": [..]}."""
+    """Cancel this user's intentions run under way (its batches cancelled
+    at the provider, best-effort: items already being processed may still
+    bill) and any batch of the earlier one-call path still pending, so
+    nothing of them is collected. Returns {"cancelled": n, "errors": [..]}."""
     User.query.get_or_404(user_id)
     from backend.tasks.intentions import cancel_pending_intentions
     result = cancel_pending_intentions(user_id)
     if not result["cancelled"]:
-        return jsonify({**result, "message": "No intentions batch is in flight."}), 200
+        return jsonify({**result, "message": "No intentions run is under way."}), 200
     return jsonify(result), 200
 
 

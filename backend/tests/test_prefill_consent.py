@@ -96,6 +96,17 @@ def _login(client, user_id):
         sess["_fresh"] = True
 
 
+def patch_intentions_start(monkeypatch, task):
+    """The admin's Infer intentions starts a run (utils/intentions_windows
+    .start_run, A.161), not a task: recorded on ``task.delay`` like the
+    other routes' tasks, and nothing is read or sent."""
+    from types import SimpleNamespace
+    from backend.utils import intentions_windows as iw
+    monkeypatch.setattr(iw, "start_run", lambda user, **kw: (
+        task.delay(user.id), SimpleNamespace(id=1))[1])
+    monkeypatch.setattr(iw, "public_view", lambda run: {"id": run.id})
+
+
 class TestPrefillConsent:
     def test_twitter_user_can_answer_yes(self, app, users):
         client = app.test_client()
@@ -152,8 +163,8 @@ class TestPrefillRefusal:
          "prefill_community_archive"),
         ("/api/admin/users/{id}/prefill-x", "backend.tasks.imports",
          "prefill_x_api"),
-        ("/api/admin/users/{id}/infer_intentions", "backend.tasks.intentions",
-         "infer_intentions"),
+        ("/api/admin/users/{id}/infer_intentions",
+         "backend.utils.intentions_windows", "start_run"),
     ]
 
     def _tasks(self, monkeypatch):
@@ -162,7 +173,11 @@ class TestPrefillRefusal:
         for _url, module, name in self.ROUTES:
             task = MagicMock()
             task.delay.return_value.id = "task-1"
-            monkeypatch.setattr(importlib.import_module(module), name, task)
+            if name == "start_run":
+                patch_intentions_start(monkeypatch, task)
+            else:
+                monkeypatch.setattr(importlib.import_module(module), name,
+                                    task)
             mocks[name] = task
         return mocks
 

@@ -12,11 +12,12 @@ that survives a page reload (``LetterDraft.steps``):
    the handle (the whitelist's function) when the bucket has nothing;
 3. tweets: brings in the newest tweets (the admin's "Pre-fill from CA");
 4. profile: updates the profile (the admin's "Build profile");
-5. intentions: infers intentions from the account's public posts read in
-   windows on GPT-6 Luna, then one merge on the account's own model
-   (utils/intentions_windows, #846); saved as the admin's "Infer
-   intentions" saves, which is unchanged. On by default in "Run steps
-   2-6" (Peter 2026-12-07, once it read in windows for cents a person);
+5. intentions: the same run as the admin's "Infer intentions" (utils/
+   intentions_windows, #846, A.161): the account's writing read in
+   windows by the model the profile's rule chooses (GPT-6 Luna for a
+   public-only account), then one merge on the account's own model; the
+   step names the run and follows it. On by default in "Run steps 2-6"
+   (Peter 2026-12-07, once it read in windows for cents a person);
 6. generate: the letter prompt (backend/prompts/first_letter.md) over the
    account's profile without its shadow map, its intentions when it has
    an inferred list, and its newest public tweets from the Community
@@ -510,9 +511,9 @@ def _step(draft, name):
 
 def fresh_steps(draft):
     """Read the draft's steps again and lock its row until the commit, so
-    a step the background work wrote meanwhile (the intentions windows'
-    task and the beat, utils/intentions_windows) is not written back with
-    an older copy. Call it right before changing ``steps``."""
+    a step the background work wrote meanwhile (the beat, the steps'
+    tasks) is not written back with an older copy. Call it right before
+    changing ``steps``."""
     db.session.refresh(draft, ["steps"], with_for_update=True)
 
 
@@ -698,13 +699,21 @@ def _start_profile(user):
     return body
 
 
-def _start_intentions(draft, user, confirmed=None):
+def _start_intentions(draft, user):
+    """The account's intentions run (utils/intentions_windows.start_run,
+    the admin's own), named on the draft's step, which follows it."""
     from backend.utils import intentions_windows as iw
     try:
-        return iw.start(draft, user, confirmed)
+        run = iw.start_run(user, letter_draft_id=draft.id)
     except iw.Refused as e:
         db.session.rollback()
-        raise LetterError(str(e), 409, "letter_provider")
+        raise LetterError(str(e), 409, "letter_busy"
+                          if e.code == "intentions_running"
+                          else "letter_provider")
+    fresh_steps(draft)
+    _new_step(draft, "intentions", "running", path=iw.PATH, run=run.id)
+    db.session.commit()
+    return run
 
 
 def _dispatch_generation(draft_id, run_id):
@@ -798,18 +807,13 @@ def start_profile(draft, admin_id=None):
 
 
 def start_intentions(draft, admin_id=None):
-    """Step 5: the intentions read in windows on GPT-6 Luna, then
-    merged on the account's model (utils/intentions_windows, #846). The
-    step is set running and its task queued; the beat moves it on."""
+    """Step 5: the account's intentions run, read in windows and merged
+    on the account's model (utils/intentions_windows, A.161), as the
+    admin's Infer intentions starts it, with this screen's privacy rule
+    on top (the run checks source_refusal too). The step names the run;
+    the beat moves the run on and the step follows it."""
     user = _guard(draft, "intentions")
-    from backend.utils.intentions_versions import (
-        confirmation, protected_version)
-    # A list no inference run wrote (a prepared one without its token
-    # count): no person wrote it either (_guard), so it may be replaced;
-    # the run carries the confirmation the admin's route asks for, and the
-    # save checks it again (the user's edit wins).
-    kept = protected_version(user.id)
-    _start_intentions(draft, user, confirmation(kept) if kept else None)
+    _start_intentions(draft, user)
     return draft
 
 
@@ -962,18 +966,43 @@ def _profile_running(draft, step):
     return step
 
 
+RUN_ENDINGS = {
+    "kept": "A version a person saved is current, so it was kept and this "
+            "run's list was not saved.",
+    "cancelled": "The run was cancelled on the Users tab.",
+}
+
+
 def _refresh_intentions(draft, step, user):
-    """A run read in windows (utils/intentions_windows) is moved on by
-    the beat alone, which makes the provider calls; nothing to do here.
-    A run of the earlier path (one call through the admin's task, started
-    before #846): done when an inferred intentions version was saved
-    since the step started; failed when the task failed, or the run ended
-    without one."""
+    """The run the step names (utils/intentions_windows, A.161) is moved
+    on by the beat alone, which makes the provider calls; the step follows
+    its state: done with its note, or failed with its sentence. A step
+    read in windows from before A.161 (its work on the draft) is ended
+    with its batches dropped. A run of the earliest path (one call through
+    the admin's task, started before #846): done when an inferred
+    intentions version was saved since the step started; failed when the
+    task failed, or the run ended without one."""
     from backend.models import ProfileBatchJob
+    from backend.utils import intentions_windows as iw
     from backend.utils.intentions_versions import is_inferred
-    from backend.utils.intentions_windows import is_windows_step
-    if is_windows_step(step):
-        return step
+    if iw.is_windows_step(step):
+        if iw.legacy_step(step):
+            iw.drop_batches(step)
+            _put_step(draft, "intentions", batches=[], merge=None)
+            return _settle(draft, "intentions", "failed", error=iw.LEGACY)
+        run = iw.run_of_step(step)
+        if run is None:
+            return _settle(draft, "intentions", "failed",
+                           error="The run is gone.")
+        if run.state == iw.RUNNING:
+            return step
+        details = run.details or {}
+        if run.state == "done":
+            return _settle(draft, "intentions", "done",
+                           note=details.get("note"))
+        return _settle(draft, "intentions", "failed", error=(
+            details.get("error") or RUN_ENDINGS.get(run.state)
+            or "The run ended without an intentions list."))
     if user is None:
         return _settle(draft, "intentions", "failed", error=NO_ACCOUNT)
     since = _started(step)
@@ -1270,13 +1299,13 @@ def withdraw_batch(draft):
     """A batch still out for *draft* that nobody will collect (the draft
     is deleted): cancelled at Anthropic (best effort; an item that ran
     before is billed) and registered, so the hourly sweep deletes it.
-    The draft forgets it. The batches of its intentions run go the same
-    way (intentions_windows.withdraw). Returns whether there was one. The
-    caller commits."""
+    The draft forgets it. The batches of the intentions run its step
+    names go the same way (intentions_windows.withdraw_draft). Returns
+    whether there was one. The caller commits."""
     from backend.utils import anthropic_batch_deletion
     from backend.utils import intentions_windows
     from backend.utils.llm_batch import anthropic_batch_cancel_one
-    had_intentions = intentions_windows.withdraw(draft) > 0
+    had_intentions = intentions_windows.withdraw_draft(draft) > 0
     if not draft.batch_id:
         return had_intentions
     batch_id = draft.batch_id
@@ -1385,8 +1414,10 @@ def drafts_at_work():
 
 def poll():
     """The beat's pass (tasks/letter_drafts.poll_letter_drafts): each
-    draft at work is brought up to date and its batch collected. Nothing
-    while COHORT_V1 is off."""
+    draft at work is brought up to date and its batch collected; the
+    intentions run its step names is moved on here too (the runs' own
+    beat, tasks/intentions_windows, moves every run; one look at a time
+    per run). Nothing while COHORT_V1 is off."""
     from backend.utils import intentions_windows
     from backend.utils.cohort import cohort_enabled
     if not cohort_enabled():
@@ -1400,8 +1431,9 @@ def poll():
             if draft.batch_id:
                 outcome = collect_generation(draft)
                 counts[outcome] = counts.get(outcome, 0) + 1
-            if intentions_windows.running(draft):
-                outcome = intentions_windows.advance(draft)
+            run = intentions_windows.draft_running(draft)
+            if run is not None:
+                outcome = intentions_windows.advance(run)
                 key = f"intentions_{outcome}"
                 counts[key] = counts.get(key, 0) + 1
             refresh(draft)
@@ -1607,8 +1639,8 @@ def draft_json(draft):
     """The screen's view of one draft. Steps carry states, times, ids and
     sentences; the draft's text is the founder's material (made only
     from a public-only account, source_refusal). The intentions step
-    shows its state, times, sentences, phase, models and cost, not its
-    batch ids, dates or confirmation (intentions_windows.public_step)."""
+    shows its state, times, sentences and its run's phase, models and
+    cost, not batch ids or dates (intentions_windows.public_step)."""
     from backend.utils.intentions_windows import public_step
     steps = {name: _step(draft, name) for name in ("find",) + STEPS[:-1]}
     steps["intentions"] = public_step(steps["intentions"])
