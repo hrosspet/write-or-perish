@@ -137,6 +137,12 @@ def _make_app():
     app.register_blueprint(search_bp, url_prefix="/api")
     app.register_blueprint(textmode_bp, url_prefix="/api/textmode")
     app.register_blueprint(updates_bp, url_prefix="/api/updates")
+    # The Account page's deletion (the fallback of the delete button under
+    # a declined invitation) and saving references.
+    from backend.routes.account_deletion import account_deletion_bp
+    from backend.routes.external import external_bp
+    app.register_blueprint(account_deletion_bp, url_prefix="/api/account")
+    app.register_blueprint(external_bp, url_prefix="/api/external")
     return app
 
 
@@ -327,6 +333,9 @@ def test_with_the_flag_off_every_route_is_404_and_nothing_changes(app):
     anon = app.test_client()
     assert anon.get(f"/api/invitation/{code}").status_code == 404
     assert anon.post(f"/api/invitation/{code}/decline").status_code == 404
+    assert _client(app, "mara").post(
+        f"/api/invitation/{code}/delete-account",
+        json={"confirm": "mara"}).status_code == 404
     assert anon.get(f"/api/invitation/{code}/previews").status_code == 404
     assert anon.get(
         f"/api/invitation/{code}/assets/a.png").status_code == 404
@@ -407,7 +416,10 @@ def test_not_for_me_needs_the_invited_account_signed_in(app):
     assert _inv(code).declined_at is None
     assert anon.get(f"/api/invitation/{code}").get_json()["state"] == "open"
     r = _client(app, "chidi").post(f"/api/invitation/{code}/decline")
-    assert r.status_code == 200 and r.get_json() == {"state": "declined"}
+    # chidi's account holds nothing of his own and has no email address:
+    # the page's delete button deletes it at once.
+    assert r.status_code == 200 and r.get_json() == {
+        "state": "declined", "delete_at_once": True}
     assert ch.invitation_state(_inv(code)) == "declined"
     assert _claim(app, "chidi", code).status_code == 409
 
@@ -2128,7 +2140,8 @@ def test_someone_else_signing_in_from_the_link_waits_and_the_founder_is_told(
     body = client.get(f"/api/invitation/{code}").get_json()
     assert body["for"] == "mara"
     assert body["viewer"] == {"invited": False, "founder": False,
-                              "let_in": False, "on_waitlist": True}
+                              "let_in": False, "on_waitlist": True,
+                              "delete_at_once": False}
 
     data = _client(app, "peter").get(
         f"/api/admin/cohorts/{cid}/invitations").get_json()
@@ -2225,7 +2238,8 @@ def test_a_signed_in_account_that_is_not_invited_waits_at_once(app, notices):
         body = c.get(f"/api/invitation/{code}").get_json()
     assert body["letter"] == LETTER and body["for"] == "mara"
     assert body["viewer"] == {"invited": False, "founder": False,
-                              "let_in": False, "on_waitlist": False}
+                              "let_in": False, "on_waitlist": False,
+                              "delete_at_once": False}
     assert _user("vic").came_through_invitation_id is None
     assert notices["queued"] == []
     # The page's own POST on load, with a JSON body, marks the account.
@@ -2249,7 +2263,7 @@ def test_a_signed_in_account_that_is_not_invited_waits_at_once(app, notices):
     b = _client(app, "ben")
     assert b.post(f"/api/invitation/{code}/waitlist", json={}).get_json()[
         "viewer"] == {"invited": False, "founder": False, "let_in": True,
-                      "on_waitlist": False}
+                      "on_waitlist": False, "delete_at_once": False}
     assert _user("ben").came_through_invitation_id is None
     p = _client(app, "peter")
     assert p.post(f"/api/invitation/{code}/waitlist", json={}).get_json()[
@@ -2309,6 +2323,486 @@ def test_a_blocked_account_that_came_through_is_never_let_in_from_the_list(
     _db.session.expire_all()
     uma = _db.session.get(User, uma.id)
     assert not uma.approved and approval.is_blocked(uma)
+
+
+# ── Deleting the account under a declined invitation ───────────────────
+#
+# Peter, 2026-12-08: the delete button under "This invitation was
+# declined." deletes the account right away (after a warning that this
+# can't be undone) when it holds nothing of the person's own; an account
+# with their own writing gets the standard 30-day deletion.
+
+@pytest.fixture
+def purge_dispatch(monkeypatch, tmp_path):
+    """The purge runner's dispatch, recorded instead of queued; the purge's
+    folders under tmp_path; nothing in flight to stop."""
+    from backend.utils import audio_storage, twitter_archive, user_purge
+    sent = []
+    mod = MagicMock()
+    mod.dispatch = lambda job_id, token: sent.append((job_id, token))
+    monkeypatch.setitem(sys.modules, "backend.tasks.user_purge", mod)
+    monkeypatch.setattr(audio_storage, "AUDIO_STORAGE_ROOT",
+                        str(tmp_path / "audio"))
+    monkeypatch.setattr(twitter_archive, "STASH_ROOT",
+                        str(tmp_path / "stash" / "imports"))
+    monkeypatch.setattr(user_purge, "stop_in_flight",
+                        lambda *a, **k: MagicMock(counts={}, must_wait=False))
+    return sent
+
+
+def _prepared_material(user):
+    """What Loore prepares from public tweets: a tweet, a profile and the
+    intentions, all made by a model."""
+    from backend.models import UserArtifact, UserProfile
+    tweet = Node(user_id=user.id, human_owner_id=user.id, node_type="user",
+                 origin="twitter", provenance="prefill_ca", source_key="t1",
+                 privacy_level="private", ai_usage="chat")
+    tweet.set_content("a public tweet")
+    profile = UserProfile(user_id=user.id, generated_by="claude-opus-5.5",
+                          generation_type="integration", tokens_used=10)
+    profile.set_content("A prepared profile.")
+    intentions = UserArtifact(user_id=user.id, kind="intentions",
+                              title="Intentions",
+                              generated_by="claude-opus-5.5", tokens_used=5)
+    intentions.set_content("Prepared intentions.")
+    _db.session.add_all([tweet, profile, intentions])
+    _db.session.commit()
+    return tweet.id
+
+
+def _delete_at_once(client, code, confirm="mara", **kw):
+    kw.setdefault("json", {"confirm": confirm})
+    return client.post(f"/api/invitation/{code}/delete-account", **kw)
+
+
+def test_an_account_holding_only_prepared_material_is_deleted_at_once(
+        app, purge_dispatch):
+    from backend.models import ReleasedUsername, UserDataPurge
+    from backend.utils import user_purge
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    mara = _user("mara")
+    mara_id = mara.id
+    tweet_id = _prepared_material(mara)
+    assert _thread(code)[1] is not None
+    c = _client(app, "mara")
+    r = c.post(f"/api/invitation/{code}/decline")
+    assert r.get_json() == {"state": "declined", "delete_at_once": True}
+    viewer = c.get(f"/api/invitation/{code}").get_json()["viewer"]
+    assert viewer["invited"] is True and viewer["delete_at_once"] is True
+
+    r = _delete_at_once(c, code)
+    assert r.status_code == 202, r.get_json()
+    assert r.get_json() == {"status": "deleting"}
+    assert r.headers["Cache-Control"] == "private, no-store"
+    _db.session.expire_all()
+    job = UserDataPurge.query.one()
+    assert job.user_id == mara_id and job.delete_account
+    assert job.source == "self" and job.scope == "all"
+    assert job.scheduled_for <= datetime.utcnow()
+    # Started at once: claimed and handed to the runner.
+    assert job.status == "running"
+    assert purge_dispatch == [(job.id, job.task_id)]
+    # Hidden from this moment, and this session has ended.
+    assert _db.session.get(User, mara_id).deleted_at is not None
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"] is None
+    # Nothing can restore it.
+    from backend.utils.account_deletion import restore_account, restore_offer
+    assert restore_offer(_user("mara"))["restorable"] is False
+    assert restore_account(_user("mara")) is False
+
+    # The runner: the account and everything in it go, as after the
+    # standard deletion's grace period.
+    assert user_purge.run_purge_job(job.id, job.task_id) == "done"
+    _db.session.expire_all()
+    assert _db.session.get(User, mara_id) is None
+    assert _db.session.get(Node, tweet_id) is None
+    assert ReleasedUsername.query.filter_by(username="mara").count() == 1
+    inv = _inv(code)
+    assert inv.declined_at is not None and inv.user_id is None
+    assert (inv.opening, inv.letter, inv.letter_private, inv.first_message,
+            inv.first_question) == (None, None, None, None, None)
+    assert inv.x_handle == "mara"
+
+
+@pytest.mark.parametrize("own", [
+    "reflection_answer", "draft", "email", "subscription", "checkout",
+    "invite_sent"])
+def test_an_account_with_something_of_its_own_gets_the_standard_deletion(
+        app, purge_dispatch, own):
+    """Peter, 2026-12-08: at once only if the account holds nothing of the
+    person's own. Anything of theirs, an email address (its deletion is
+    confirmed from an emailed link) or a payment: 409, and the page offers
+    the Account page's deletion with its days. Checked at the press."""
+    from backend.models import (
+        CheckoutSession, Draft, Invite, UserDataPurge)
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    mara = _user("mara")
+    _prepared_material(mara)
+    c = _client(app, "mara")
+    if own == "reflection_answer":
+        _claim(app, "mara", code)
+        _reflect(app)
+        _answer(app, "mara", _thread(code)[1].id, REFLECTION_WORDS)
+    assert c.post(f"/api/invitation/{code}/decline").status_code == 200
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"][
+        "delete_at_once"] is (own != "reflection_answer")
+    mara = _user("mara")
+    if own == "draft":
+        _db.session.add(Draft(user_id=mara.id, content="", node_id=None))
+    elif own == "email":
+        mara.email = "mara@example.com"
+    elif own == "subscription":
+        mara.stripe_customer_id = "cus_test"
+        mara.stripe_subscription_id = "sub_test"
+        mara.subscription_level = "standard"
+        mara.subscription_status = "active"
+    elif own == "checkout":
+        _db.session.add(CheckoutSession(id="cs_test", user_id=mara.id,
+                                        level="standard", state="expired"))
+    elif own == "invite_sent":
+        _db.session.add(Invite(inviter_id=mara.id, code="inv-code-1",
+                               kind="x", target="someone", month="2026-12",
+                               expires_at=datetime.utcnow() + timedelta(days=7)))
+    _db.session.commit()
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"][
+        "delete_at_once"] is False
+    r = _delete_at_once(c, code)
+    assert r.status_code == 409, r.get_json()
+    assert r.get_json()["code"] == "cohort_delete_not_at_once"
+    assert UserDataPurge.query.count() == 0 and purge_dispatch == []
+    assert _user("mara").deleted_at is None
+    # Still signed in: the page goes on to the standard deletion.
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"] is not None
+
+
+def test_the_delete_at_once_route_acts_only_for_the_invited_account(
+        app, purge_dispatch):
+    from backend.models import UserDataPurge
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    anon = app.test_client()
+    c = _client(app, "mara")
+    # Not declined.
+    r = _delete_at_once(c, code)
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "cohort_not_declined"
+    assert c.post(f"/api/invitation/{code}/decline").status_code == 200
+    # Signed out.
+    assert _delete_at_once(anon, code).status_code == 401
+    # Someone else (an account that would itself qualify) at her link.
+    r = _delete_at_once(_client(app, "ben"), code, confirm="ben")
+    assert r.status_code == 403 and r.get_json()["code"] == "cohort_not_yours"
+    # Her username typed wrong, or not at all.
+    for body in ({"confirm": "ben"}, {"confirm": ""}, {}, ["mara"]):
+        r = _delete_at_once(c, code, json=body)
+        assert r.status_code == 400, body
+        assert r.get_json()["code"] == "confirm_mismatch"
+    # Not a JSON body (as a form on another site would send it).
+    r = _delete_at_once(c, code, json=None, data={"confirm": "mara"})
+    assert r.status_code == 400
+    # An unknown code.
+    assert _delete_at_once(c, "nope").status_code == 404
+    # An invitation without a handle (local testing) counts only for the
+    # account that accepted it, not for anyone at its link.
+    open_code = _invite(app, cid, handle=None)
+    b = _client(app, "ben")
+    assert b.post(f"/api/invitation/{open_code}/decline").status_code == 200
+    assert b.get(f"/api/invitation/{open_code}").get_json()["viewer"][
+        "delete_at_once"] is False
+    r = _delete_at_once(b, open_code, confirm="ben")
+    assert r.status_code == 403
+    assert UserDataPurge.query.count() == 0 and purge_dispatch == []
+    for name in ("mara", "ben"):
+        assert _user(name).deleted_at is None
+
+
+def test_the_last_admin_is_not_deleted_at_once(app, purge_dispatch):
+    from backend.models import UserDataPurge
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    c = _client(app, "mara")
+    assert c.post(f"/api/invitation/{code}/decline").status_code == 200
+    peter, mara = _user("peter"), _user("mara")
+    peter.is_admin = False
+    mara.is_admin = True
+    _db.session.commit()
+    r = _delete_at_once(c, code)
+    assert r.status_code == 409 and r.get_json()["code"] == "last_admin"
+    assert UserDataPurge.query.count() == 0 and purge_dispatch == []
+    assert _user("mara").deleted_at is None
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"] is not None
+
+
+def test_a_deletion_not_started_at_once_is_started_by_the_next_beat(
+        app, purge_dispatch, monkeypatch):
+    """The runner could not be sent: the account is hidden and signed out
+    all the same, the deletion counts as started (nothing restores it),
+    and the next beat claims the job at once."""
+    from backend.models import UserDataPurge
+    from backend.utils import user_purge
+    from backend.utils.account_deletion import restore_offer
+
+    def broken(job_id, token):
+        raise ConnectionError("broker down")
+    sys.modules["backend.tasks.user_purge"].dispatch = broken
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    c = _client(app, "mara")
+    assert c.post(f"/api/invitation/{code}/decline").status_code == 200
+    r = _delete_at_once(c, code)
+    assert r.status_code == 202
+    _db.session.expire_all()
+    job = UserDataPurge.query.one()
+    assert job.status == "running" and job.heartbeat_at is None
+    mara = _user("mara")
+    assert mara.deleted_at is not None
+    assert restore_offer(mara)["restorable"] is False
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"] is None
+    tokens = []
+    assert user_purge.dispatch_due_jobs(
+        lambda j, t: tokens.append(t)) == [job.id]
+    assert user_purge.run_purge_job(job.id, tokens[0]) == "done"
+    _db.session.expire_all()
+    assert _user("mara") is None
+
+
+def test_every_column_naming_an_account_is_classified():
+    """Each foreign key into user is the person's own, told apart by a
+    rule, prepared, or a record (cohort.ACCOUNT_COLUMNS): a table added
+    later with such a column fails here until it is classified."""
+    user_table = User.__table__
+    columns = {f"{t.name}.{fk.parent.name}"
+               for t in _db.metadata.sorted_tables if t is not user_table
+               for fk in t.foreign_keys if fk.column.table is user_table}
+    assert set(ch.ACCOUNT_COLUMNS) == columns
+    assert set(ch.ACCOUNT_COLUMNS.values()) == {
+        ch.OWN, ch.RULE, ch.PREPARED, ch.RECORD}
+    # What "Delete all my content" hides is the person's content: none of
+    # it is a record (hidden rows count too, holds_own_things).
+    from backend.models import HIDDEN_ROW_TABLES
+    for model in HIDDEN_ROW_TABLES:
+        kind = ch.ACCOUNT_COLUMNS[f"{model.__tablename__}.user_id"]
+        assert kind in (ch.OWN, ch.RULE, ch.PREPARED), model.__tablename__
+
+
+def _everything_preparing_writes(user, cid):
+    """The rows preparing an account writes, beyond _prepared_material:
+    a bundle load and its entry map, an entry's embedding, the recent
+    context and a prompt copy a profile build makes, a range the provider
+    blocked, the founder's letter draft and first-message request, the
+    costs; and what a sign-in and a look around leave: a view of the
+    profile, the updates read, a notification."""
+    from backend.models import (
+        ArtifactView, ChangelogReadState, LetterDraft, NodeEmbedding,
+        PrefillBundleLoad, PrefillBundleNodeMap, ProfileBlockedRange,
+        UserNotification, UserRecentContext)
+    tweet_id = _prepared_material(user)
+    prompt = UserPrompt(user_id=user.id, prompt_key="profile",
+                        title="Profile", generated_by="default")
+    prompt.set_content("the default prompt")
+    recent = UserRecentContext(user_id=user.id, generated_by="claude-opus-5.5",
+                               content="")
+    recent.set_content("recent")
+    load = PrefillBundleLoad(user_id=user.id, x_id=X_IDS["mara"],
+                             origin="ca", bundle_sha256="0" * 64)
+    _db.session.add(load)
+    _db.session.flush()
+    _db.session.add_all([
+        prompt, recent,
+        PrefillBundleNodeMap(load_id=load.id, old_id=1, new_id=tweet_id,
+                             user_id=user.id),
+        NodeEmbedding(node_id=tweet_id, user_id=user.id, model="e",
+                      content_hash="h", vector=b"\x00"),
+        ProfileBlockedRange(user_id=user.id, range_end=datetime.utcnow(),
+                            code="blocked"),
+        LetterDraft(cohort_id=cid, x_handle="mara", user_id=user.id),
+        FirstMessageDraft(cohort_id=cid, user_id=user.id, state="done"),
+        APICostLog(user_id=user.id, model_id="gpt-5",
+                   request_type="profile_batch", cost_microdollars=10),
+        APICostLog(user_id=user.id, model_id="gpt-5",
+                   request_type="cohort_tts", cost_microdollars=10),
+        ArtifactView(user_id=user.id, kind="profile"),
+        ChangelogReadState(user_id=user.id, section_id="2026-12"),
+        UserNotification(user_id=user.id, type="note", title="Hello"),
+    ])
+    _db.session.commit()
+
+
+def test_a_freshly_prepared_declined_account_is_still_deleted_at_once(
+        app, purge_dispatch):
+    """Nothing that preparing the account writes, nor a look around after
+    the sign-in, counts as the person's own."""
+    from backend.models import UserDataPurge
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _everything_preparing_writes(_user("mara"), cid)
+    assert _thread(code)[1] is not None
+    c = _client(app, "mara")
+    assert c.post(f"/api/invitation/{code}/decline").get_json()[
+        "delete_at_once"] is True
+    mara = _user("mara")
+    assert ch.own_rows(mara.id, first=False) == []
+    assert ch.holds_own_things(mara) is False
+    assert _delete_at_once(c, code).status_code == 202
+    assert UserDataPurge.query.one().delete_account
+
+
+def _saved_reference(app, how, mara, monkeypatch):
+    """A saved reference made the way *how* names, through the route or
+    the task that makes it, with nothing else."""
+    from backend.models import ExternalItem, SOURCE_DOCUMENT
+    if how == "pdf_reference":
+        # As /api/import/confirm's _save_pdf_reference stores a PDF
+        # imported as someone else's writing: a reference, no entry.
+        item = ExternalItem(user_id=mara.id, source=SOURCE_DOCUMENT,
+                            external_id="pdf-1", public_source=False)
+        item.set_content("A paper by someone else.")
+        _db.session.add(item)
+        _db.session.commit()
+        return
+    if how == "clip":
+        r = _client(app, "mara").post("/api/external/clip", json={
+            "url": "https://example.org/a-page", "content": "A page."})
+        assert r.status_code == 201, r.get_json()
+        return
+    # The bookmarks upload and the Community Archive fetch write through
+    # tasks/external_sync, which imports the Celery app.
+    monkeypatch.setitem(sys.modules, "backend.celery_app", MagicMock())
+    sys.modules.pop("backend.tasks.external_sync", None)
+    try:
+        if how == "bookmarks_upload":
+            r = _client(app, "mara").post(
+                "/api/external/bookmarks/import",
+                json=[{"id": "77", "text": "a bookmarked post",
+                       "author": "someone"}])
+            assert r.status_code == 200 and r.get_json()["created"] == 1
+        else:
+            # The fetch's task stores what the archive answered.
+            from backend.tasks import external_sync
+            created, _ = external_sync._upsert_items(
+                mara.id, external_sync.SOURCE_COMMUNITY_ARCHIVE,
+                [{"external_id": "88", "content": "an archived post",
+                  "author_handle": "someone"}])
+            assert created == 1
+    finally:
+        sys.modules.pop("backend.tasks.external_sync", None)
+
+
+@pytest.mark.parametrize("how", [
+    "pdf_reference", "clip", "bookmarks_upload", "community_archive_fetch"])
+def test_a_saved_reference_is_the_persons_own(app, purge_dispatch,
+                                              monkeypatch, how):
+    from backend.models import ExternalItem, UserDataPurge
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _prepared_material(_user("mara"))
+    c = _client(app, "mara")
+    assert c.post(f"/api/invitation/{code}/decline").get_json()[
+        "delete_at_once"] is True
+    _saved_reference(app, how, _user("mara"), monkeypatch)
+    assert ExternalItem.query.filter_by(user_id=_user("mara").id).count() == 1
+    # The reference is the only row of hers the rule sees.
+    assert ch.own_rows(_user("mara").id, first=False) == [
+        "external_item.user_id"]
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"][
+        "delete_at_once"] is False
+    r = _delete_at_once(c, code)
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "cohort_delete_not_at_once"
+    assert UserDataPurge.query.count() == 0 and purge_dispatch == []
+
+
+def test_a_read_mark_is_the_persons_own(app, purge_dispatch):
+    """A read mark (or an open, or a verdict) on a reference: the
+    person's own, as the reference is."""
+    from backend.models import ExternalItem, ReferenceAction
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    mara = _user("mara")
+    _prepared_material(mara)
+    item = ExternalItem(user_id=mara.id, source="read_pick",
+                        external_id="99")
+    item.set_content("a gleaned post")
+    _db.session.add(item)
+    _db.session.commit()
+    c = _client(app, "mara")
+    r = c.post(f"/api/external/items/{item.id}/read", json={})
+    assert r.status_code == 200
+    assert ReferenceAction.query.filter_by(user_id=mara.id).count() == 1
+    assert ch.own_rows(mara.id, first=False) == [
+        "external_item.user_id", "reference_action.user_id"]
+    assert c.post(f"/api/invitation/{code}/decline").get_json()[
+        "delete_at_once"] is False
+    assert _delete_at_once(c, code).status_code == 409
+
+
+def test_after_delete_all_my_content_the_standard_deletion_takes_it_over(
+        app, purge_dispatch):
+    """A waiting "Delete all my content" hides her draft and her own
+    intentions version, and can still be undone for 30 days. The hidden
+    rows still count as hers, the waiting job alone also refuses the
+    deletion at once, and the Account page's deletion (the page's
+    fallback) takes the job over with its days, as it does anywhere."""
+    from backend.models import Draft, UserArtifact, UserDataPurge
+    from backend.utils import user_purge
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    mara = _user("mara")
+    _prepared_material(mara)
+    own = UserArtifact(user_id=mara.id, kind="intentions", title="Mine",
+                       generated_by="user", tokens_used=0)
+    own.set_content("intentions she wrote")
+    _db.session.add_all([own, Draft(user_id=mara.id, content="")])
+    _db.session.commit()
+    c = _client(app, "mara")
+    assert c.post(f"/api/invitation/{code}/decline").get_json()[
+        "delete_at_once"] is False
+    mara = _user("mara")
+    content_job, created = user_purge.schedule_purge(
+        mara, requested_by_id=mara.id, source="self")
+    assert created and not content_job.delete_account
+    content_job_id, due = content_job.id, content_job.scheduled_for
+    # Hidden from every ordinary query, still counted here.
+    assert Draft.query.filter_by(user_id=mara.id).count() == 0
+    assert ch.holds_own_things(_user("mara")) is True
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"][
+        "delete_at_once"] is False
+    r = _delete_at_once(c, code)
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "cohort_delete_not_at_once"
+    _db.session.expire_all()
+    job = UserDataPurge.query.one()
+    assert (job.id, job.status, job.delete_account, job.scheduled_for) == (
+        content_job_id, "scheduled", False, due)
+    assert _user("mara").deleted_at is None and purge_dispatch == []
+    # The fallback: the Account page's deletion, with its days.
+    r = c.post("/api/account/delete", json={"confirm": "mara"})
+    assert r.status_code == 202 and r.get_json()["status"] == "scheduled"
+    _db.session.expire_all()
+    job = UserDataPurge.query.one()
+    assert job.id == content_job_id and job.delete_account
+    assert job.replaced is not None and job.status == "scheduled"
+    assert job.scheduled_for > datetime.utcnow() + timedelta(days=29)
+    assert purge_dispatch == []
+
+
+def test_a_waiting_content_deletion_alone_refuses_the_deletion_at_once(
+        app, purge_dispatch):
+    from backend.utils import user_purge
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _prepared_material(_user("mara"))
+    c = _client(app, "mara")
+    assert c.post(f"/api/invitation/{code}/decline").status_code == 200
+    mara = _user("mara")
+    user_purge.schedule_purge(mara, requested_by_id=mara.id, source="self")
+    assert ch.holds_own_things(_user("mara")) is False
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"][
+        "delete_at_once"] is False
+    assert _delete_at_once(c, code).get_json()["code"] == (
+        "cohort_delete_not_at_once")
 
 
 # ── Reopen after acceptance, and the founder's own visits ───────────────
