@@ -684,7 +684,7 @@ export default function InvitationPage() {
       <Frame>
         <p className="loore-invitation-sentence">{INVITATION_TEXT.claimed}</p>
         {!loading && (user ? (viewer && viewer.founder && (
-          <Link className="loore-invitation-link" to="/admin">
+          <Link className="loore-invitation-link" to="/admin/cohorts">
             {INVITATION_TEXT.founderAdmin}
           </Link>
         )) : (

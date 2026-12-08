@@ -364,7 +364,9 @@ function App() {
           <Route path="/commons" element={<ProtectedRoute><CommonsPage /></ProtectedRoute>} />
           <Route path="/account" element={<ProtectedRoute><AccountPage /></ProtectedRoute>} />
           <Route path="/node/:id" element={<NodeRoute />} />
-          <Route path="/admin" element={<ProtectedRoute><AdminPanel /></ProtectedRoute>} />
+          {/* /admin/<tab>: each tab has its own address, so a reload stays
+              on it; the bare /admin shows the default tab (AdminPanel). */}
+          <Route path="/admin/:tab?" element={<ProtectedRoute><AdminPanel /></ProtectedRoute>} />
           <Route path="/:atName" element={<AtRoute />} />
           <Route path="/:atName/:slug" element={<AtRoute />} />
           <Route path="*" element={<Navigate to="/" replace />} />

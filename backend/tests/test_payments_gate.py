@@ -307,6 +307,9 @@ EXPECTED_OTHER_RULES = {
     ("POST", "/auth/prepared-account/open"),
     ("POST", "/auth/prepared-account/stay"),
     ("GET", "/landing"), ("GET", "/login"), ("GET", "/node/<int:node_id>"),
+    # A letter's page, its head for messengers (first letters): the web
+    # app's page, no account needed.
+    ("GET", "/invitation/<code>"),
     ("GET", "/ready"), ("GET", "/sitemap.xml"),
     ("GET", "/static/<path:filename>"), ("GET", "/vision"),
     ("GET", "/why-loore"),

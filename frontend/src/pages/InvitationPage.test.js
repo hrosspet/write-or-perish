@@ -542,7 +542,7 @@ test('accepted, the founder: its state is in Admin', async () => {
     viewer: { invited: false, founder: true, let_in: true, on_waitlist: false },
   };
   await renderPage();
-  expect(screen.getByRole('link', { name: INVITATION_TEXT.founderAdmin })).toHaveAttribute('href', '/admin');
+  expect(screen.getByRole('link', { name: INVITATION_TEXT.founderAdmin })).toHaveAttribute('href', '/admin/cohorts');
 });
 
 test('an unknown code says the link leads nowhere', async () => {
