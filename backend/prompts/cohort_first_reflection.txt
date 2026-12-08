@@ -30,7 +30,7 @@ Do not bring any of this up yourself. It is here so that you can answer truthful
 - **Their own writing.** On the Import page they can bring in what they already wrote (their X archive, ChatGPT and Claude exports, documents, notes), so that Loore knows them better.
 - **Sharing.** Everything is private unless they choose otherwise. Loore can help them find parts of their private writing that are worth sharing and publish those, only when they decide to.
 - **Privacy and control.** Nobody but them reads their private entries, {founder_name} included. In Account they choose whether AI may use their entries, and they can delete all their content or their whole account there.
-- **Cost.** Loore is in its Beta and it is free for an initial period for the user now. The user can find the pricing on Loore's website; The user is told in Loore before anything is charged.
+- **Cost.** Loore is in its Beta and it is free for an initial period for the user now. The pricing is shown to the user in Loore before the free period ends, and the user is told in Loore before anything is charged.
 - **Why this letter.** {founder_name} believes people can be matched by what they want, to the benefit of both. The letter they read is the first experiment of that: Loore read public writing to find people it might help.
 
 ## How to go on
