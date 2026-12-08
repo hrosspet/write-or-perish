@@ -831,28 +831,59 @@ def letter_page(code):
     Records nothing: no first opening and no reading-record event (the
     page's own requests make those once it runs in a browser). Every
     answer is private and no-store, and noindex: never kept by the page
-    cache or any shared cache, and never in a search engine."""
-    inv = _open_letter(code)
-    if inv is None:
-        body = app_shell()
-    else:
-        handle = inv.x_handle.strip()
-        title = LETTER_PREVIEW_TITLE.format(handle=handle)
-        description = (LETTER_PREVIEW_DESCRIPTION if inv.letter_private
-                       else LETTER_PREVIEW_DESCRIPTION_NO_PRIVATE)
-        origin = base_url()
-        # The pictures and card size of the generic page (index.html): no
-        # picture of its own for a letter.
-        body = render_page({
-            "title": f"{title} — Loore",
-            "og_title": title,
-            "description": description.format(handle=handle),
-            "robots": "noindex, nofollow",
-            "image": f"{origin}/og-image.png",
-            "twitter_card": "summary",
-            "twitter_image": f"{origin}/loore-logo.png",
-        })
-    resp = _html(body)
+    cache or any shared cache, and never in a search engine.
+
+    A failure never shows as an error page: a lookup or a head that fails
+    is logged and the web app's page is served unchanged; when the built
+    index.html itself can't be read, the answer is a 503, for which nginx
+    serves its own copy of the page (error_page in configs/nginx*.txt).
+    Without a build (dev, tests) it is the minimal shell, as for every
+    server-rendered page."""
+    try:
+        body = _letter_page_html(code)
+    except Exception:  # noqa: BLE001 - the person still gets the page
+        current_app.logger.exception(
+            "Letter page: the head could not be made; the web app's page "
+            "is served unchanged")
+        try:
+            db.session.rollback()
+        except Exception:  # noqa: BLE001 - nothing more to undo
+            pass
+        try:
+            body = app_shell()
+        except Exception:  # noqa: BLE001
+            current_app.logger.exception(
+                "Letter page: the built index.html could not be read")
+            return _no_store_noindex(Response(
+                "Service unavailable", status=503, mimetype="text/plain"))
+    return _no_store_noindex(_html(body))
+
+
+def _no_store_noindex(resp):
     resp.headers["Cache-Control"] = "private, no-store"
     resp.headers["X-Robots-Tag"] = "noindex, nofollow"
     return resp
+
+
+def _letter_page_html(code):
+    """The letter page's HTML: the head of an open letter, else the web
+    app's page unchanged."""
+    inv = _open_letter(code)
+    if inv is None:
+        return app_shell()
+    handle = inv.x_handle.strip()
+    title = LETTER_PREVIEW_TITLE.format(handle=handle)
+    description = (LETTER_PREVIEW_DESCRIPTION if inv.letter_private
+                   else LETTER_PREVIEW_DESCRIPTION_NO_PRIVATE)
+    origin = base_url()
+    # The pictures and card size of the generic page (index.html): no
+    # picture of its own for a letter.
+    return render_page({
+        "title": f"{title} — Loore",
+        "og_title": title,
+        "description": description.format(handle=handle),
+        "robots": "noindex, nofollow",
+        "image": f"{origin}/og-image.png",
+        "twitter_card": "summary",
+        "twitter_image": f"{origin}/loore-logo.png",
+    })

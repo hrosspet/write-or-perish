@@ -291,6 +291,76 @@ def test_an_account_without_a_subscription_gets_the_page(app):
     assert "A letter for @ada" in resp.get_data(as_text=True)
 
 
+# ── A failure never shows as an error page ──────────────────────────────
+
+def _routes_module():
+    import sys
+    return sys.modules["backend.routes.public_pages"]
+
+
+def test_a_failing_lookup_gives_the_web_apps_page(app, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    from backend.utils import cohort as ch
+    cohort, _ = _people()
+    inv = _invite(cohort)
+    code = inv.code
+
+    def broken(_code):
+        raise OperationalError("SELECT", {}, Exception("connection lost"))
+
+    monkeypatch.setattr(ch, "invitation_by_code", broken)
+    resp = app.test_client().get(f"/invitation/{code}")
+    assert resp.status_code == 200
+    _no_store_noindex(resp)
+    assert resp.get_data(as_text=True) == SHELL
+    # The session was rolled back: the next request reads as before.
+    monkeypatch.undo()
+    head = _head(app.test_client().get(f"/invitation/{code}")
+                 .get_data(as_text=True))
+    assert head.meta["og:title"] == ["A letter for @ada"]
+
+
+def test_a_failing_head_gives_the_web_apps_page(app, monkeypatch):
+    cohort, _ = _people()
+    inv = _invite(cohort)
+
+    def broken(*a, **k):
+        raise ValueError("cannot render")
+
+    monkeypatch.setattr(_routes_module(), "render_page", broken)
+    resp = app.test_client().get(f"/invitation/{inv.code}")
+    assert resp.status_code == 200
+    _no_store_noindex(resp)
+    assert resp.get_data(as_text=True) == SHELL
+
+
+def test_an_unreadable_build_is_left_to_nginx(app, monkeypatch):
+    """A 503, for which nginx serves its own copy of the page."""
+    cohort, _ = _people()
+    inv = _invite(cohort)
+
+    def unreadable():
+        raise PermissionError("index.html")
+
+    from backend.utils import public_html
+    monkeypatch.setattr(public_html, "_load_shell", unreadable)
+    client = app.test_client()
+    for code in (inv.code, secrets.token_urlsafe(24)):
+        resp = client.get(f"/invitation/{code}")
+        assert resp.status_code == 503
+        _no_store_noindex(resp)
+        assert SECRET not in resp.get_data(as_text=True)
+
+
+@pytest.mark.parametrize("name", ["nginx.txt", "nginx-staging.txt"])
+def test_nginx_serves_its_own_page_when_the_app_fails(name):
+    text = (ROOT / "configs" / name).read_text()
+    start = text.index('location ~ "^/(?:@|node/')
+    block = text[start:text.index("}", start)]
+    assert "proxy_intercept_errors on;" in block
+    assert "error_page 502 503 504 =200 /index.html;" in block
+
+
 # ── nginx sends the path to the app ─────────────────────────────────────
 
 def _server_rendered_location(name):
