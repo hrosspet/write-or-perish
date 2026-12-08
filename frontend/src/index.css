@@ -287,6 +287,14 @@ code {
 .loore-reveal .loore-w.loore-w-on {
   opacity: 1;
 }
+/* A list item's bullet or number appears with the item's first word: left
+   to itself it stood there, alone, until the writing reached the item. */
+.loore-reveal li::marker {
+  color: transparent;
+}
+.loore-reveal li:has(.loore-w[style*="opacity: 1"])::marker {
+  color: inherit;
+}
 /* A block in the letter (the row of quotes) is not written out: it fades
    in whole once the words before it are shown (LetterView.RevealMarkdown). */
 .loore-reveal [data-reveal-block] {

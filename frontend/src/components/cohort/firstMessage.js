@@ -24,6 +24,15 @@ export const FIRST_MESSAGE_TEXT = {
   questionInside: 'The first message contains the question. The model then does not ask it again.',
 };
 
+// The first message a form starts with (Peter, 2026-12-08), with the X
+// handle as typed; the same text as the server's
+// first_reflection.DEFAULT_FIRST_MESSAGE.
+export function defaultFirstMessage(handle) {
+  const h = (handle || '').trim().replace(/^@/, '').trim();
+  return `Welcome to Loore${h ? `, @${h}` : ''}. Upon reading your public tweets I noticed a question `
+    + "you've been circling that I think you'd benefit from asking yourself. Are you ready for the question now?";
+}
+
 /**
  * Whether *message* holds *question* word for word. The first message
  * only asks whether the person is ready; the founder is told when it

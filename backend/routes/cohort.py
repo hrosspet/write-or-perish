@@ -114,10 +114,13 @@ def _error_answers(view):
 def _open_paths(tip, root=None):
     """Where the existing pages open the reflection thread at *tip*: the
     thread page (Text) and Voice mode. A reply still being written is
-    waited for; the first message with nothing after it (*tip* directly
-    under the prompt *root*) is played at once by Voice (its speech made
-    ahead, utils/first_reflection; Voice asks for it when it is missing)
-    and shown by Text. Voice goes on under *tip* afterwards."""
+    waited for. A finished reply of Loore's with nothing after it is
+    played by Voice, with the record button beside it, so a person who
+    comes back hears what they were last asked before they answer (Peter,
+    2026-12-08): the first message (its speech made ahead,
+    utils/first_reflection) and any later reply alike; Voice asks for the
+    speech when it is missing. Voice goes on under *tip* afterwards. After
+    something of the person's own, Voice opens at the record button."""
     if tip is None:
         return None
     pending = tip.node_type == "llm" and tip.llm_task_status in (
@@ -125,8 +128,7 @@ def _open_paths(tip, root=None):
     if pending:
         return {"text": f"/node/{tip.id}?awaitLlm={tip.id}",
                 "voice": f"/voice?resume={tip.id}&parent={tip.id}"}
-    if root is not None and tip.node_type == "llm" \
-            and tip.parent_id == root.id:
+    if tip.node_type == "llm" and tip.llm_task_status == "completed":
         return {"text": f"/node/{tip.id}",
                 "voice": f"/voice?resume={tip.id}&parent={tip.id}"}
     return {"text": f"/node/{tip.id}", "voice": f"/voice?parent={tip.id}"}

@@ -15,7 +15,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { errorSentence } from '../utils/cohort';
 import { LetterTimeline, TrackingLine, useLetterSummaries } from './cohort/LetterTimeline';
 import {
-  FIRST_MESSAGE_TEXT, FirstMessageField, audioCanBeMadeAgain, firstMessageLine, useFirstMessageDraft,
+  FIRST_MESSAGE_TEXT, FirstMessageField, audioCanBeMadeAgain, defaultFirstMessage, firstMessageLine, useFirstMessageDraft,
 } from './cohort/firstMessage';
 
 // Admin -> Cohorts (first letters, docs/experiments/FIRST-LETTERS.md): the
@@ -279,12 +279,10 @@ export const DEFAULT_QUESTION_HINT = 'The first message below asks whether they 
 /**
  * The letter page as the invited person sees it: signed out, with the
  * private part covered by the same placeholder every invitation has; or
- * signed in, with the private part in place. "Play" writes the text out
- * as the first opening does.
+ * signed in, with the private part in place.
  */
 export function LetterPreview({ cohort, handle, opening, letter, letterPrivate }) {
   const [signedIn, setSignedIn] = useState(false);
-  const [play, setPlay] = useState(0);
   const founder = cohort.founder || 'you';
   const parts = [
     { key: 'opening', text: opening, style: { marginBottom: '1.2em' } },
@@ -307,13 +305,10 @@ export function LetterPreview({ cohort, handle, opening, letter, letterPrivate }
         <button type="button" aria-pressed={signedIn} style={tab(signedIn)} onClick={() => setSignedIn(true)}>
           Signed in as {handle ? `@${handle}` : 'them'}
         </button>
-        <button type="button" style={smallButton} onClick={() => setPlay((n) => n + 1)}>
-          Play
-        </button>
       </div>
       <div style={{ fontFamily: 'var(--reading-serif)', fontSize: '1.05rem', lineHeight: 1.65, color: 'var(--text-primary)' }}>
         <h3 style={{ ...h2Style, fontSize: '1.4rem', margin: '0 0 0.8em' }}>A letter from {founder}</h3>
-        <RevealMarkdown key={`${play}-${signedIn}`} parts={parts} animate={play > 0}
+        <RevealMarkdown key={`${signedIn}`} parts={parts} animate={false}
           part={signedIn ? 'private' : 'public'} />
         {!signedIn && letterPrivate && (
           <>
@@ -377,7 +372,10 @@ function NewInvitation({ cohort, onAdded, fill }) {
   const [letter, setLetter] = useState('');
   const [letterPrivate, setLetterPrivate] = useState('');
   const [question, setQuestion] = useState('');
-  const [firstMessage, setFirstMessage] = useState('');
+  // Untouched (null): the default first message with the handle typed
+  // above; once he edits it or has one drafted, his text.
+  const [typedFirstMessage, setFirstMessage] = useState(null);
+  const firstMessage = typedFirstMessage === null ? defaultFirstMessage(handle) : typedFirstMessage;
   const firstDraft = useFirstMessageDraft(cohort.id, setFirstMessage);
   const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -418,7 +416,7 @@ function NewInvitation({ cohort, onAdded, fill }) {
       setLetter('');
       setLetterPrivate('');
       setQuestion('');
-      setFirstMessage('');
+      setFirstMessage(null);
       onAdded();
     } catch (err) {
       const data = (err.response && err.response.data) || {};
@@ -507,7 +505,8 @@ function LetterEditor({ cohort, invitation, onDone, onCancel }) {
   const [letter, setLetter] = useState(invitation.letter || '');
   const [letterPrivate, setLetterPrivate] = useState(invitation.letter_private || '');
   const [question, setQuestion] = useState(invitation.first_question || '');
-  const [firstMessage, setFirstMessage] = useState(invitation.first_message || '');
+  const [firstMessage, setFirstMessage] = useState(
+    invitation.first_message || defaultFirstMessage(invitation.x_handle));
   const firstDraft = useFirstMessageDraft(cohort.id, setFirstMessage);
   const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);

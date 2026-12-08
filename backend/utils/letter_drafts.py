@@ -1541,8 +1541,17 @@ def invitation_body(draft):
         "letter": parts.get("public") or "",
         "letter_private": private,
         "first_question": question.strip(),
-        "first_message": draft.get_first_message().strip(),
+        "first_message": first_message_of(draft),
     }
+
+
+def first_message_of(draft):
+    """The draft's first message: the one saved, else the default with
+    the person's handle (first_reflection.default_first_message), which
+    the screen shows prefilled."""
+    from backend.utils.first_reflection import default_first_message
+    return (draft.get_first_message().strip()
+            or default_first_message(draft.handle or draft.x_handle))
 
 
 # ── Deleting ────────────────────────────────────────────────────────────
@@ -1654,7 +1663,7 @@ def draft_json(draft):
             # The first message of the person's reflection (utils/
             # first_reflection): drafted here, or written by the founder.
             "first_message": ("" if accepted
-                              else draft.get_first_message() or ""),
+                              else first_message_of(draft)),
             "first_message_at": _iso(draft.first_message_at),
         }
     invitation = None

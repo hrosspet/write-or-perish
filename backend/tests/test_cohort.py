@@ -841,6 +841,27 @@ def test_the_press_opens_the_thread_with_no_request(app, fr_calls):
     me = c.get("/api/cohort/me").get_json()["invitation"]
     assert me["reflection"]["tip_node_id"] == answer
     assert me["reflection"]["open"]["voice"] == f"/voice?parent={answer}"
+    # Loore's reply to it (the question, say): she comes back later and
+    # Voice plays that reply again, the record button beside it; a reply
+    # still being written is waited for.
+    asked = Node(user_id=reply.user_id, parent_id=answer,
+                 human_owner_id=_user("mara").id, node_type="llm",
+                 llm_model=reply.llm_model, llm_task_status="processing",
+                 privacy_level="private", ai_usage="chat")
+    asked.set_content("")
+    _db.session.add(asked)
+    _db.session.commit()
+    me = c.get("/api/cohort/me").get_json()["invitation"]
+    assert me["reflection"]["open"] == {
+        "text": f"/node/{asked.id}?awaitLlm={asked.id}",
+        "voice": f"/voice?resume={asked.id}&parent={asked.id}"}
+    asked.llm_task_status = "completed"
+    asked.set_content("What would you build?")
+    _db.session.commit()
+    me = c.get("/api/cohort/me").get_json()["invitation"]
+    assert me["reflection"]["open"] == {
+        "text": f"/node/{asked.id}",
+        "voice": f"/voice?resume={asked.id}&parent={asked.id}"}
     # The founder sees that it began, never what it holds.
     row = _client(app, "peter").get(
         f"/api/admin/cohorts/{cid}/invitations").get_json()["invitations"][0]

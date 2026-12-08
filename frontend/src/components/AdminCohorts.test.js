@@ -58,6 +58,8 @@ beforeEach(() => {
   mockPut.mockReset();
 });
 
+const DEFAULT_FIRST = "Welcome to Loore, @Mara. Upon reading your public tweets I noticed a question you've been circling that I think you'd benefit from asking yourself. Are you ready for the question now?";
+
 test('the cohort form: name, your name, the letter template, free until', () => {
   const form = formFromCohort(COHORT);
   expect(form).toEqual({
@@ -162,10 +164,13 @@ test('a new invitation sends every part, and the preview shows the page signed o
   fireEvent.click(within(preview).getByRole('button', { name: 'Signed in as @Mara' }));
   expect(within(preview).getByText('PRIVATE-PART')).toBeInTheDocument();
   expect(within(preview).queryByTestId('letter-cover')).toBeNull();
-  // Without the first message nothing is added.
+  // The first message starts as the default with the handle as typed;
+  // emptied, nothing is added.
+  const first = screen.getByLabelText('The first message of their reflection');
+  expect(first).toHaveValue(DEFAULT_FIRST);
+  fireEvent.change(first, { target: { value: '' } });
   expect(screen.getByRole('button', { name: 'Add invitation' })).toBeDisabled();
-  fireEvent.change(screen.getByLabelText('The first message of their reflection'),
-    { target: { value: 'Welcome, Mara. What would you build?' } });
+  fireEvent.change(first, { target: { value: 'Welcome, Mara. What would you build?' } });
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add invitation' }));
   });
@@ -328,7 +333,9 @@ test('Edit letter: Draft it asks for the first message and puts it in the field'
       .toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Edit letter' }));
     const sel = { selector: '#invitation-7-first-message' };
-    expect(screen.getByLabelText('The first message of their reflection', sel)).toHaveValue('');
+    // A row without one (from before it was required) starts as the default.
+    expect(screen.getByLabelText('The first message of their reflection', sel))
+      .toHaveValue(DEFAULT_FIRST.replace('@Mara', '@mara'));
     // The last "Draft it" on the page is the letter's being edited (the
     // first is the new-invitation form's).
     const drafts = screen.getAllByRole('button', { name: 'Draft it' });

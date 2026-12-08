@@ -990,11 +990,11 @@ def test_generate_review_edit_and_submit(app, stubs):
     assert review["parts"]["closing"] == "I would like you to try it.\n\nSage"
     assert c.put(url, json={"chosen": 5}).status_code == 400
 
-    # No invitation without the first message of the reflection.
-    r = c.post(f"{url}/submit")
-    assert r.status_code == 400
-    assert r.get_json()["code"] == "cohort_first_message_required"
-    assert CohortInvitation.query.count() == 0
+    # The first message starts as the default with the handle as written.
+    assert review["first_message"] == (
+        "Welcome to Loore, @Rowan_K. Upon reading your public tweets I "
+        "noticed a question you've been circling that I think you'd "
+        "benefit from asking yourself. Are you ready for the question now?")
     assert c.put(url, json={"first_message": FIRST}).status_code == 200
     r = c.post(f"{url}/submit")
     assert r.status_code == 201, r.get_json()
