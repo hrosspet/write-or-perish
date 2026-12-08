@@ -164,14 +164,15 @@ Then the button **"Write Profile"**, which opens an empty editor.
   - Indent 24 px per depth.
   - iOS: hover does not exist. Show "+" as a swipe action or context-menu item ("Add item below").
 
-**Toggle (`utils/markdown.js` `useCheckboxToggle`):**
-- Key the item by `stripInlineMarkdown(item.text).trim()`. This strips `![alt](u)`→alt, `[t](u)`→t, `**b**`, `__b__`, `~~s~~`, `` `c` ``, `*i*`, `_i_`.
-- `toggleCheckbox` rewrites **every** line whose stripped label equals the key: `- [ ]` ↔ `- [x]`, indent and raw label kept.
+**Toggle (`utils/markdown.js` `toggleCheckbox`, since 2026-12-08):**
+- An item names its line by three things (`checklistLines`): its **key**, `stripInlineMarkdown(label).trim()` (strips `![alt](u)`→alt, `[t](u)`→t, `**b**`, `__b__`, `~~s~~`, `` `c` ``, `*i*`, `_i_`); its **occurrence**, how many checklist lines (`^(\s*)- \[([ xX])\]\s+(.+)`) above it have the same key (0 for the first); and the **count** of lines with that key. `parseTodoSections` gives every checkbox item these from its line number. Lines inside code fences count too, on both sides.
+- `toggleCheckbox(content, key, checked, occurrence, count)` rewrites **only** the `occurrence`-th line with that key: `- [ ]` ↔ `- [x]` set to the opposite of what the row showed, indent and raw label kept. Nothing changes when the text has no such line or another number of lines with the key (lines with that text added or removed since). Before 2026-12-08 every line with the key was rewritten (four "Done." rows ticked together); that rule remains only for a caller with no occurrence.
 - Optimistic, then `PATCH`. On failure, revert and toast `Couldn't save change — reverted ({reason})`.
 
-**Per-row add (`useTaskInsert` → `insertItemAfter`):**
-- Find the first line matching `^(\s*)([-*])\s+(\[[ xX]\]\s+)?(.*)$` whose stripped label equals the key.
+**Per-row add (`insertItemAfter`):**
+- With an occurrence (Todo rows, checklist rows in entries and artifacts): the line `toggleCheckbox` would change for the same key, occurrence and count. Without one (proposal rows): the first line matching `^(\s*)([-*])\s+(\[[ xX]\]\s+)?(.*)$` whose stripped label equals the key.
 - Insert `{indent}{bullet} {"[ ] " if the matched line had a checkbox}{text}` after that line's deeper-indented subtree.
+- The open "+" input is keyed by occurrence and key, so of equal rows only the tapped one opens it.
 - Optimistic `PATCH`. On failure, revert and toast `Couldn't add task — reverted ({reason})`.
 
 **`appendItemToSection` (quick-add):**
@@ -853,6 +854,8 @@ Tabs: **Users**, **Activity**, **Feedback**, **Polls**.
   - `stripInlineMarkdown` reduces `[t](u)` to `t`.
   - A link-bearing todo item toggles when keyed by its stripped label.
   - `insertItemAfter` places the new item below a link-bearing item.
+  - Equal labels: ticking the 2nd of four changes only that line; unticking the 3rd of four ticked; each line keeps its own state; different indents and headings; labels differing only in inline markdown; a line with other text added above still names the same line, one with the same text added above (or removed) changes nothing; a `- [ ]` line in a code fence is counted and never rewritten; "+" under one of equal rows.
+- **`pages/TodoPage.equalItems.test.js`**: of three equal items only the clicked one is ticked, unticked and saved; "+" on the last opens one input and adds below it.
 - **`utils/references.test.js`**
   - `youtubeVideo` reads watch URLs, youtu.be, shorts, live, and embed paths, carries `t=`/`start=` over, and is null for channels, playlists, other sites, tweets, and bad ids.
   - `sourceLabel` returns "Video" for a YouTube clip and "Page" for other clips.

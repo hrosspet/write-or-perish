@@ -1044,16 +1044,21 @@ final class ThreadModel {
         ), failure: failure)
     }
 
-    func toggleCheckbox(_ itemText: String, checked: Bool) {
+    /// A tick on the line `line` names: which of the lines with that text was
+    /// tapped, so equal lines are not ticked together (`MarkdownEdits.LineRef`).
+    func toggleCheckbox(_ line: MarkdownEdits.LineRef, checked: Bool) {
         guard let content = node?.content, !content.isEmpty else { return }
-        applyContentEdit({ MarkdownEdits.toggleCheckbox($0, itemText: itemText, currentChecked: checked) }) {
+        applyContentEdit({ MarkdownEdits.toggleCheckbox($0, line, currentChecked: checked) }) {
             "Couldn't save change — reverted (\($0))"
         }
     }
 
-    func insertTask(after itemText: String, _ newText: String) {
+    func insertTask(after line: MarkdownEdits.LineRef, _ newText: String) {
         guard node?.content != nil else { return }
-        applyContentEdit({ MarkdownEdits.insertItemAfter($0, afterItemText: itemText, newText: newText) }) {
+        applyContentEdit({
+            MarkdownEdits.insertItemAfter($0, afterItemText: line.key, newText: newText,
+                                          occurrence: line.occurrence, count: line.count)
+        }) {
             "Couldn't add task — reverted (\($0))"
         }
     }
