@@ -9,6 +9,7 @@ import AdminRefusalDialog, { REFUSAL_TITLES } from "./AdminRefusalDialog";
 import AdminPrefillBundles from "./AdminPrefillBundles";
 import { offeredModels } from "./ModelSelector";
 import { FaTimesCircle, FaFilter, FaCaretDown, FaCaretUp, FaEye, FaEyeSlash } from "react-icons/fa";
+import Switch from "./Switch";
 import api from "../api";
 import { formatDate, formatDateTime } from "../utils/date";
 import { useUser } from "../contexts/UserContext";
@@ -1402,14 +1403,11 @@ function AdminPanel() {
 
       {error && <div style={{ color: "var(--error)" }}>{error}</div>}
       {signupEmail !== null && (
-        <label style={{ display: "block", margin: "8px 0", color: "var(--text-primary)" }}>
-          <input
-            type="checkbox"
-            checked={signupEmail}
-            onChange={(e) => changeSignupEmail(e.target.checked)}
-          />{" "}
-          Email me about new signups
-        </label>
+        <div style={{ margin: "8px 0", color: "var(--text-primary)" }}>
+          <Switch checked={signupEmail} onChange={(on) => changeSignupEmail(on)}>
+            Email me about new signups
+          </Switch>
+        </div>
       )}
       <table style={{ width: "100%", borderCollapse: "collapse", color: "var(--text-primary)" }}>
         <thead>
