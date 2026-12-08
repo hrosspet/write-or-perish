@@ -394,6 +394,13 @@ def login():
     invite = referrals.clean_code(request.args.get('invite'))
     if invite and not connecting:
         session[referrals.SESSION_KEY] = invite
+    # First letters (COHORT_V1 only): a sign-in started from a letter's
+    # page carries the invitation's code through the round trip, so that
+    # an account that is not the invited one waits for the founder before
+    # its first request could let it in (utils/cohort.note_link_sign_in).
+    if not twitter.authorized and not returned and not connecting:
+        from backend.utils.cohort import remember_link_code
+        remember_link_code(request.args.get('cohort'))
 
     if not twitter.authorized:
         if connecting:
@@ -522,6 +529,10 @@ def _finish_x_sign_in(user, new_account, invite, username):
     # invite's lookup was down).
     referrals.redeem_invite(user, invite, new_account, x_handle=username,
                             x_id=user.twitter_id)
+    # First letters: signed in from the page of an invitation made for
+    # someone else, an account not let in yet waits for the founder.
+    from backend.utils.cohort import LINK_SESSION_KEY, note_link_sign_in
+    note_link_sign_in(user, session.pop(LINK_SESSION_KEY, None))
     login_user(user, remember=True)
     # Record the sign-in itself, not only the app requests that follow:
     # "has anyone ever signed into this account" (a placeholder has not)

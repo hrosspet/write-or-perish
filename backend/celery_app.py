@@ -274,6 +274,13 @@ celery.conf.update(
             'task': 'backend.tasks.news.fetch_sentinel_digest',
             'schedule': schedules.crontab(hour='7,19', minute=23),
         },
+        # First letters' letter screen (COHORT_V1): collects the letter
+        # drafts' batches and moves their steps on. Returns at once while
+        # the flag is off; one query when no draft is at work.
+        'poll-letter-drafts': {
+            'task': 'backend.tasks.letter_drafts.poll_letter_drafts',
+            'schedule': 60.0,  # every minute
+        },
     },
 )
 
@@ -338,3 +345,7 @@ from backend.tasks import anthropic_batch_deletion  # noqa: F401
 from backend.tasks import invites  # noqa: F401
 from backend.tasks import news  # noqa: F401
 from backend.tasks import dependency_check  # noqa: F401
+from backend.tasks import cohort_notices  # noqa: F401
+from backend.tasks import letter_drafts  # noqa: F401
+from backend.tasks import first_reflection  # noqa: F401
+from backend.tasks import intentions_windows  # noqa: F401

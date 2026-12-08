@@ -489,7 +489,10 @@ const REMARK_PLUGINS = [remarkGfm, remarkHtmlAsCode];
 // inline: render a single line of markdown as phrasing content (a <span>
 // wrapper, paragraphs as <span>s) so it can sit inside an existing label —
 // e.g. a Todo item's text — instead of forcing block layout.
-const MarkdownBody = ({ children, style, paragraphMargin = '0.5em 0', flowText = false, inline = false, onCheckboxToggle, onAddTask, onInternalLinkClick, guestLinks = false }) => {
+// rehypePlugins: extra rehype plugins (the first letters' letter page
+// wraps its words to write them out one by one, and turns its notes into
+// spans).
+const MarkdownBody = ({ children, style, paragraphMargin = '0.5em 0', flowText = false, inline = false, onCheckboxToggle, onAddTask, onInternalLinkClick, guestLinks = false, rehypePlugins }) => {
   const [addingAfter, setAddingAfter] = React.useState(null);
   // MarkdownBody renders inside the app's BrowserRouter, but unit tests and
   // any future router-less host must not crash on useNavigate.
@@ -596,7 +599,7 @@ const MarkdownBody = ({ children, style, paragraphMargin = '0.5em 0', flowText =
   return (
     <MarkdownContext.Provider value={context}>
       <Wrapper className="loore-md" style={style}>
-        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
+        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={rehypePlugins} components={components}>
           {source}
         </ReactMarkdown>
       </Wrapper>

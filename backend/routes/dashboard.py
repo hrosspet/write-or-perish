@@ -30,6 +30,7 @@ from backend.utils.own_entries import has_own_entries
 from backend.utils.user_purge import deletion_status
 from backend.utils.account_deletion import account_deletion_info
 from backend.utils.glean import glean_user_fields
+from backend.utils.cohort import user_fields as cohort_user_fields
 from backend.utils.news_glean import news_glean_available
 from backend.utils.glean_sources import (
     parse_source as parse_glean_source, parse_ticked as parse_glean_ticked,
@@ -136,6 +137,11 @@ def _serialize_current_user():
         "spend_cap_lifts_on": cap.get("lifts_on"),
         **({"spend_cap_lifts_with_payment": True}
            if cap.get("lifts_with_payment") else {}),
+        # A first-letters free period's ceiling (COHORT_V1): no payment
+        # lifts it; the sentence says whom to write to.
+        **({"spend_cap_lifts_with_founder": True,
+            "spend_cap_message": cap.get("message")}
+           if cap.get("lifts_with_founder") else {}),
         # Public side (#228): enabled = deployed (env) AND the user's
         # own opt-in — every frontend surface keys off this. available
         # = deployed only; it decides whether Account shows the toggle.
@@ -165,6 +171,9 @@ def _serialize_current_user():
         # one and the Account page's tick boxes; none of it with the
         # experiment off (utils/glean_sources.py).
         **glean_source_fields(current_user),
+        # First letters (COHORT_V1 only; no key while it is off): the
+        # person's own letter link and the profile banner's state.
+        **cohort_user_fields(current_user),
         # Both providers for background tasks (#599): the user's answer
         # (null: never answered), the provider a no keeps them to, and
         # where the client asks now (profile_providers.both_providers_ask).

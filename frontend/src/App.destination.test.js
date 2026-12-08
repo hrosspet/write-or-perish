@@ -117,21 +117,21 @@ test('a new account waiting for approval: the terms, then the waiting screen; th
   mockUser = { id: 9, approved: false, terms_up_to_date: false };
   renderAt('/@ana/a-first-entry#reply-7');
 
-  expect(where()).toBe('/alpha-thank-you');
+  expect(where()).toBe('/beta-thank-you');
   expect(screen.getByText('waiting-page')).toBeInTheDocument();
   expect(screen.getByText('accept-terms')).toBeInTheDocument();
   expect(screen.queryByText('thread-page')).toBeNull();
   expect(kept()).toBeNull();
 
   fireEvent.click(screen.getByText('accept-terms'));
-  expect(where()).toBe('/alpha-thank-you');
+  expect(where()).toBe('/beta-thank-you');
   expect(screen.getByText('waiting-page')).toBeInTheDocument();
 });
 
 test('the same for /node/<id>: no error page for a waiting account', () => {
   mockUser = { id: 9, approved: false, terms_up_to_date: true };
   renderAt('/node/5');
-  expect(where()).toBe('/alpha-thank-you');
+  expect(where()).toBe('/beta-thank-you');
   expect(screen.queryByText('thread-page')).toBeNull();
 });
 
@@ -171,8 +171,8 @@ test('waiting for approval: a kept entry is dropped, not opened', () => {
     path: '/node/5', load: 'an-earlier-load', at: Date.now(),
   }));
   mockUser = { id: 9, approved: false, terms_up_to_date: true };
-  renderAt('/alpha-thank-you');
-  expect(where()).toBe('/alpha-thank-you');
+  renderAt('/beta-thank-you');
+  expect(where()).toBe('/beta-thank-you');
   expect(kept()).toBeNull();
 });
 
@@ -346,4 +346,26 @@ describe('payments on: terms, then the subscribe page, then the entry', () => {
     expect(screen.getByText('thread-page')).toBeInTheDocument();
     expect(screen.queryByText('subscribe-page')).toBeNull();
   });
+});
+
+// A letter's page (first letters) is shown without the app around it, so
+// <PendingDestination /> is not there to forget an arrival on it.
+jest.mock('./pages/InvitationPage', () => () => <div>letter-page</div>);
+
+test('an arrival on a letter is forgotten there, so the next load is not sent back to it', () => {
+  mockUser = { id: 1, approved: true, accepted_terms_at: 'x', has_own_entries: true };
+  const first = renderAt('/invitation/abc');
+  expect(screen.getByText('letter-page')).toBeInTheDocument();
+  expect(kept()).toBeNull();
+  first.unmount();
+  renderAt('/');
+  expect(where()).toBe('/');
+});
+
+test('a letter kept by an earlier load is forgotten when the person is on it', () => {
+  mockUser = { id: 1, approved: true, accepted_terms_at: 'x', has_own_entries: true };
+  window.sessionStorage.setItem(KEY, JSON.stringify(
+    { path: '/invitation/abc', load: 'an-earlier-load', at: Date.now() }));
+  renderAt('/invitation/abc');
+  expect(kept()).toBeNull();
 });

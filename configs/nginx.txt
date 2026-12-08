@@ -53,7 +53,7 @@ server {
    # articles (/@user/slug), author pages (/@user), /node/<id>, the
    # sitemap, and the marketing pages. If the backend is down, these
    # degrade to the static SPA shell instead of a 502.
-   location ~ "^/(?:@|node/[0-9]+/?$)|^/(?:sitemap\.xml|landing|why-loore|vision|how-to|login|alpha-thank-you)?$" {
+   location ~ "^/(?:@|node/[0-9]+/?$)|^/(?:sitemap\.xml|landing|why-loore|vision|how-to|login|beta-thank-you|alpha-thank-you)?$" {
        proxy_pass http://127.0.0.1:8000;
        proxy_set_header Host $host;
        proxy_set_header X-Forwarded-Host $host;

@@ -158,6 +158,11 @@ def open_without_subscription(method, path):
         return True   # sign-in, sign-out, the pages themselves
     if (method, path) in _OPEN_EXACT:
         return True
+    # First letters (COHORT_V1 only): the letter page and the claim,
+    # before the claim lets the account in for its free period.
+    from backend.utils.cohort import open_without_subscription as cohort_open
+    if cohort_open(method, path):
+        return True
     return any(path == p or path.startswith(p + "/") for p in _OPEN_PREFIXES)
 
 

@@ -44,7 +44,8 @@ from backend.utils.quotes import (
 )
 from backend.utils.node_split import NODE_CHAR_CAP
 from backend.utils.session_helpers import (
-    AGENTIC_PROMPT_KEYS, chain_has_agentic_prompt, strip_agentic_prompts,
+    AGENTIC_PROMPT_KEYS, chain_has_agentic_prompt, chain_has_toolless_prompt,
+    strip_agentic_prompts,
 )
 from backend.utils.timefmt import local_stamp, strip_edge_timestamps
 from backend.utils.llm_stream import ReplyStream
@@ -1321,6 +1322,16 @@ OTHERS_THREAD_NOTE = (
     "archive search, no reading or writing of artifacts, and no todo, "
     "issue, feedback or share proposal (nothing you write here shows a "
     "button or saves anything). Answer from the conversation above.]")
+
+# Closes every reply in a thread under a prompt without tools
+# (session_helpers.TOOLLESS_PROMPT_KEYS: the first letters' private
+# reflection, whose prompt says how to answer in voice): which mode the
+# person is in. An agentic thread says the same through its mode notes.
+TOOLLESS_MODE_NOTES = {
+    "voice": ("[Mode: Voice. The person is speaking and hears your reply "
+              "aloud.]"),
+    "textmode": "[Mode: Text. The person is typing and reads your reply.]",
+}
 
 
 def _find_pending_todo_draft(node_chain, user_id):
@@ -4254,7 +4265,11 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                 max_tokens=1,
                 # SAME gated tool list generation uses, or the cached tool
                 # prefix won't match and generation can't read the warm (#187).
-                tools=gated_voice_tools(flask_app.config),
+                # A prompt without tools (session_helpers.
+                # TOOLLESS_PROMPT_KEYS) is warmed without them, as its
+                # replies are sent.
+                tools=(gated_voice_tools(flask_app.config)
+                       if chain_has_agentic_prompt([system_node]) else None),
             )
             cache_write = response.get("cache_creation_input_tokens", 0)
             db.session.add(APICostLog(
@@ -5039,6 +5054,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
 
             # Detect if this is an agentic session (enables tools)
             is_agentic = chain_tools
+            # A Voice / Text session under a prompt without tools (the
+            # first letters' reflection): no tool, no proposal, cached
+            # like an agentic one, and told the mode (TOOLLESS_MODE_NOTES).
+            toolless_session = (not is_agentic
+                                and chain_has_toolless_prompt(node_chain))
             # A reply others can read, in someone else's thread: no tool,
             # no earlier tool result delivered again, no proposal (#483).
             in_others_thread = _reply_in_others_thread(
@@ -6128,6 +6148,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     notes.append(news_note)
                 if is_agentic and in_others_thread:
                     notes.append(OTHERS_THREAD_NOTE)
+                if toolless_session and source_mode in TOOLLESS_MODE_NOTES:
+                    notes.append(TOOLLESS_MODE_NOTES[source_mode])
 
                 if is_agentic and agentic_notes:
                     # Synthetic system-side note injected after the latest real
@@ -6175,7 +6197,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # after the last breakpoint — the new user message and the
                 # volatile notes — prefills fresh each turn. Byte-identity
                 # of the prefix across turns is guaranteed by #191/#192.
-                if provider == "anthropic" and is_agentic:
+                if provider == "anthropic" and (is_agentic
+                                                or toolless_session):
                     for idx in (system_msg_index, last_assistant_index,
                                 latest_user_msg_index):
                         if idx is None:

@@ -1,0 +1,969 @@
+"""First letters (experiment, dark behind COHORT_V1).
+
+A founder writes a letter to one person and sends them its link himself.
+The page at the link needs no sign-in: it shows the letter's opening and
+the part written for the person, and covers the private part. The invited
+X account signs in, accepts the invitation and reads the whole letter,
+then reflects in private (a thread of their own that opens with a
+prepared question) or declines. Anyone else who signs in from the link
+waits on the waiting list, and the founder is told. The design is in
+docs/experiments/FIRST-LETTERS.md.
+
+The names (Cohort, CohortInvitation, COHORT_V1) come from the first
+cohort experiment this was split from; a cohort here is a batch of
+invitations with one letter template and one free period.
+
+What the founder gets is states and timestamps (invitation_state) and his
+own letters. No code here gives anyone but the author a path to the
+reflection.
+
+This module holds what the routes share: the flag, the two access hooks
+(the free period, the waiting list for someone else at a link), the
+states, preparing an invited account, the letter's opening from the
+template, and the reflection's prompt. Ids, usernames and timestamps,
+except where a function says it reads text. The reflection's first
+message and the thread made ahead in the person's account are
+utils/first_reflection.py.
+"""
+import logging
+import re
+import secrets
+from datetime import datetime
+
+from sqlalchemy import event, func, or_
+
+from backend.extensions import db
+from backend.models import Cohort, CohortInvitation, Node, User, UserPrompt
+
+logger = logging.getLogger(__name__)
+
+REFLECTION_KEY = "cohort_first_reflection"
+
+# ── Heuristics (named in docs/experiments/FIRST-LETTERS.md) ─────────────
+# Nodes of the reflection thread walked to find where it ends (a thread of
+# an evening has a few dozen).
+MAX_THREAD_NODES = 2000
+# The word in the cohort's letter template that becomes the invitation's
+# X handle, as the founder typed it, when an invitation is made.
+HANDLE_TOKEN = "[handle]"
+
+# ── Plain sentences the routes answer with ──────────────────────────────
+NOT_FOUND = "Not found"
+NO_INVITATION = "You have no invitation."
+NOT_OPEN = "This invitation is no longer open."
+TAKEN = "This invitation was accepted from another account."
+OTHER_INVITATION = "You have already accepted another invitation."
+OWNER_CLAIM = "You sent this invitation. It is for someone else."
+DECLINE_NOT_YOURS = ("Only the person who accepted this invitation can "
+                     "decline it.")
+DECLINE_NOT_FOR_YOU = ("This invitation is for someone else, so only they "
+                       "can decline it.")
+DECLINE_SIGN_IN = ("Sign in with X to decline this invitation: only the "
+                   "person it is for can decline it.")
+AI_OFF_REFLECTION = ("Your account is set to No AI, so Loore can't hold "
+                     "this conversation.")
+
+
+class CohortError(Exception):
+    """A refused request, with the plain sentence it answers."""
+
+    def __init__(self, message, status=400, code=None, **extra):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+        self.code = code
+        self.extra = extra
+
+    def response(self):
+        from flask import jsonify
+        body = {"error": self.message}
+        if self.code:
+            body["code"] = self.code
+        body.update(self.extra)
+        return jsonify(body), self.status
+
+
+# ── The flag and the per-session memory ─────────────────────────────────
+
+def cohort_enabled():
+    try:
+        from flask import current_app
+        return bool(current_app.config.get("COHORT_V1", False))
+    except RuntimeError:
+        return False
+
+
+def _cache():
+    return db.session.info.setdefault("cohort", {})
+
+
+def forget_cohort_cache(session=None, *_):
+    """Drop what this database session remembers about invitations: after
+    every flush, commit and rollback."""
+    try:
+        (session or db.session).info.pop("cohort", None)
+    except Exception:  # noqa: BLE001 - no session, nothing remembered
+        pass
+
+
+def _install_cache_reset():
+    from sqlalchemy.orm import Session
+    for name in ("after_flush", "after_commit", "after_rollback"):
+        event.listen(Session, name, forget_cohort_cache)
+
+
+_install_cache_reset()
+
+
+# ── States ──────────────────────────────────────────────────────────────
+
+def is_live(inv):
+    return inv is not None and inv.declined_at is None and inv.closed_at is None
+
+
+def invitation_state(inv):
+    """The one state the founder's line shows, from the timestamps:
+    declined > closed > reflection_started > claimed > opened >
+    invited."""
+    if inv.declined_at:
+        return "declined"
+    if inv.closed_at:
+        return "closed"
+    if inv.reflection_started_at:
+        return "reflection_started"
+    if inv.claimed_at or inv.user_id:
+        return "claimed"
+    if inv.first_opened_at:
+        return "opened"
+    return "invited"
+
+
+def is_claimed(inv):
+    """Accepted once, by an account that may no longer exist: an
+    invitation is never accepted twice."""
+    return inv.user_id is not None or inv.claimed_at is not None
+
+
+def public_state(inv):
+    """What the page at the link may say: open, claimed, declined or
+    closed."""
+    if inv.declined_at:
+        return "declined"
+    if inv.closed_at:
+        return "closed"
+    if is_claimed(inv):
+        return "claimed"
+    return "open"
+
+
+def founder_name(cohort):
+    """The name the founder signs with, else the owner's username."""
+    if cohort.founder_name:
+        return cohort.founder_name
+    owner = (db.session.get(User, cohort.owner_user_id)
+             if cohort.owner_user_id else None)
+    return owner.username if owner else "the founder"
+
+
+# ── The letter's opening ────────────────────────────────────────────────
+
+def opening_from_template(template, handle_as_written):
+    """A new invitation's opening: the cohort's template with every
+    ``[handle]`` replaced by the handle as the founder typed it (without
+    a leading @, its case kept). Without a handle (local testing) the
+    token stays, for the founder to edit. Reads no user content."""
+    text = template or ""
+    if handle_as_written:
+        text = text.replace(HANDLE_TOKEN, handle_as_written)
+    return text
+
+
+def letter_texts_for(inv, user):
+    """The parts of *inv*'s letter whose links and notes *user* (or None,
+    signed out) may get preview cards for: the opening and the part for
+    the person while the letter is served at the link (open), and, for
+    the account that accepted it, those and the private part. Reads the
+    letter."""
+    if user is not None and getattr(user, "is_authenticated", False) \
+            and inv.user_id is not None and inv.user_id == user.id:
+        return [opening_of(inv), inv.get_letter(), inv.get_letter_private()]
+    if public_state(inv) == "open":
+        return [opening_of(inv), inv.get_letter()]
+    return []
+
+
+def opening_of(inv, cohort=None):
+    """The opening the letter page shows: the invitation's own, else the
+    cohort's template filled with its handle."""
+    own = inv.get_opening()
+    if own.strip():
+        return own
+    if cohort is None:
+        cohort = db.session.get(Cohort, inv.cohort_id)
+    return opening_from_template(cohort.about if cohort else "",
+                                 inv.x_handle)
+
+
+# ── The access hooks ────────────────────────────────────────────────────
+
+def cohort_person_ids():
+    """Ids of every cohort's founder and every account bound to a live
+    invitation (the Prompts page lists the reflection's prompt for them).
+    One query per database session."""
+    cache = _cache()
+    ids = cache.get("person_ids")
+    if ids is None:
+        owners = {uid for (uid,) in db.session.query(
+            Cohort.owner_user_id).filter(Cohort.owner_user_id.isnot(None))}
+        bound = {uid for (uid,) in db.session.query(
+            CohortInvitation.user_id).filter(
+            CohortInvitation.user_id.isnot(None),
+            CohortInvitation.declined_at.is_(None),
+            CohortInvitation.closed_at.is_(None))}
+        ids = cache["person_ids"] = frozenset(owners | bound)
+    return ids
+
+
+def is_cohort_person(user_id):
+    return cohort_enabled() and user_id in cohort_person_ids()
+
+
+def free_access(user):
+    """*user* is bound to a live invitation whose cohort is free today
+    (free_until is today or later, UTC): let in with full access, AI
+    included, without a card, as if its plan were set by hand
+    (User.plan_set_by_hand). False while COHORT_V1 is off, with no
+    query."""
+    if not cohort_enabled() or user is None or getattr(user, "id", None) is None:
+        return False
+    # An account with its own active subscription (or an alpha tester's
+    # free month) keeps it unchanged: its ceiling and its paid period stay
+    # its own. The free period is for accounts with none.
+    if (getattr(user, "subscription_grants_access", False)
+            or getattr(user, "alpha_free_month_active", False)):
+        return False
+    cache = _cache().setdefault("free", {})
+    if user.id not in cache:
+        today = datetime.utcnow().date()
+        cache[user.id] = db.session.query(CohortInvitation.id).join(
+            Cohort, Cohort.id == CohortInvitation.cohort_id).filter(
+            CohortInvitation.user_id == user.id,
+            CohortInvitation.declined_at.is_(None),
+            CohortInvitation.closed_at.is_(None),
+            Cohort.free_until.isnot(None),
+            Cohort.free_until >= today).first() is not None
+    return cache[user.id]
+
+
+def free_access_user_ids():
+    """The ids free_access is True for, as a list for a SQL ``IN`` (the
+    paid-features clauses of the background jobs). Empty while COHORT_V1
+    is off, with no query."""
+    if not cohort_enabled():
+        return []
+    today = datetime.utcnow().date()
+    return sorted({uid for (uid,) in db.session.query(
+        CohortInvitation.user_id).join(
+        Cohort, Cohort.id == CohortInvitation.cohort_id).filter(
+        CohortInvitation.user_id.isnot(None),
+        CohortInvitation.declined_at.is_(None),
+        CohortInvitation.closed_at.is_(None),
+        Cohort.free_until.isnot(None),
+        Cohort.free_until >= today)})
+
+
+def free_ceiling_start(user):
+    """The free period's model-cost ceiling (the trial's,
+    SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD in all) counts the spend from the
+    moment the person accepted the invitation (``claimed_at``). None when
+    the account is not in a free period (free_access: also None while
+    COHORT_V1 is off, and for an account whose own subscription applies),
+    and for one whose plan was set by hand apart from the invitation."""
+    if not free_access(user):
+        return None
+    # A plan set by hand apart from the invitation (alpha, pro, an alpha
+    # tester's free month still to come) gives access by itself, with no
+    # trial ceiling: the invitation does not add one (an invitation does
+    # not make an account worse off; as for an own subscription). The
+    # free period itself counts as set by hand through free_access, which
+    # is not what is read here.
+    if ((getattr(user, "plan", None) or "free") in User.VOICE_MODE_PLANS
+            or getattr(user, "alpha_free_month_upcoming", False)):
+        return None
+    inv = invitation_for_user(user.id)
+    if not is_live(inv):
+        return None
+    return inv.claimed_at
+
+
+def free_cap_message(user):
+    """The sentence for an account stopped by the free period's ceiling:
+    it names whom to write to, never a payment."""
+    inv = invitation_for_user(user.id)
+    cohort = db.session.get(Cohort, inv.cohort_id) if inv else None
+    if cohort is None:
+        return ("You've reached the usage limit of your free period. Write "
+                "to the person who invited you about it.")
+    return ("You've reached the usage limit of your free period. Write to "
+            f"{founder_name(cohort)} about it.")
+
+
+# The routes an account reaches before it has accepted its invitation,
+# whatever its subscription or approval (the subscription gate and the
+# approval gate ask these while COHORT_V1 is on).
+_OPEN_EXACT = {("POST", "/api/cohort/claim"), ("GET", "/api/cohort/me")}
+_PUBLIC_PREFIXES = ("/api/invitation/",)
+
+
+def open_without_subscription(method, path):
+    if not cohort_enabled():
+        return False
+    path = path.rstrip("/") or "/"
+    return (path.startswith(_PUBLIC_PREFIXES)
+            or (method, path) in _OPEN_EXACT)
+
+
+def open_without_approval(path):
+    """The letter page's routes are public: also for a signed-in account
+    still waiting for approval."""
+    return cohort_enabled() and path.startswith(_PUBLIC_PREFIXES)
+
+
+# ── Lookups ─────────────────────────────────────────────────────────────
+
+def invitation_by_code(code):
+    if not code or not isinstance(code, str) or len(code) > 64:
+        return None
+    return CohortInvitation.query.filter_by(code=code).first()
+
+
+def invitation_for_user(user_id):
+    """The account's invitation: a live one first, then the newest."""
+    rows = (CohortInvitation.query.filter_by(user_id=user_id)
+            .order_by(CohortInvitation.claimed_at.desc(),
+                      CohortInvitation.id.desc()).all())
+    live = [r for r in rows if is_live(r)]
+    return (live or rows or [None])[0]
+
+
+def owned_cohorts(user_id):
+    return (Cohort.query.filter_by(owner_user_id=user_id)
+            .order_by(Cohort.created_at.asc(), Cohort.id.asc()).all())
+
+
+def new_code():
+    return secrets.token_urlsafe(24)
+
+
+def handle_as_written(raw):
+    """The X handle as the founder typed it, without spaces and a leading
+    @ (its case kept, for the letter's opening)."""
+    return (raw or "").strip().lstrip("@").strip()
+
+
+def clean_handle(raw):
+    """The X handle as it is stored and compared: lowercased."""
+    return handle_as_written(raw).lower()
+
+
+# ── Preparing the invited person's account ──────────────────────────────
+
+def prepare_invited_account(handle, x_lookup=False, payer_id=None):
+    """Approve the X handle so that the person's X sign-in finds or
+    creates an approved account: the admin whitelist's own function
+    (routes/admin.whitelist_x_handle) makes the account with the handle's
+    X id; an account that already holds that id is used as it is. Then
+    the account is approved by hand when it is not (payments off, the
+    whitelist leaves it unapproved for the pre-fill workflow). Returns
+    (user, x_id). Raises CohortError with the whitelist's answer, or for
+    an account the admin blocked. Commits."""
+    from backend.routes.admin import WhitelistRefused, whitelist_x_handle
+    from backend.utils.approval import (
+        approved_by_hand, counts_as_approved, is_blocked)
+    try:
+        user, _resolved = whitelist_x_handle(handle, x_lookup=x_lookup,
+                                             payer_id=payer_id,
+                                             existing_ok=True)
+    except WhitelistRefused as e:
+        if e.holder is None:
+            body = dict(e.body)
+            raise CohortError(body.pop("error"), e.status,
+                              code="cohort_handle", **body)
+        user = e.holder
+    if user.deleted_at is not None:
+        raise CohortError(f"@{user.username}'s account is being deleted.",
+                          409, code="cohort_account_deleted")
+    if is_blocked(user):
+        raise CohortError(f"@{user.username}'s account is blocked. Unblock "
+                          "it in Users first.", 409,
+                          code="cohort_account_blocked")
+    if not counts_as_approved(user):
+        user.approved = True
+        user.approved_at = datetime.utcnow()
+        approved_by_hand(user)
+        from backend.utils.subscriptions import convert_if_alpha
+        convert_if_alpha(user)
+        db.session.commit()
+    return user, user.twitter_id
+
+
+def claim_refusal(inv, user):
+    """Why *user* may not accept *inv*, as a CohortError, or None."""
+    if not is_live(inv):
+        return CohortError(NOT_OPEN, 409, code="cohort_not_open")
+    if is_claimed(inv):
+        if inv.user_id is not None and inv.user_id == user.id:
+            return None
+        return CohortError(TAKEN, 409, code="cohort_taken")
+    cohort = db.session.get(Cohort, inv.cohort_id)
+    if (cohort is not None and cohort.owner_user_id == user.id
+            and not to_himself(inv, user)):
+        return CohortError(OWNER_CLAIM, 409, code="cohort_owner")
+    if inv.x_handle:
+        handle = inv.x_handle
+        if not user.twitter_id:
+            return CohortError(
+                f"This invitation is for @{handle}. Sign in with X as "
+                f"@{handle} to accept it.", 403, code="cohort_sign_in_with_x")
+        if inv.x_id:
+            matches = user.twitter_id == inv.x_id
+        else:
+            matches = (user.twitter_handle or "").lower() == handle
+        if not matches:
+            return CohortError(
+                f"This invitation is for @{handle}. Sign in with that X "
+                "account to accept it.", 403, code="cohort_wrong_account")
+    other = invitation_for_user(user.id)
+    if other is not None and other.id != inv.id and is_live(other):
+        return CohortError(OTHER_INVITATION, 409, code="cohort_other")
+    return None
+
+
+# ── Someone else at an invitation's link ────────────────────────────────
+#
+# Peter, 2026-11-30: anyone else who opens a link goes to the waiting list
+# (as in the Alpha, but saying Beta), and the founder is told whether they
+# are in the Community Archive and whether a profile exists for them. An
+# account that signs in with X from an invitation's page and is not the
+# one invited waits for the founder through the Alpha's own waiting list:
+# not approved, held from letting itself in (``approval_hold_at``, as the
+# gate's daily hold does), until the admin's Activate. The founder gets
+# the existing admin notice email and finds the account in Admin ->
+# Cohorts.
+
+# The session key that carries an invitation's code through the round trip
+# to X (routes/auth.login, as the referral invite's code travels).
+LINK_SESSION_KEY = "cohort_link_code"
+_LINK_CODE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+# How long the notice waits for the Community Archive before it says
+# "unknown" (the lookup's own default can take minutes with its retries).
+ARCHIVE_LOOKUP_SECONDS = 10
+
+
+def remember_link_code(code):
+    """A sign-in with X starts: keep *code* (an invitation's, from its
+    page) for the return from X, or forget the one an earlier start in
+    this browser left. Nothing while COHORT_V1 is off."""
+    from flask import session
+    if cohort_enabled() and isinstance(code, str) and _LINK_CODE.match(code):
+        session[LINK_SESSION_KEY] = code
+        # The reading record: Sign in with X pressed on the letter.
+        from backend.utils.letter_tracking import record_by_code
+        record_by_code(code, "sign_in_started")
+    else:
+        session.pop(LINK_SESSION_KEY, None)
+
+
+def invitation_is_for(inv, user):
+    """*inv* is *user*'s: the account it is bound to, or (before anyone
+    accepted it) the X account it was made for (its X id, else its handle
+    as seen at the last X sign-in). An invitation made without a handle
+    (only where COHORT_ALLOW_OPEN_INVITATIONS is on) is anyone's until it
+    is accepted. Ids and handles only."""
+    if inv is None or user is None:
+        return False
+    if is_claimed(inv):
+        return inv.user_id is not None and inv.user_id == user.id
+    if not inv.x_handle:
+        return True
+    if inv.x_id:
+        return bool(user.twitter_id) and user.twitter_id == inv.x_id
+    return (user.twitter_handle or "").lower() == inv.x_handle
+
+
+def to_himself(inv, user):
+    """The founder made *inv* for his own X account, to go through a
+    letter as the person it is for (Peter, 2026-12-07: "test it on
+    myself"). On that invitation he is the invited person and nothing
+    else: he accepts it, his openings are recorded, the page shows him
+    what an invited person sees. Never an invitation without a handle."""
+    return bool(inv is not None and inv.x_handle
+                and invitation_is_for(inv, user))
+
+
+def is_founder_of(inv, user):
+    """*user* owns the cohort of *inv*, and the invitation is not one he
+    made for himself (to_himself)."""
+    cohort = db.session.get(Cohort, inv.cohort_id) if inv else None
+    return bool(cohort is not None and user is not None
+                and cohort.owner_user_id == user.id
+                and not to_himself(inv, user))
+
+
+def came_through(user, inv, now=None):
+    """*user* came to *inv*'s page (a live invitation: not declined, not
+    closed) and is not the person it is for: put them on the waiting list
+    (not approved, held from letting itself in while payments are on, the
+    gate's own hold), mark where they came from, and queue the founder's
+    notice. Nothing for the invited account, the founder, an account
+    already let in, a blocked or deleting one, or one marked before (one
+    notice per account). Returns True when marked now. Commits."""
+    if inv is None or user is None or not is_live(inv):
+        return False
+    if invitation_is_for(inv, user):
+        return False
+    if is_founder_of(inv, user) or user.came_through_invitation_id:
+        return False
+    if user.deleted_at is not None or came_through_status(user) != "waiting":
+        return False
+    now = now or datetime.utcnow()
+    # One conditional update: of two requests at once (the page and the
+    # sign-in, or a page loaded twice) one marks the account, and only
+    # that one queues the notice: one notice per account, ever.
+    marked = User.query.filter(
+        User.id == user.id,
+        User.came_through_invitation_id.is_(None)).update(
+        {User.came_through_invitation_id: inv.id,
+         User.came_through_at: now,
+         User.approval_hold_at: func.coalesce(User.approval_hold_at, now)},
+        synchronize_session=False)
+    db.session.commit()
+    db.session.refresh(user)
+    if not marked:
+        return False
+    queue_came_through_notice(user.id)
+    return True
+
+
+def note_link_sign_in(user, code):
+    """The X sign-in that *code* rode in on (routes/auth._finish_x_sign_in,
+    before the sign-in is recorded): came_through for an account that is
+    not the invitation's. Never raises: the sign-in goes on whatever
+    happens here."""
+    if not code or not cohort_enabled() or user is None:
+        return False
+    # The reading record: back from X, as the invited account or another.
+    from backend.utils.letter_tracking import record_by_code
+    record_by_code(code, "signed_in", user=user)
+    try:
+        return came_through(user, invitation_by_code(code))
+    except Exception:  # noqa: BLE001 - never in the way of a sign-in
+        logger.exception("Could not note an invitation-link sign-in "
+                         "for user %s", getattr(user, "id", None))
+        db.session.rollback()
+        return False
+
+
+def queue_came_through_notice(user_id):
+    """The founder's notice, in the background: the Community Archive
+    lookup must not hold up a sign-in. A queue that can't be reached is
+    logged; the account still waits, and Admin -> Cohorts lists it."""
+    try:
+        from backend.tasks.cohort_notices import notify_came_through
+        notify_came_through.delay(user_id)
+    except Exception:  # noqa: BLE001 - logged; nothing else depends on it
+        logger.exception("Came-through notice for user %s not queued",
+                         user_id)
+
+
+def archive_status(user):
+    """Whether the account's X handle is in the Community Archive: True,
+    False (not there, or there for another X account), or None (not
+    known: no handle, no key, or the lookup failed). One lookup with a
+    short time budget."""
+    from backend.utils import community_archive as ca
+    handle = (user.twitter_handle or "").strip()
+    if not handle:
+        return None
+    try:
+        account = ca.fetch_account(handle, timeout=ARCHIVE_LOOKUP_SECONDS)
+    except Exception:  # noqa: BLE001 - "unknown", never an error
+        logger.warning("Community Archive lookup failed for user %s",
+                       user.id, exc_info=True)
+        return None
+    if account is None:
+        return False
+    found = str(account.get("account_id") or "")
+    return not (user.twitter_id and found and found != str(user.twitter_id))
+
+
+def profile_prepared(user_id):
+    """A profile with text exists for the account in this Loore. Reads no
+    content (the stored text's length only)."""
+    from backend.models import UserProfile
+    return db.session.query(UserProfile.id).filter(
+        UserProfile.user_id == user_id,
+        func.length(UserProfile.content) > 0).first() is not None
+
+
+def send_came_through_notice(user_id, look_up=True):
+    """The founder's notice about an account that came through an
+    invitation's link: its X handle and Loore name, which invitation, and
+    whether it is in the Community Archive and has a prepared profile.
+    No content of theirs. The archive answer is kept on the account for
+    Admin -> Cohorts. Returns True when the email was handed over."""
+    user = db.session.get(User, user_id)
+    if user is None or not user.came_through_invitation_id:
+        return False
+    inv = db.session.get(CohortInvitation, user.came_through_invitation_id)
+    cohort = db.session.get(Cohort, inv.cohort_id) if inv else None
+    in_archive = archive_status(user) if look_up else None
+    user.came_through_in_archive = in_archive
+    db.session.commit()
+    from backend.utils.email import send_admin_came_through_notice
+    send_admin_came_through_notice(
+        x_handle=user.twitter_handle, username=user.username,
+        cohort_name=cohort.name if cohort else None,
+        invited_handle=inv.x_handle if inv else None,
+        in_archive=in_archive, has_profile=profile_prepared(user.id))
+    return True
+
+
+def came_through_status(user):
+    """"blocked" (the admin blocked it, or it is held as spam: no action
+    here lets it in), "waiting" (on the waiting list), or "let_in"."""
+    from backend.utils.approval import (
+        counts_as_approved, held_as_spam, is_blocked)
+    if is_blocked(user) or held_as_spam(user):
+        return "blocked"
+    return "let_in" if counts_as_approved(user) else "waiting"
+
+
+def activate_came_through(user, now=None):
+    """Admin -> Cohorts' Activate for an account that came through a link:
+    an explicit approval by hand (as the Users tab's Activate approves),
+    never a toggle, so a stale row can't turn an account off. Nothing for
+    an account let in already. Refuses (CohortError) a blocked account, one
+    held as spam, and one being deleted: those are the Users tab's to
+    decide. Commits."""
+    from backend.utils.approval import approved_by_hand
+    from backend.utils.subscriptions import convert_if_alpha
+    if user.deleted_at is not None:
+        raise CohortError(f"@{user.username}'s account is being deleted.",
+                          409, code="cohort_account_deleted")
+    status = came_through_status(user)
+    if status == "blocked":
+        raise CohortError(f"@{user.username}'s account is blocked. Unblock "
+                          "it in Users first.", 409,
+                          code="cohort_account_blocked")
+    if status == "let_in":
+        return False
+    user.approved = True
+    user.approved_at = now or datetime.utcnow()
+    approved_by_hand(user)
+    convert_if_alpha(user)
+    db.session.commit()
+    return True
+
+
+def came_through_rows(cohort):
+    """Admin -> Cohorts' "Came through an invitation link": the accounts
+    that came through one of *cohort*'s links, oldest first. Names,
+    times and yes/no only."""
+    inv_ids = {i.id: i for i in CohortInvitation.query.filter_by(
+        cohort_id=cohort.id)}
+    if not inv_ids:
+        return []
+    users = (User.query.filter(
+        User.came_through_invitation_id.in_(list(inv_ids)),
+        User.deleted_at.is_(None))
+        .order_by(User.came_through_at.asc(), User.id.asc()).all())
+    invited = [i for i in inv_ids.values() if is_live(i)]
+    rows = []
+    for u in users:
+        # An invitation of this cohort made for them since (an open one,
+        # made without a handle, is nobody's in particular).
+        mine = any(i.user_id == u.id
+                   or (i.x_handle and invitation_is_for(i, u))
+                   for i in invited)
+        via = inv_ids[u.came_through_invitation_id]
+        rows.append({
+            "user_id": u.id,
+            "username": u.username,
+            "x_handle": u.twitter_handle,
+            "came_at": u.came_through_at,
+            "invitation_for": via.x_handle,
+            # "waiting" | "let_in" | "blocked" (came_through_status); only a
+            # waiting account is offered Activate.
+            "status": came_through_status(u),
+            "in_archive": u.came_through_in_archive,
+            "has_profile": profile_prepared(u.id),
+            "invited": mine,
+        })
+    return rows
+
+
+# ── The private reflection ──────────────────────────────────────────────
+
+def _plain(text):
+    """Founder text put into a person's prompt never acts as a
+    placeholder there: braces become parentheses."""
+    return (text or "").replace("{", "(").replace("}", ")")
+
+
+def personal_letter(inv):
+    """The parts of the letter written for this person: the public one,
+    then the private one (each only when there). Reads the letter: for
+    the person's own prompt and their own page."""
+    parts = [p for p in (inv.get_letter().strip(),
+                         inv.get_letter_private().strip()) if p]
+    return "\n\n".join(parts)
+
+
+def _fill(section, values):
+    """*section* with each placeholder of *values* filled, in one pass:
+    text filled in for one placeholder is never searched for another."""
+    pattern = re.compile("|".join(re.escape(k) for k in values))
+    return pattern.sub(lambda m: values[m.group(0)], section)
+
+
+# The question the reflection holds when the founder stored none (his
+# default, worded as a question the model can say word for word).
+DEFAULT_FIRST_QUESTION = (
+    "What brought you into this moment in time, and what do you expect "
+    "from, or hope for, Loore?")
+
+
+def reflection_prompt_text(founder, letter_text, question=""):
+    """The private reflection's prompt (backend/prompts/
+    cohort_first_reflection.txt, Peter 2026-12-07): a prompt of its own,
+    not the person's agentic one, with the founder's name and the letter
+    written for the person filled in (their braces made plain). Its
+    {user_profile} and {user_intentions} stay for the prompt layer, which
+    fills them from the versions pinned on the thread's prompt node.
+    *question* (DEFAULT_FIRST_QUESTION without one) is in it: the first
+    message, written ahead, only asks whether the person is ready for a
+    question, and the model says the question once they are (Peter,
+    2026-12-08). The instruction for the first message is not in it
+    (utils/first_reflection.drafting_instruction)."""
+    from backend.utils.prompts import load_default_prompt
+    section = load_default_prompt(REFLECTION_KEY) or ""
+    return _fill(section, {
+        "{founder_name}": _plain(founder),
+        "{invitation_letter}": _plain(letter_text),
+        "{first_question}": _plain((question or "").strip()
+                                   or DEFAULT_FIRST_QUESTION),
+    })
+
+
+def compose_reflection_prompt(cohort, inv):
+    """The private reflection's prompt for *inv* (reflection_prompt_text
+    with the cohort's founder and the invitation's letter). Reads the
+    letter."""
+    return reflection_prompt_text(founder_name(cohort), personal_letter(inv),
+                                  inv.get_first_question())
+
+
+def reflection_prompt_version(user_id, text):
+    """A prompt version of the person's own holding *text*, for the
+    reflection thread's prompt node to link (so the thread renders,
+    caches and pins its profile and intentions like any thread under a
+    prompt; it has no tools, utils/session_helpers.TOOLLESS_PROMPT_KEYS).
+    Flushes."""
+    from backend.utils.prompts import PROMPT_DEFAULTS, default_prompt_hash
+    version = UserPrompt(
+        user_id=user_id, prompt_key=REFLECTION_KEY,
+        title=PROMPT_DEFAULTS[REFLECTION_KEY]["title"],
+        generated_by=LOORE_PROMPT_WRITER,
+        based_on_default_hash=default_prompt_hash(REFLECTION_KEY))
+    version.set_content(text)
+    db.session.add(version)
+    db.session.flush()
+    return version
+
+
+def own_node(node, user_id):
+    return (node is not None and node.deleted_at is None
+            and (node.human_owner_id or node.user_id) == user_id)
+
+
+def reflection_root(inv, user_id):
+    """The invitation's private reflection thread root, when it is the
+    person's own, alive, reflection prompt node; else None."""
+    if inv is None or not inv.reflection_node_id:
+        return None
+    root = db.session.get(Node, inv.reflection_node_id)
+    if not own_node(root, user_id) or root.get_prompt_key() != REFLECTION_KEY:
+        return None
+    return root
+
+
+def thread_path(root_id, user_id):
+    """(tip id, [ids from below the root down to the tip]) of the
+    reflection thread: the tip is its newest alive node of the person's
+    own (their messages and the AI replies they asked for), the path the
+    nodes that lead to it. (None, []) for a thread with nothing below its
+    root. Ids only."""
+    from backend.utils.thread_tree import subtree_walk
+    walk = subtree_walk([root_id], name="cohort_reflection_walk")
+    rows = (db.session.query(walk.c.id, walk.c.parent_id, walk.c.user_id,
+                             walk.c.human_owner_id, walk.c.deleted_at,
+                             walk.c.created_at, walk.c.depth)
+            .limit(MAX_THREAD_NODES).all())
+    parent = {r.id: r.parent_id for r in rows}
+    candidates = [r for r in rows if r.depth > 0 and r.deleted_at is None
+                  and (r.human_owner_id or r.user_id) == user_id]
+    if not candidates:
+        return None, []
+    tip = max(candidates, key=lambda r: (r.created_at or datetime.min, r.id))
+    path, current = [], tip.id
+    for _ in range(MAX_THREAD_NODES):
+        if current is None or current == root_id:
+            break
+        path.append(current)
+        current = parent.get(current)
+    path.reverse()
+    return tip.id, path
+
+
+# ── A deleted account ───────────────────────────────────────────────────
+
+def close_for_deleted_account(user_id, now=None, x_id=None):
+    """The account bound to these invitations, or the account they were
+    made for (its X id), is being deleted
+    (account_deletion.delete_identity): each live one is closed, so it can
+    never be accepted again, and the letter written for the person is
+    emptied on every one of them, declined ones included (Peter,
+    2026-12-07). What stays is the least that says not to write to this
+    person again: the X handle, the X id and the times. Returns how many
+    were closed. The caller commits."""
+    now = now or datetime.utcnow()
+    whose = [CohortInvitation.user_id == user_id]
+    if x_id:
+        whose.append(CohortInvitation.x_id == str(x_id))
+    whose = or_(*whose)
+    closed = CohortInvitation.query.filter(
+        whose,
+        CohortInvitation.declined_at.is_(None),
+        CohortInvitation.closed_at.is_(None)).update(
+        {CohortInvitation.closed_at: now}, synchronize_session=False)
+    # The first message goes with the letter; the thread made ahead in the
+    # account goes with the account's own nodes (its purge).
+    CohortInvitation.query.filter(whose).update(
+        {CohortInvitation.opening: None,
+         CohortInvitation.letter: None,
+         CohortInvitation.letter_private: None,
+         CohortInvitation.first_question: None,
+         CohortInvitation.first_message: None,
+         CohortInvitation.reflection_node_id: None,
+         CohortInvitation.reflection_reply_node_id: None},
+        synchronize_session=False)
+    db.session.flush()
+    return closed
+
+
+# The prompt versions a first reflection made ahead saves in the person's
+# account (reflection_prompt_version): Loore's, never a person's.
+LOORE_PROMPT_WRITER = "cohort"
+
+
+def made_ahead_node_ids(user):
+    """The ids of the first reflection threads made ahead in *user*'s
+    account (a User, or its id) for an invitation its person has not
+    opened yet (the prompt node and the reply with the first message;
+    utils/first_reflection): Loore's, not the account's own writing or a
+    sign that someone used it, wherever that is asked (the letter screen's
+    privacy rule, the bundle load's own-writing rule, the public-only
+    rule of profile builds and their private mark, the unclaimed
+    accounts' signals, prepared accounts' writing). Ids only."""
+    if not hasattr(user, "id"):
+        user = db.session.get(User, user)
+        if user is None:
+            return set()
+    whose = [CohortInvitation.user_id == user.id]
+    if user.twitter_id:
+        whose.append(CohortInvitation.x_id == str(user.twitter_id))
+    rows = db.session.query(CohortInvitation.reflection_node_id,
+                            CohortInvitation.reflection_reply_node_id).filter(
+        or_(*whose), CohortInvitation.reflection_started_at.is_(None))
+    return {i for row in rows for i in row if i}
+
+
+def _reflection_texts_of(user_id, x_id):
+    whose = [CohortInvitation.user_id == user_id]
+    if x_id:
+        whose.append(CohortInvitation.x_id == str(x_id))
+    return CohortInvitation.query.filter(or_(*whose))
+
+
+def reflection_texts_count(user_id, x_id=None):
+    """How many invitations of the account (bound to it, or made for its
+    X id) still hold a first message or a question: what
+    forget_reflection_texts empties (the purge's dry run and its check
+    that nothing is left)."""
+    return _reflection_texts_of(user_id, x_id).filter(or_(
+        CohortInvitation.first_message.isnot(None),
+        CohortInvitation.first_question.isnot(None))).count()
+
+
+def forget_reflection_texts(user_id, x_id=None):
+    """The person's content is being deleted ("Delete all my content" or
+    the account's deletion, at its purge; utils/user_purge): the first
+    message of their reflection and the question it asks (Peter,
+    2026-12-07: they hold the person's personal information) are emptied
+    on every invitation bound to the account or made for its X id, the
+    letter itself stays the founder's. The ids of a thread made ahead that
+    the purge took are cleared. Returns how many invitations held a first
+    message or a question. The caller commits."""
+    rows = _reflection_texts_of(user_id, x_id).all()
+    emptied = 0
+    for inv in rows:
+        if inv.first_message is not None or inv.first_question is not None:
+            emptied += 1
+        inv.first_message = None
+        inv.first_question = None
+        for column in ("reflection_node_id", "reflection_reply_node_id"):
+            node_id = getattr(inv, column)
+            if node_id and db.session.get(Node, node_id) is None:
+                setattr(inv, column, None)
+    db.session.flush()
+    return emptied
+
+
+# ── The signed-in user's payload ────────────────────────────────────────
+
+def user_fields(user):
+    """The current-user payload's ``cohort`` (COHORT_V1 only; no key while
+    it is off, which also tells the web app the flag is off): for an
+    account bound to a live invitation, what the profile banner and
+    the way back after a failed opening need; else None."""
+    if not cohort_enabled() or user is None:
+        return {}
+    inv = invitation_for_user(user.id)
+    if not is_live(inv):
+        return {"cohort": None}
+    return {"cohort": {
+        "role": "invited",
+        # The person's own letter page (/invitation/<code>): the way back
+        # to it after a failed opening.
+        "code": inv.code,
+        **profile_banner_fields(inv, user),
+    }}
+
+
+def profile_banner_fields(inv, user):
+    """``profile_seen`` and ``profile_banner`` of the current user's
+    ``cohort`` (Peter, 2026-12-01): an account that accepted an invitation
+    and has a prepared profile is asked once, after its first reflection,
+    whether it has seen it; the question goes for good once the profile
+    page is opened or it is dismissed. ``profile_seen`` is False while
+    the profile page visit still counts (the page reports it);
+    ``profile_banner`` says to show the banner now. Reads no content (the
+    profile's length)."""
+    if inv is None or not is_claimed(inv) or inv.user_id != user.id:
+        return {"profile_seen": True, "profile_banner": False}
+    if inv.profile_banner_done_at is not None or not profile_prepared(
+            user.id):
+        return {"profile_seen": True, "profile_banner": False}
+    return {"profile_seen": False,
+            "profile_banner": bool(inv.reflection_started_at)}

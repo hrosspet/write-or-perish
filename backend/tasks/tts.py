@@ -181,6 +181,25 @@ class TTSBadAudio(Exception):
     is not temporary, so it stays when #382's workaround goes."""
 
 
+# The name as speech should say it. "Loore" is read with a long "oo" by
+# the speech model; "Lore" sounds right (Peter, 2026-12-08). Only the text
+# of the request changes: what is stored and shown keeps "Loore", and a
+# chunk's digest is made from the stored text, so audio made before this
+# is kept.
+_SPOKEN_NAME = re.compile(r"\bloore", re.IGNORECASE)
+
+
+def _spoken_name(match):
+    word = match.group(0)
+    return word[:2] + word[3:]      # one "o" less, the letters' case kept
+
+
+def spoken_text(text):
+    """*text* as it is sent to speech: every "Loore" (any case, also in
+    "Loore's" and "loore.org") as "Lore"."""
+    return _SPOKEN_NAME.sub(_spoken_name, text or "")
+
+
 def _stream_speech(client, text, path, mark=None):
     """One TTS call streamed to *path*; returns its decoded audio. Raises
     TTSCutOff, TTSSlowCall or TTSBadAudio instead of leaving incomplete or
@@ -189,7 +208,7 @@ def _stream_speech(client, text, path, mark=None):
     received = 0
     with client.with_options(max_retries=0).audio.speech \
             .with_streaming_response.create(
-        model=TTS_MODEL, input=text, voice=TTS_VOICE,
+        model=TTS_MODEL, input=spoken_text(text), voice=TTS_VOICE,
         timeout=httpx.Timeout(TTS_SLOW_CHECK_SECS, connect=5.0),
     ) as resp:
         request_id = resp.headers.get("x-request-id")
@@ -283,17 +302,20 @@ def synthesize_to_file(client, text, path, section_end=False, mark=None):
     return segment
 
 
-def log_tts_cost(user_id, seconds):
+def log_tts_cost(user_id, seconds, request_type="tts"):
     """Record the cost of *seconds* of audio made by one TTS call, and
     commit it at once: the call is billed whether or not the rest of the
     job succeeds, and a row left pending would go with a later rollback
-    (#526). One row per chunk; every reader sums cost_microdollars."""
+    (#526). One row per chunk; every reader sums cost_microdollars.
+    *request_type* "tts" counts as something the person did
+    (activity.USER_REQUEST_TYPES); speech Loore makes ahead of them (the
+    first letters' first message, "cohort_tts") is logged under its own."""
     if seconds <= 0:
         return
     db.session.add(APICostLog(
         user_id=user_id,
         model_id=TTS_MODEL,
-        request_type="tts",
+        request_type=request_type,
         audio_duration_seconds=seconds,
         cost_microdollars=calculate_audio_cost_microdollars(
             TTS_MODEL, seconds),
@@ -559,7 +581,7 @@ def _run_entity_tts(task, entity_cls, entity_id, text_of, subdir,
 
 def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
                          chunk_fk_attr, entity_label,
-                         requesting_user_id=None):
+                         requesting_user_id=None, cost_type="tts"):
     """
     Shared TTS generation logic for both nodes and profiles.
 
@@ -661,7 +683,7 @@ def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
 
         segment = synthesize_to_file(client, chunks[0], final_path)
         chunk_duration = len(segment) / 1000.0
-        log_tts_cost(cost_user_id, chunk_duration)
+        log_tts_cost(cost_user_id, chunk_duration, cost_type)
         encrypt_file(str(final_path))
 
         tts_chunk = TTSChunk.query.filter_by(
@@ -707,7 +729,7 @@ def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
                 client, chunk, path,
                 section_end=i in section_end_indices)
             chunk_duration = len(segment) / 1000.0
-            log_tts_cost(cost_user_id, chunk_duration)
+            log_tts_cost(cost_user_id, chunk_duration, cost_type)
             segments.append(segment)
 
             if tts_chunk:
@@ -745,7 +767,8 @@ def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
 
 @celery.task(base=TTSTask, bind=True)
 def generate_tts_audio(self, node_id: int, audio_storage_root: str,
-                       requesting_user_id: int = None):
+                       requesting_user_id: int = None,
+                       cost_type: str = "tts"):
     """
     Asynchronously generate TTS audio for a node.
 
@@ -753,6 +776,7 @@ def generate_tts_audio(self, node_id: int, audio_storage_root: str,
         node_id: Database ID of the node
         audio_storage_root: Root directory for audio storage
         requesting_user_id: ID of the user who requested TTS (for cost attribution)
+        cost_type: the cost rows' request_type (log_tts_cost)
     """
     logger.info(f"Starting TTS generation task for node {node_id}")
 
@@ -827,7 +851,8 @@ def generate_tts_audio(self, node_id: int, audio_storage_root: str,
             url = _generate_tts_chunks(
                 self, node, text, target_dir, audio_storage_root,
                 'node_id', f"node {node_id}",
-                requesting_user_id=requesting_user_id
+                requesting_user_id=requesting_user_id,
+                cost_type=cost_type,
             )
 
             node.audio_tts_url = url

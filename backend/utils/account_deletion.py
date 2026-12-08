@@ -748,6 +748,28 @@ def delete_identity(user_id, *, notify=True, reserve_handles=True):
          Invite.target_x_id: None},
         synchronize_session=False)
 
+    # First letters (experiment): an invitation is the founder's record
+    # (states and his letter); it stays, without the account, closed
+    # first so that nobody ever accepts it again. A cohort whose founder
+    # deletes the account stays without its owner.
+    from backend.models import Cohort, CohortInvitation
+    from backend.utils.cohort import close_for_deleted_account
+    # Its reading record goes with the account it was made for or bound
+    # to (utils/letter_tracking).
+    from backend.utils.letter_tracking import delete_for_account
+    counts["letter_event"] += delete_for_account(U, user.twitter_id)
+    counts["cohort_invitation.closed"] += close_for_deleted_account(
+        U, now, x_id=user.twitter_id)
+    counts["cohort_invitation.user_id"] += CohortInvitation.query.filter(
+        CohortInvitation.user_id == U).update(
+        {CohortInvitation.user_id: None,
+         CohortInvitation.reflection_node_id: None,
+         CohortInvitation.reflection_reply_node_id: None},
+        synchronize_session=False)
+    counts["cohort.owner_user_id"] += Cohort.query.filter(
+        Cohort.owner_user_id == U).update(
+        {Cohort.owner_user_id: None}, synchronize_session=False)
+
     handles = {(user.username or "").lower()}
     handles.update(h for (h,) in db.session.query(
         UsernameHistory.old_username).filter(UsernameHistory.user_id == U))

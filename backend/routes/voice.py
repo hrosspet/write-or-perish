@@ -19,16 +19,17 @@ from backend.utils.context_artifacts import attach_context_artifacts
 from backend.utils import voice_timing
 from backend.utils.session_helpers import (
     ancestors_have_prompt, is_llm_node, create_llm_placeholder_node,
-    AGENTIC_PROMPT_KEYS,
+    SESSION_PROMPT_KEYS,
 )
 
 voice_bp = Blueprint("voice", __name__)
 
 PROMPT_KEY = 'voice'
-# AGENTIC_PROMPT_KEYS (voice + textmode share agentic.txt): any of them
-# counts as "an agentic prompt is already attached" when walking ancestry,
+# SESSION_PROMPT_KEYS (voice + textmode share agentic.txt; the first
+# letters' reflection has a prompt of its own, without tools): any of them
+# counts as "a session prompt is already attached" when walking ancestry,
 # so bridging a text thread into voice mode (or vice-versa) doesn't append
-# a second prompt node.
+# a second prompt node, and a thread without tools stays without them.
 
 
 def _ready_under(node, has_prompt, ai_usage):
@@ -103,7 +104,7 @@ def create_voice_from_node(node_id):
     # Inherit ai_usage from the target node, looking through a read (#362)
     ai_usage = reply_ai_usage(node, current_user)
 
-    has_prompt = ancestors_have_prompt(node, current_user.id, AGENTIC_PROMPT_KEYS)
+    has_prompt = ancestors_have_prompt(node, current_user.id, SESSION_PROMPT_KEYS)
     is_llm = is_llm_node(node)
 
     # No new Voice reply while a change the AI proposed in this thread

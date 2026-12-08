@@ -2480,7 +2480,6 @@ def _end_audio_download(temp_files, holds):
 @nodes_bp.route("/<int:node_id>/tts", methods=["POST"])
 @login_required
 @voice_mode_required
-@require_spend_headroom
 def generate_tts(node_id):
     """Trigger (mock) TTS generation for the node.
 
@@ -2489,6 +2488,11 @@ def generate_tts(node_id):
     `202 Accepted` (if generation was triggered) or `200 OK` (if it already
     exists). The user must be able to see the node (404 otherwise); the
     speech is billed to them.
+
+    Speech that exists, or is already being made, is answered whatever the
+    account's spend cap: it costs nothing more (a first letters' first
+    message made ahead plays at the press, utils/first_reflection). Only a
+    new run is refused for a capped account (402).
     """
     node = _visible_node(node_id)
     if node is None:
@@ -2515,6 +2519,11 @@ def generate_tts(node_id):
             "status": node.tts_task_status,
             "node_id": node.id
         }), 202
+
+    # A new run is spent on the account: not past its cap.
+    from backend.utils.spend import spend_cap_response, user_is_capped
+    if user_is_capped(current_user):
+        return spend_cap_response(current_user)
 
     # New speech sends the text to a model: not for a node whose
     # ai_usage is 'none', a model's reply included.

@@ -595,6 +595,11 @@ def create_app():
         # or the redirect below would loop).
         if request.endpoint and request.endpoint.startswith("public_pages."):
             return
+        # First letters' letter page needs no account (COHORT_V1): its
+        # routes, its preview cards included.
+        from backend.utils.cohort import open_without_approval
+        if open_without_approval(request.path):
+            return
 
         # Payments on (#697): an account the admin blocked, or one held as
         # spam (#713), reaches only who it is, its subscription and
@@ -773,6 +778,25 @@ def create_app():
 
     from backend.routes.prompts import prompts_bp
     app.register_blueprint(prompts_bp, url_prefix="/api/prompts")
+
+    # First letters (experiment, dark behind COHORT_V1; every route
+    # answers 404 while it is off): the public letter page and its preview
+    # cards, the invited person's own routes and the founder's admin
+    # routes.
+    from backend.routes.cohort import (
+        cohort_admin_bp, cohort_bp, invitation_bp)
+    from backend.routes.letter_cards import letter_cards_bp
+    app.register_blueprint(invitation_bp, url_prefix="/api/invitation")
+    app.register_blueprint(letter_cards_bp, url_prefix="/api/invitation")
+    app.register_blueprint(cohort_bp, url_prefix="/api/cohort")
+    app.register_blueprint(cohort_admin_bp, url_prefix="/api/admin/cohorts")
+    # The letter screen (COHORT_V1): drafts of letters from prepared
+    # material, under the founder's cohorts.
+    from backend.routes.letter_drafts import letter_drafts_bp
+    app.register_blueprint(letter_drafts_bp, url_prefix="/api/admin/cohorts")
+    # Its reading record (routes/letter_tracking, also 404 while off).
+    from backend.routes.letter_tracking import letter_tracking_bp
+    app.register_blueprint(letter_tracking_bp, url_prefix="/api")
 
     # --------------------------------------------------------------------
     # Voice‑mode media blueprint – serves audio files in dev & tests.

@@ -291,7 +291,8 @@ def test_a_lapsed_account_rejects_a_waiting_change(real_app):
 EXPECTED_OTHER_RULES = {
     ("GET", "/"), ("GET", "/@<username>"), ("GET", "/@<username>/<slug>"),
     ("GET", "/@<username>/<slug>/og.png"), ("GET", "/@<username>/feed.xml"),
-    ("GET", "/@<username>/og.png"), ("GET", "/alpha-thank-you"),
+    ("GET", "/@<username>/og.png"), ("GET", "/beta-thank-you"),
+    ("GET", "/alpha-thank-you"),
     ("GET", "/auth/login"), ("GET", "/auth/logout"),
     ("GET", "/auth/magic-link/verify"), ("POST", "/auth/magic-link/send"),
     ("GET", "/auth/twitter"), ("GET", "/auth/twitter/authorized"),

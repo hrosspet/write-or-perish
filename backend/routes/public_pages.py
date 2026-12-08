@@ -720,7 +720,7 @@ _MARKETING_META = {
         "workflows people use on Loore every day.",
     ),
     "/login": ("Sign in — Loore", "Sign in to Loore."),
-    "/alpha-thank-you": (
+    "/beta-thank-you": (
         "Thank you — Loore",
         "Thanks for your interest in the Loore Beta.",
     ),
@@ -768,6 +768,9 @@ def marketing_login():
     return _marketing_page("/login")
 
 
+@public_pages_bp.route("/beta-thank-you")
+# The page's address until December 2026 (old links, old iPhone builds):
+# the same page; the web app moves the address on.
 @public_pages_bp.route("/alpha-thank-you")
-def marketing_alpha_thanks():
-    return _marketing_page("/alpha-thank-you")
+def marketing_beta_thanks():
+    return _marketing_page("/beta-thank-you")

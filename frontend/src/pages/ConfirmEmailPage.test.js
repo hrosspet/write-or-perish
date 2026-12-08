@@ -65,7 +65,7 @@ test('a waitlisted account continues to the thank-you page, which it can reach',
   mockPost.mockResolvedValue({ data: { email: 'me@example.com', pending_email: null } });
   renderAt('/confirm-email?token=abc.def');
   const link = await screen.findByRole('link', { name: /continue/i });
-  expect(link.getAttribute('href')).toBe('/alpha-thank-you');
+  expect(link.getAttribute('href')).toBe('/beta-thank-you');
 });
 
 test('a link requested from another account says whose session this is', async () => {

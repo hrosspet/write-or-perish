@@ -162,7 +162,7 @@ export function signInPath(destination) {
 // from one of them goes to the start page, not back to it.
 const START_PAGE_FROM = new Set([
   '/', '/landing', '/vision', '/why-loore', '/how-to', '/login',
-  '/alpha-thank-you', '/welcome', '/dashboard',
+  '/beta-thank-you', '/alpha-thank-you', '/welcome', '/dashboard',
   '/account-deleted', '/account-restore',
 ]);
 

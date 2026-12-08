@@ -40,10 +40,10 @@ function WithUser({ initial, children }) {
 }
 
 const renderAt = (ui, user) => render(
-  <MemoryRouter initialEntries={['/alpha-thank-you']}>
+  <MemoryRouter initialEntries={['/beta-thank-you']}>
     <WithUser initial={{ ...baseUser, ...user }}>
       <Routes>
-        <Route path="/alpha-thank-you" element={ui} />
+        <Route path="/beta-thank-you" element={ui} />
         <Route path="/profile" element={<div>PROFILE PAGE</div>} />
       </Routes>
     </WithUser>

@@ -206,13 +206,28 @@ def alpha_unpaid_since(user):
     return None
 
 
+def cohort_free_since(user):
+    """First letters (COHORT_V1): when the free period's ceiling counts
+    from for *user* (the invitation's acceptance), or None for an account
+    outside a free period (utils/cohort.free_ceiling_start). The
+    free period is the trial (Peter, 2026-11-30), so it has the trial's
+    ceiling, with its own start and its own sentence."""
+    if getattr(user, "id", None) is None:
+        return None
+    from backend.utils.cohort import free_ceiling_start
+    return free_ceiling_start(user)
+
+
 def under_trial_ceiling(user):
     """Trialing, or active after the trial before its first payment went
     through: Stripe makes the subscription active at the trial's end and
     charges the first invoice about an hour later, and until then
     nothing has been paid. Also an alpha tester before their first paid
-    invoice (alpha_unpaid_since)."""
+    invoice (alpha_unpaid_since), and a first-letters account in its free
+    period (cohort_free_since)."""
     if alpha_unpaid_since(user) is not None:
+        return True
+    if cohort_free_since(user) is not None:
         return True
     status = getattr(user, "subscription_status", None)
     if status == "trialing":
@@ -225,9 +240,13 @@ def under_trial_ceiling(user):
 def trial_limit_usd(user, config):
     if not under_trial_ceiling(user):
         return 0
-    if getattr(user, "plan_set_by_hand", True):
-        return 0
     if getattr(user, "monthly_spend_limit_usd", None) is not None:
+        return 0
+    if cohort_free_since(user) is not None:
+        # A first-letters free period counts as a plan set by hand for
+        # access, and has the trial's ceiling (Peter, 2026-11-30).
+        return float(config.get("SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD") or 0)
+    if getattr(user, "plan_set_by_hand", True):
         return 0
     if alpha_unpaid_since(user) is not None:
         # An alpha tester (#438): from the free month's start to the first
@@ -243,10 +262,12 @@ def trial_limit_usd(user, config):
 
 
 def trial_ceiling_start(user):
-    """Where the trial's or an alpha tester's free month's ceiling
-    (trial_limit_usd) counts the spend from: the free month's start, else
-    the trial's; None for neither."""
+    """Where the trial's, an alpha tester's free month's or a first-letters
+    free period's ceiling (trial_limit_usd) counts the spend from: the
+    free month's start, else the invitation's acceptance, else the
+    trial's; None for none of them."""
     return (alpha_unpaid_since(user)
+            or cohort_free_since(user)
             or getattr(user, "subscription_trial_start", None))
 
 
@@ -255,10 +276,9 @@ def trial_capped(user):
                 and under_trial_ceiling(user))
 
 
-def enforce_trial_cap(user, config, send_email=None):
-    """Set (or clear) the trial block from the spend since the trial's
-    start. Commits when it changed. Returns True when the user is
-    blocked by it."""
+def _trial_cap_state(user, config):
+    """(blocked, spend in microdollars, limit in USD) of the trial's (or a
+    free month's, or a first-letters free period's) ceiling now."""
     limit = trial_limit_usd(user, config)
     since = trial_ceiling_start(user)
     blocked = False
@@ -266,6 +286,29 @@ def enforce_trial_cap(user, config, send_email=None):
     if limit > 0 and since is not None:
         spend = user_spend_since_microdollars(user.id, since)
         blocked = spend >= _usd_to_microdollars(limit)
+    return blocked, spend, limit
+
+
+def reconcile_trial_cap(user, config):
+    """Set or clear the stored trial block (``subscription_trial_capped``)
+    to match its inputs now, after one of them changed without new spend:
+    the admin's limit or plan edit (an admin's limit or a plan set by hand
+    replaces the trial's ceiling, trial_limit_usd), or a first-letters
+    invitation accepted (its free period's ceiling starts then). Without
+    this the flag kept an earlier answer until the next cost row, which a
+    blocked account never makes. Does not commit, sends no email. Returns
+    True when the account is blocked by it."""
+    blocked, _spend, _limit = _trial_cap_state(user, config)
+    if bool(user.subscription_trial_capped) != blocked:
+        user.subscription_trial_capped = blocked
+    return blocked
+
+
+def enforce_trial_cap(user, config, send_email=None):
+    """Set (or clear) the trial block from the spend since the trial's
+    start. Commits when it changed. Returns True when the user is
+    blocked by it."""
+    blocked, spend, limit = _trial_cap_state(user, config)
     if bool(user.subscription_trial_capped) == blocked:
         return blocked
     user.subscription_trial_capped = blocked
@@ -642,6 +685,9 @@ def set_user_spend_limit(user, limit_usd, config, now=None):
     when the new limit is 0). Does not commit."""
     roll_spend_carry(user, config, now)
     user.monthly_spend_limit_usd = limit_usd
+    # An admin's limit replaces the trial's ceiling (trial_limit_usd): the
+    # stored trial block follows at once, not at the next cost row.
+    reconcile_trial_cap(user, config)
     return reconcile_user_spend_block(user, config, now=now)
 
 
@@ -652,6 +698,8 @@ def set_user_plan(user, plan, config, now=None):
     commit."""
     roll_spend_carry(user, config, now)
     user.plan = plan
+    # A plan set by hand has no trial ceiling: the stored block follows.
+    reconcile_trial_cap(user, config)
     return reconcile_user_spend_block(user, config, now=now)
 
 
@@ -810,7 +858,11 @@ def user_is_capped(user, now=None):
             return False
     if _ceiling_blocked(user, now):
         return True
-    # The trial's own ceiling (#438); always False while payments are off.
+    # The trial's own ceiling (#438), an alpha tester's free month's, and a
+    # first-letters free period's (COHORT_V1). While payments are off only
+    # the last can apply: to an invited account without a plan set by
+    # hand (new accounts get "alpha" while payments are off, so in
+    # practice one made while they were on).
     return trial_capped(user)
 
 
@@ -978,17 +1030,38 @@ TRIAL_CAP_MESSAGE = ("You've reached the usage limit of your trial. It "
                      "lifts with your first payment.")
 FREE_MONTH_CAP_MESSAGE = ("You've reached the usage limit of your free "
                           "month. It lifts with your first payment.")
+# A first-letters free period's ceiling (the trial's, Peter, 2026-11-30) is
+# not lifted by a payment: the person is told to write to the founder
+# (utils/cohort.free_cap_message names him), and the clients get
+# ``lifts_with_founder`` instead of ``lifts_with_payment``.
+
+
+def _only_trial_capped(user, now=None):
+    """*user* (a User or an id) is capped by a ceiling over a whole period
+    (the trial's, the free month's, a free period's), and not
+    (also) by this month's. The User, or None."""
+    from backend.models import User
+    if user is not None and not isinstance(user, User):
+        user = db.session.get(User, user)
+    if (isinstance(user, User) and trial_capped(user)
+            and not _ceiling_blocked(user, now)):
+        return user
+    return None
 
 
 def cap_lifts_with_payment(user, now=None):
     """Capped by the trial's or the free month's ceiling, and not (also)
     by this month's: only the first payment lifts it. *user* is a User or
-    an id."""
-    from backend.models import User
-    if user is not None and not isinstance(user, User):
-        user = db.session.get(User, user)
-    return (isinstance(user, User) and trial_capped(user)
-            and not _ceiling_blocked(user, now))
+    an id. Not a first-letters free period's (cap_lifts_with_founder)."""
+    user = _only_trial_capped(user, now)
+    return user is not None and cohort_free_since(user) is None
+
+
+def cap_lifts_with_founder(user, now=None):
+    """Capped by a first-letters free period's ceiling (and not by this
+    month's): the person writes to the founder; no payment lifts it."""
+    user = _only_trial_capped(user, now)
+    return user is not None and cohort_free_since(user) is not None
 
 
 def spend_cap_payload(user=None, now=None):
@@ -1003,7 +1076,7 @@ def spend_cap_payload(user=None, now=None):
     from backend.models import User
     lifts_on = None
     by_period = False
-    if isinstance(user, User) and cap_lifts_with_payment(user, now):
+    if isinstance(user, User) and _only_trial_capped(user, now):
         return trial_cap_payload(user)
     if user is not None and isinstance(user, User):
         by_period = ceiling_period_start(user) is not None
@@ -1021,7 +1094,17 @@ def spend_cap_payload(user=None, now=None):
 
 def trial_cap_payload(user):
     """The 402 body for a ceiling only the first payment lifts (the
-    trial's, an alpha tester's free month's; trial_limit_usd)."""
+    trial's, an alpha tester's free month's; trial_limit_usd), or, for a
+    first-letters free period's, that the founder is to be written to
+    (``lifts_with_founder``)."""
+    if cohort_free_since(user) is not None:
+        from backend.utils.cohort import free_cap_message
+        return {
+            "error": "monthly_spend_limit_reached",
+            "message": free_cap_message(user),
+            "lifts_on": None,
+            "lifts_with_founder": True,
+        }
     alpha = alpha_unpaid_since(user) is not None
     return {
         "error": "monthly_spend_limit_reached",
@@ -1048,6 +1131,9 @@ def spend_capped_fields(user):
               "spend_cap_lifts_on": payload["lifts_on"]}
     if payload.get("lifts_with_payment"):
         fields["spend_cap_lifts_with_payment"] = True
+    if payload.get("lifts_with_founder"):
+        fields["spend_cap_lifts_with_founder"] = True
+        fields["spend_cap_message"] = payload["message"]
     return fields
 
 

@@ -43,8 +43,14 @@ def entries_public_only(user, public_privacy=True):
     A user with no entries is not public-only. ``public_privacy=False``
     counts only fetched entries as public (the backfill's reading of the
     writing before this rule existed)."""
+    from backend.utils.cohort import LOORE_PROMPT_WRITER, made_ahead_node_ids
     from backend.utils.privacy import PrivacyLevel
     mine = or_(Node.user_id == user.id, Node.human_owner_id == user.id)
+    # A first letters' reflection made ahead is Loore's, not the user's
+    # writing (utils/first_reflection): a pass never marks them for it.
+    made_ahead = sorted(made_ahead_node_ids(user))
+    if made_ahead:
+        mine = and_(mine, Node.id.notin_(made_ahead))
     fetched = func.coalesce(Node.provenance, "").in_(PUBLIC_PROVENANCES)
     public = fetched
     if public_privacy and user.public_sharing_enabled:
@@ -76,7 +82,9 @@ def entries_public_only(user, public_privacy=True):
             other, other.parent_id == Node.id).filter(
             mine, owner != user.id).first():
         return False
-    return UserPrompt.query.filter_by(user_id=user.id).first() is None
+    return UserPrompt.query.filter(
+        UserPrompt.user_id == user.id,
+        UserPrompt.generated_by != LOORE_PROMPT_WRITER).first() is None
 
 
 def profiles_public_only(user):
@@ -136,8 +144,10 @@ def needs_private_mark(user):
     is left unmarked (a pre-fill still to come)."""
     if not never_signed_in(user):
         return True
+    from backend.utils.cohort import made_ahead_node_ids
     has_entries = db.session.query(Node.id).filter(or_(
-        Node.user_id == user.id, Node.human_owner_id == user.id)).first()
+        Node.user_id == user.id, Node.human_owner_id == user.id),
+        Node.id.notin_(sorted(made_ahead_node_ids(user)) or [-1])).first()
     has_profiles = UserProfile.query.filter_by(user_id=user.id).first()
     if has_entries is None and has_profiles is None:
         return False
