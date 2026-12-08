@@ -210,7 +210,7 @@ ios/scripts/                    check_terms_text.py, local_backend.sh
   Updates sheet once per launch (notifications, polls with the two-step opt-in, changelog);
   spend-cap flag from `spend_blocked`; time-zone PATCH for approved users.
 - Tab shell with Home (greeting, Voice/Text/Share cards).
-- More: Import · Admin (web view, admins) · Account · My public page (flag) · References ·
+- More: References · Import · Admin (web view, admins) · Account · My public page (flag) ·
   Light mode · Craft mode (+ dialog, toast, glow, persistence) · Write new entry · Export
   data (share sheet) · Prompts · About (Safari views) · Logout.
 - Debug launch arguments (`LaunchOptions`), `ios/README.md`, this file.
@@ -533,7 +533,7 @@ doc §6. **parity** = same behaviour (a web view where §6 says so); **deviation
 | 15–17 | `/feed`, `/dashboard`, `/dashboard/:u` | Log, Profile, `/@u` web view | parity | legacy redirects |
 | 18–19 | `/prompts`, `/prompts/:key` | `PromptsView`, `PromptDetailView` (More, craft) | parity | default-updated banner unseen (staging) |
 | 20 | `/import` | `ImportView` | deviation | native file picker, 200 MB pre-check, 504 wording (Deviations, M4) |
-| 21–22 | `/references`, `/references/:id` | `ReferencesView` (More), `ReferenceDetailView` | deviation | listed in More (web has no entry); embeds in small web views; YouTube unseen |
+| 21–22 | `/references`, `/references/:id` | `ReferencesView` (More), `ReferenceDetailView` | deviation | first in More, as in the web's ⋮ menu since 2026-12-09; no Log / References header (web `RecordsHeader`); embeds in small web views; YouTube unseen |
 | 23–25 | `/ai-preferences`, `/artifacts`, `/artifacts/:kind`, `?create=1` | Artifacts tab documents | parity | documents switch in place (Deviations, M4) |
 | 26 | `/share` | `ShareView` | parity | "Not available." without the flag |
 | 27 | `/commons` | Commons tab (flag) | deviation | cards open the thread by id; never opened locally (staging) |
@@ -580,15 +580,14 @@ doc §6. **parity** = same behaviour (a web view where §6 says so); **deviation
 | About ▾ (signed out) | links under the sign-in card | parity | M5 |
 | Login | sign-in screen | parity | |
 | ⋮ | More tab | deviation | design §5 |
-| Import data, Admin, Account, My public page | More rows | parity | |
-| References | More row | deviation | not in the web menu |
+| References, Import data, Admin, Account, My public page | More rows | parity | References first, as on the web since 2026-12-09 |
 | Light mode, Craft mode (+ dialog, toast, glow) | More rows | parity | |
 | Write new entry, Export data, Prompts (craft) | More rows | parity | export via the share sheet |
 | About: Why Loore, Vision, How To | More rows | parity | |
 | Logout | More row | deviation | asks for confirmation |
 
 Totals (a range of routes counts as one row): routes 15 parity · 11 deviation · 1 gap; global UI 12 parity ·
-7 deviation; NavBar/⋮ 6 parity · 4 deviation. Overall **33 parity, 22 deviation, 1 gap** (56 rows).
+7 deviation; NavBar/⋮ 6 parity · 3 deviation. Overall **33 parity, 21 deviation, 1 gap** (55 rows).
 
 ---
 
@@ -625,7 +624,7 @@ Sign-out does not warn about unsent chunks (the review's optional logout warning
   step and paste field, plus a note that sign-up links work once. After sign-in the app opens Reflect (the
   web's default target is `/profile`); a link minted with another landing page (`/welcome`, `/confirm-email`)
   opens that page (M5).
-- **More is a tab/screen**, not a dropdown; it also lists **References** (the web has no entry).
+- **More is a tab/screen**, not a dropdown.
   Menu rows use `text-secondary` instead of the dropdown's `text-muted` for legibility on a full screen.
 - **Logout asks for confirmation** (the web logs out on click): re-signing in on a phone
   means fetching a new email link.
