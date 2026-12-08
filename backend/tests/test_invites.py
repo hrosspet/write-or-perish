@@ -451,7 +451,7 @@ def _send(client, email, invite):
     sent = {}
     with patch("backend.routes.auth.send_magic_link_email",
                lambda e, url, **_kw: sent.update(url=url)):
-        r = client.post("/auth/magic-link/send",
+        r = client.post("/auth/magic-link/send", buffered=True,
                         json={"email": email, "invite": invite})
     return r, "/" + sent["url"].split("://", 1)[1].split("/", 1)[1]
 
@@ -687,7 +687,7 @@ class TestSomeoneElse:
         sent = {}
         with patch("backend.routes.auth.send_magic_link_email",
                    lambda e, url, **_kw: sent.update(url=url)):
-            client.post("/auth/magic-link/send", json={
+            client.post("/auth/magic-link/send", buffered=True, json={
                 "email": "fred.work@example.com", "invite": invite.code,
                 "next_url": "/@ana/entry?x=1#r"})
         link = "/" + sent["url"].split("://", 1)[1].split("/", 1)[1]

@@ -142,7 +142,7 @@ def _link_token(mails, subject, path):
 
 def _sign_in_by_link(client, mails, email):
     """The magic-link sign-in a deleted account makes to be offered a restore."""
-    assert client.post("/auth/magic-link/send", json={"email": email}).status_code == 200
+    assert client.post("/auth/magic-link/send", buffered=True, json={"email": email}).status_code == 200
     token = _link_token(mails, SIGN_IN_SUBJECT, "/auth/magic-link/verify")
     r = client.get(f"/auth/magic-link/verify?token={token}")
     assert r.status_code == 302

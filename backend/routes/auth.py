@@ -576,51 +576,74 @@ def magic_link_send():
         # address.
         logger.info("Sign-in email request over the client limit")
         return jsonify({"error": send_limits.WAIT_MESSAGE}), 429
-    issued = None
 
+    # The same answer, and the same work before it, for every address:
+    # with an account or without, over a limit or a cap or not. Up to the
+    # answer the route only looks the address up and counts it (the same
+    # counters for every address, utils/sign_in_links.count_for_sending);
+    # the link is stored and the email handed to the relay after the
+    # answer has gone out (_send_after_answer), so that how long the
+    # answer takes does not tell whether an email was sent.
+    answer = _link_sent_answer()
+    issued = None
     try:
         token = generate_magic_link_token(email, next_url, invite=invite)
-        token_h = hash_token(token)
         # A link of its own, for the account that holds the address now
         # (or none): the links already sent keep working until they expire
         # (utils/sign_in_links.py).
         user = User.query.filter_by(email=email).first()
-        issued = sign_in_links.issue_for_sending(
-            email, token_h,
-            current_app.config.get("MAGIC_LINK_EXPIRY_SECONDS", 900),
-            user.id if user else None)
-        if issued is None:
-            # Over the address's limit: nothing is sent, and the answer is
-            # the one a sent link gets.
-            logger.info("Sign-in email not sent: the address's limit is "
-                        "reached (%s)",
-                        f"user {user.id}" if user else "no account")
-            return _link_sent_answer()
-
-        # On the configured address, whichever host the request names
-        # (nginx and the dev server send /auth/ there to this app).
-        frontend_url = current_app.config.get("FRONTEND_URL", "").rstrip("/")
-        magic_link_url = f"{frontend_url}/auth/magic-link/verify?token={token}"
-        send_magic_link_email(email, magic_link_url,
-                              user_id=user.id if user else None)
+        user_id = user.id if user else None
+        issued = sign_in_links.count_for_sending(
+            email, request.remote_addr, user is not None)
     except Exception:
         logger.exception("Error in magic link send")
-        # Fall through — always return the same message to prevent enumeration
-        # A link whose email did not go out neither works nor counts.
         sign_in_links.give_back(issued)
+        return answer
+    if issued is None or not issued.send:
+        # Over the address's limit, or (no account) over a cap on sign-in
+        # emails: nothing is sent.
+        logger.info("Sign-in email not sent: %s (%s)",
+                    "the address's limit is reached" if issued is None
+                    else "a cap on sign-in emails is reached",
+                    f"user {user_id}" if user_id else "no account")
+        return answer
 
-    return _link_sent_answer()
+    app = current_app._get_current_object()
+    answer.call_on_close(
+        lambda: _send_after_answer(app, issued, email, token, user_id))
+    return answer
+
+
+def _send_after_answer(app, issued, email, token, user_id):
+    """Store the link of a counted sign-in email and hand the email to the
+    relay, once the answer has gone out (the request's context has ended
+    by then). A link whose email did not go out neither works nor counts
+    (sign_in_links.give_back). Never raises."""
+    with app.app_context():
+        try:
+            sign_in_links.store_link(
+                issued, email, hash_token(token),
+                app.config.get("MAGIC_LINK_EXPIRY_SECONDS", 900), user_id)
+            # On the configured address, whichever host the request named
+            # (nginx and the dev server send /auth/ there to this app).
+            frontend_url = app.config.get("FRONTEND_URL", "").rstrip("/")
+            send_magic_link_email(
+                email, f"{frontend_url}/auth/magic-link/verify?token={token}",
+                user_id=user_id)
+        except Exception:
+            logger.exception("Error in magic link send")
+            sign_in_links.give_back(issued)
 
 
 def _link_sent_answer():
     """The answer to every sign-in email request that is not refused for
     its client: an address with or without an account, a link sent or
-    not (the address's limit, a failed send)."""
+    not (the address's limit, a cap, a failed send)."""
     return jsonify({
         "message": "If that email is associated with an account, "
                    "you'll receive a sign-in link shortly. "
                    "If you're new, a link has been sent to create your account."
-    }), 200
+    })
 
 
 @auth_bp.route("/magic-link/verify")

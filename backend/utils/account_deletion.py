@@ -800,7 +800,7 @@ def delete_identity(user_id, *, notify=True, reserve_handles=True):
             from backend.utils import public_cache
             paths = {"/sitemap.xml"}
             for h in handles:
-                paths.update({f"/@{h}", f"/@{h}/feed.xml"})
+                paths.update(public_cache.handle_paths(h))
             public_cache.invalidate(*paths)
         except Exception as e:  # noqa: BLE001 - the TTL bounds it
             logger.warning("account deletion of user %s: public page cache "

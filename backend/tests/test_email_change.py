@@ -281,7 +281,7 @@ def test_signing_in_on_the_way_to_a_confirmation_never_creates_an_account(app, m
     users_before = User.query.count()
 
     visitor = _anonymous(app)
-    r = visitor.post("/auth/magic-link/send",
+    r = visitor.post("/auth/magic-link/send", buffered=True,
                      json={"email": "me@example.com", "next_url": way_back})
     assert r.status_code == 200
     sign_in = re.search(r"verify\?token=(\S+)", mails[-1]["text"]).group(1)
@@ -307,7 +307,7 @@ def test_an_existing_account_signs_in_on_the_way_to_a_confirmation(app, mails):
     token, _ = _token(mails)
     way_back = f"/confirm-email?token={token}"
     visitor = _anonymous(app)
-    visitor.post("/auth/magic-link/send",
+    visitor.post("/auth/magic-link/send", buffered=True,
                  json={"email": "alice@example.com", "next_url": way_back})
     sign_in = re.search(r"verify\?token=(\S+)", mails[-1]["text"]).group(1)
     r = visitor.get(f"/auth/magic-link/verify?token={sign_in}")
@@ -323,7 +323,7 @@ def test_a_pending_change_does_not_keep_anyone_from_signing_up(app, mails):
     _request(_client(app, "alice"), "stranger@example.com")
     token, _ = _token(mails)
     visitor = _anonymous(app)
-    visitor.post("/auth/magic-link/send", json={"email": "stranger@example.com"})
+    visitor.post("/auth/magic-link/send", buffered=True, json={"email": "stranger@example.com"})
     sign_in = re.search(r"verify\?token=(\S+)", mails[-1]["text"]).group(1)
     r = visitor.get(f"/auth/magic-link/verify?token={sign_in}")
     assert r.headers["Location"] == f"{FRONTEND_URL}/dashboard"
@@ -599,7 +599,7 @@ def test_sign_in_links_and_change_links_do_not_cancel_each_other(app, mails):
     _request(c, "new@example.com")
     change_token, _ = _token(mails)
 
-    r = _anonymous(app).post("/auth/magic-link/send",
+    r = _anonymous(app).post("/auth/magic-link/send", buffered=True,
                              json={"email": "alice@example.com"})
     assert r.status_code == 200
     sign_in_token = re.search(r"verify\?token=(\S+)", mails[-1]["text"]).group(1)
@@ -615,7 +615,7 @@ def test_sign_in_links_and_change_links_do_not_cancel_each_other(app, mails):
     # ...and a sign-in link sent meanwhile leaves the change link alone.
     _request(c, "new@example.com")
     change_token, _ = _token(mails)
-    _anonymous(app).post("/auth/magic-link/send",
+    _anonymous(app).post("/auth/magic-link/send", buffered=True,
                          json={"email": "alice@example.com"})
     assert _confirm(c, change_token).status_code == 200
     _db.session.expire_all()

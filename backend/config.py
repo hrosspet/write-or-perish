@@ -1241,6 +1241,19 @@ class Config:
         os.environ.get("SEND_LIMIT_CLIENT_PER_15_MIN") or "0") or None
     SEND_LIMIT_CLIENT_PER_DAY = int(
         os.environ.get("SEND_LIMIT_CLIENT_PER_DAY") or "0") or None
+    # Caps on sign-in emails per 24 hours: from one client (network
+    # address), and from all clients together. Every sign-in email counts,
+    # whatever the address; over a cap an address without an account gets
+    # none (the asker gets the usual answer), while an account's email is
+    # always sent. Sentry gets one event a day when the cap for all is
+    # reached. INTRODUCED HEURISTICS: unset means 10 per client and 200 for
+    # all (send_limits.EMAILS_PER_CLIENT_PER_DAY, EMAILS_PER_DAY, with the
+    # reasons); raise them before a workshop on one network or a day that
+    # may bring more sign-ups.
+    SIGN_IN_EMAILS_PER_CLIENT_PER_DAY = int(
+        os.environ.get("SIGN_IN_EMAILS_PER_CLIENT_PER_DAY") or "0") or None
+    SIGN_IN_EMAILS_PER_DAY = int(
+        os.environ.get("SIGN_IN_EMAILS_PER_DAY") or "0") or None
 
     FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:3000")
 

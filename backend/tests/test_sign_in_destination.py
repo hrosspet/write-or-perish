@@ -248,7 +248,7 @@ def _ask(app, email, next_url, addr="203.0.113.1"):
     body = {"email": email}
     if next_url is not None:
         body["next_url"] = next_url
-    resp = _client(app, addr).post("/auth/magic-link/send", json=body)
+    resp = _client(app, addr).post("/auth/magic-link/send", buffered=True, json=body)
     assert resp.status_code == 200
     return resp
 

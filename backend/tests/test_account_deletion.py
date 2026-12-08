@@ -762,7 +762,7 @@ def test_public_pages_answer_404_from_the_request_to_the_end(app, world, stubs):
 # ── Restore ─────────────────────────────────────────────────────────────
 
 def _sign_in_by_link(c, mail):
-    assert c.post("/auth/magic-link/send",
+    assert c.post("/auth/magic-link/send", buffered=True,
                   json={"email": "alice@example.com"}).status_code == 200
     token = re.search(r"token=(\S+)", mail[-1][2]).group(1)
     return c.get(f"/auth/magic-link/verify?token={token}")
@@ -976,7 +976,7 @@ def test_a_new_sign_in_forgets_an_unanswered_restore_offer(
     c = app.test_client()
     _offer(c, mail, monkeypatch, by)
     if start == "email":
-        assert c.post("/auth/magic-link/send",
+        assert c.post("/auth/magic-link/send", buffered=True,
                       json={"email": "bob@example.com"}).status_code == 200
     else:
         r = c.get("/auth/login?next=%2Fnode%2F6" if start == "x"

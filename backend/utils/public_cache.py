@@ -11,7 +11,11 @@ re-trigger that per request, so successful renders are cached here.
 - Publish/revoke/delete/edit paths call invalidate() so takedowns are
   immediate — "nothing leaves without your say" includes un-saying it.
 - Fail-open: no Redis (tests, dev) just means live renders.
+- The social-card images (/@<user>/og.png, /@<user>/<slug>/og.png) are
+  cached here too, as base64 in the same entry format: each is dropped
+  together with the page it shows (handle_paths, article_paths).
 """
+import base64
 import json
 
 import redis
@@ -41,8 +45,22 @@ def _redis():
     return _client
 
 
+def handle_paths(handle):
+    """The cached pages of a handle as a whole: the profile, its Atom
+    feed and its social-card image."""
+    return [f"/@{handle}", f"/@{handle}/feed.xml", f"/@{handle}/og.png"]
+
+
+def article_paths(handle, slug):
+    """The cached pages of one permalink: the article, its markdown and
+    its social-card image."""
+    return [f"/@{handle}/{slug}", f"/@{handle}/{slug}.md",
+            f"/@{handle}/{slug}/og.png"]
+
+
 def get(path):
-    """Cached (status, content_type, body) for *path*, or None."""
+    """Cached (status, content_type, body) for *path*, or None. *body* is
+    a str for a text page and bytes for one stored as bytes (an image)."""
     try:
         r = _redis()
         raw = r.get(_PREFIX + path) if r else None
@@ -52,21 +70,30 @@ def get(path):
         return None
     try:
         entry = json.loads(raw)
-        return entry["status"], entry["content_type"], entry["body"]
-    except (ValueError, KeyError):
+        body = entry["body"]
+        if entry.get("encoding") == "base64":
+            body = base64.b64decode(body, validate=True)
+        return entry["status"], entry["content_type"], body
+    except (ValueError, KeyError, TypeError):
         return None
 
 
 def put(path, status, content_type, body, ttl=TTL_SECONDS):
-    """Store a rendered page; one above MAX_ENTRY_BYTES is not stored."""
+    """Store a rendered page; one above MAX_ENTRY_BYTES is not stored.
+    A bytes *body* (an image) is stored as base64 and comes back from
+    get() as the same bytes."""
     try:
         r = _redis()
         if r:
-            entry = json.dumps({
+            entry = {
                 "status": status,
                 "content_type": content_type,
                 "body": body,
-            })
+            }
+            if isinstance(body, (bytes, bytearray)):
+                entry["body"] = base64.b64encode(body).decode("ascii")
+                entry["encoding"] = "base64"
+            entry = json.dumps(entry)
             if len(entry) > MAX_ENTRY_BYTES:
                 return
             r.setex(_PREFIX + path, ttl, entry)
@@ -153,7 +180,8 @@ def _top_slugs(root_ids):
 
 def _paths_for_root(root, also=None, top_slugs=()):
     """The pages a thread root is served on: its id URL and, under its
-    owner's handle, the profile, feed and (with a slug) article pages.
+    owner's handle, the profile, feed and (with a slug) article pages,
+    each with its social-card image.
     *also* maps a user id to further handles the same pages are cached
     under — the old one, right after a rename. *top_slugs*: the slugs of
     the entries directly under the root (_top_slugs), whose article
@@ -167,11 +195,9 @@ def _paths_for_root(root, also=None, top_slugs=()):
         slugs = ([root.public_slug] if root.public_slug else []) + [
             s for s in top_slugs if s != root.public_slug]
         for handle in [owner.username, *(also or {}).get(owner.id, [])]:
-            paths.append(f"/@{handle}")
-            paths.append(f"/@{handle}/feed.xml")
+            paths.extend(handle_paths(handle))
             for slug in slugs:
-                paths.append(f"/@{handle}/{slug}")
-                paths.append(f"/@{handle}/{slug}.md")
+                paths.extend(article_paths(handle, slug))
     return paths
 
 
@@ -312,7 +338,7 @@ def invalidate_for_user(user, former_handle=None):
     handles = [user.username] + ([former_handle] if former_handle else [])
     paths = {"/sitemap.xml"}
     for handle in handles:
-        paths.update({f"/@{handle}", f"/@{handle}/feed.xml"})
+        paths.update(handle_paths(handle))
     also = {user.id: handles[1:]} if former_handle else None
     rows = db.session.query(
         Node.id, Node.parent_id, Node.human_owner_id, Node.user_id,

@@ -941,6 +941,40 @@ in at once, delete its counters:
 `redis-cli --scan --pattern 'loore:send-limit:*:client:*' | xargs -r redis-cli del`
 (that clears every client's counters, not one network's).
 
+Sign-in emails also have two caps a day, counted for every address alike
+(with an account or without): per client, `SIGN_IN_EMAILS_PER_CLIENT_PER_DAY`
+(unset: 10), and for all clients together, `SIGN_IN_EMAILS_PER_DAY`
+(unset: 200; `send_limits.EMAILS_PER_CLIENT_PER_DAY`, `EMAILS_PER_DAY`).
+Over a cap an address without an account gets no email, while an
+account's sign-in email is always sent; the asker gets the usual "link
+sent" answer either way. When the cap for all is reached, Sentry gets one
+event a day ("… reached their cap of N a day. They came from M different
+clients …"). New people cannot sign up by email until the 24-hour window
+ends, so when that event arrives, look at whether the sign-ups are real;
+if they are, raise the setting and restart the web service, or let them
+in at once by deleting the counters:
+`redis-cli --scan --pattern 'loore:send-limit:sign-in:all-emails*' | xargs -r redis-cli del`
+(and `'loore:send-limit:sign-in:client-emails:*'` for the per-client
+ones). Raise `SIGN_IN_EMAILS_PER_DAY` beforehand for a day that may bring
+more sign-ups (a launch, a post that spreads), and
+`SIGN_IN_EMAILS_PER_CLIENT_PER_DAY` for a workshop on one network: with
+the default, the eleventh new person on one network that day gets no
+email and no message saying so.
+
+A group on one network also meets the web server's own request limits
+per address (`configs/nginx.txt`, the `limit_req` lines): sign-in routes
+allow 60 requests at once and then one every 3 seconds (an X sign-in is
+4 requests), and `/api/` allows 200 at once and then 10 a second (opening
+the app is 6 to 12). About 25 people opening the app in the same moment
+on one network can reach the `/api/` limit; some first page loads then
+fail and work on reload. Before such an event, raise `burst` on those
+lines and deploy.
+
+The sign-in email is handed to the mail relay after the answer has gone
+out (`routes/auth._send_after_answer`), so how long the answer takes
+does not depend on whether an email was sent. A relay failure shows in
+the log as "Error in magic link send", as before.
+
 ## A dependency advisory email arrived: what to do
 
 Once a day the server looks every package of

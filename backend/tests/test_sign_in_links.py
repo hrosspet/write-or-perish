@@ -198,7 +198,9 @@ def _session_user_id(client):
 
 
 def _ask(app, email, addr="203.0.113.1", **body):
-    return _anonymous(app, addr).post("/auth/magic-link/send",
+    # buffered: the answer is read whole and closed, as a server does once
+    # it is sent; the email goes out then (routes/auth._send_after_answer).
+    return _anonymous(app, addr).post("/auth/magic-link/send", buffered=True,
                                       json={"email": email, **body})
 
 
@@ -551,6 +553,9 @@ def test_a_client_gets_the_configured_requests_in_fifteen_minutes(app, mails, cl
 
 def test_a_client_gets_the_configured_requests_a_day(app, mails, clock):
     _small_client_limits(app)
+    # Room under the caps on sign-in emails, so that only the requests
+    # count here (those caps: test_one_client_sends_at_most_its_cap...).
+    _caps(app, 100, 200)
     n = 0
     for _ in range(3):
         for _ in range(10):
@@ -624,6 +629,174 @@ def test_an_invalid_address_is_refused_before_anything_is_counted(app, mails):
     assert _ask(app, "alice@example.com", addr="203.0.113.50").status_code == 200
 
 
+# ── Caps on sign-in emails, per client and for all clients ──────────────
+
+@pytest.fixture
+def alerts(monkeypatch):
+    """The Sentry messages sent, and a fresh once-a-day claim."""
+    import sentry_sdk
+    from backend.utils import provider_alerts
+    sent = []
+    monkeypatch.setattr(provider_alerts, "_local_claims", {})
+    monkeypatch.setattr(sentry_sdk, "capture_message",
+                        lambda message, level=None: sent.append((message, level)))
+    return sent
+
+
+def _caps(app, per_client, everyone):
+    app.config["SIGN_IN_EMAILS_PER_CLIENT_PER_DAY"] = per_client
+    app.config["SIGN_IN_EMAILS_PER_DAY"] = everyone
+
+
+def _to(mails):
+    return [m["to"] for m in mails]
+
+
+def test_one_client_sends_at_most_its_cap_to_new_addresses(app, mails, alerts):
+    """Defaults: 10 a day per client. The eleventh new address asked for
+    from that client gets nothing; an account's address still gets its
+    email from it; another client is not affected."""
+    for i in range(10):
+        _ask(app, f"new{i}@example.com", addr="203.0.113.5")
+    assert len(mails) == 10
+    over = _ask(app, "new10@example.com", addr="203.0.113.5")
+    assert (over.status_code, over.get_json()) == (200, SENT)
+    assert len(mails) == 10
+    assert SignInLink.query.count() == 10
+    _ask(app, "alice@example.com", addr="203.0.113.5")
+    assert _to(mails)[-1] == "alice@example.com"
+    _ask(app, "new10@example.com", addr="203.0.113.6")
+    assert _to(mails)[-1] == "new10@example.com"
+    assert alerts == []
+
+
+def test_the_cap_for_all_needs_many_clients_and_alerts_once_a_day(
+        app, mails, clock, alerts):
+    """2 per client, 6 for all: three clients reach it. A fourth client's
+    new address gets nothing, an account still gets its email, and one
+    Sentry event says how many clients the emails came from."""
+    _caps(app, 2, 6)
+    for c in range(3):
+        for i in range(2):
+            _ask(app, f"c{c}-{i}@example.com", addr=f"192.0.2.{c}")
+    assert len(mails) == 6
+    _ask(app, "late@example.com", addr="192.0.2.9")
+    _ask(app, "later@example.com", addr="192.0.2.10")
+    assert len(mails) == 6
+    _ask(app, "alice@example.com", addr="192.0.2.9")
+    assert _to(mails)[-1] == "alice@example.com"
+    assert len(alerts) == 1
+    message, level = alerts[0]
+    assert level == "error"
+    assert "cap of 6 a day" in message
+    assert "came from 3 different clients" in message
+    assert "3 is the fewest that can reach it" in message
+    assert "@" not in message and "192.0.2" not in message
+
+    clock(hours=24, minutes=1)
+    for i in range(3):
+        _ask(app, f"m{i}@example.com", addr=f"198.51.100.{i}")
+    assert _to(mails)[-3:] == [f"m{i}@example.com" for i in range(3)]
+    for i in range(3, 9):
+        _ask(app, f"m{i}@example.com", addr=f"198.51.100.{i}")
+    assert len(alerts) == 2
+
+
+def _left_for_fresh_addresses(app, mails, target, asks):
+    """Ask *asks* times for *target* from one client, then count how many
+    fresh addresses of the same client still get their email: what an
+    outsider can learn from the counters."""
+    app.extensions.pop("send_limit_counts", None)
+    app.extensions.pop("send_limit_client_sets", None)
+    for _ in range(asks):
+        _ask(app, target, addr="203.0.113.77")
+    before = len(mails)
+    for i in range(20):
+        _ask(app, f"probe{i}@example.com", addr="203.0.113.77")
+    return len(mails) - before
+
+
+@pytest.mark.parametrize("caps", [(10, 200), (10, 7)])
+def test_the_counters_do_not_tell_an_account_from_no_account(
+        app, mails, alerts, caps):
+    """Asked for an address with an account or without, the counters
+    move alike: the room left for the asker's own fresh addresses is the
+    same. (10, 7): the asks for the target use up most of the cap for
+    all clients, so only two fresh addresses get theirs either way."""
+    _caps(app, *caps)
+    known = _left_for_fresh_addresses(app, mails, "alice@example.com", 5)
+    unknown = _left_for_fresh_addresses(app, mails, "nobody@example.com", 5)
+    assert known == unknown
+
+
+def test_the_email_goes_out_after_the_answer(app, mails):
+    """Before the answer is closed nothing is stored or sent, for an
+    address with an account and without; then the link is stored and
+    the email sent."""
+    for address in ("alice@example.com", "nobody@example.com"):
+        before = len(mails), SignInLink.query.count()
+        r = _anonymous(app).post("/auth/magic-link/send",
+                                 json={"email": address})
+        assert r.status_code == 200
+        assert (len(mails), SignInLink.query.count()) == before
+        r.close()
+        assert _to(mails)[-1] == address
+        assert SignInLink.query.count() == before[1] + 1
+
+
+def test_the_answer_is_the_same_in_every_case(app, mails, monkeypatch, alerts):
+    """Status, body and headers for: an account, no account, a client over
+    its cap (both), the cap for all reached (both), an address over its
+    own limit, a failed send."""
+    _caps(app, 2, 4)
+    answers = [_ask(app, "alice@example.com", addr="192.0.2.1"),
+               _ask(app, "nobody@example.com", addr="192.0.2.1"),
+               _ask(app, "alice@example.com", addr="192.0.2.1"),
+               _ask(app, "nobody2@example.com", addr="192.0.2.1"),
+               _ask(app, "a@example.com", addr="192.0.2.2"),
+               _ask(app, "b@example.com", addr="192.0.2.2"),
+               _ask(app, "alice@example.com", addr="192.0.2.3"),
+               _ask(app, "nobody3@example.com", addr="192.0.2.3")]
+    for i in range(6):
+        answers.append(_ask(app, "bob@example.com", addr=f"192.0.2.{20 + i}"))
+    _relay_down(monkeypatch)
+    answers.append(_ask(app, "alice@example.com", addr="192.0.2.40"))
+    first = answers[0]
+    for r in answers:
+        assert r.status_code == first.status_code == 200
+        assert r.get_data() == first.get_data()
+        assert sorted(k for k, _ in r.headers if k != "Set-Cookie") == sorted(
+            k for k, _ in first.headers if k != "Set-Cookie")
+
+
+def test_a_failed_send_gives_its_counts_back(app, mails, monkeypatch, alerts):
+    _caps(app, 2, 200)
+    back = _relay_down(monkeypatch)
+    for i in range(3):
+        assert _ask(app, f"f{i}@example.com", addr="192.0.2.1").get_json() == SENT
+    assert SignInLink.query.count() == 0
+    back()
+    for i in range(3):
+        _ask(app, f"g{i}@example.com", addr="192.0.2.1")
+    assert _to(mails) == ["g0@example.com", "g1@example.com"]
+
+
+def test_an_address_over_its_own_limit_uses_none_of_the_caps(app, mails, alerts):
+    _caps(app, 6, 200)
+    for i in range(7):
+        _ask(app, "same@example.com", addr="192.0.2.1")
+    assert len(mails) == 5                          # the address's limit
+    _ask(app, "other@example.com", addr="192.0.2.1")
+    assert len(mails) == 6
+    assert alerts == []
+
+
+def test_the_caps_default_to_ten_per_client_and_two_hundred_a_day(app):
+    assert send_limits.sign_in_caps() == (10, 200)
+    _caps(app, 3, 500)
+    assert send_limits.sign_in_caps() == (3, 500)
+
+
 # ── Counting in Redis ────────────────────────────────────────────────────
 
 class _FakePipeline:
@@ -661,11 +834,19 @@ class _FakeRedis:
     def pipeline(self):
         return _FakePipeline(self.store)
 
-    def eval(self, script, numkeys, name):
+    def eval(self, script, numkeys, name, *args):
+        if "sadd" in script:                     # _note_client
+            member, window = args
+            members, _ = self.store.setdefault(name, [set(), int(window)])
+            members.add(member)
+            return len(members)
         assert "decr" in script
         if name in self.store and self.store[name][0] > 0:
             self.store[name][0] -= 1
         return 0
+
+    def scard(self, name):
+        return len(self.store.get(name, [set()])[0])
 
 
 def test_the_counters_live_in_redis_with_a_ttl(app, monkeypatch):
@@ -684,6 +865,22 @@ def test_the_counters_live_in_redis_with_a_ttl(app, monkeypatch):
     names = list(fake.store)
     assert not any("203.0.113.77" in n or "alice" in n for n in names)
     assert all(n.startswith(send_limits.KEY_PREFIX) for n in names)
+
+
+def test_the_caps_count_in_redis_without_an_address_or_ip(app, monkeypatch):
+    _caps(app, 2, 3)
+    fake = _FakeRedis()
+    monkeypatch.setattr(send_limits, "_redis", lambda: fake)
+    got = [send_limits.claim_sign_in_caps("sign-in", "203.0.113.77")[1]
+           for _ in range(3)]
+    assert got == [True, True, False]           # the client's cap
+    assert send_limits.claim_sign_in_caps("sign-in", "203.0.113.78")[1]
+    assert not send_limits.claim_sign_in_caps("sign-in", "203.0.113.79")[1]
+    clients = [v[0] for k, v in fake.store.items() if "clients" in k]
+    assert [len(c) for c in clients] == [2]
+    assert not any("203.0.113" in str(m) for c in clients for m in c)
+    assert not any("203.0.113" in k for k in fake.store)
+    assert sorted(v[1] for v in fake.store.values()) == [24 * 3600] * 5
 
 
 def test_without_redis_each_process_counts_on_its_own(app, monkeypatch):
@@ -705,15 +902,15 @@ def test_behind_the_proxy_the_client_is_the_address_the_proxy_saw(real_app, mail
     _small_client_limits(real_app)
     for i in range(10):
         r = real_app.test_client().post(
-            "/auth/magic-link/send", json={"email": f"q{i}@example.com"},
+            "/auth/magic-link/send", buffered=True, json={"email": f"q{i}@example.com"},
             headers={"X-Forwarded-For": f"10.9.9.{i}, 203.0.113.200"})
         assert r.status_code == 200
     r = real_app.test_client().post(
-        "/auth/magic-link/send", json={"email": "q10@example.com"},
+        "/auth/magic-link/send", buffered=True, json={"email": "q10@example.com"},
         headers={"X-Forwarded-For": "10.9.9.99, 203.0.113.200"})
     assert r.status_code == 429
     r = real_app.test_client().post(
-        "/auth/magic-link/send", json={"email": "q11@example.com"},
+        "/auth/magic-link/send", buffered=True, json={"email": "q11@example.com"},
         headers={"X-Forwarded-For": "203.0.113.201"})
     assert r.status_code == 200
 
