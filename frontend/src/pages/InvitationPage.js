@@ -70,7 +70,7 @@ export const INVITATION_TEXT = {
   claimedSignedOut: 'If you accepted it, sign in to continue.',
   declined: 'This invitation was declined.',
   closed: 'This invitation is closed.',
-  justDeclined: 'You declined the invitation. Nothing more is needed from you.',
+  justDeclined: 'You declined the invitation.',
   forOnePerson: 'This invitation is for one person.',
   continueLink: 'Continue',
   signIn: 'Sign in with X to read the rest',
