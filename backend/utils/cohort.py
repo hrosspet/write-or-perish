@@ -828,27 +828,67 @@ def thread_path(root_id, user_id):
 
 # ── A deleted account ───────────────────────────────────────────────────
 
+def _paid_or_invited(user):
+    """Whether the account shows a payment or an invite of the person's:
+    a Stripe customer or subscription on it (in any state, ended ones
+    included), a checkout it opened, a discount code it used, a card that
+    started its trial, or an invite it sent to someone. Ids only."""
+    from backend.models import (
+        CheckoutSession, DiscountRedemption, Invite, TrialCard)
+    if (user.stripe_customer_id or user.stripe_subscription_id
+            or (user.subscription_status or "none") != "none"):
+        return True
+    for column in (CheckoutSession.user_id, DiscountRedemption.user_id,
+                   TrialCard.user_id, Invite.inviter_id):
+        if db.session.query(column).filter(
+                column == user.id).first() is not None:
+            return True
+    return False
+
+
 def holds_own_things(user):
     """Whether *user*'s account holds anything of the person's own, beyond
     what Loore prepared for the letter from their public tweets (the
-    profile, the intentions, the tweets, a thread made ahead): an entry
-    they wrote or edited, a draft, a to-do list, a prompt of their own, a
-    connected X, feedback (letter_drafts' checks, metadata only), or a
-    subscription of their own. The delete button under a declined
-    invitation deletes at once only without any (Peter, 2026-12-08)."""
+    profile, the intentions, the tweets, a thread made ahead that they
+    never answered, which "Not for me" removes). Their own: an entry they
+    wrote, recorded or edited (deleted ones included; the nodes of a
+    thread made ahead count once they opened it), a profile or
+    intentions version they wrote, any other artifact, a draft, a to-do
+    list, a prompt of their own, an API token, feedback, a poll answer, a
+    connected X (letter_drafts._rows_of_a_person and _writing_of_a_person,
+    the letter screen's own checks), a payment or an invite they sent
+    (_paid_or_invited). Metadata only: ids, provenance and the columns
+    that say who made a row; nothing is decrypted or read. The delete
+    button under a declined invitation deletes at once only without any
+    (Peter, 2026-12-08)."""
     from backend.utils import letter_drafts as ld
     return bool(
-        getattr(user, "subscription_grants_access", False)
+        _paid_or_invited(user)
         or ld._rows_of_a_person(user.id)
         or ld._writing_of_a_person(user.id, made_ahead_node_ids(user)))
 
 
-def may_delete_at_once(inv, user):
-    """The declined invitation's own account, holding nothing of the
-    person's own: the page's delete button removes it at once."""
+def declined_by(inv, user):
+    """*inv* is declined and is *user*'s own: the X account it was made
+    for, or the account that accepted it. An invitation without a handle
+    (local testing only) counts only for the account that accepted it,
+    not for anyone at its link."""
     return (inv is not None and user is not None
             and inv.declined_at is not None
             and invitation_is_for(inv, user)
+            and (bool(inv.x_handle) or inv.user_id == user.id))
+
+
+def may_delete_at_once(inv, user):
+    """The page's delete button under a declined invitation deletes the
+    account at once, with no days to undo it (Peter, 2026-12-08): the
+    invitation is declined and the account's own (declined_by), the
+    account has no email address (as the Account page's deletion, an
+    account with one confirms from an emailed link, so it gets that
+    deletion), and it holds nothing of the person's own
+    (holds_own_things). Asked again by the route at the press."""
+    return (declined_by(inv, user)
+            and not user.email
             and not holds_own_things(user))
 
 

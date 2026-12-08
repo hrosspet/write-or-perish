@@ -327,6 +327,9 @@ def test_with_the_flag_off_every_route_is_404_and_nothing_changes(app):
     anon = app.test_client()
     assert anon.get(f"/api/invitation/{code}").status_code == 404
     assert anon.post(f"/api/invitation/{code}/decline").status_code == 404
+    assert _client(app, "mara").post(
+        f"/api/invitation/{code}/delete-account",
+        json={"confirm": "mara"}).status_code == 404
     assert anon.get(f"/api/invitation/{code}/previews").status_code == 404
     assert anon.get(
         f"/api/invitation/{code}/assets/a.png").status_code == 404
@@ -407,7 +410,10 @@ def test_not_for_me_needs_the_invited_account_signed_in(app):
     assert _inv(code).declined_at is None
     assert anon.get(f"/api/invitation/{code}").get_json()["state"] == "open"
     r = _client(app, "chidi").post(f"/api/invitation/{code}/decline")
-    assert r.status_code == 200 and r.get_json() == {"state": "declined"}
+    # chidi's account holds nothing of his own and has no email address:
+    # the page's delete button deletes it at once.
+    assert r.status_code == 200 and r.get_json() == {
+        "state": "declined", "delete_at_once": True}
     assert ch.invitation_state(_inv(code)) == "declined"
     assert _claim(app, "chidi", code).status_code == 409
 
@@ -2128,7 +2134,8 @@ def test_someone_else_signing_in_from_the_link_waits_and_the_founder_is_told(
     body = client.get(f"/api/invitation/{code}").get_json()
     assert body["for"] == "mara"
     assert body["viewer"] == {"invited": False, "founder": False,
-                              "let_in": False, "on_waitlist": True}
+                              "let_in": False, "on_waitlist": True,
+                              "delete_at_once": False}
 
     data = _client(app, "peter").get(
         f"/api/admin/cohorts/{cid}/invitations").get_json()
@@ -2225,7 +2232,8 @@ def test_a_signed_in_account_that_is_not_invited_waits_at_once(app, notices):
         body = c.get(f"/api/invitation/{code}").get_json()
     assert body["letter"] == LETTER and body["for"] == "mara"
     assert body["viewer"] == {"invited": False, "founder": False,
-                              "let_in": False, "on_waitlist": False}
+                              "let_in": False, "on_waitlist": False,
+                              "delete_at_once": False}
     assert _user("vic").came_through_invitation_id is None
     assert notices["queued"] == []
     # The page's own POST on load, with a JSON body, marks the account.
@@ -2249,7 +2257,7 @@ def test_a_signed_in_account_that_is_not_invited_waits_at_once(app, notices):
     b = _client(app, "ben")
     assert b.post(f"/api/invitation/{code}/waitlist", json={}).get_json()[
         "viewer"] == {"invited": False, "founder": False, "let_in": True,
-                      "on_waitlist": False}
+                      "on_waitlist": False, "delete_at_once": False}
     assert _user("ben").came_through_invitation_id is None
     p = _client(app, "peter")
     assert p.post(f"/api/invitation/{code}/waitlist", json={}).get_json()[
@@ -2309,6 +2317,249 @@ def test_a_blocked_account_that_came_through_is_never_let_in_from_the_list(
     _db.session.expire_all()
     uma = _db.session.get(User, uma.id)
     assert not uma.approved and approval.is_blocked(uma)
+
+
+# ── Deleting the account under a declined invitation ───────────────────
+#
+# Peter, 2026-12-08: the delete button under "This invitation was
+# declined." deletes the account right away (after a warning that this
+# can't be undone) when it holds nothing of the person's own; an account
+# with their own writing gets the standard 30-day deletion.
+
+@pytest.fixture
+def purge_dispatch(monkeypatch, tmp_path):
+    """The purge runner's dispatch, recorded instead of queued; the purge's
+    folders under tmp_path; nothing in flight to stop."""
+    from backend.utils import audio_storage, twitter_archive, user_purge
+    sent = []
+    mod = MagicMock()
+    mod.dispatch = lambda job_id, token: sent.append((job_id, token))
+    monkeypatch.setitem(sys.modules, "backend.tasks.user_purge", mod)
+    monkeypatch.setattr(audio_storage, "AUDIO_STORAGE_ROOT",
+                        str(tmp_path / "audio"))
+    monkeypatch.setattr(twitter_archive, "STASH_ROOT",
+                        str(tmp_path / "stash" / "imports"))
+    monkeypatch.setattr(user_purge, "stop_in_flight",
+                        lambda *a, **k: MagicMock(counts={}, must_wait=False))
+    return sent
+
+
+def _prepared_material(user):
+    """What Loore prepares from public tweets: a tweet, a profile and the
+    intentions, all made by a model."""
+    from backend.models import UserArtifact, UserProfile
+    tweet = Node(user_id=user.id, human_owner_id=user.id, node_type="user",
+                 origin="twitter", provenance="prefill_ca", source_key="t1",
+                 privacy_level="private", ai_usage="chat")
+    tweet.set_content("a public tweet")
+    profile = UserProfile(user_id=user.id, generated_by="claude-opus-5.5",
+                          generation_type="integration", tokens_used=10)
+    profile.set_content("A prepared profile.")
+    intentions = UserArtifact(user_id=user.id, kind="intentions",
+                              title="Intentions",
+                              generated_by="claude-opus-5.5", tokens_used=5)
+    intentions.set_content("Prepared intentions.")
+    _db.session.add_all([tweet, profile, intentions])
+    _db.session.commit()
+    return tweet.id
+
+
+def _delete_at_once(client, code, confirm="mara", **kw):
+    kw.setdefault("json", {"confirm": confirm})
+    return client.post(f"/api/invitation/{code}/delete-account", **kw)
+
+
+def test_an_account_holding_only_prepared_material_is_deleted_at_once(
+        app, purge_dispatch):
+    from backend.models import ReleasedUsername, UserDataPurge
+    from backend.utils import user_purge
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    mara = _user("mara")
+    mara_id = mara.id
+    tweet_id = _prepared_material(mara)
+    assert _thread(code)[1] is not None
+    c = _client(app, "mara")
+    r = c.post(f"/api/invitation/{code}/decline")
+    assert r.get_json() == {"state": "declined", "delete_at_once": True}
+    viewer = c.get(f"/api/invitation/{code}").get_json()["viewer"]
+    assert viewer["invited"] is True and viewer["delete_at_once"] is True
+
+    r = _delete_at_once(c, code)
+    assert r.status_code == 202, r.get_json()
+    assert r.get_json() == {"status": "deleting"}
+    assert r.headers["Cache-Control"] == "private, no-store"
+    _db.session.expire_all()
+    job = UserDataPurge.query.one()
+    assert job.user_id == mara_id and job.delete_account
+    assert job.source == "self" and job.scope == "all"
+    assert job.scheduled_for <= datetime.utcnow()
+    # Started at once: claimed and handed to the runner.
+    assert job.status == "running"
+    assert purge_dispatch == [(job.id, job.task_id)]
+    # Hidden from this moment, and this session has ended.
+    assert _db.session.get(User, mara_id).deleted_at is not None
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"] is None
+    # Nothing can restore it.
+    from backend.utils.account_deletion import restore_account, restore_offer
+    assert restore_offer(_user("mara"))["restorable"] is False
+    assert restore_account(_user("mara")) is False
+
+    # The runner: the account and everything in it go, as after the
+    # standard deletion's grace period.
+    assert user_purge.run_purge_job(job.id, job.task_id) == "done"
+    _db.session.expire_all()
+    assert _db.session.get(User, mara_id) is None
+    assert _db.session.get(Node, tweet_id) is None
+    assert ReleasedUsername.query.filter_by(username="mara").count() == 1
+    inv = _inv(code)
+    assert inv.declined_at is not None and inv.user_id is None
+    assert (inv.opening, inv.letter, inv.letter_private, inv.first_message,
+            inv.first_question) == (None, None, None, None, None)
+    assert inv.x_handle == "mara"
+
+
+@pytest.mark.parametrize("own", [
+    "reflection_answer", "draft", "email", "subscription", "checkout",
+    "invite_sent"])
+def test_an_account_with_something_of_its_own_gets_the_standard_deletion(
+        app, purge_dispatch, own):
+    """Peter, 2026-12-08: at once only if the account holds nothing of the
+    person's own. Anything of theirs, an email address (its deletion is
+    confirmed from an emailed link) or a payment: 409, and the page offers
+    the Account page's deletion with its days. Checked at the press."""
+    from backend.models import (
+        CheckoutSession, Draft, Invite, UserDataPurge)
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    mara = _user("mara")
+    _prepared_material(mara)
+    c = _client(app, "mara")
+    if own == "reflection_answer":
+        _claim(app, "mara", code)
+        _reflect(app)
+        _answer(app, "mara", _thread(code)[1].id, REFLECTION_WORDS)
+    assert c.post(f"/api/invitation/{code}/decline").status_code == 200
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"][
+        "delete_at_once"] is (own != "reflection_answer")
+    mara = _user("mara")
+    if own == "draft":
+        _db.session.add(Draft(user_id=mara.id, content="", node_id=None))
+    elif own == "email":
+        mara.email = "mara@example.com"
+    elif own == "subscription":
+        mara.stripe_customer_id = "cus_test"
+        mara.stripe_subscription_id = "sub_test"
+        mara.subscription_level = "standard"
+        mara.subscription_status = "active"
+    elif own == "checkout":
+        _db.session.add(CheckoutSession(id="cs_test", user_id=mara.id,
+                                        level="standard", state="expired"))
+    elif own == "invite_sent":
+        _db.session.add(Invite(inviter_id=mara.id, code="inv-code-1",
+                               kind="x", target="someone", month="2026-12",
+                               expires_at=datetime.utcnow() + timedelta(days=7)))
+    _db.session.commit()
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"][
+        "delete_at_once"] is False
+    r = _delete_at_once(c, code)
+    assert r.status_code == 409, r.get_json()
+    assert r.get_json()["code"] == "cohort_delete_not_at_once"
+    assert UserDataPurge.query.count() == 0 and purge_dispatch == []
+    assert _user("mara").deleted_at is None
+    # Still signed in: the page goes on to the standard deletion.
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"] is not None
+
+
+def test_the_delete_at_once_route_acts_only_for_the_invited_account(
+        app, purge_dispatch):
+    from backend.models import UserDataPurge
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    anon = app.test_client()
+    c = _client(app, "mara")
+    # Not declined.
+    r = _delete_at_once(c, code)
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "cohort_not_declined"
+    assert c.post(f"/api/invitation/{code}/decline").status_code == 200
+    # Signed out.
+    assert _delete_at_once(anon, code).status_code == 401
+    # Someone else (an account that would itself qualify) at her link.
+    r = _delete_at_once(_client(app, "ben"), code, confirm="ben")
+    assert r.status_code == 403 and r.get_json()["code"] == "cohort_not_yours"
+    # Her username typed wrong, or not at all.
+    for body in ({"confirm": "ben"}, {"confirm": ""}, {}, ["mara"]):
+        r = _delete_at_once(c, code, json=body)
+        assert r.status_code == 400, body
+        assert r.get_json()["code"] == "confirm_mismatch"
+    # Not a JSON body (as a form on another site would send it).
+    r = _delete_at_once(c, code, json=None, data={"confirm": "mara"})
+    assert r.status_code == 400
+    # An unknown code.
+    assert _delete_at_once(c, "nope").status_code == 404
+    # An invitation without a handle (local testing) counts only for the
+    # account that accepted it, not for anyone at its link.
+    open_code = _invite(app, cid, handle=None)
+    b = _client(app, "ben")
+    assert b.post(f"/api/invitation/{open_code}/decline").status_code == 200
+    assert b.get(f"/api/invitation/{open_code}").get_json()["viewer"][
+        "delete_at_once"] is False
+    r = _delete_at_once(b, open_code, confirm="ben")
+    assert r.status_code == 403
+    assert UserDataPurge.query.count() == 0 and purge_dispatch == []
+    for name in ("mara", "ben"):
+        assert _user(name).deleted_at is None
+
+
+def test_the_last_admin_is_not_deleted_at_once(app, purge_dispatch):
+    from backend.models import UserDataPurge
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    c = _client(app, "mara")
+    assert c.post(f"/api/invitation/{code}/decline").status_code == 200
+    peter, mara = _user("peter"), _user("mara")
+    peter.is_admin = False
+    mara.is_admin = True
+    _db.session.commit()
+    r = _delete_at_once(c, code)
+    assert r.status_code == 409 and r.get_json()["code"] == "last_admin"
+    assert UserDataPurge.query.count() == 0 and purge_dispatch == []
+    assert _user("mara").deleted_at is None
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"] is not None
+
+
+def test_a_deletion_not_started_at_once_is_started_by_the_next_beat(
+        app, purge_dispatch, monkeypatch):
+    """The runner could not be sent: the account is hidden and signed out
+    all the same, the deletion counts as started (nothing restores it),
+    and the next beat claims the job at once."""
+    from backend.models import UserDataPurge
+    from backend.utils import user_purge
+    from backend.utils.account_deletion import restore_offer
+
+    def broken(job_id, token):
+        raise ConnectionError("broker down")
+    sys.modules["backend.tasks.user_purge"].dispatch = broken
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    c = _client(app, "mara")
+    assert c.post(f"/api/invitation/{code}/decline").status_code == 200
+    r = _delete_at_once(c, code)
+    assert r.status_code == 202
+    _db.session.expire_all()
+    job = UserDataPurge.query.one()
+    assert job.status == "running" and job.heartbeat_at is None
+    mara = _user("mara")
+    assert mara.deleted_at is not None
+    assert restore_offer(mara)["restorable"] is False
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"] is None
+    tokens = []
+    assert user_purge.dispatch_due_jobs(
+        lambda j, t: tokens.append(t)) == [job.id]
+    assert user_purge.run_purge_job(job.id, tokens[0]) == "done"
+    _db.session.expire_all()
+    assert _user("mara") is None
 
 
 # ── Reopen after acceptance, and the founder's own visits ───────────────

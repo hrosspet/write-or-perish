@@ -2187,13 +2187,27 @@ def dispatch_due_jobs(dispatch, now=None):
 
 
 def start_job_now(job, dispatch):
-    """Claim and dispatch *job* at once (a job due now, e.g. one created
-    from a shell with ``scope="all"``). False when another runner holds
-    it."""
+    """Claim and dispatch *job* at once (a job due now: one created from a
+    shell with ``scope="all"``, or the delete button under a declined
+    invitation, routes/cohort.py). False when another runner holds it.
+    When the dispatch raises, the claim is marked stale (no heartbeat) so
+    that the next beat claims the job again within a minute, not after
+    PURGE_STALE_AFTER; the job stays "running", so the deletion is still
+    taken as started. Then raises."""
     token = str(uuid.uuid4())
     if not claim_job(job.id, token):
         return False
-    dispatch(job.id, token)
+    try:
+        dispatch(job.id, token)
+    except Exception:
+        db.session.rollback()
+        UserDataPurge.query.filter(
+            UserDataPurge.id == job.id, UserDataPurge.task_id == token,
+            UserDataPurge.runner_started_at.is_(None),
+        ).update({UserDataPurge.heartbeat_at: None},
+                 synchronize_session=False)
+        db.session.commit()
+        raise
     return True
 
 
