@@ -162,13 +162,18 @@ test('a new invitation sends every part, and the preview shows the page signed o
   fireEvent.click(within(preview).getByRole('button', { name: 'Signed in as @Mara' }));
   expect(within(preview).getByText('PRIVATE-PART')).toBeInTheDocument();
   expect(within(preview).queryByTestId('letter-cover')).toBeNull();
+  // Without the first message nothing is added.
+  expect(screen.getByRole('button', { name: 'Add invitation' })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('The first message of their reflection'),
+    { target: { value: 'Welcome, Mara. What would you build?' } });
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add invitation' }));
   });
   // The opening goes empty: the server fills it from the template.
   expect(mockPost).toHaveBeenCalledWith('/admin/cohorts/1/invitations', {
     x_handle: 'Mara', opening: '', letter: 'You wrote about boats.',
-    letter_private: 'PRIVATE-PART', first_question: 'What would you build?', first_message: '',
+    letter_private: 'PRIVATE-PART', first_question: 'What would you build?',
+    first_message: 'Welcome, Mara. What would you build?',
     x_lookup: false,
   });
   expect(screen.getByText(/Edit its letter below before you send it/)).toBeInTheDocument();
@@ -319,7 +324,7 @@ test('Edit letter: Draft it asks for the first message and puts it in the field'
       ? Promise.resolve({ data: { job: { id: 4, state: 'done', text: drafted } } })
       : get(url)));
     await act(async () => { render(<AdminCohorts />); });
-    expect(screen.getByText(/No first message: their model writes it when they open the reflection/))
+    expect(screen.getByText(/No first message yet: edit the invitation and add one/))
       .toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Edit letter' }));
     const sel = { selector: '#invitation-7-first-message' };

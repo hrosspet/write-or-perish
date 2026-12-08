@@ -6,7 +6,7 @@ import MarkdownEditor from './MarkdownEditor';
 import { LinkPreviews } from './LinkPreviews';
 import { ConfirmDialog, accentButton, plainButton, quietButton } from './cohortUi';
 import { errorSentence } from '../../utils/cohort';
-import { FirstMessageField } from './firstMessage';
+import { FIRST_MESSAGE_TEXT, FirstMessageField } from './firstMessage';
 import { formatDateTime } from '../../utils/date';
 import { useIsMobile } from '../../hooks/useIsMobile';
 
@@ -485,7 +485,7 @@ function Review({ draft, cohort, Preview, onChanged, isMobile }) {
         <SubmittedLink invitation={draft.invitation} />
       ) : (
         <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <button type="button" style={accentButton} disabled={!!busy || generating || inferring} onClick={submit}>
+          <button type="button" style={accentButton} disabled={!!busy || generating || inferring || !form.first_message.trim()} onClick={submit}>
             {busy === 'submit' ? 'Making the invitation…' : 'Submit: make the invitation'}
           </button>
           <span style={hintStyle}>
@@ -493,7 +493,9 @@ function Review({ draft, cohort, Preview, onChanged, isMobile }) {
               ? 'A new draft is being generated: Submit waits until it arrives.'
               : inferring
                 ? 'The intentions are being inferred: Submit waits until the step ends.'
-                : 'Makes the invitation as "Add an invitation" does: the private part is the covered part and the closing; the question is the one chosen; the first message goes to their account with its audio.'}
+                : !form.first_message.trim()
+                  ? FIRST_MESSAGE_TEXT.required
+                  : 'Makes the invitation as "Add an invitation" does: the private part is the covered part and the closing; the question is the one chosen; the first message goes to their account with its audio.'}
           </span>
         </div>
       )}

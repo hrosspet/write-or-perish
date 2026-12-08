@@ -15,7 +15,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { errorSentence } from '../utils/cohort';
 import { LetterTimeline, TrackingLine, useLetterSummaries } from './cohort/LetterTimeline';
 import {
-  FirstMessageField, audioCanBeMadeAgain, firstMessageLine, useFirstMessageDraft,
+  FIRST_MESSAGE_TEXT, FirstMessageField, audioCanBeMadeAgain, firstMessageLine, useFirstMessageDraft,
 } from './cohort/firstMessage';
 
 // Admin -> Cohorts (first letters, docs/experiments/FIRST-LETTERS.md): the
@@ -387,12 +387,14 @@ function NewInvitation({ cohort, onAdded, fill }) {
   // What the letter opens with: the opening written here, else the
   // template filled with the handle (as the server fills it).
   const openingShown = opening.trim() ? opening : openingFromTemplate(cohort.about, handle);
-  const canAdd = hasText(openingShown, letter, letterPrivate);
+  const hasLetter = hasText(openingShown, letter, letterPrivate);
+  const canAdd = hasLetter && hasText(firstMessage);
 
   const submit = useCallback(async (xLookup = false) => {
     if (busy) return;
     if (!canAdd) {
-      setError('The letter is empty. Write at least one of its parts.');
+      setError(hasLetter ? FIRST_MESSAGE_TEXT.required
+        : 'The letter is empty. Write at least one of its parts.');
       return;
     }
     const cleanHandle = typedHandle(handle);
@@ -429,7 +431,7 @@ function NewInvitation({ cohort, onAdded, fill }) {
       }
     }
     setBusy(false);
-  }, [busy, canAdd, cohort.id, handle, opening, letter, letterPrivate, question, firstMessage,
+  }, [busy, canAdd, hasLetter, cohort.id, handle, opening, letter, letterPrivate, question, firstMessage,
     onAdded]);
 
   return (
@@ -510,7 +512,7 @@ function LetterEditor({ cohort, invitation, onDone, onCancel }) {
   const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const canSave = hasText(opening, letter, letterPrivate) && !firstDraft.busy;
+  const canSave = hasText(opening, letter, letterPrivate) && hasText(firstMessage) && !firstDraft.busy;
   const save = async () => {
     setBusy(true);
     setError('');

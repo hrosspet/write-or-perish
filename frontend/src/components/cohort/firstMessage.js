@@ -15,8 +15,9 @@ export const FIRST_MESSAGE_TEXT = {
   label: 'The first message of their reflection',
   hint: 'What the reflection opens with, read aloud in Voice: a short welcome, that the conversation is private, '
     + 'and the question word for word. "Draft it" has their own model write it from their profile, intentions, '
-    + 'this letter and the question, at their account\'s cost. Empty: their model writes it when they open the '
-    + 'reflection, and they wait for it.',
+    + 'this letter and the question, at their account\'s cost. Every invitation needs one: it and its audio are '
+    + 'made ahead, so the person does not wait.',
+  required: 'Write the first message of their reflection, or have it drafted.',
   draft: 'Draft it',
   drafting: 'Drafting…',
   questionMissing: 'The first message does not contain the question word for word.',
@@ -40,7 +41,7 @@ export function asksQuestion(message, question) {
 export function firstMessageLine(inv) {
   if (!inv || inv.claimed_at || inv.username) return null;
   if (!inv.first_message) {
-    return 'No first message: their model writes it when they open the reflection, and they wait for it.';
+    return 'No first message yet: edit the invitation and add one.';
   }
   switch (inv.first_message_audio) {
     case 'ready': return 'First message ready in their account, with its audio.';

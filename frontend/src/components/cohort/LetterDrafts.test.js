@@ -38,6 +38,7 @@ const review = (overrides = {}) => ({
   pick_note: '**My pick:** Candidate 2.',
   sections: { tweets: 'TWEETS SECTION', notes: 'NOTES SECTION', evidence: 'EVIDENCE SECTION',
     read_through: 'It reads as one letter.' },
+  first_message: 'Welcome, Rowan. Only you read this. Whom do you build for?',
   edited_at: null,
   newer_output: false,
   ...overrides,
@@ -335,6 +336,9 @@ test('8. the first message: Draft it asks the server, its state shows, and it is
   serve(listed, ready);
   await renderScreen();
   await findHandle(ready);
+  // Without a first message there is no Submit.
+  expect(screen.getByRole('button', { name: 'Submit: make the invitation' })).toBeDisabled();
+  expect(screen.getByText('Write the first message of their reflection, or have it drafted.')).toBeInTheDocument();
   expect(screen.getByLabelText('The first message of their reflection')).toHaveValue('');
   const drafting = { ...ready, first_message_job: { id: 3, state: 'drafting', model: 'claude-opus-5.5' } };
   mockPost.mockResolvedValueOnce({ data: { job: drafting.first_message_job } });

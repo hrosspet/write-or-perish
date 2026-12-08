@@ -274,12 +274,23 @@ def _invite(app, cohort_id, handle="mara", letter=LETTER,
         body["letter_private"] = private
     if question is not None:
         body["first_question"] = question
-    if first_message is not None:
-        body["first_message"] = first_message
+    # Every invitation needs a first message. ``first_message=None`` gives
+    # a row without one, as rows from before that rule are: made with one,
+    # then its thread removed and the text emptied, so the person's model
+    # writes the opening at the press (first_reflection.run_opening).
+    body["first_message"] = (FIRST_MESSAGE if first_message is None
+                             else first_message)
     r = _client(app, "peter").post(
         f"/api/admin/cohorts/{cohort_id}/invitations", json=body)
     assert r.status_code == 201, r.get_json()
-    return r.get_json()["link"].rsplit("/", 1)[1]
+    code = r.get_json()["link"].rsplit("/", 1)[1]
+    if first_message is None:
+        from backend.utils import first_reflection as _fr
+        inv = CohortInvitation.query.filter_by(code=code).first()
+        _fr.remove_thread(inv)
+        inv.set_first_message(None)
+        _db.session.commit()
+    return code
 
 
 def _claim(app, who, code):
@@ -519,13 +530,21 @@ def test_the_invitation_makes_an_approved_account_for_the_handle(app):
     # The same handle twice in one cohort is refused; an existing account
     # is used as it is.
     r = _client(app, "peter").post(f"/api/admin/cohorts/{cid}/invitations",
-                                   json={"x_handle": "mara", "letter": "x"})
+                                   json={"x_handle": "mara", "letter": "x",
+                                         "first_message": FIRST_MESSAGE})
     assert r.status_code == 409
+    # An invitation needs the first message of the reflection.
+    r = _client(app, "peter").post(f"/api/admin/cohorts/{cid}/invitations",
+                                   json={"x_handle": "ben", "letter": "x"})
+    assert r.status_code == 400
+    assert r.get_json()["code"] == "cohort_first_message_required"
+    assert CohortInvitation.query.count() == 1
     _invite(app, cid, handle="ben")
     assert User.query.filter_by(username="ben").count() == 1
     # A handle nobody has: the whitelist's answer, nothing made.
     r = _client(app, "peter").post(f"/api/admin/cohorts/{cid}/invitations",
-                                   json={"x_handle": "nobody", "letter": "x"})
+                                   json={"x_handle": "nobody", "letter": "x",
+                                         "first_message": FIRST_MESSAGE})
     assert r.status_code == 404 and "x_lookup_cost_usd" in r.get_json()
     assert CohortInvitation.query.count() == 2
 
@@ -838,8 +857,9 @@ def test_without_a_first_message_her_own_model_writes_it_at_the_press(
     cid = _cohort(app)
     code = _invite(app, cid, first_message=None)
     assert _thread(code) == (None, None)
-    assert fr_calls.tts == []
+    del fr_calls.tts[:]     # the helper's own invitation had one
     _claim(app, "mara", code)
+    assert fr_calls.tts == []
     assert _thread(code) == (None, None)
     started = _reflect(app)
     assert started["created"] is True
@@ -1011,10 +1031,11 @@ def test_an_edit_before_acceptance_makes_the_thread_again(app, fr_calls):
     assert "A new letter for you." in new_root.get_content()
     assert UserPrompt.query.filter_by(
         prompt_key="cohort_first_reflection").count() == 1
-    r = p.put(url, json={"first_message": ""})
-    assert r.get_json()["invitation"]["first_message"] is None
-    assert r.get_json()["invitation"]["first_message_audio"] is None
-    assert _thread(code) == (None, None)
+    # It can't be emptied: every invitation has one.
+    r = p.put(url, json={"first_message": "  "})
+    assert r.status_code == 400
+    assert r.get_json()["code"] == "cohort_first_message_required"
+    assert _thread(code)[1] is not None
     assert p.put(url, json={"first_message": "Back."}).status_code == 200
     assert _thread(code)[1].get_content() == "Back."
     assert p.put(url, json={"first_message": "x" * 4001}).status_code == 400

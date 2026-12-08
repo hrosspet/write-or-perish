@@ -770,6 +770,13 @@ _SETTERS = {"opening": "set_opening", "letter": "set_letter",
             "first_message": "set_first_message"}
 
 
+# Every invitation carries the first message of the person's reflection
+# (Peter, 2026-12-08): it and its speech are made ahead, so nobody waits
+# for a model at the press.
+FIRST_MESSAGE_REQUIRED = ("An invitation needs the first message of the "
+                          "person's reflection.")
+
+
 def _letter_is_empty(inv, cohort):
     return not any(t.strip() for t in (
         ch.opening_of(inv, cohort), inv.get_letter(),
@@ -819,6 +826,9 @@ def create_invitation(cohort, data, payer_id):
         getattr(inv, _SETTERS[key])(value)
     if _letter_is_empty(inv, cohort):
         return jsonify({"error": LETTER_EMPTY}), 400
+    if not inv.get_first_message().strip():
+        return jsonify({"error": FIRST_MESSAGE_REQUIRED,
+                        "code": "cohort_first_message_required"}), 400
     if handle:
         if CohortInvitation.query.filter_by(
                 cohort_id=cohort.id, x_handle=handle).first() is not None:
@@ -891,6 +901,10 @@ def admin_update_invitation(cohort_id, invitation_id):
     if _letter_is_empty(inv, cohort):
         db.session.rollback()
         return jsonify({"error": LETTER_EMPTY}), 400
+    if not inv.get_first_message().strip():
+        db.session.rollback()
+        return jsonify({"error": FIRST_MESSAGE_REQUIRED,
+                        "code": "cohort_first_message_required"}), 400
     db.session.commit()
     after = (ch.personal_letter(inv), inv.get_first_message().strip())
     if after != before or (after[1] and fr.reply_of(inv) is None):

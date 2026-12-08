@@ -507,6 +507,9 @@ def _prepared(tweets=2, intentions=True):
     return user
 
 
+FIRST = "Welcome, Rowan. Only you read this. What would you build?"
+
+
 def _base(cid):
     return f"/api/admin/cohorts/{cid}/letter-drafts"
 
@@ -987,6 +990,12 @@ def test_generate_review_edit_and_submit(app, stubs):
     assert review["parts"]["closing"] == "I would like you to try it.\n\nSage"
     assert c.put(url, json={"chosen": 5}).status_code == 400
 
+    # No invitation without the first message of the reflection.
+    r = c.post(f"{url}/submit")
+    assert r.status_code == 400
+    assert r.get_json()["code"] == "cohort_first_message_required"
+    assert CohortInvitation.query.count() == 0
+    assert c.put(url, json={"first_message": FIRST}).status_code == 200
     r = c.post(f"{url}/submit")
     assert r.status_code == 201, r.get_json()
     d = r.get_json()["draft"]
@@ -1013,6 +1022,8 @@ def test_no_chosen_question_means_lorees_default(app, stubs):
     did = _find(app, cid).get_json()["draft"]["id"]
     _generate(app, cid, did, stubs, output=OUTPUT.replace(
         "**My pick:** Candidate 2.", "**My pick:** NONE"))
+    _client(app, "peter").put(f"{_base(cid)}/{did}",
+                              json={"first_message": FIRST})
     r = _client(app, "peter").post(f"{_base(cid)}/{did}/submit")
     assert r.status_code == 201
     inv = _db.session.get(CohortInvitation,
@@ -1149,6 +1160,8 @@ def test_a_deleted_invitation_takes_its_draft(app, stubs):
     _prepared()
     did = _find(app, cid).get_json()["draft"]["id"]
     _generate(app, cid, did, stubs)
+    _client(app, "peter").put(f"{_base(cid)}/{did}",
+                              json={"first_message": FIRST})
     r = _client(app, "peter").post(f"{_base(cid)}/{did}/submit")
     inv = _db.session.get(CohortInvitation,
                           r.get_json()["draft"]["invitation"]["id"])
