@@ -27,9 +27,12 @@ packages:
   Markdown:
     url: https://github.com/swiftlang/swift-markdown
     exactVersion: 0.7.3
+  swift-cmark:
+    url: https://github.com/swiftlang/swift-cmark
+    exactVersion: 0.9.0
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation
-    exactVersion: 0.9.20
+    exactVersion: 0.9.21
 
 targets:
   Loore:
