@@ -831,6 +831,14 @@ class IntentionsRun(db.Model):
     ids, dates, counts, model ids and sentences, never text. Deleted with
     the account (user_purge._USER_TABLES)."""
     __tablename__ = "intentions_run"
+    __table_args__ = (
+        # One run under way per account, held by the database too: an
+        # admin's click and the letter screen at the same moment start one
+        # run, and the second start gets the run in flight.
+        db.Index("uq_intentions_run_running_user", "user_id", unique=True,
+                 postgresql_where=db.text("state = 'running'"),
+                 sqlite_where=db.text("state = 'running'")),
+    )
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
@@ -847,6 +855,10 @@ class IntentionsRun(db.Model):
     started_at = db.Column(db.DateTime, nullable=False,
                            default=datetime.utcnow)
     finished_at = db.Column(db.DateTime, nullable=True)
+    # Set while batches of an ended run were cancelled and are still to be
+    # collected for their cost rows (``details["closing"]``), then
+    # deleted at the provider; the beat looks at these runs too.
+    closing_since = db.Column(db.DateTime, nullable=True, index=True)
 
 
 class Node(db.Model):

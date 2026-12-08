@@ -590,7 +590,8 @@ def infer_intentions_route(user_id):
     Returns 202 {"run_id", "run", "cancelled", "errors"}; 400 with the
     refusal's code for an account set to no AI or that declined the tweet
     seed; 409 {"error", "code"} when the run can't start ("intentions_
-    running" while another is under way, else "intentions_refused")."""
+    running" while another is under way, with that run as ``run``, else
+    "intentions_refused")."""
     user = User.query.get_or_404(user_id)
     refusal = _prefill_refusal_response(user)
     if refusal:
@@ -610,7 +611,12 @@ def infer_intentions_route(user_id):
         run = intentions_windows.start_run(user)
     except intentions_windows.Refused as e:
         db.session.rollback()
-        return jsonify({"error": str(e), "code": e.code, **cancelled}), 409
+        body = {"error": str(e), "code": e.code, **cancelled}
+        if e.run is not None:
+            # The run already in flight (also one the letter screen
+            # started at the same moment).
+            body["run"] = intentions_windows.public_view(e.run)
+        return jsonify(body), 409
     return jsonify({"run_id": run.id,
                     "run": intentions_windows.public_view(run),
                     **cancelled}), 202

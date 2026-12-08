@@ -320,6 +320,11 @@ def _intentions_stubs(patch, s):
               getattr(results, "batch_files", [])))
     patch("backend.utils.llm_batch", "drop_openai_batch",
           lambda key, batch_id: s["dropped"].append(batch_id))
+    # A run's batches cancelled and kept for their cost rows (A.161):
+    # the files stay until the beat has read them.
+    patch("backend.utils.llm_batch", "openai_batch_cancel_one",
+          lambda key, batch_id, delete_files=False: s.setdefault(
+              "kept", []).append(batch_id))
     patch("backend.utils.llm_batch", "delete_openai_batch_files_by_id",
           lambda key, batch_id: s["files_deleted"].append(batch_id))
 
@@ -382,8 +387,11 @@ def stubs(monkeypatch):
         return {"queued": True}
     patch(LD, "_start_profile", start_profile)
 
-    def dispatch_render(run_id, part):
+    def dispatch_render(run_id, part, countdown=None):
         s["intentions"](run_id, part)
+        if countdown:
+            s.setdefault("requeued", []).append((run_id, part, countdown))
+            return f"task-render-{part}-again"
         return f"task-render-{part}"
     patch(IW, "_dispatch_render", dispatch_render)
     patch(LD, "_task_state",
@@ -2017,9 +2025,19 @@ def test_deleting_the_draft_withdraws_its_intentions_batches(app, stubs,
     _prepared_public()
     did = _find(app, cid).get_json()["draft"]["id"]
     _windows_sent(app, cid, did, stubs)
+    run_id = _run(did).id
     r = _client(app, "peter").delete(f"{_base(cid)}/{did}")
     assert r.status_code == 200
-    assert stubs["dropped"] == ["winbatch_1"]
+    # Cancelled and kept until what ran is costed, then deleted (A.161).
+    assert stubs["kept"] == ["winbatch_1"]
+    run = _iw().run_of(run_id)
+    assert run.state == "failed" and run.details["batches"] == []
+    assert [c["id"] for c in run.details["closing"]] == ["winbatch_1"]
+    assert _iw().poll() == {"closed": 1}
+    assert stubs["files_deleted"] == ["file-winbatch_1"]
+    assert APICostLog.query.filter_by(
+        request_type="intentions_window").count() >= 1
+    assert _iw().run_of(run_id).closing_since is None
 
 
 def test_a_run_deleted_while_its_windows_go_out_leaves_no_batch(
@@ -2231,8 +2249,8 @@ def test_the_merge_is_never_sent_twice_when_its_record_fails(
     # The person signs in while the part renders.
     ("last_seen_at", "by hand"),
     # The account's model moves to another provider while the part
-    # renders: the merge would go to neither.
-    ("preferred_model", "another provider's"),
+    # renders: nothing more goes to either.
+    ("preferred_model", "another provider"),
 ])
 def test_the_privacy_rule_and_models_are_checked_before_every_slice(
         app, stubs, tweets, monkeypatch, change, sentence):
@@ -2263,7 +2281,9 @@ def test_the_privacy_rule_and_models_are_checked_before_every_slice(
     assert [b["id"] for b in stubs["window_batches"]] == ["winbatch_1"]
     step = _istep(did)
     assert step["state"] == "failed" and sentence in step["error"]
-    assert stubs["dropped"] == ["winbatch_1"] and step["batches"] == []
+    # Cancelled and kept for its cost row, then deleted (A.161).
+    assert stubs["kept"] == ["winbatch_1"] and step["batches"] == []
+    assert [c["id"] for c in step["closing"]] == ["winbatch_1"]
 
 
 def test_the_merge_model_is_resolved_again_when_the_merge_is_sent(

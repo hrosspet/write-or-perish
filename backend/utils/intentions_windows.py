@@ -159,11 +159,12 @@ BUSY = ("An intentions run for this account is under way. Wait for it, "
 class Refused(Exception):
     """The run can't start or go on: a sentence for the admin. ``code``
     says why for the route: "intentions_running" while another run is
-    under way, else "intentions_refused"."""
+    under way (``run``: that run), else "intentions_refused"."""
 
-    def __init__(self, message, code="intentions_refused"):
+    def __init__(self, message, code="intentions_refused", run=None):
         super().__init__(message)
         self.code = code
+        self.run = run
 
 
 # ── Small helpers ───────────────────────────────────────────────────────
@@ -319,19 +320,43 @@ def public_view(run):
 
 # ── Who may be read ─────────────────────────────────────────────────────
 
-def refusal(user, letter_draft_id=None):
+DELETION = ("A deletion of this account's writing was requested, so "
+            "nothing more of it is read or sent, and nothing is saved.")
+
+
+def deletion_requested(user_id, read_at=None):
+    """Whether a deletion of the account's writing waits or runs (any
+    UserDataPurge still active: "Delete all my content", an admin's
+    purge, the account's deletion), or the writing a run read at
+    ``read_at`` was deleted since (hidden_rows.corpus_changed, also a
+    deletion restored since). Metadata only."""
+    from backend.utils.hidden_rows import corpus_changed
+    from backend.utils.user_purge import active_job
+    if active_job(user_id) is not None:
+        return True
+    return read_at is not None and corpus_changed(user_id, read_at)
+
+
+def refusal(user, letter_draft_id=None, read_at=None):
     """Why a run may not read this account now, as a sentence, or None:
-    the account is gone or being deleted, it does not allow AI, it
-    declined the tweet seed (privacy.prefill_refusal), or, for a run of
-    the letter screen, the screen's own rule refuses it
-    (letter_drafts.source_refusal). Asked before a run starts, before each
-    part and slice, before the merge and before the save."""
+    the account is gone or being deleted, a deletion of its writing waits
+    or runs ("Delete all my content", an admin's purge: any
+    UserDataPurge still active), the writing it read at ``read_at`` was
+    deleted since (hidden_rows.corpus_changed, also a deletion restored
+    since), it does not allow AI, it declined the tweet seed
+    (privacy.prefill_refusal), or, for a run of the letter screen, the
+    screen's own rule refuses it (letter_drafts.source_refusal). Asked
+    before a run starts, before each part, window and slice, before the
+    merge and before the save, so nothing derived from the writing goes
+    out after a deletion request."""
     from backend.utils.hidden_rows import account_on_hold
     from backend.utils.privacy import prefill_refusal
     if user is None:
         return "The account is gone."
     if user.deleted_at is not None or account_on_hold(user.id):
         return "The account is deleted or being deleted."
+    if deletion_requested(user.id, read_at):
+        return DELETION
     refused = prefill_refusal(user)
     if refused is not None:
         return refused[1]
@@ -671,8 +696,11 @@ def merge_messages(windows, lists, template, own=()):
 
 # ── Starting a run ──────────────────────────────────────────────────────
 
-def _dispatch_render(run_id, part):
+def _dispatch_render(run_id, part, countdown=None):
     from backend.tasks.intentions_windows import render_intentions_windows
+    if countdown:
+        return render_intentions_windows.apply_async(
+            (run_id, part), countdown=countdown).id
     return render_intentions_windows.delay(run_id, part).id
 
 
@@ -680,13 +708,19 @@ def start_run(user, letter_draft_id=None):
     """A run for *user*: the account's rule (``refusal``), no other run
     under way, the models (``models_for``, which marks the account as the
     profile does), then the run row and the task that reads the windows.
-    Returns the run. Raises Refused. Commits."""
+    Returns the run. Raises Refused; while another run is under way, its
+    code is "intentions_running" and it carries that run (also when two
+    starts meet: the database holds one run under way per account,
+    models.IntentionsRun's index). Commits."""
+    from sqlalchemy.exc import IntegrityError
     from backend.models import IntentionsRun
     sentence = refusal(user, letter_draft_id)
     if sentence is not None:
         raise Refused(sentence)
-    if running_run(user.id) is not None:
-        raise Refused(BUSY, code="intentions_running")
+    in_flight = running_run(user.id)
+    if in_flight is not None:
+        raise Refused(BUSY, code="intentions_running", run=in_flight)
+    user_id = user.id
     models, cross, merge = models_for(user, mark=True)
     only_tweets = tweets_only(user)
     variant = "tweets" if only_tweets else "mixed"
@@ -700,7 +734,14 @@ def start_run(user, letter_draft_id=None):
             "windows": [], "batches": [], "merge": None,
             "cost_microdollars": 0, "tokens": 0, "note": STARTED_NOTE})
     db.session.add(run)
-    db.session.commit()
+    try:
+        db.session.commit()
+    except IntegrityError:
+        # Another start for the account committed first: its run is the
+        # one in flight, and nothing of this one was sent.
+        db.session.rollback()
+        raise Refused(BUSY, code="intentions_running",
+                      run=running_run(user_id))
     logger.info("User %s: intentions run %s started (windows on %s, merge "
                 "on %s, %s writing)", user.id, run.id, models.version, merge,
                 variant)
@@ -728,10 +769,23 @@ def _is_run(run, phase=None, part=None):
 
 
 # ── Ending a run ────────────────────────────────────────────────────────
+# A run that ends with batches still out cancels them at the provider.
+# Out of "close" (every ending but the ones below), a cancelled batch is
+# kept (its files at OpenAI, the batch at Anthropic) until the beat has
+# read what ran in it and written each result's cost row; then it is
+# deleted at the provider (``collect_closing``). Out of "drop" (the
+# account's purge, the 48-hour timeout), it is cancelled and deleted at
+# once, without cost rows.
 
-def batches_of(step):
-    """[(provider key, batch id)] a run (or a letter step from before
-    A.161) has out: its windows' and its merge's."""
+STOPPED = "The run was ended meanwhile (cancelled, or its draft deleted)."
+PROVIDER_CHANGED = ("The account's model moved to another provider while "
+                    "its windows were read; nothing more was sent. Start "
+                    "the run again.")
+
+
+def _out_pairs(step):
+    """[(provider key, batch id)] still out on a run (or a letter step
+    from before A.161): its windows' and its merge's."""
     out = [(b.get("key"), b.get("id")) for b in step.get("batches") or []
            if b.get("id")]
     merge = step.get("merge") or {}
@@ -740,13 +794,37 @@ def batches_of(step):
     return out
 
 
+def batches_of(step):
+    """[(provider key, batch id)] of every batch a run has at the
+    provider: out, and cancelled but not yet collected for its costs
+    (``closing``)."""
+    return _out_pairs(step) + [(c.get("key"), c.get("id"))
+                               for c in step.get("closing") or []
+                               if c.get("id")]
+
+
+def _closing_entries(step):
+    """The run's batches still out, as ``closing`` entries."""
+    entries = [{"key": b.get("key"), "id": b.get("id"), "kind": "window"}
+               for b in step.get("batches") or [] if b.get("id")]
+    merge = step.get("merge") or {}
+    if merge.get("id"):
+        entries.append({"key": merge.get("key"), "id": merge["id"],
+                        "kind": "merge"})
+    return entries
+
+
+# Which flag says the run's own collection costed a closing entry's kind.
+COSTED = {"window": "windows_costed", "merge": "merge_costed"}
+
+
 def drop_batches(step):
     """Cancel a run's batches that nobody will read (best effort; an item
     that ran before is billed) and see that they are deleted: an
     Anthropic batch is registered for the hourly sweep, which deletes it
     once it has ended; an OpenAI batch's files are deleted now (or once
-    cancelled, by drop_openai_batch). Returns how many there were. The
-    caller forgets them and commits."""
+    cancelled, by drop_openai_batch). Also the ones closing. Returns how
+    many there were. The caller forgets them and commits."""
     from backend.utils import anthropic_batch_deletion as abd
     from backend.utils import soft_limit
     from backend.utils.llm_batch import (
@@ -767,65 +845,135 @@ def drop_batches(step):
     return len(batches)
 
 
-def _fail(run, sentence, drop=False, state="failed"):
-    """The run ends without a list: its sentence on the run; with
-    ``drop``, whatever it still has out is cancelled first. Commits."""
-    if drop:
-        # The provider calls before the row is locked; only this run's
-        # lock holder changes its batches.
-        drop_batches(_step(run))
-    _fresh(run)
-    _put(run, batches=[], merge=None)
-    _settle(run, state, error=sentence)
-    db.session.commit()
-    logger.info("Intentions run %s: %s (%s)", run.id, state, sentence[:120])
-    return state
+def _cancel_kept(pairs):
+    """Cancel batches at the provider and keep them there until their
+    results are read for the cost rows (``collect_closing``): an OpenAI
+    batch's files stay, an Anthropic batch is registered for deletion
+    under this run (needed while it is closing). Best effort: a batch that
+    already ended refuses the cancel. The caller commits."""
+    from backend.utils import anthropic_batch_deletion as abd
+    from backend.utils import soft_limit
+    from backend.utils.llm_batch import (
+        anthropic_batch_cancel_one, openai_batch_cancel_one)
+    if not pairs:
+        return
+    keys = _keys()
+    for key, batch_id in pairs:
+        try:
+            if key == "anthropic":
+                anthropic_batch_cancel_one(keys.get("anthropic"), batch_id)
+            elif key:
+                openai_batch_cancel_one(keys.get("openai"), batch_id,
+                                        delete_files=False)
+        except Exception as e:  # noqa: BLE001 - an ended batch refuses
+            soft_limit.reraise(e)
+        if key == "anthropic":
+            abd.register("anthropic", batch_id, abd.INTENTIONS_RUN_SOURCE)
 
 
-def withdraw(run, sentence="The run was withdrawn.", state="failed"):
-    """A run whose batches nobody will read (its account or its letter
-    draft deleted, the admin's cancel): they are cancelled and dropped
-    (``drop_batches``), the run forgets them and, if it was under way,
-    ends with *sentence*. Returns how many batches there were. The caller
-    commits."""
+def _add_closing(run, entries):
+    """``entries`` added to the run's closing batches (each once)."""
     step = _step(run)
-    n = drop_batches(step)
-    if n or run.state == RUNNING:
-        _put(run, batches=[], merge=None)
-        if run.state == RUNNING:
-            _settle(run, state, error=sentence)
+    closing = list(step.get("closing") or [])
+    known = {c.get("id") for c in closing}
+    closing += [e for e in entries if e.get("id") not in known]
+    _put(run, closing=closing)
+    if closing and run.closing_since is None:
+        run.closing_since = _now()
+
+
+def _end_batches(run, step, out):
+    """What a run ending does with the batches ``step`` has out: "close"
+    (cancelled and kept for their cost rows), "drop" (cancelled and
+    deleted, the closing ones too) or None (they ended and were read; the
+    caller deletes them). Provider calls only; ``_settle_batches`` writes
+    the run."""
+    if out == "drop":
+        drop_batches(step)
+    elif out == "close":
+        _cancel_kept(_out_pairs(step))
+
+
+def _settle_batches(run, step, out):
+    """The run's record after ``_end_batches``: nothing out any more."""
+    _put(run, batches=[], merge=None)
+    if out == "drop":
+        _put(run, closing=[])
+        run.closing_since = None
+    elif out == "close":
+        _add_closing(run, _closing_entries(step))
+
+
+def _fail(run, sentence, out=None, state="failed"):
+    """The run ends without a list: its sentence on the run, what it still
+    has out ended as ``out`` says (``_end_batches``). A run that ended
+    meanwhile (the admin's cancel, its draft deleted) keeps its own
+    ending; what this caller saw out is closed all the same. Returns the
+    state, or "stopped". Commits."""
+    # The provider calls before the row is locked; only the run's lock
+    # holder sends batches, and an ending elsewhere closes what it saw.
+    db.session.refresh(run)
+    step = _step(run)
+    _end_batches(run, step, out)
+    _fresh(run)
+    _settle_batches(run, step, out)
+    ended = run.state != RUNNING
+    if not ended:
+        _settle(run, state, error=sentence)
+    db.session.commit()
+    logger.info("Intentions run %s: %s (%s)", run.id,
+                "stopped" if ended else state, sentence[:120])
+    return "stopped" if ended else state
+
+
+def withdraw(run, sentence="The run was withdrawn.", state="failed",
+             out="close"):
+    """A run nobody will finish (the admin's cancel, its letter draft
+    deleted, its account purged): what it has out is ended as ``out``
+    says (the purge drops; the others close, so what ran is costed), and,
+    if it was under way, it ends with *sentence*. Returns how many
+    batches there were. The caller commits."""
+    step = _step(run)
+    n = len(batches_of(step))
+    _end_batches(run, step, out)
+    _settle_batches(run, step, out)
+    if run.state == RUNNING:
+        _settle(run, state, error=sentence)
     return n
 
 
 def cancel_runs(user_id):
     """The admin's cancel: every run under way for the account is
-    withdrawn (``withdraw``) and ends "cancelled". Returns how many runs.
-    Commits."""
+    withdrawn (``withdraw``: its batches cancelled and costed once they
+    end, then deleted) and ends "cancelled". A part still rendering sees
+    it before its next window and slice and stops. Returns how many
+    runs. Commits."""
     runs = runs_under_way(user_id)
     for run in runs:
+        _fresh(run)
         withdraw(run, "Cancelled on the Users tab.", state="cancelled")
-        logger.info("Intentions run %s: cancelled", run.id)
-    if runs:
         db.session.commit()
+        logger.info("Intentions run %s: cancelled", run.id)
     return len(runs)
 
 
 def batch_count(run):
-    """How many batches the run has out."""
+    """How many batches the run has at the provider."""
     return len(batches_of(_step(run)))
 
 
 def batch_needed(batch_id):
-    """Whether a run under way still has *batch_id* out (the hourly
-    sweep's question, anthropic_batch_deletion.still_needed). The runs
-    whose details name the id are found by a text match on the JSON;
-    ids and states only."""
-    from sqlalchemy import Text, cast
+    """Whether a run under way, or one closing, still has *batch_id* at
+    the provider (the hourly sweep's question, anthropic_batch_deletion
+    .still_needed). The runs whose details name the id are found by a
+    text match on the JSON; ids and states only."""
+    from sqlalchemy import Text, cast, or_
     from backend.models import IntentionsRun
     if not batch_id:
         return False
     for (details,) in db.session.query(IntentionsRun.details).filter(
-            IntentionsRun.state == RUNNING,
+            or_(IntentionsRun.state == RUNNING,
+                IntentionsRun.closing_since.isnot(None)),
             cast(IntentionsRun.details, Text).like(f"%{batch_id}%")):
         if any(b == batch_id for _k, b in batches_of(details or {})):
             return True
@@ -834,15 +982,20 @@ def batch_needed(batch_id):
 
 def render_failed(run_id, error):
     """The rendering task raised: its run fails with the error's type, and
-    what it sent is dropped."""
+    what it sent is closed."""
     run = run_of(run_id)
     if run is None or not _is_run(run, "rendering"):
         return
     _fail(run, f"Reading the windows failed ({type(error).__name__}). "
-               f"Start the run again.", drop=True)
+               f"Start the run again.", out="close")
 
 
 # ── Rendering and sending the windows (the task) ────────────────────────
+# HEURISTIC: a part that finds the run's lock held (a beat's look takes a
+# moment) is queued again after this many seconds instead of ending, so
+# the beat does not take it for a task that ended without sending.
+RENDER_RETRY_SECONDS = 30
+
 
 def render(run_id, part):
     """The task's work: the windows from where the run stands, as many as
@@ -855,13 +1008,23 @@ def render(run_id, part):
         return "stale"
     with run_locks.single_run(_lock_key(run_id), LOCK_SECONDS) as mine:
         if not mine:
-            return "running elsewhere"
-        _fresh(run)
-        if not _is_run(run, "rendering", part):
+            outcome = "requeued"
+        else:
+            _fresh(run)
+            if not _is_run(run, "rendering", part):
+                db.session.rollback()
+                return "stale"
             db.session.rollback()
-            return "stale"
-        db.session.rollback()
-        outcome = _render(run, part)
+            outcome = _render(run, part)
+    if outcome == "requeued":
+        # The run is left as it is: the same part runs again shortly, and
+        # the run follows that task.
+        task_id = _dispatch_render(run_id, part,
+                                   countdown=RENDER_RETRY_SECONDS)
+        _fresh(run)
+        if _is_run(run, "rendering", part):
+            _put(run, task_id=task_id)
+        db.session.commit()
     if outcome == "partial":
         task_id = _dispatch_render(run_id, part + 1)
         _fresh(run)
@@ -919,16 +1082,19 @@ def _flush(run, sl, provider, keys, cursor=None, check=None):
         for entry in sl.entries:
             if entry.get("custom_id"):
                 entry["key"], entry["batch"] = key, batch_id
-    _record_slice(run, sl.entries, batch, cursor)
+    stopped = _record_slice(run, sl.entries, batch, cursor)
     sl.entries, sl.requests, sl.size = [], [], 0
-    return None
+    return stopped
 
 
 def _record_slice(run, entries, batch, cursor):
     """The slice's windows and its batch on the run (the batch registered
-    for deletion in the same commit). A run deleted while the slice went
-    out (its account purged) has its batch dropped, and the error
-    raised."""
+    for deletion in the same commit). Returns None, or STOPPED when the
+    run ended while the slice went out (the admin's cancel, its draft
+    deleted): the batch is not added to it but cancelled and closed, so
+    what ran is costed and it is then deleted at the provider. A run
+    deleted meanwhile (its account purged) has its batch dropped, and
+    the error raised."""
     from backend.utils import anthropic_batch_deletion as abd
     from backend.utils import soft_limit
     try:
@@ -941,6 +1107,14 @@ def _record_slice(run, entries, batch, cursor):
             drop_batches({"batches": [batch]})
             db.session.commit()
         raise
+    if run.state != RUNNING:
+        if batch is not None:
+            _cancel_kept([(batch["key"], batch["id"])])
+            _add_closing(run, [dict(batch, kind="window")])
+        db.session.commit()
+        logger.info("Intentions run %s ended while a slice went out; its "
+                    "batch is cancelled", run.id)
+        return STOPPED
     values = {"windows": list(step.get("windows") or []) + entries}
     if batch is not None:
         values["batches"] = list(step.get("batches") or []) + [batch]
@@ -949,6 +1123,15 @@ def _record_slice(run, entries, batch, cursor):
         values["cursor"] = _iso(cursor)
     _put(run, **values)
     db.session.commit()
+    return None
+
+
+def still_running(run):
+    """Whether the run is still under way, read again from the database:
+    the admin's cancel or a deleted draft ends it from another
+    process."""
+    db.session.refresh(run, ["state"])
+    return run.state == RUNNING
 
 
 def check_run(run, user):
@@ -965,11 +1148,12 @@ def check_run(run, user):
     if user is not None:
         # Its record as it is now, not as this part first read it.
         db.session.expire(user)
-    sentence = refusal(user, run.letter_draft_id)
+    step = _step(run)
+    sentence = refusal(user, run.letter_draft_id,
+                       read_at=_dt(step.get("read_at")))
     if sentence is not None:
         raise Refused(sentence)
     models, cross, merge = models_for(user)
-    step = _step(run)
     if models.version != (step.get("models") or {}).get("windows"):
         raise Refused(MODELS_CHANGED)
     if step.get("tweets_only") and not tweets_only(user):
@@ -984,10 +1168,12 @@ def _render_ready(run, part):
     (user, models, cross), or the outcome of a failure."""
     from backend.tasks import profile_windows as pw
     user = _account(run)
+    if not still_running(run):
+        return _fail(run, STOPPED)
     try:
         models, cross, _merge = check_run(run, user)
     except Refused as e:
-        return _fail(run, str(e), drop=True)
+        return _fail(run, str(e), out="close")
     if not user.profile_private_read:
         pw.note_private_read(user)
     _fresh(run)
@@ -1038,9 +1224,29 @@ class _Pass:
                             "cutoff": _iso(end), "skipped": "blocked"})
 
     def may_send(self):
-        """None while the windows' provider may be reached, else the
-        sentence that ends the run (``may_send``): before each window's
-        token count, as a profile pass asks before its count."""
+        """None while the run may send to the windows' provider, else the
+        sentence that ends it; before each window's token count and in
+        each slice's check. The run must still be under way (the admin's
+        cancel or a deleted draft ends it from another process); the
+        account's own provider, read again, must be the one the part
+        started with (``_Submission.own`` is fixed for the part, so a
+        switch is caught here, before anything more goes to the old one);
+        then the profile's own check (``may_send``)."""
+        from backend.tasks.intentions import model_for_user
+        if not still_running(self.run):
+            return STOPPED
+        # A deletion request stops the run before anything more of the
+        # writing goes out, a token count included.
+        if deletion_requested(self.user.id,
+                              _dt(_step(self.run).get("read_at"))):
+            return DELETION
+        db.session.expire(self.user, ["preferred_model"])
+        try:
+            own = _provider(model_for_user(self.user))
+        except RuntimeError:
+            return NO_MERGE_MODEL
+        if own != self.sub.own:
+            return PROVIDER_CHANGED
         return may_send(self.sub, self.provider, self.user.id)
 
     def window(self, cur, end):
@@ -1090,9 +1296,13 @@ class _Pass:
         return chunk["latest_node_created_at"]
 
     def check(self):
-        """None while the run may go on, else the sentence that ends it:
-        ``check_run``, then the profile's provider check, before each
-        slice goes out."""
+        """None while the run may go on, else the sentence that ends it,
+        before each slice goes out: the run still under way, ``check_run``
+        (the account's rule, a deletion request, the models), then
+        ``may_send`` (the account's provider read again, the profile's
+        provider check)."""
+        if not still_running(self.run):
+            return STOPPED
         try:
             check_run(self.run, self.user)
         except Refused as e:
@@ -1121,7 +1331,7 @@ def _render(run, part):
             return outcome
     refused = p.flush()
     if refused:
-        return _fail(run, refused, drop=True)
+        return _fail(run, refused, out="close")
     return _windows_sent(run, models)
 
 
@@ -1137,8 +1347,11 @@ def _render_piece(p, part, start, end):
             return _continue(p, part, cur)
         refused = p.may_send()
         if refused:
-            # The account's own sentence when its rule is what changed.
-            return _fail(p.run, p.check() or refused, drop=True)
+            if refused == WITHDRAWN:
+                # The account's own sentence when its rule is what changed
+                # (a person signed in, a yes withdrawn).
+                refused = p.check() or refused
+            return _fail(p.run, refused, out="close")
         cutoff = p.window(cur, end)
         if cutoff is None:
             break
@@ -1146,7 +1359,7 @@ def _render_piece(p, part, start, end):
         if p.slice.full:
             refused = p.flush(cursor=cur)
             if refused:
-                return _fail(p.run, refused, drop=True)
+                return _fail(p.run, refused, out="close")
         if end is not None and cur >= end:
             break
     return None
@@ -1156,6 +1369,9 @@ def _windows_sent(run, models):
     """Every window rendered and sent: the run waits for them. A run with
     none sent fails."""
     step = _fresh(run)
+    if run.state != RUNNING:
+        db.session.rollback()
+        return "stopped"
     windows = step.get("windows") or []
     sent = [w for w in windows if w.get("custom_id")]
     if not sent:
@@ -1164,7 +1380,7 @@ def _windows_sent(run, models):
             "There was nothing to read: the account has no writing a model "
             "may read." if not windows else
             "No window could be sent: each was blocked or too large."),
-            drop=True)
+            out="close")
     not_read = len(windows) - len(sent)
     merge = (step.get("models") or {}).get("merge")
     note = (f"{len(sent)} window{'s' if len(sent) != 1 else ''} sent to "
@@ -1184,8 +1400,11 @@ def _continue(p, part, cursor):
     records where the next part starts (``render`` queues it)."""
     refused = p.flush(cursor=cursor)
     if refused:
-        return _fail(p.run, refused, drop=True)
+        return _fail(p.run, refused, out="close")
     _fresh(p.run)
+    if p.run.state != RUNNING:
+        db.session.rollback()
+        return "stopped"
     _put(p.run, part=part + 1, cursor=_iso(cursor))
     db.session.commit()
     logger.info("Intentions run %s: render budget used; part %d follows",
@@ -1200,16 +1419,31 @@ def _timed_out(run):
         > STEP_TIMEOUT
 
 
+def _runs_to_look_at():
+    """The ids of the runs the beat looks at: under way, or closing."""
+    from sqlalchemy import or_
+    from backend.models import IntentionsRun
+    return [i for (i,) in db.session.query(IntentionsRun.id).filter(or_(
+        IntentionsRun.state == RUNNING,
+        IntentionsRun.closing_since.isnot(None))).order_by(IntentionsRun.id)]
+
+
 def poll():
     """The beat's pass (tasks/intentions_windows.poll_intentions_runs):
-    each run under way is moved on (``advance``). A run whose look fails
-    is logged, and the pass goes on to the next one."""
+    each run under way is moved on (``advance``), and the cancelled
+    batches of an ended run are collected for their costs and deleted
+    (``collect_closing``). A run whose look fails is logged, and the pass
+    goes on to the next one."""
     from backend.utils import soft_limit
     counts = {}
-    for run_id in [r.id for r in runs_under_way()]:
+    for run_id in _runs_to_look_at():
         try:
             run = run_of(run_id)
-            outcome = advance(run) if run is not None else None
+            outcome = None
+            if run is not None and run.state == RUNNING:
+                outcome = advance(run)
+            elif run is not None:
+                outcome = collect_closing(run)
             if outcome:
                 counts[outcome] = counts.get(outcome, 0) + 1
         except Exception as e:  # noqa: BLE001 - the next pass tries again
@@ -1243,7 +1477,7 @@ def advance(run):
             return _fail(run, (
                 f"The run has not ended {hours} hours after it started; "
                 f"what it still had out was cancelled. Start the run "
-                f"again."), drop=True)
+                f"again."), out="drop")
         phase = step.get("phase")
         if phase == "rendering":
             return _check_render(run, step)
@@ -1254,6 +1488,83 @@ def advance(run):
         return None
 
 
+def collect_closing(run):
+    """The batches an ended run cancelled and kept (``closing``): once
+    every one has ended at the provider, each result that ran is costed
+    on the account (a window's as ``intentions_window``, the merge's as
+    ``intentions_infer``, at the batch price; nothing of a result is kept)
+    and the batches are deleted at the provider (an OpenAI batch's input,
+    output and error files; an Anthropic batch). Batches that have not
+    ended STEP_TIMEOUT after the run started closing are dropped without
+    cost rows. Returns a short status. Commits."""
+    from backend.models import APICostLog
+    from backend.utils import run_locks, soft_limit
+    from backend.utils.cost import llm_cost_log_fields
+    with run_locks.single_run(_lock_key(run.id), LOCK_SECONDS) as mine:
+        if not mine:
+            return "busy"
+        step = _fresh(run)
+        # What the run's own collection costed already (a cancel just
+        # after it) is neither read nor costed again; its collector deletes
+        # it.
+        closing = [c for c in step.get("closing") or []
+                   if not step.get(COSTED.get(c.get("kind"), ""))]
+        if not closing:
+            _put(run, closing=[])
+            run.closing_since = None
+            db.session.commit()
+            return None
+        db.session.rollback()
+        overdue = (run.closing_since is not None
+                   and _now() - run.closing_since > STEP_TIMEOUT)
+        keys = _keys()
+        try:
+            read = _read_windows(closing, keys)
+        except Exception as e:  # noqa: BLE001 - the next look tries again
+            soft_limit.reraise(e)
+            logger.warning("Intentions run %s: closing batches not read "
+                           "(%s)", run.id, type(e).__name__)
+            read = None
+        if read is None and not overdue:
+            return "closing"
+        if read is None:
+            drop_batches({"closing": closing})
+            _fresh(run)
+            _put(run, closing=[])
+            run.closing_since = None
+            db.session.commit()
+            logger.warning("Intentions run %s: closing batches did not end; "
+                           "dropped without cost rows", run.id)
+            return "closing dropped"
+        results, _blocked, collected = read
+        models = step.get("models") or {}
+        total, tokens = 0, 0
+        for cid, result in results.items():
+            merge = str(cid).startswith("intm-")
+            model_id = models.get("merge" if merge else "windows")
+            if not model_id:
+                continue
+            fields = llm_cost_log_fields(model_id, result, batch=True)
+            db.session.add(APICostLog(
+                user_id=run.user_id, model_id=model_id,
+                request_type=("intentions_infer" if merge
+                              else WINDOW_REQUEST_TYPE),
+                request_ref=None if merge else _cost_ref(run), **fields))
+            total += fields["cost_microdollars"]
+            tokens += fields["input_tokens"] + fields["output_tokens"]
+        step = _fresh(run)
+        _put(run, closing=[],
+             cost_microdollars=(step.get("cost_microdollars") or 0) + total,
+             tokens=(step.get("tokens") or 0) + tokens)
+        run.closing_since = None
+        db.session.commit()
+        _delete_collected(collected, keys)
+        logger.info("Intentions run %s: %d cancelled batch(es) costed (%d "
+                    "results) and deleted", run.id, len(closing),
+                    len(results))
+        return "closed"
+
+
 def _check_render(run, step):
     """The rendering task as Celery reports it: a failure the task could
     not record itself, a task that ended without moving the run on, or
@@ -1262,13 +1573,13 @@ def _check_render(run, step):
                    else ("PENDING", None))
     if state == "FAILURE":
         return _fail(run, f"Reading the windows failed ({info}). Start the "
-                          f"run again.", drop=True)
+                          f"run again.", out="close")
     if state == "SUCCESS":
         return _fail(run, "Reading the windows ended without sending them. "
-                          "Start the run again.", drop=True)
+                          "Start the run again.", out="close")
     if state == "PENDING" and run.started_at is not None \
             and _now() - run.started_at > TASK_TIMEOUT:
-        return _fail(run, "The task gave no answer for a day.", drop=True)
+        return _fail(run, "The task gave no answer for a day.", out="close")
     return "rendering"
 
 
@@ -1378,15 +1689,19 @@ def _collect_windows(run, step):
     db.session.commit()
     step = dict(step, windows=windows)
     user = _account(run)
-    sentence = refusal(user, run.letter_draft_id)
-    if problems:
+    # A deletion of the writing requested meanwhile (or the account's rule
+    # changed): the merge, made of lists read from that writing, is not
+    # sent.
+    sentence = refusal(user, run.letter_draft_id,
+                       read_at=_dt(step.get("read_at")))
+    if sentence is not None:
+        outcome = _fail(run, sentence)
+    elif problems:
         outcome = _fail(run, "Missing window lists (" + "; ".join(problems)
                         + "). Start the run again.")
     elif all(w.get("skipped") for w in windows):
         outcome = _fail(run, "No window was read (the provider's filter "
                              "declined every one).")
-    elif sentence is not None:
-        outcome = _fail(run, sentence)
     else:
         lists = {cid: r.get("content") or "" for cid, r in results.items()}
         # Raises when the run is gone or the merge could not be recorded
@@ -1472,6 +1787,11 @@ def _send_merge(run, step, user, windows, lists, keys):
                "input_tokens": tokens, "own_lists": len(own),
                "own_base": base}
     fresh = _fresh(run)
+    if run.state != RUNNING:
+        # Cancelled (or its draft deleted) while the windows were read:
+        # nothing is sent.
+        db.session.rollback()
+        return "stopped"
     _put(run, phase="merge", merge=sending,
          models=dict(fresh.get("models") or {}, merge=model_id))
     db.session.commit()
@@ -1612,13 +1932,23 @@ def _save_merge(run, step, resp):
     cost = calculate_llm_cost_microdollars(model_id, in_t, out_t, batch=True)
     total = (step.get("cost_microdollars") or 0) + cost
     _fresh(run)
-    _put(run, cost_microdollars=total,
+    # Costed here, once: a cancel that closes the merge's batch does not
+    # cost it again (``collect_closing``).
+    _put(run, cost_microdollars=total, merge_costed=True,
          tokens=(step.get("tokens") or 0) + in_t + out_t)
+    ended = run.state != RUNNING
     db.session.commit()
     user = _account(run)
     if user is None:
         return _fail(run, "The account is gone.")
-    sentence = refusal(user, run.letter_draft_id)
+    if ended:
+        # Cancelled (or its draft deleted) while the merge was out: its
+        # cost is logged, nothing is saved.
+        it._add_cost_log(user, model_id, in_t, out_t, batch=True)
+        db.session.commit()
+        return "stopped"
+    sentence = refusal(user, run.letter_draft_id,
+                       read_at=_dt(step.get("read_at")))
     if sentence is not None:
         it._add_cost_log(user, model_id, in_t, out_t, batch=True)
         db.session.commit()
@@ -1716,16 +2046,21 @@ def draft_running(draft):
 
 def withdraw_draft(draft):
     """A letter draft deleted, or its account purged: the run its step
-    names is withdrawn (``withdraw``); a step from before A.161 has its
-    own batches dropped and, if it was running, fails. Returns how many
-    batches there were. The caller commits."""
+    names, when the draft started it, is withdrawn (``withdraw``: its
+    batches cancelled and costed, then deleted); a run the draft only
+    joined (started on the Users tab) goes on. A step from before A.161
+    has its own batches dropped. A step that was running fails. Returns
+    how many batches there were. The caller commits."""
     from backend.utils import letter_drafts as ld
     step = dict((draft.steps or {}).get(STEP) or {})
     if not is_windows_step(step):
         return 0
     run = run_of_step(step)
     if run is not None:
-        n = withdraw(run)
+        n = 0
+        if run.letter_draft_id == draft.id:
+            _fresh(run)
+            n = withdraw(run)
     else:
         n = drop_batches(step)
         if n:

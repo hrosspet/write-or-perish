@@ -701,15 +701,19 @@ def _start_profile(user):
 
 def _start_intentions(draft, user):
     """The account's intentions run (utils/intentions_windows.start_run,
-    the admin's own), named on the draft's step, which follows it."""
+    the admin's own), named on the draft's step, which follows it. A run
+    already under way for the account (started on the Users tab, or at the
+    same moment) is the one the step follows: no second run starts."""
     from backend.utils import intentions_windows as iw
     try:
         run = iw.start_run(user, letter_draft_id=draft.id)
     except iw.Refused as e:
         db.session.rollback()
-        raise LetterError(str(e), 409, "letter_busy"
-                          if e.code == "intentions_running"
-                          else "letter_provider")
+        if e.code != "intentions_running" or e.run is None:
+            raise LetterError(str(e), 409, "letter_busy"
+                              if e.code == "intentions_running"
+                              else "letter_provider")
+        run = e.run
     fresh_steps(draft)
     _new_step(draft, "intentions", "running", path=iw.PATH, run=run.id)
     db.session.commit()

@@ -204,9 +204,10 @@ def test_a_yes_to_both_providers_reads_on_luna_and_a_no_stops_it(
     assert _iw().render(run.id, 0) == "failed"
     run = _iw().run_of(run.id)
     _db.session.refresh(run)
-    # One slice went out before the no; none after it, and it is dropped.
+    # One slice went out before the no; none after it, and it is
+    # cancelled (kept until what ran is costed, then deleted).
     assert [b["id"] for b in stubs["window_batches"]] == ["winbatch_1"]
-    assert stubs["dropped"] == ["winbatch_1"]
+    assert stubs["kept"] == ["winbatch_1"]
     assert run.state == "failed" and run.details["batches"] == []
     assert run.details["error"] in (_iw().MODELS_CHANGED, _iw().WITHDRAWN)
 
@@ -460,14 +461,271 @@ def test_one_run_at_a_time_and_the_admins_cancel(app, stubs, tweets):
     assert iw.render(run.id, 0) == "sent"
     assert it.cancel_pending_intentions(user.id) == {"cancelled": 1,
                                                      "errors": []}
+    from backend.models import AnthropicBatchDeletion
     run = iw.run_of(run.id)
     _db.session.refresh(run)
     assert run.state == "cancelled" and run.details["batches"] == []
-    # Its Anthropic window batch is cancelled and registered for the sweep.
+    # Its Anthropic window batch is cancelled, kept for its cost row (the
+    # sweep leaves it while the run is closing) and then deleted.
     assert stubs["cancelled"] == ["winbatch_1"]
-    # The beat leaves it; a new run may start.
+    assert AnthropicBatchDeletion.query.filter_by(
+        batch_id="winbatch_1").one().source == "intentions_run"
+    from backend.utils import anthropic_batch_deletion as abd
+    assert abd.still_needed(AnthropicBatchDeletion.query.filter_by(
+        batch_id="winbatch_1").one()) is True
+    assert iw.poll() == {"closed": 1}
+    assert APICostLog.query.filter_by(
+        user_id=user.id, request_type="intentions_window").count() == 1
+    assert ((["winbatch_1"], "intentions_run"), {}) in stubs["deleted"].items
+    run = iw.run_of(run.id)
+    assert run.closing_since is None and run.state == "cancelled"
     assert iw.poll() == {}
+    # A new run may start.
     assert iw.start_run(user).state == "running"
+
+
+def test_two_starts_at_once_make_one_run(app, stubs, tweets, monkeypatch):
+    """The admin's click and the letter screen at the same moment: the
+    database holds one run under way per account, and the second start
+    gets the run in flight."""
+    tweets.rows = _Tweets(40).rows
+    user = _account("wren_2")
+    iw = _iw()
+    first = iw.start_run(user)
+    # The second start passed its own look before the first committed.
+    monkeypatch.setattr(iw, "running_run", lambda user_id: (
+        None if not getattr(iw, "_looked", False)
+        else IntentionsRun.query.filter_by(user_id=user_id,
+                                           state="running").first()))
+    iw._looked = False
+    real_models_for = iw.models_for
+
+    def models_for(user, mark=False):
+        iw._looked = True
+        return real_models_for(user, mark=mark)
+    monkeypatch.setattr(iw, "models_for", models_for)
+    with pytest.raises(iw.Refused) as e:
+        iw.start_run(user)
+    assert e.value.code == "intentions_running"
+    assert e.value.run.id == first.id
+    assert IntentionsRun.query.filter_by(user_id=user.id).count() == 1
+    del iw._looked
+
+
+def test_the_letter_step_joins_a_run_the_admin_started(app, stubs, tweets):
+    from backend.models import LetterDraft
+    from backend.tests.test_letter_drafts import (
+        _base, _client, _cohort, _find)
+    from backend.tests.test_letter_drafts import _prepared_public
+    tweets.rows = _Tweets(40).rows
+    cid = _cohort()
+    user = _prepared_public()
+    admin_run = _iw().start_run(user)
+    did = _find(app, cid).get_json()["draft"]["id"]
+    r = _client(app, "peter").post(f"{_base(cid)}/{did}/steps/intentions")
+    assert r.status_code == 202, r.get_json()
+    step = _db.session.get(LetterDraft, did).steps["intentions"]
+    assert step["run"] == admin_run.id and step["state"] == "running"
+    assert IntentionsRun.query.filter_by(user_id=user.id).count() == 1
+
+
+def test_a_part_that_finds_the_lock_held_is_queued_again(
+        app, stubs, tweets, monkeypatch):
+    """A beat's look holds the run's lock when the render task starts:
+    the part runs again shortly, and the run follows that task; the beat
+    does not take the first task's end for a render that sent nothing."""
+    from contextlib import contextmanager
+    from backend.utils import run_locks
+    tweets.rows = _Tweets(40).rows
+    user = _account("wren_r")
+    iw = _iw()
+    run = iw.start_run(user)
+    assert run.details["task_id"] == "task-render-0"
+
+    @contextmanager
+    def held(key, ttl):
+        yield False
+    with monkeypatch.context() as m:
+        m.setattr(run_locks, "single_run", held)
+        assert iw.render(run.id, 0) == "requeued"
+    run = iw.run_of(run.id)
+    _db.session.refresh(run)
+    assert run.state == "running" and run.details["phase"] == "rendering"
+    assert run.details["task_id"] == "task-render-0-again"
+    assert stubs["requeued"] == [(run.id, 0, iw.RENDER_RETRY_SECONDS)]
+    stubs["task_states"]["task-render-0"] = ("SUCCESS", "requeued")
+    assert iw.poll() == {"rendering": 1}
+    assert iw.run_of(run.id).state == "running"
+    assert stubs["window_batches"] == []
+
+
+# ── Ending while a part renders ─────────────────────────────────────────
+
+def test_cancel_while_a_part_renders_sends_nothing_more_and_costs_what_went(
+        app, stubs, tweets, monkeypatch):
+    """The admin's cancel lands while a slice goes out: that batch is not
+    added to the run but cancelled at the provider (its files kept until
+    what ran is costed, then deleted), and no further slice goes out."""
+    from backend.tasks import intentions as it
+    from backend.utils import llm_batch
+    tweets.rows = _Tweets(400, 5_000).rows
+    app.config["PROFILE_BATCH_MAX_BYTES"] = 1     # every window its own slice
+    user = _account("wren_x", model="gpt-6.2-astra")
+    uid = user.id
+    iw = _iw()
+    run = iw.start_run(user)
+    assert run.details["models"]["windows"] == "gpt-6-luna"
+    stub = llm_batch.batch_submit
+
+    def submit_then_cancel(*a, **kw):
+        out = stub(*a, **kw)
+        it.cancel_pending_intentions(uid)
+        return out
+    _patch_all(monkeypatch, "backend.utils.llm_batch", "batch_submit",
+               submit_then_cancel)
+    assert iw.render(run.id, 0) == "stopped"
+    run = iw.run_of(run.id)
+    _db.session.refresh(run)
+    assert [b["id"] for b in stubs["window_batches"]] == ["winbatch_1"]
+    assert run.state == "cancelled" and run.details["batches"] == []
+    assert stubs["kept"] == ["winbatch_1"]
+    assert [c["id"] for c in run.details["closing"]] == ["winbatch_1"]
+    assert stubs["dropped"] == []
+    # The beat costs what ran and deletes the batch's files.
+    assert iw.poll() == {"closed": 1}
+    assert stubs["files_deleted"] == ["file-winbatch_1"]
+    assert APICostLog.query.filter_by(
+        user_id=uid, request_type="intentions_window").count() == 1
+
+
+def test_cancel_between_slices_stops_before_the_next_count(
+        app, stubs, tweets, monkeypatch):
+    from backend.tasks import intentions as it
+    tweets.rows = _Tweets(400, 5_000).rows
+    user = _account("wren_z")
+    uid = user.id
+    iw = _iw()
+    run = iw.start_run(user)
+    import backend.llm_providers as lp
+    calls = []
+
+    def count_then_cancel(model_id, messages, keys):
+        calls.append(model_id)
+        if len(calls) == 1:
+            it.cancel_pending_intentions(uid)
+        return None
+    monkeypatch.setattr(lp.LLMProvider, "count_tokens",
+                        staticmethod(count_then_cancel))
+    assert iw.render(run.id, 0) == "stopped"
+    assert calls == ["claude-haiku-5.5"]
+    assert stubs["window_batches"] == []
+    assert iw.run_of(run.id).state == "cancelled"
+
+
+def test_a_provider_switch_during_a_part_stops_before_the_next_count(
+        app, stubs, tweets, monkeypatch):
+    """The account moves to OpenAI while its Anthropic windows render: no
+    further token count goes to Anthropic, nothing is sent, the run ends
+    with its sentence."""
+    from sqlalchemy.orm import Session
+    import backend.llm_providers as lp
+    tweets.rows = _Tweets(400, 5_000).rows
+    user = _account("wren_w")
+    uid = user.id
+    iw = _iw()
+    run = iw.start_run(user)
+    assert run.details["models"]["windows"] == "claude-haiku-5.5"
+    calls = []
+
+    def count_then_switch(model_id, messages, keys):
+        calls.append(model_id)
+        if len(calls) == 1:
+            with Session(_db.engine) as elsewhere:
+                elsewhere.get(User, uid).preferred_model = "gpt-6.2-astra"
+                elsewhere.commit()
+        return None
+    monkeypatch.setattr(lp.LLMProvider, "count_tokens",
+                        staticmethod(count_then_switch))
+    assert iw.render(run.id, 0) == "failed"
+    run = iw.run_of(run.id)
+    _db.session.refresh(run)
+    assert calls == ["claude-haiku-5.5"]
+    assert stubs["window_batches"] == []
+    assert run.state == "failed" and "another provider" in run.details["error"]
+
+
+# ── A deletion of the writing while a run is out ────────────────────────
+
+def _content_deletion(user_id):
+    """A real "Delete all my content" request: a hidden-scope purge job,
+    waiting its grace period."""
+    from backend.models import UserDataPurge
+    now = datetime.utcnow() + timedelta(seconds=1)
+    job = UserDataPurge(user_id=user_id, source="self", scope="hidden",
+                        status="scheduled", requested_at=now,
+                        first_requested_at=now,
+                        scheduled_for=now + timedelta(days=30))
+    _db.session.add(job)
+    _db.session.commit()
+    return job
+
+
+def test_after_delete_all_my_content_no_merge_is_sent(app, stubs, tweets):
+    """The review's probe: the windows are back, then the person asks to
+    delete all their content; the next look sends no merge (its window
+    lists are read from that writing), the run fails with a plain
+    sentence, and nothing is saved."""
+    tweets.rows = _Tweets(40).rows
+    user = _account("wren_h")
+    iw = _iw()
+    run = iw.start_run(user)
+    assert iw.render(run.id, 0) == "sent"
+    _content_deletion(user.id)
+    iw.poll()
+    run = iw.run_of(run.id)
+    _db.session.refresh(run)
+    assert not [s for s in stubs["submitted"]
+                if s["custom_id"].startswith("intm-")]
+    assert run.state == "failed" and run.details["error"] == iw.DELETION
+    assert UserArtifact.latest_for(user.id, "intentions") is None
+    # The window batches that came back are costed and deleted.
+    assert ((["winbatch_1"], "intentions_run"), {}) in stubs["deleted"].items
+
+
+def test_a_deletion_request_while_a_part_renders_stops_its_slices(
+        app, stubs, tweets, monkeypatch):
+    from backend.utils import llm_batch
+    tweets.rows = _Tweets(400, 5_000).rows
+    app.config["PROFILE_BATCH_MAX_BYTES"] = 1     # every window its own slice
+    user = _account("wren_q", model="gpt-6.2-astra")
+    uid = user.id
+    iw = _iw()
+    run = iw.start_run(user)
+    stub = llm_batch.batch_submit
+
+    def submit_then_delete(*a, **kw):
+        out = stub(*a, **kw)
+        if len(stubs["window_batches"]) == 1:
+            _content_deletion(uid)
+        return out
+    _patch_all(monkeypatch, "backend.utils.llm_batch", "batch_submit",
+               submit_then_delete)
+    assert iw.render(run.id, 0) == "failed"
+    run = iw.run_of(run.id)
+    _db.session.refresh(run)
+    # The slice that went out before the request is cancelled; none after.
+    assert [b["id"] for b in stubs["window_batches"]] == ["winbatch_1"]
+    assert stubs["kept"] == ["winbatch_1"]
+    assert run.state == "failed" and run.details["error"] == iw.DELETION
+
+
+def test_no_run_starts_while_a_deletion_waits(app, stubs, tweets):
+    tweets.rows = _Tweets(40).rows
+    user = _account("wren_g")
+    _content_deletion(user.id)
+    with pytest.raises(_iw().Refused, match="deletion"):
+        _iw().start_run(user)
+    assert stubs["window_batches"] == []
 
 
 def test_delete_all_my_content_cancels_a_run_that_read_before_it(

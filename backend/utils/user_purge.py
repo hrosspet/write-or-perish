@@ -1022,7 +1022,7 @@ def _stop_in_flight(user_id, dry_run, plan, scope):
     # forgets them and ends. A letter draft's step from before A.161 the
     # same way.
     for run in intentions_runs:
-        intentions_windows.withdraw(run)
+        intentions_windows.withdraw(run, out="drop")
     for draft in legacy_steps:
         intentions_windows.withdraw_draft(draft)
 
