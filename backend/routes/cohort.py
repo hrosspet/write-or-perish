@@ -128,10 +128,18 @@ def _open_paths(tip, root=None):
     if pending:
         return {"text": f"/node/{tip.id}?awaitLlm={tip.id}",
                 "voice": f"/voice?resume={tip.id}&parent={tip.id}"}
-    if tip.node_type == "llm" and tip.llm_task_status == "completed":
+    if tip.node_type == "llm" and tip.llm_task_status == "completed" \
+            and not _is_gleaning(tip):
         return {"text": f"/node/{tip.id}",
                 "voice": f"/voice?resume={tip.id}&parent={tip.id}"}
     return {"text": f"/node/{tip.id}", "voice": f"/voice?parent={tip.id}"}
+
+
+def _is_gleaning(tip):
+    """A glean's reply (a list of tweets and links) is never read aloud
+    (#435): Voice opens at the record button under it."""
+    from backend.utils.ca_feed import is_read_reply
+    return is_read_reply(tip)
 
 
 # An AI reply that will not come: the page offers to ask for it again.

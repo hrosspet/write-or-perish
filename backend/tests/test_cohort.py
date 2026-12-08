@@ -810,7 +810,7 @@ def test_the_thread_is_made_in_her_account_when_the_invitation_is_made(
     assert _inv(code).get_first_message() == FIRST_MESSAGE
 
 
-def test_the_press_opens_the_thread_with_no_request(app, fr_calls):
+def test_the_press_opens_the_thread_with_no_request(app, fr_calls, monkeypatch):
     """Reflect in text / by voice: the thread made ahead opens at once,
     Voice plays the first message, Text shows it; no model request, no
     speech request. The first press marks the reflection begun."""
@@ -875,6 +875,12 @@ def test_the_press_opens_the_thread_with_no_request(app, fr_calls):
     assert me["reflection"]["open"] == {
         "text": f"/node/{asked.id}",
         "voice": f"/voice?resume={asked.id}&parent={asked.id}"}
+    # A glean's reply is never read aloud: Voice opens at the record
+    # button under it.
+    monkeypatch.setattr("backend.utils.ca_feed.is_read_reply",
+                        lambda node: node.id == asked.id)
+    me = c.get("/api/cohort/me").get_json()["invitation"]
+    assert me["reflection"]["open"]["voice"] == f"/voice?parent={asked.id}"
     # The founder sees that it began, never what it holds.
     row = _client(app, "peter").get(
         f"/api/admin/cohorts/{cid}/invitations").get_json()["invitations"][0]

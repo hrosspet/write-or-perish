@@ -187,7 +187,7 @@ Visible time is wall-clock time while the browser says the page is visible; Safa
 
 1. Merge as usual; the deploy generates and commits the migration for the new tables and columns.
 2. Copy the assets folder to the server, into `data/letter-assets/` under the app's directory (or set `LETTER_ASSETS_DIR` to where it is), for example with `scp -r letter-assets <server>:<app directory>/data/`. The service's user must be able to read it. No restart is needed for a later change of `previews.json`; a new picture is served at once.
-3. The nginx config: the server-rendered page list now names `/beta-thank-you` beside `/alpha-thank-you` (`configs/nginx.txt`, `configs/nginx-staging.txt`); install it and reload nginx. The letter page (`/invitation/<code>`) is a page of the web app and its routes are under `/api/`, which need nothing new.
+3. The nginx config needs no step: the server-rendered page list now names `/beta-thank-you` beside `/alpha-thank-you` (`configs/nginx.txt`, `configs/nginx-staging.txt`), and the deploy installs a changed config, tests it and reloads nginx (`deploy.sh`; the staging deploy likewise). The letter page (`/invitation/<code>`) is a page of the web app and its routes are under `/api/`, which need nothing new.
 4. Set `COHORT_V1=true` in the server's environment and restart the app and the workers (the founder's notice is a background task, `backend.tasks.cohort_notices.notify_came_through`; the first message's requests are `backend.tasks.first_reflection`, on the interactive queue).
 5. In Admin → Cohorts: make the cohort, write its template and Free until, add the invitations, edit each letter, copy its link and send it.
 
