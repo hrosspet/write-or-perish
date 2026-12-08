@@ -4,7 +4,6 @@ import PurgeDataDialog from "./PurgeDataDialog";
 import AdminDeleteAccountDialog from "./AdminDeleteAccountDialog";
 import AdminUnclaimedAccounts from "./AdminUnclaimedAccounts";
 import ProfileBuildConfirmDialog from "./ProfileBuildConfirmDialog";
-import IntentionsReplaceDialog from "./IntentionsReplaceDialog";
 import AdminRefusalDialog, { REFUSAL_TITLES } from "./AdminRefusalDialog";
 import AdminPrefillBundles from "./AdminPrefillBundles";
 import { offeredModels } from "./ModelSelector";
@@ -662,6 +661,14 @@ export function isNewAccount(u, now = Date.now()) {
   return !Number.isNaN(made) && now - made < NEW_ACCOUNT_DAYS * 86400 * 1000;
 }
 
+// The Profile column's line for an intentions run under way (A.161): a
+// run read in windows names its phase; a batch of the earlier one-call
+// path, submitted before the deploy, is still "batch".
+export function intentionsInFlightLabel(intentions) {
+  if (intentions?.run) return `⏳ intentions run · ${intentions.run.phase || "starting"}`;
+  return "⏳ intentions batch";
+}
+
 function AdminPanel() {
   const [activeTab, setActiveTab] = useState("users");
   // The account Admin -> Cohorts' timeline asked to see in Activity.
@@ -692,11 +699,6 @@ function AdminPanel() {
   // Build profile on a user held by the refusal backoff (#368): the
   // confirmation dialog's user, or null.
   const [buildAsk, setBuildAsk] = useState(null);
-  // Infer intentions refused because the user's own version is current
-  // (#412): { userId, username, mode, cancelPending, versionId, changedBy,
-  // changedAt } for the confirmation dialog, or null.
-  const [intentionsAsk, setIntentionsAsk] = useState(null);
-  const closeIntentionsAsk = useCallback(() => setIntentionsAsk(null), []);
   // "Purge data" (#268): the user row whose dry run / confirmation is
   // open, or null.
   const [purgeAsk, setPurgeAsk] = useState(null);
@@ -807,42 +809,32 @@ function AdminPanel() {
     }
   };
 
-  // Infer intentions (admin, post-pre-fill): fire the task, poll the generic
-  // task-status endpoint. intent[userId] = {taskId, status, stage, result, error}
+  // Infer intentions (A.161): one run read in windows through the Batch
+  // API, as the profile is made; the person's own versions of the list
+  // are merged in, so nothing of theirs is replaced and nothing is asked.
+  // The run's state is the row's Profile column (users list).
+  // intent[userId] = {status: "starting" | "started", error, cancelled}
   const [intent, setIntent] = useState({});
   const patchIntent = (userId, patch) =>
     setIntent((prev) => ({ ...prev, [userId]: { ...(prev[userId] || {}), ...patch } }));
 
-  // mode: "batch" (default, ~50% cheaper, hours) | "sync" (full price, minutes).
-  // cancelPending: cancel the user's in-flight batch first, then start.
-  // replace: { versionId, changedAt } of the user's version the admin
-  // confirmed replacing in the dialog (#412); without it, or after the user
-  // changed that version again, the backend refuses when one is current.
-  const inferIntentions = async (userId, mode = "batch", cancelPending = false,
-                                 replace = null) => {
+  // cancelPending: cancel the user's run under way first, then start.
+  const inferIntentions = async (userId, cancelPending = false) => {
+    patchIntent(userId, { status: "starting", error: null });
     try {
       const res = await api.post(`/admin/users/${userId}/infer_intentions`, {
-        mode, cancel_pending: cancelPending,
-        ...(replace ? { replace_version_id: replace.versionId, replace_changed_at: replace.changedAt } : {}),
+        cancel_pending: cancelPending,
       });
       patchIntent(userId, {
-        taskId: res.data.task_id, mode, status: "queued", error: null, result: null,
+        status: "started", error: null,
         cancelled: res.data.cancelled || 0,
         cancelErrors: res.data.errors || [],
       });
-      if (res.data.cancelled) refreshStatuses();
+      refreshStatuses();
     } catch (err) {
-      const data = err.response?.data;
-      if (data?.code === "intentions_edited") {
-        const u = users.find((x) => x.id === userId);
-        setIntentionsAsk({
-          userId, username: u?.username, mode, cancelPending,
-          versionId: data.version_id, changedBy: data.changed_by, changedAt: data.changed_at,
-        });
-        return;
-      }
+      patchIntent(userId, { status: null });
       if (showRefusal(err, userId)) return;
-      patchIntent(userId, { error: err.response?.data?.error || "Error starting intentions run." });
+      patchIntent(userId, { error: err.response?.data?.error || "Error starting the intentions run." });
     }
   };
 
@@ -850,14 +842,14 @@ function AdminPanel() {
     try {
       const res = await api.post(`/admin/users/${userId}/cancel_intentions`);
       patchIntent(userId, {
-        taskId: null, status: null, result: null, mode: null,
+        status: null,
         error: res.data.cancelled ? null : res.data.message,
         cancelled: res.data.cancelled || 0,
         cancelErrors: res.data.errors || [],
       });
       refreshStatuses();
     } catch (err) {
-      patchIntent(userId, { error: err.response?.data?.error || "Error cancelling the batch." });
+      patchIntent(userId, { error: err.response?.data?.error || "Error cancelling the run." });
     }
   };
 
@@ -884,28 +876,6 @@ function AdminPanel() {
       console.error(err);
     }
   };
-
-  useEffect(() => {
-    const active = Object.entries(intent).filter(
-      ([, p]) => p.taskId && (p.status === "queued" || p.status === "running")
-    );
-    if (active.length === 0) return undefined;
-    const timer = setInterval(async () => {
-      for (const [userId, p] of active) {
-        try {
-          const res = await api.get(`/admin/prefill/status/${p.taskId}`);
-          patchIntent(Number(userId), res.data);
-          // The row's persistent state (⏳ / ✓ in the Profile column) comes
-          // from the users list — pull it as soon as the task settles.
-          if (res.data.status === "completed" || res.data.status === "failed") refreshStatuses();
-        } catch (err) {
-          patchIntent(Number(userId), { status: "failed", error: "Status check failed." });
-        }
-      }
-    }, 2000);
-    return () => clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [intent]);
 
   // Live Profile column: while any row has a batch in flight, re-read the
   // pipeline state every 30 s (the poller collects batches on a ~60 s beat)
@@ -937,20 +907,12 @@ function AdminPanel() {
   const intentLabel = (p) => {
     if (!p) return null;
     const cancelNote = p.cancelled
-      ? `Batch cancelled${p.cancelErrors?.length ? ` (provider said: ${p.cancelErrors.join("; ")})` : ""}`
+      ? `Intentions run cancelled${p.cancelErrors?.length ? ` (provider said: ${p.cancelErrors.join("; ")})` : ""}`
       : null;
-    const kind = p.mode === "sync" ? "Intentions (now)" : "Intentions";
     let main = null;
     if (p.error && !p.status) main = p.error;
-    else if (p.status === "queued") main = `${kind}: queued…`;
-    else if (p.status === "running") main = `${kind}: ${p.stage || "running"}…`;
-    else if (p.status === "failed") main = `${kind} failed: ${p.error}`;
-    else if (p.status === "completed") {
-      const r = p.result || {};
-      if (r.stage === "batch submitted") main = "Intentions: batch submitted — the Profile column follows it from here";
-      else if (r.kept_user_edit) main = `${kind} not saved: the user changed their intentions while it ran, and their version is kept ($${(r.cost_usd || 0).toFixed(2)} billed)`;
-      else main = `Intentions v${r.version} saved${r.mode === "sync" ? " now" : ""} (${r.model_id}, ${(r.llm_tokens || 0).toLocaleString()} tokens, $${(r.cost_usd || 0).toFixed(2)})`;
-    }
+    else if (p.status === "starting") main = "Intentions: starting…";
+    else if (p.status === "started") main = "Intentions: run started — the Profile column follows it from here";
     if (!main && !cancelNote) return null;
     return [cancelNote, main].filter(Boolean).join(" · ");
   };
@@ -1387,16 +1349,6 @@ function AdminPanel() {
           buildProfile(ask.id, true);
         }}
       />
-      <IntentionsReplaceDialog
-        ask={intentionsAsk}
-        onClose={closeIntentionsAsk}
-        onConfirm={() => {
-          const ask = intentionsAsk;
-          setIntentionsAsk(null);
-          inferIntentions(ask.userId, ask.mode, ask.cancelPending,
-            { versionId: ask.versionId, changedAt: ask.changedAt });
-        }}
-      />
       <AdminRefusalDialog refusal={refusal} onClose={() => setRefusal(null)} />
       <PurgeDataDialog user={purgeAsk} onClose={closePurge} onStarted={() => fetchUsers()} />
       <AdminDeleteAccountDialog user={deleteAsk} onClose={closeDelete} onStarted={() => fetchUsers()} />
@@ -1637,26 +1589,21 @@ function AdminPanel() {
                 )}
                 {u.intentions && u.intentions.state === "generating" && (
                   <div style={{ color: "var(--warning)" }}
-                       title={`Intentions batch ${u.intentions.batch?.batch_id || ""} submitted ${u.intentions.batch?.submitted_at || ""} — persisted, survives restarts; the poller collects it on a ~60 s beat, the provider's SLA is 24 h`}>
-                    ⏳ intentions batch{u.intentions.batch?.resubmitted ? " (resubmitted)" : ""}
-                    {u.intentions.batch?.submitted_at ? ` · ${elapsedLabel(u.intentions.batch.submitted_at)}` : ""}
+                       title={u.intentions.run
+                         ? `Intentions run ${u.intentions.run.id}${u.intentions.run.source === "letter" ? " (from the letter screen)" : ""}: ${u.intentions.run.note || ""} Windows on ${u.intentions.run.models?.windows || "?"}, merge on ${u.intentions.run.models?.merge || "?"}. Persisted; the beat moves it on every ~60 s, each Batch round can take up to 24 h.`
+                         : `Intentions batch ${u.intentions.batch?.batch_id || ""} submitted ${u.intentions.batch?.submitted_at || ""} (before runs were read in windows) — the poller collects it on a ~60 s beat, the provider's SLA is 24 h`}>
+                    {intentionsInFlightLabel(u.intentions)}
+                    {(u.intentions.run?.started_at || u.intentions.batch?.submitted_at)
+                      ? ` · ${elapsedLabel(u.intentions.run?.started_at || u.intentions.batch.submitted_at)}` : ""}
                     {u.intentions.versions ? ` · v${u.intentions.versions} so far` : ""}
                     <div style={{ display: "flex", gap: "4px", marginTop: "3px" }}>
                       <button
                         onClick={() => cancelIntentions(u.id)}
-                        disabled={["queued", "running"].includes(intent[u.id]?.status)}
+                        disabled={intent[u.id]?.status === "starting"}
                         style={smallActionStyle}
-                        title="Cancel the in-flight batch (provider-side, best effort — an item already being processed may still bill) and forget it here"
+                        title="Cancel the run under way (its batches are cancelled at the provider, best effort — an item already being processed may still bill) and forget it here"
                       >
-                        Cancel batch
-                      </button>
-                      <button
-                        onClick={() => inferIntentions(u.id, "sync", true)}
-                        disabled={["queued", "running"].includes(intent[u.id]?.status)}
-                        style={{ ...smallActionStyle, color: "var(--accent)", borderColor: "var(--accent)" }}
-                        title="Cancel the in-flight batch, then run the same inference synchronously: full price instead of the batch discount, saved within minutes"
-                      >
-                        Cancel, run now
+                        Cancel run
                       </button>
                     </div>
                   </div>
@@ -1664,9 +1611,9 @@ function AdminPanel() {
                 {u.intentions && u.intentions.state !== "generating" && (
                   <div style={{ color: u.intentions.state === "failed" ? "var(--error)" : "var(--text-muted)" }}
                        title={u.intentions.state === "failed"
-                         ? "The last intentions run gave up (batch failed twice, or the output was cut off before any text) — check the worker log, then re-run (batch or now)"
+                         ? `The last intentions run ended without a list${u.intentions.error ? `: ${u.intentions.error}` : " (a batch failed, or the output was refused or cut off before any text)"} — check the worker log, then run it again`
                          : u.intentions.state === "kept"
-                           ? "The last intentions run was not saved: the user changed their intentions while it ran, and their version is the current one. Its cost is logged."
+                           ? "The last intentions run was not saved: the person saved their intentions while its merge was out, and their version is the current one. Its cost is logged."
                            : u.intentions.last_created_at ? `latest intentions version ${u.intentions.last_created_at}` : undefined}>
                     {u.intentions.state === "failed"
                       ? <>✗ intentions failed</>
@@ -1761,28 +1708,15 @@ function AdminPanel() {
                 >
                   Build profile
                 </button>{" "}
-                <span style={{ display: "inline-flex", verticalAlign: "middle" }}>
-                  <button
-                    onClick={() => inferIntentions(u.id, "batch")}
-                    disabled={["queued", "running"].includes(intent[u.id]?.status) || u.intentions?.state === "generating"}
-                    style={{ borderTopRightRadius: 0, borderBottomRightRadius: 0 }}
-                    title={u.intentions?.state === "generating"
-                      ? "A batch is already in flight — cancel it in the Profile column first"
-                      : "Generate the Intentions artifact from this account's public tweets via the Batch API: ~50% cheaper, but it can sit for hours (24 h SLA). Progress shows in the Profile column."}
-                  >
-                    Infer intentions
-                  </button>
-                  <button
-                    onClick={() => inferIntentions(u.id, "sync")}
-                    disabled={["queued", "running"].includes(intent[u.id]?.status) || u.intentions?.state === "generating"}
-                    style={{ borderTopLeftRadius: 0, borderBottomLeftRadius: 0, borderLeft: 0, color: "var(--accent)" }}
-                    title={u.intentions?.state === "generating"
-                      ? "A batch is already in flight — use “Cancel, run now” in the Profile column"
-                      : "Same inference, run synchronously right now: full price instead of the batch discount, saved within minutes. For when the person is waiting."}
-                  >
-                    Run now
-                  </button>
-                </span>{" "}
+                <button
+                  onClick={() => inferIntentions(u.id)}
+                  disabled={intent[u.id]?.status === "starting" || u.intentions?.state === "generating"}
+                  title={u.intentions?.state === "generating"
+                    ? "An intentions run is already under way — cancel it in the Profile column first"
+                    : "Make this account's intentions list as its profile is made: its writing (tweets and private entries) read in windows by the model the profile's rule chooses, then one merge on the account's own model with the person's own versions of the list. Through the Batch API: it can take hours (two rounds of up to 24 h). Progress shows in the Profile column."}
+                >
+                  Infer intentions
+                </button>{" "}
                 <button
                   onClick={() => toggleSpam(u.id)}
                   title={u.spam

@@ -8,7 +8,19 @@ jest.mock('../api', () => ({
 }));
 jest.mock('../contexts/UserContext', () => ({ useUser: () => ({}) }));
 
-import { NEW_ACCOUNT_DAYS, isNewAccount, statusLabel } from './AdminPanel';
+import {
+  NEW_ACCOUNT_DAYS, intentionsInFlightLabel, isNewAccount, statusLabel,
+} from './AdminPanel';
+
+test('an intentions run under way names its phase (A.161)', () => {
+  expect(intentionsInFlightLabel({ state: 'generating', run: { phase: 'windows' } }))
+    .toBe('⏳ intentions run · windows');
+  expect(intentionsInFlightLabel({ state: 'generating', run: {} }))
+    .toBe('⏳ intentions run · starting');
+  // A batch of the earlier one-call path, submitted before the deploy.
+  expect(intentionsInFlightLabel({ state: 'generating', batch: { batch_id: 'b-1' } }))
+    .toBe('⏳ intentions batch');
+});
 
 test('payments on: Active, Blocked, Inactive', () => {
   expect(statusLabel({ approved: true, blocked: false }, true)).toBe('Active');
