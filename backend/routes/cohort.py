@@ -289,6 +289,10 @@ def _viewer_json(inv):
     user = current_user._get_current_object()
     return {
         "invited": ch.invitation_is_for(inv, user),
+        # Under a declined invitation: whether the page's delete button
+        # removes the account at once (it holds nothing of the person's
+        # own) or through the account's own deletion, with its days.
+        "delete_at_once": ch.may_delete_at_once(inv, user),
         "founder": ch.is_founder_of(inv, user),
         "let_in": counts_as_approved(user),
         "on_waitlist": bool(user.came_through_invitation_id)
@@ -330,7 +334,58 @@ def decline_invitation(code):
     # The thread made ahead goes for good, unless it holds something of
     # theirs (Peter, 2026-12-07; utils/first_reflection.remove_thread).
     fr.prepare_quietly(inv, fr.remove_thread)
-    return _no_store(jsonify({"state": "declined"})), 200
+    # For the page's delete button (the thread made ahead is gone by now).
+    return _no_store(jsonify({
+        "state": "declined",
+        "delete_at_once": ch.may_delete_at_once(
+            inv, current_user._get_current_object())})), 200
+
+
+@invitation_bp.route("/<code>/delete-account", methods=["POST"])
+def delete_account_at_once(code):
+    """The delete button under a declined invitation, for an account that
+    holds nothing of the person's own (Peter, 2026-12-08): the account
+    and everything Loore prepared in it are deleted now, with no days to
+    undo it. Body: {"confirm": "<username>"}, sent by the page after its
+    warning. The account's own deletion, due now and started at once (the
+    beat starts it within a minute otherwise); this session ends. 409
+    ``cohort_delete_not_at_once`` for any other account: the page then
+    uses the account's own deletion (POST /api/account/delete)."""
+    from flask_login import logout_user
+    from backend.utils import account_deletion as ad
+    from backend.utils import user_purge
+    inv = ch.invitation_by_code(code)
+    if inv is None:
+        return _no_store(_not_found()[0]), 404
+    if not current_user.is_authenticated:
+        return _no_store(jsonify({"error": "Authentication required"})), 401
+    user = current_user._get_current_object()
+    data = request.get_json(silent=True)
+    typed = data.get("confirm") if isinstance(data, dict) else None
+    if not isinstance(typed, str) or typed.strip().lower() != (
+            user.username or "").lower():
+        return _no_store(jsonify({"error": "Confirm the deletion.",
+                                  "code": "confirm_mismatch"})), 400
+    if not ch.may_delete_at_once(inv, user):
+        return _no_store(jsonify({
+            "error": "This account is deleted from its Account page.",
+            "code": "cohort_delete_not_at_once"})), 409
+    try:
+        job = ad.schedule_account_deletion(
+            user, requested_by_id=user.id, source="self", at=_now())
+    except ad.AccountDeletionRefused as e:
+        return _no_store(jsonify({"error": e.message, "code": e.code})), 409
+    user_id = user.id
+    ad.end_x_sign_in(user)
+    logout_user()
+    try:
+        from backend.tasks.user_purge import dispatch
+        user_purge.start_job_now(job, dispatch)
+    except Exception:  # noqa: BLE001 - the beat starts a due job
+        current_app.logger.exception(
+            "Deletion of user %s not started at once; the beat starts it",
+            user_id)
+    return _no_store(jsonify({"status": "deleting"})), 202
 
 
 @invitation_bp.route("/<code>/waitlist", methods=["POST"])

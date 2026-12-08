@@ -8,6 +8,20 @@ import { headingStyle, linkStyle, pageStyle, textStyle } from "./accountPageStyl
 export default function AccountDeletedPage() {
   const [searchParams] = useSearchParams();
   const date = formatDeletionDate(searchParams.get("on"));
+  // Deleted at once, with nothing to restore (the delete button under a
+  // declined invitation, for an account holding nothing of the person's).
+  if (searchParams.get("now")) {
+    return (
+      <div style={pageStyle}>
+        <h1 style={headingStyle}>Your account is deleted</h1>
+        <p role="status" style={textStyle}>
+          You are signed out. The account and everything in it are deleted
+          for good.
+        </p>
+        <Link to="/" style={linkStyle}>Back to Loore &rarr;</Link>
+      </div>
+    );
+  }
   return (
     <div style={pageStyle}>
       <h1 style={headingStyle}>Your account is deleted</h1>

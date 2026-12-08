@@ -77,6 +77,10 @@ export const INVITATION_TEXT = {
   deleteButton: 'Delete my account and everything in it',
   deleteTitle: 'Delete your account?',
   deleteConfirm: 'Delete my account',
+  // An account holding nothing of the person's own goes at once.
+  deleteAtOnceBody: 'Your account is deleted now, with everything in it: the letter, the profile and the '
+    + 'intentions prepared from your public tweets. This cannot be undone.',
+  deleteAtOnceConfirm: 'Delete it for good',
   deleteLinkSent: 'A confirmation link is on its way to your email address. The account is deleted once you open it.',
   forOnePerson: 'This invitation is for one person.',
   continueLink: 'Continue',
@@ -332,11 +336,13 @@ export function deleteBody(days) {
 
 /**
  * Under "This invitation was declined.", for the invited account: delete
- * the account and everything prepared for it, through the account's own
- * deletion (the Account page's, POST /account/delete; an account that
- * signs in with X is scheduled at once and signed out).
+ * the account and everything prepared for it. `atOnce` (the server's
+ * `viewer.delete_at_once`: the account holds nothing of the person's own):
+ * deleted now, for good, after a warning. Otherwise through the account's
+ * own deletion (the Account page's, POST /account/delete), with its days
+ * to undo it.
  */
-function DeleteAfterDecline({ user }) {
+function DeleteAfterDecline({ user, code, atOnce }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -347,6 +353,12 @@ function DeleteAfterDecline({ user }) {
     setBusy(true);
     setError('');
     try {
+      if (atOnce) {
+        await api.post(`/invitation/${code}/delete-account`, { confirm: user.username });
+        // Signed out on the server: a full load drops the app's state.
+        window.location.assign('/account-deleted?now=1');
+        return;
+      }
       const res = await api.post('/account/delete', { confirm: user.username });
       if (res.data && res.data.status === 'scheduled') {
         // Signed out on the server: a full load drops the app's state.
@@ -368,8 +380,10 @@ function DeleteAfterDecline({ user }) {
         {INVITATION_TEXT.deleteButton}
       </button>
       {error && <p role="alert" className="loore-invitation-sentence" style={{ fontSize: '0.95rem', color: 'var(--error)' }}>{error}</p>}
-      <ConfirmDialog open={open} title={INVITATION_TEXT.deleteTitle} body={deleteBody(days)}
-        confirmLabel={INVITATION_TEXT.deleteConfirm} busy={busy} onClose={close} onConfirm={confirm} />
+      <ConfirmDialog open={open} title={INVITATION_TEXT.deleteTitle}
+        body={atOnce ? INVITATION_TEXT.deleteAtOnceBody : deleteBody(days)}
+        confirmLabel={atOnce ? INVITATION_TEXT.deleteAtOnceConfirm : INVITATION_TEXT.deleteConfirm}
+        busy={busy} onClose={close} onConfirm={confirm} />
     </div>
   );
 }
@@ -651,7 +665,7 @@ export default function InvitationPage() {
     return (
       <Frame>
         <p className="loore-invitation-sentence">{INVITATION_TEXT.declined}</p>
-        {user && <DeleteAfterDecline user={user} />}
+        {user && <DeleteAfterDecline user={user} code={code} atOnce={declined === 'at_once'} />}
       </Frame>
     );
   }
@@ -703,7 +717,7 @@ export default function InvitationPage() {
           {invitation.state === 'declined' ? INVITATION_TEXT.declined : INVITATION_TEXT.closed}
         </p>
         {invitation.state === 'declined' && user && viewer && viewer.invited && (
-          <DeleteAfterDecline user={user} />
+          <DeleteAfterDecline user={user} code={code} atOnce={!!viewer.delete_at_once} />
         )}
       </Frame>
     );

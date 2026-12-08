@@ -828,6 +828,30 @@ def thread_path(root_id, user_id):
 
 # ── A deleted account ───────────────────────────────────────────────────
 
+def holds_own_things(user):
+    """Whether *user*'s account holds anything of the person's own, beyond
+    what Loore prepared for the letter from their public tweets (the
+    profile, the intentions, the tweets, a thread made ahead): an entry
+    they wrote or edited, a draft, a to-do list, a prompt of their own, a
+    connected X, feedback (letter_drafts' checks, metadata only), or a
+    subscription of their own. The delete button under a declined
+    invitation deletes at once only without any (Peter, 2026-12-08)."""
+    from backend.utils import letter_drafts as ld
+    return bool(
+        getattr(user, "subscription_grants_access", False)
+        or ld._rows_of_a_person(user.id)
+        or ld._writing_of_a_person(user.id, made_ahead_node_ids(user)))
+
+
+def may_delete_at_once(inv, user):
+    """The declined invitation's own account, holding nothing of the
+    person's own: the page's delete button removes it at once."""
+    return (inv is not None and user is not None
+            and inv.declined_at is not None
+            and invitation_is_for(inv, user)
+            and not holds_own_things(user))
+
+
 def close_for_deleted_account(user_id, now=None, x_id=None):
     """The account bound to these invitations, or the account they were
     made for (its X id), is being deleted
