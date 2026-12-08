@@ -274,7 +274,7 @@ function CohortForm({ cohort, onSaved, freeDays }) {
 
 // The empty-question line of the form: what Loore asks then (Peter's
 // default).
-export const DEFAULT_QUESTION_HINT = 'The first message below asks it word for word, after a short welcome and that the conversation is private. Empty: Loore asks them to reflect on what brought them into this moment in time, and what they expect from, or hope for, Loore.';
+export const DEFAULT_QUESTION_HINT = 'The first message below asks whether they are ready for it; once they are, the model asks it word for word and nothing else. Empty: Loore asks what brought them into this moment in time, and what they expect from, or hope for, Loore.';
 
 /**
  * The letter page as the invited person sees it: signed out, with the

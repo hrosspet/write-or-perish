@@ -78,27 +78,31 @@ AUDIO_STALE_AFTER = timedelta(minutes=15)
 REQUEST_TYPE = "cohort_first_message"
 TTS_COST_TYPE = "cohort_tts"
 
-# The drafting instruction (Peter, 2026-12-07), added only for the one
-# drafting request, never stored in the thread's prompt. Without a stored
-# question: the same welcome and privacy, then the earlier default.
+# The drafting instruction (Peter, 2026-12-07; ask first, 2026-12-08),
+# added only for the one drafting request, never stored in the thread's
+# prompt. The first message does not hold the question: it asks whether
+# the person is ready for it, and the thread's prompt has the model say
+# the question, alone, once they are. Without a stored question the
+# sentence about tweets is left out (the default question is not from
+# them).
 DRAFTING_WITH_QUESTION = (
     "Write the first message of this conversation. A short welcome in one "
     "or two sentences that fits this person and this moment, then that "
     "this conversation is private (nobody else can read it, {founder_name} "
     "included), then that a question was prepared for them from their "
     "public tweets (the word is \"tweets\"), one they might benefit from "
-    "asking themselves. Then the question below, word for word, without "
-    "changing, shortening or explaining it. Nothing after the question. It "
-    "will be spoken aloud: plain sentences, no headings, no lists."
-    "\n\n{first_question}")
+    "asking themselves. End by asking whether they are ready for the "
+    "question now. Do not ask the question itself, and do not hint at "
+    "what it is about. Nothing after that. It will be spoken aloud: plain "
+    "sentences, no headings, no lists.")
 DRAFTING_DEFAULT = (
     "Write the first message of this conversation. A short welcome in one "
     "or two sentences that fits this person and this moment, then that "
     "this conversation is private (nobody else can read it, {founder_name} "
-    "included). Then ask them to reflect on what brought them into this "
-    "moment in time, and what their expectations from, or hopes for, Loore "
-    "are. Nothing after the question. It will be spoken aloud: plain "
-    "sentences, no headings, no lists.")
+    "included), then that a question was prepared for them. End by asking "
+    "whether they are ready for the question now. Do not ask the question "
+    "itself, and do not hint at what it is about. Nothing after that. It "
+    "will be spoken aloud: plain sentences, no headings, no lists.")
 
 # ── Sentences ──────────────────────────────────────────────────────────
 NO_ACCOUNT = ("There is no Loore account for this X handle yet, so no "
@@ -153,17 +157,12 @@ def material_of(inv, cohort=None):
 
 
 def drafting_instruction(founder, question):
-    """The instruction of the drafting request, with the founder's name and
-    the question word for word (Peter's default without one). The question
-    goes to the model as written: this request passes through no prompt
-    layer, so nothing in it is expanded."""
-    question = (question or "").strip()
-    if question:
-        return ch._fill(DRAFTING_WITH_QUESTION, {
-            "{founder_name}": ch._plain(founder),
-            "{first_question}": question,
-        })
-    return ch._fill(DRAFTING_DEFAULT, {"{founder_name}": ch._plain(founder)})
+    """The instruction of the drafting request, with the founder's name.
+    The question itself is in the thread's prompt, not here; *question*
+    only decides whether the message says it came from their tweets."""
+    text = (DRAFTING_WITH_QUESTION if (question or "").strip()
+            else DRAFTING_DEFAULT)
+    return ch._fill(text, {"{founder_name}": ch._plain(founder)})
 
 
 def _profile_text(user_id):
@@ -212,7 +211,8 @@ def drafting_messages(user, mat, founder_reads=True):
     written at the person's press (in their own thread, nobody else reads
     it), keep the whole profile."""
     from backend.utils.placeholders import fill_placeholders
-    prompt = ch.reflection_prompt_text(mat["founder"], mat["letter"])
+    prompt = ch.reflection_prompt_text(mat["founder"], mat["letter"],
+                                       mat["question"])
     profile = (founder_profile_text(user.id) if founder_reads
                else _profile_text(user.id))
     prompt = fill_placeholders(prompt, {

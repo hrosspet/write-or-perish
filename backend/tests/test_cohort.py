@@ -755,13 +755,15 @@ def test_the_thread_is_made_in_her_account_when_the_invitation_is_made(
     text = root.get_content()
     # A prompt of its own, not her agentic one, the letter written for
     # her in it (braces made plain); profile and intentions for the
-    # prompt layer; no instruction for the first message, no question.
+    # prompt layer; no instruction for the first message; the question,
+    # which the model says once she is ready for it.
     assert text.startswith("Loore is a place where a person reflects")
     assert "{user_profile}" in text and "{user_intentions}" in text
     assert "I read your thread on (user_profile)" in text
     assert PRIVATE_WORDS in text
     assert "Write the first message" not in text
-    assert QUESTION_WORDS not in text
+    assert QUESTION in text and "{first_question}" not in text
+    assert "your next message is that question, word for word" in text
     assert "{founder_name}" not in text and "Peter" in text
     version = UserPrompt.query.filter_by(
         user_id=mara.id, prompt_key="cohort_first_reflection").one()
@@ -884,12 +886,16 @@ def test_without_a_first_message_her_own_model_writes_it_at_the_press(
     assert "{user_profile}" not in system["content"]
     assert instruction["content"].startswith(
         "Write the first message of this conversation.")
-    assert instruction["content"].endswith(QUESTION)
+    # The first message asks whether she is ready; the question is in the
+    # prompt, not in the instruction.
+    assert QUESTION_WORDS not in instruction["content"]
+    assert QUESTION in system["content"]
+    assert "asking whether they are ready" in instruction["content"]
     assert "(the word is \"tweets\")" in instruction["content"]
     cost = APICostLog.query.filter_by(request_type="cohort_first_message").one()
     assert cost.user_id == _user("mara").id
-    # Without a question: the same welcome and privacy, then the default.
-    assert ("reflect on what brought them into this moment in time"
+    # Without a question: the same, without the sentence about tweets.
+    assert ("asking whether they are ready"
             in fr.drafting_instruction("Peter", ""))
     assert "public tweets" not in fr.drafting_instruction("Peter", "")
 
@@ -946,9 +952,14 @@ def test_a_question_with_braces_is_asked_word_for_word(app, fr_calls):
     would act on made inert, so the reply's filling expands nothing."""
     from backend.utils import first_reflection as fr
     from backend.utils import placeholders as ph
-    assert fr.drafting_instruction(
-        "Peter", "What does {home} mean to you now?").endswith(
-        "What does {home} mean to you now?")
+    # The question is in the prompt with its braces made plain, so the
+    # prompt layer expands nothing in it; never in the instruction.
+    assert "{home}" not in fr.drafting_instruction(
+        "Peter", "What does {home} mean to you now?")
+    assert "What does (home) mean to you now?" in ch.reflection_prompt_text(
+        "Peter", "A letter.", "What does {home} mean to you now?")
+    assert ch.DEFAULT_FIRST_QUESTION in ch.reflection_prompt_text(
+        "Peter", "A letter.", "  ")
     cid = _cohort(app)
     for who, raw in (("mara", "{user_export?max_export_tokens=1&{}"),
                      ("ben", "{user_export?max_export_tokens=1&{user_x}}")):
@@ -1166,7 +1177,8 @@ def test_draft_it_runs_on_her_model_for_an_account_nobody_uses(
     assert "PROFILE-OF-MARA" in system["content"]
     assert "INTENTIONS-OF-MARA" in system["content"]
     assert PRIVATE_WORDS in system["content"]
-    assert instruction["content"].endswith("What now?")
+    assert "What now?" in system["content"]
+    assert "What now?" not in instruction["content"]
     cost = APICostLog.query.filter_by(request_type="cohort_first_message").one()
     assert cost.user_id == mara.id
     # Nothing is saved on the invitation until he saves the field.

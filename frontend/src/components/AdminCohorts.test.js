@@ -150,7 +150,7 @@ test('a new invitation sends every part, and the preview shows the page signed o
   fireEvent.change(screen.getByLabelText('The private part, with the closing'), { target: { value: 'PRIVATE-PART' } });
   fireEvent.change(screen.getByLabelText('A question for their private reflection (optional)'),
     { target: { value: 'What would you build?' } });
-  expect(screen.getByText(/Empty: Loore asks them to reflect on what brought them into this moment in time/))
+  expect(screen.getByText(/Empty: Loore asks what brought them into this moment in time/))
     .toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Preview the letter page' }));
   const preview = screen.getByTestId('letter-preview');
@@ -343,11 +343,12 @@ test('Edit letter: Draft it asks for the first message and puts it in the field'
     await act(async () => { jest.advanceTimersByTime(2000); });
     await act(async () => {});
     expect(screen.getByLabelText('The first message of their reflection', sel)).toHaveValue(drafted);
-    // A question the message does not ask word for word is pointed out.
+    // The drafted message here holds the question itself: pointed out,
+    // and not for a question it does not hold.
+    expect(screen.getByText('The first message contains the question. The model then does not ask it again.')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('A question for their private reflection (optional)',
       { selector: '#invitation-7-question' }), { target: { value: 'Another question?' } });
-    expect(screen.getByText('The first message does not contain the question word for word.'))
-      .toBeInTheDocument();
+    expect(screen.queryByText('The first message contains the question. The model then does not ask it again.')).toBeNull();
   } finally {
     jest.useRealTimers();
   }

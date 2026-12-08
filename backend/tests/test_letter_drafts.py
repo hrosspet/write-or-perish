@@ -2294,7 +2294,8 @@ def test_the_first_message_is_drafted_here_and_goes_with_submit(
     assert model_id == "claude-opus-4.5"
     assert "Rowan builds small boat kits." in system["content"]
     assert INTENTIONS.splitlines()[0] in system["content"]
-    assert instruction["content"].endswith("Q three?")
+    assert "Q three?" in system["content"]
+    assert "Q three?" not in instruction["content"]
     d = c.get(url).get_json()["draft"]
     assert d["first_message_job"]["state"] == "done"
     assert d["review"]["first_message"] == (

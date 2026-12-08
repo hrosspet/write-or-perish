@@ -361,9 +361,9 @@ test('8. the first message: Draft it asks the server, its state shows, and it is
   });
   expect(screen.getByLabelText('The first message of their reflection')).toHaveValue(drafted);
   expect(screen.getByText('Drafted by claude-opus-5.5, $0.04, on their account.')).toBeInTheDocument();
-  // The chosen question is in it word for word: no warning.
-  expect(screen.queryByText(/does not contain the question/)).toBeNull();
+  // This message holds the chosen question itself: pointed out, and not
+  // for a question it does not hold.
+  expect(screen.getByText(/The first message contains the question/)).toBeInTheDocument();
   fireEvent.click(screen.getByLabelText(/Use question 3/));
-  expect(screen.getByText('The first message does not contain the question word for word.'))
-    .toBeInTheDocument();
+  expect(screen.queryByText(/The first message contains the question/)).toBeNull();
 });

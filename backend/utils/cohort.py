@@ -727,21 +727,32 @@ def _fill(section, values):
     return pattern.sub(lambda m: values[m.group(0)], section)
 
 
-def reflection_prompt_text(founder, letter_text):
+# The question the reflection holds when the founder stored none (his
+# default, worded as a question the model can say word for word).
+DEFAULT_FIRST_QUESTION = (
+    "What brought you into this moment in time, and what do you expect "
+    "from, or hope for, Loore?")
+
+
+def reflection_prompt_text(founder, letter_text, question=""):
     """The private reflection's prompt (backend/prompts/
     cohort_first_reflection.txt, Peter 2026-12-07): a prompt of its own,
     not the person's agentic one, with the founder's name and the letter
     written for the person filled in (their braces made plain). Its
     {user_profile} and {user_intentions} stay for the prompt layer, which
-    fills them from the versions pinned on the thread's prompt node. The
-    instruction for the first message is not in it (utils/
-    first_reflection.drafting_instruction): that message is written ahead,
-    and the thread opens with it."""
+    fills them from the versions pinned on the thread's prompt node.
+    *question* (DEFAULT_FIRST_QUESTION without one) is in it: the first
+    message, written ahead, only asks whether the person is ready for a
+    question, and the model says the question once they are (Peter,
+    2026-12-08). The instruction for the first message is not in it
+    (utils/first_reflection.drafting_instruction)."""
     from backend.utils.prompts import load_default_prompt
     section = load_default_prompt(REFLECTION_KEY) or ""
     return _fill(section, {
         "{founder_name}": _plain(founder),
         "{invitation_letter}": _plain(letter_text),
+        "{first_question}": _plain((question or "").strip()
+                                   or DEFAULT_FIRST_QUESTION),
     })
 
 
@@ -749,7 +760,8 @@ def compose_reflection_prompt(cohort, inv):
     """The private reflection's prompt for *inv* (reflection_prompt_text
     with the cohort's founder and the invitation's letter). Reads the
     letter."""
-    return reflection_prompt_text(founder_name(cohort), personal_letter(inv))
+    return reflection_prompt_text(founder_name(cohort), personal_letter(inv),
+                                  inv.get_first_question())
 
 
 def reflection_prompt_version(user_id, text):

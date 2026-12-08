@@ -14,23 +14,24 @@ export const DRAFT_POLL_MS = 2000;
 export const FIRST_MESSAGE_TEXT = {
   label: 'The first message of their reflection',
   hint: 'What the reflection opens with, read aloud in Voice: a short welcome, that the conversation is private, '
-    + 'and the question word for word. "Draft it" has their own model write it from their profile, intentions, '
-    + 'this letter and the question, at their account\'s cost. Every invitation needs one: it and its audio are '
+    + 'and whether they are ready for the question prepared for them. The question is not in it: the model asks '
+    + 'it, alone and word for word, once they say they are ready. "Draft it" has their own model write it from '
+    + 'their profile, intentions and this letter, at their account\'s cost. Every invitation needs one: it and its audio are '
     + 'made ahead, so the person does not wait.',
   required: 'Write the first message of their reflection, or have it drafted.',
   draft: 'Draft it',
   drafting: 'Drafting…',
-  questionMissing: 'The first message does not contain the question word for word.',
+  questionInside: 'The first message contains the question. The model then does not ask it again.',
 };
 
 /**
- * Whether *message* asks *question* word for word (the founder is told
- * when a changed question has not reached the message).
+ * Whether *message* holds *question* word for word. The first message
+ * only asks whether the person is ready; the founder is told when it
+ * asks the question itself.
  */
 export function asksQuestion(message, question) {
   const q = (question || '').trim();
-  if (!q || !(message || '').trim()) return true;
-  return message.includes(q);
+  return !!q && (message || '').includes(q);
 }
 
 /**
@@ -140,7 +141,7 @@ export function FirstMessageField({
   id, value, onChange, question, onDraft, drafting = false, error = '',
   note = null, disabled = false, maxLength = 4000,
 }) {
-  const missing = !asksQuestion(value, question);
+  const inside = asksQuestion(value, question);
   return (
     <div>
       <label htmlFor={id} style={labelStyle}>{FIRST_MESSAGE_TEXT.label}</label>
@@ -156,7 +157,7 @@ export function FirstMessageField({
         )}
         {note && <span style={{ ...hintStyle, margin: 0 }}>{note}</span>}
       </div>
-      {missing && <p role="status" style={{ ...hintStyle, color: 'var(--text-primary)' }}>{FIRST_MESSAGE_TEXT.questionMissing}</p>}
+      {inside && <p role="status" style={{ ...hintStyle, color: 'var(--text-primary)' }}>{FIRST_MESSAGE_TEXT.questionInside}</p>}
       {error && <p role="alert" style={{ ...hintStyle, color: 'var(--error)' }}>{error}</p>}
       <p style={hintStyle}>{FIRST_MESSAGE_TEXT.hint}</p>
     </div>

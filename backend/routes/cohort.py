@@ -894,8 +894,10 @@ def admin_update_invitation(cohort_id, invitation_id):
     except _BadField as e:
         return jsonify({"error": str(e)}), 400
     # What the thread made ahead is made from (the prompt holds the letter
-    # written for the person; the reply, the first message).
-    before = (ch.personal_letter(inv), inv.get_first_message().strip())
+    # written for the person and the question; the reply, the first
+    # message).
+    before = (ch.personal_letter(inv), inv.get_first_message().strip(),
+              (inv.get_first_question() or "").strip())
     for key, value in parts.items():
         getattr(inv, _SETTERS[key])(value)
     if _letter_is_empty(inv, cohort):
@@ -906,7 +908,8 @@ def admin_update_invitation(cohort_id, invitation_id):
         return jsonify({"error": FIRST_MESSAGE_REQUIRED,
                         "code": "cohort_first_message_required"}), 400
     db.session.commit()
-    after = (ch.personal_letter(inv), inv.get_first_message().strip())
+    after = (ch.personal_letter(inv), inv.get_first_message().strip(),
+             (inv.get_first_question() or "").strip())
     if after != before or (after[1] and fr.reply_of(inv) is None):
         # Made again, text and speech (unless it holds something of the
         # person's); an emptied first message removes it.
