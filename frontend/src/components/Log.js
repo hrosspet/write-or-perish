@@ -7,6 +7,7 @@ import RenameThreadDialog from "./RenameThreadDialog";
 import { useToast } from "../contexts/ToastContext";
 import NodeOpeningSpinner from "./NodeOpeningSpinner";
 import useNodePrefetch from "../hooks/useNodePrefetch";
+import RecordsHeader from "./RecordsHeader";
 
 function Log({ onSearchClick }) {
   const [logNodes, setLogNodes] = useState([]);
@@ -171,65 +172,32 @@ function Log({ onSearchClick }) {
       });
   };
 
-  if (loading) return <div style={{ padding: "20px", color: "var(--text-muted)" }}>Loading log...</div>;
-  if (error) return <div style={{ padding: "20px", color: "var(--accent)" }}>{error}</div>;
+  // The header stays while the cards load or fail, so moving between
+  // the Log and References keeps the names in their places.
+  const header = <RecordsHeader current="log" onSearchClick={onSearchClick} />;
+  const pageStyle = { padding: "3rem 2rem 4rem", maxWidth: "720px", margin: "0 auto" };
+
+  if (loading) {
+    return (
+      <div style={pageStyle}>
+        {header}
+        <div style={{ color: "var(--text-muted)" }}>Loading log...</div>
+      </div>
+    );
+  }
+  if (error) {
+    return (
+      <div style={pageStyle}>
+        {header}
+        <div style={{ color: "var(--accent)" }}>{error}</div>
+      </div>
+    );
+  }
 
   return (
-    <div style={{ padding: "3rem 2rem 4rem", maxWidth: "720px", margin: "0 auto" }}>
+    <div style={pageStyle}>
       {openingNode && <NodeOpeningSpinner />}
-      <div style={{ marginBottom: "2.5rem" }}>
-        <div style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          marginBottom: "0.8rem",
-        }}>
-          <h2 style={{
-            color: "var(--text-primary)",
-            fontFamily: "var(--serif)",
-            fontWeight: 300,
-            fontSize: "2rem",
-            margin: 0,
-          }}>
-            Log
-          </h2>
-          {onSearchClick && (
-            <button
-              type="button"
-              onClick={onSearchClick}
-              aria-label="Search your entries"
-              title="Search your entries (⌘K)"
-              style={{
-                background: "none",
-                border: "none",
-                cursor: "pointer",
-                color: "var(--text-muted)",
-                // Larger tap target for mobile without shifting the layout.
-                padding: "8px",
-                margin: "-8px",
-                display: "flex",
-                alignItems: "center",
-                transition: "color 0.15s ease",
-              }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = "var(--accent)"; }}
-              onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-muted)"; }}
-            >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none"
-                stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"
-                strokeLinejoin="round" aria-hidden="true">
-                <circle cx="11" cy="11" r="7" />
-                <line x1="20" y1="20" x2="16.05" y2="16.05" />
-              </svg>
-            </button>
-          )}
-        </div>
-        <div style={{
-          width: "40px",
-          height: "1px",
-          backgroundColor: "var(--accent)",
-          opacity: 0.5,
-        }} />
-      </div>
+      {header}
       {logNodes.length === 0 && !loading ? (
         <p style={{
           color: "var(--text-muted)",

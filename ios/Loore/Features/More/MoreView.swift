@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// More: the web NavBar's ⋮ menu as a screen (design doc §5; map A §2.1), in the
-/// web's order: Import data · Admin · Account · My public page · References ·
+/// web's order: References · Import data · Admin · Account · My public page ·
 /// Light mode · Craft mode (+ Write new entry, Export data, Prompts) · About · Logout.
 struct MoreView: View {
     @Environment(AppState.self) private var app
@@ -24,6 +24,8 @@ struct MoreView: View {
                     .padding(.bottom, 20)
 
                 MenuGroup {
+                    MenuRow(title: "References") { app.open(.references) }
+                        .accessibilityIdentifier("more.references")
                     MenuRow(title: "Import data") { app.open(.importData(anchor: nil)) }
                         .accessibilityIdentifier("more.import")
                 }
@@ -39,9 +41,6 @@ struct MoreView: View {
                         MenuRow(title: "My public page") { app.open(.webPage(path: "/@\(username)")) }
                             .accessibilityIdentifier("more.publicPage")
                     }
-                    // The web has no menu entry for References (map A §7.2); the app lists it here.
-                    MenuRow(title: "References") { app.open(.references) }
-                        .accessibilityIdentifier("more.references")
                 }
 
                 MenuGroup {

@@ -1709,3 +1709,25 @@ code {
 .loore-someone-else-close:hover {
   color: var(--text-primary);
 }
+
+/* The other record's name in the Log / References header (RecordsHeader):
+   muted, brighter on hover and keyboard focus, with a ring for the
+   keyboard. Face and size come inline from the component. The `a` and
+   `:link` / `:visited` in the selectors outweigh the global a:link,
+   a:visited and a:focus colours above. */
+a.records-header-link,
+a.records-header-link:link,
+a.records-header-link:visited {
+  color: var(--text-muted);
+  text-decoration: none;
+  transition: color 0.15s ease;
+}
+a.records-header-link:hover,
+a.records-header-link:focus-visible {
+  color: var(--text-primary);
+}
+a.records-header-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 2px;
+}
