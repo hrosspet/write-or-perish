@@ -28,7 +28,7 @@ jest.mock('../contexts/UserContext', () => ({
 import React from 'react';
 import { render, screen, act, fireEvent, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import InvitationPage, { INVITATION_TEXT, coverLine } from './InvitationPage';
+import InvitationPage, { INVITATION_TEXT, coverLine, deleteBody } from './InvitationPage';
 import { setLetterTransport } from '../components/cohort/letterTracking';
 import {
   LETTER_MIN_MS, PRIVATE_MIN_MS, letterShown, markLetterShown, pendingCohortCode,
@@ -487,8 +487,21 @@ test('Not for me declines, asks nothing more, and forgets a kept code', async ()
     fireEvent.click(screen.getByRole('button', { name: 'Not for me' }));
   });
   expect(mockPost).toHaveBeenCalledWith(`/invitation/${CODE}/decline`);
-  expect(screen.getByText(INVITATION_TEXT.justDeclined)).toBeInTheDocument();
+  expect(screen.getByText(INVITATION_TEXT.declined)).toBeInTheDocument();
   expect(pendingCohortCode()).toBeNull();
+  // Under it: the way to delete the account Loore prepared, through the
+  // account's own deletion, asked once before it goes.
+  expect(screen.getByText(INVITATION_TEXT.deleteLine)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: INVITATION_TEXT.deleteButton }));
+  expect(screen.getByText(deleteBody(30))).toBeInTheDocument();
+  expect(mockPost).not.toHaveBeenCalledWith('/account/delete', expect.anything());
+  // An account with an email address confirms from a mailed link.
+  routes.post['/account/delete'] = { status: 'confirm_email' };
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: INVITATION_TEXT.deleteConfirm }));
+  });
+  expect(mockPost).toHaveBeenCalledWith('/account/delete', { confirm: 'mara' });
+  expect(screen.getByText(INVITATION_TEXT.deleteLinkSent)).toBeInTheDocument();
 });
 
 test('a refused decline shows the server\'s sentence', async () => {

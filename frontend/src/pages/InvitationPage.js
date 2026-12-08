@@ -12,6 +12,7 @@ import { ChoiceCard } from '../components/cohort/ChoiceCards';
 import { LinkPreviews } from '../components/cohort/LinkPreviews';
 import { useLetterTracking } from '../components/cohort/letterTracking';
 import { replyFailed } from '../components/cohort/sessions';
+import { ConfirmDialog, plainButton } from '../components/cohort/cohortUi';
 import { signInPath } from '../utils/destination';
 import { rememberSubscription } from '../utils/subscription';
 import {
@@ -70,7 +71,13 @@ export const INVITATION_TEXT = {
   claimedSignedOut: 'If you accepted it, sign in to continue.',
   declined: 'This invitation was declined.',
   closed: 'This invitation is closed.',
-  justDeclined: 'You declined the invitation.',
+  // Under a declined invitation, for the invited account (Peter,
+  // 2026-12-08): the way to delete what Loore prepared for them.
+  deleteLine: 'Loore prepared an account for you from your public tweets: this letter, a profile and a list of intentions. You can delete all of it.',
+  deleteButton: 'Delete my account and everything in it',
+  deleteTitle: 'Delete your account?',
+  deleteConfirm: 'Delete my account',
+  deleteLinkSent: 'A confirmation link is on its way to your email address. The account is deleted once you open it.',
   forOnePerson: 'This invitation is for one person.',
   continueLink: 'Continue',
   signIn: 'Sign in with X to read the rest',
@@ -316,6 +323,57 @@ const READING_PLACE_WAIT_MS = 1500;
 
 // `hidden`: laid out but not shown yet (the reading place is being
 // restored).
+/** What the delete dialog says: what goes, and the days it can be undone. */
+export function deleteBody(days) {
+  return `Your account is hidden at once and deleted after ${days} days: the letter, the profile and the intentions `
+    + 'prepared from your public tweets, and anything you wrote or said in Loore. '
+    + `Signing in again within those ${days} days brings it back.`;
+}
+
+/**
+ * Under "This invitation was declined.", for the invited account: delete
+ * the account and everything prepared for it, through the account's own
+ * deletion (the Account page's, POST /account/delete; an account that
+ * signs in with X is scheduled at once and signed out).
+ */
+function DeleteAfterDecline({ user }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [linkSent, setLinkSent] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  const days = (user.account_deletion && user.account_deletion.grace_days) || 30;
+  const confirm = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await api.post('/account/delete', { confirm: user.username });
+      if (res.data && res.data.status === 'scheduled') {
+        // Signed out on the server: a full load drops the app's state.
+        window.location.assign(`/account-deleted?on=${encodeURIComponent(res.data.delete_on || '')}`);
+        return;
+      }
+      setLinkSent(true);
+    } catch (err) {
+      setError(errorSentence(err));
+    }
+    setBusy(false);
+    setOpen(false);
+  };
+  if (linkSent) return <p className="loore-invitation-sentence">{INVITATION_TEXT.deleteLinkSent}</p>;
+  return (
+    <div data-testid="delete-after-decline" style={{ marginTop: '1.6em' }}>
+      <p className="loore-invitation-sentence" style={{ fontSize: '1rem' }}>{INVITATION_TEXT.deleteLine}</p>
+      <button type="button" style={plainButton} onClick={() => setOpen(true)}>
+        {INVITATION_TEXT.deleteButton}
+      </button>
+      {error && <p role="alert" className="loore-invitation-sentence" style={{ fontSize: '0.95rem', color: 'var(--error)' }}>{error}</p>}
+      <ConfirmDialog open={open} title={INVITATION_TEXT.deleteTitle} body={deleteBody(days)}
+        confirmLabel={INVITATION_TEXT.deleteConfirm} busy={busy} onClose={close} onConfirm={confirm} />
+    </div>
+  );
+}
+
 function Frame({ children, hidden = false }) {
   return (
     <>
@@ -592,7 +650,8 @@ export default function InvitationPage() {
   if (declined) {
     return (
       <Frame>
-        <p className="loore-invitation-sentence">{INVITATION_TEXT.justDeclined}</p>
+        <p className="loore-invitation-sentence">{INVITATION_TEXT.declined}</p>
+        {user && <DeleteAfterDecline user={user} />}
       </Frame>
     );
   }
@@ -643,6 +702,9 @@ export default function InvitationPage() {
         <p className="loore-invitation-sentence">
           {invitation.state === 'declined' ? INVITATION_TEXT.declined : INVITATION_TEXT.closed}
         </p>
+        {invitation.state === 'declined' && user && viewer && viewer.invited && (
+          <DeleteAfterDecline user={user} />
+        )}
       </Frame>
     );
   }
