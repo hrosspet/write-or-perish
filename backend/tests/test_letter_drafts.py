@@ -192,7 +192,8 @@ def _make_app():
 
     @login_manager.user_loader
     def load_user(user_id):
-        return User.query.get(int(user_id))
+        from backend.tests.session_ids import load_by_id
+        return load_by_id(User.query.get, user_id)
 
     from backend.routes.cohort import cohort_admin_bp
     from backend.routes.letter_drafts import letter_drafts_bp

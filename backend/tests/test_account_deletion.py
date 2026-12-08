@@ -762,7 +762,9 @@ def test_public_pages_answer_404_from_the_request_to_the_end(app, world, stubs):
 # ── Restore ─────────────────────────────────────────────────────────────
 
 def _sign_in_by_link(c, mail):
-    assert c.post("/auth/magic-link/send",
+    from flask import g
+    g.pop("_login_user", None)   # the fixture's app context keeps it
+    assert c.post("/auth/magic-link/send", buffered=True,
                   json={"email": "alice@example.com"}).status_code == 200
     token = re.search(r"token=(\S+)", mail[-1][2]).group(1)
     return c.get(f"/auth/magic-link/verify?token={token}")
@@ -897,13 +899,17 @@ def test_a_deleted_accounts_sign_in_says_until_when_it_can_be_restored(
     assert body["delete_on"] == iso_utc(job.scheduled_for)
 
 
-def test_a_restored_accounts_sign_in_works_again(app, world, stubs, mail):
+def test_a_restored_accounts_old_sign_in_stays_ended(app, world, stubs, mail):
+    """A restore signs in only the browser that restored the account
+    (A.153): a sign-in from before the deletion gets the plain 401, and the
+    phone signs in again (its unsent audio waits for that, #763)."""
     a = world.alice
     phone = _client(app, a)
     _schedule(a)
     assert _get(phone, "/api/account/data").get_json()["restorable"] is True
     assert acc.restore_account(_db.session.get(User, a.id))
-    assert _get(phone, "/api/account/data").status_code == 200
+    assert _get(phone, "/api/account/data").get_json() == {
+        "error": "Unauthorized"}
 
 
 def test_the_sign_in_of_an_account_deleted_for_good_says_so(
@@ -976,7 +982,7 @@ def test_a_new_sign_in_forgets_an_unanswered_restore_offer(
     c = app.test_client()
     _offer(c, mail, monkeypatch, by)
     if start == "email":
-        assert c.post("/auth/magic-link/send",
+        assert c.post("/auth/magic-link/send", buffered=True,
                       json={"email": "bob@example.com"}).status_code == 200
     else:
         r = c.get("/auth/login?next=%2Fnode%2F6" if start == "x"

@@ -103,10 +103,11 @@ def _not_found(e):
     return _shell_404()
 
 
-def _cached(render_fn, cacheable_statuses=(200, 410)):
+def _cached(render_fn, cacheable_statuses=(200, 410), binary=False):
     """Serve request.path from the Redis page cache, else render and
     cache. Bounds KMS decrypt cost under crawler traffic. A response
-    marked no-store is not cached."""
+    marked no-store is not cached. *binary*: the body is stored as bytes
+    (an image), not as text."""
     hit = public_cache.get(request.path)
     if hit:
         status, content_type, body = hit
@@ -114,8 +115,8 @@ def _cached(render_fn, cacheable_statuses=(200, 410)):
     resp = render_fn()
     if (resp.status_code in cacheable_statuses
             and not resp.cache_control.no_store):
-        public_cache.put(request.path, resp.status_code,
-                         resp.mimetype, resp.get_data(as_text=True))
+        public_cache.put(request.path, resp.status_code, resp.mimetype,
+                         resp.get_data(as_text=not binary))
     return resp
 
 
@@ -395,13 +396,34 @@ def _render_author_feed(username):
     return Response(feed, mimetype="application/atom+xml")
 
 
+# Browsers and link previews may keep a social card as long as the page
+# cache keeps it (public_cache.TTL_SECONDS), so a card no client fetched
+# again is at most that old after an edit or a takedown.
+_CARD_CACHE_CONTROL = f"public, max-age={public_cache.TTL_SECONDS}"
+
+
+def _cached_card(render_fn):
+    """A social-card image through the page cache, so a repeat request
+    does not draw it again. Only a drawn card (200) is stored: a 404 or a
+    redirect draws nothing, and is answered live so that it can never
+    outlive a change. The card's cache entry is dropped with its page's
+    (public_cache.handle_paths, article_paths)."""
+    resp = _cached(render_fn, cacheable_statuses=(200,), binary=True)
+    if resp.status_code == 200:
+        resp.headers["Cache-Control"] = _CARD_CACHE_CONTROL
+    return resp
+
+
 @public_pages_bp.route("/@<username>/<slug>/og.png")
 def article_og_image(username, slug):
     """Per-article social card. Same visibility predicate as the page;
-    rendering needs only the root's title, so cost is one decrypt per
-    worker (DEK-cached) — no Redis layer, short HTTP cache instead."""
+    rendering needs only the root's title."""
     if not _enabled():
         return Response("Not found", status=404, mimetype="text/plain")
+    return _cached_card(lambda: _render_article_card(username, slug))
+
+
+def _render_article_card(username, slug):
     user, node, _, moved = _resolve_permalink(username, slug)
     if node is None:
         return Response("Not found", status=404, mimetype="text/plain")
@@ -410,15 +432,17 @@ def article_og_image(username, slug):
     from backend.utils.og_image import render_article_card
     title, _body = split_title(node.get_content() or "")
     png = render_article_card(title, username, _published_at(node))
-    resp = Response(png, mimetype="image/png")
-    resp.headers["Cache-Control"] = "public, max-age=3600"
-    return resp
+    return Response(png, mimetype="image/png")
 
 
 @public_pages_bp.route("/@<username>/og.png")
 def profile_og_image(username):
     if not _enabled():
         return Response("Not found", status=404, mimetype="text/plain")
+    return _cached_card(lambda: _render_profile_card(username))
+
+
+def _render_profile_card(username):
     user, moved = _author(username)
     if user is None or not _has_public_roots(user):
         return Response("Not found", status=404, mimetype="text/plain")
@@ -426,9 +450,7 @@ def profile_og_image(username):
         return _canonical_redirect(f"/@{user.username}/og.png")
     from backend.utils.og_image import render_profile_card
     png = render_profile_card(username)
-    resp = Response(png, mimetype="image/png")
-    resp.headers["Cache-Control"] = "public, max-age=3600"
-    return resp
+    return Response(png, mimetype="image/png")
 
 
 @public_pages_bp.route("/@<username>/<slug>")

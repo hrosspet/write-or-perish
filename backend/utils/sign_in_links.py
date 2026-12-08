@@ -78,39 +78,52 @@ def make_link_token(email, next_url=None, max_age=None):
 
 
 class Issued:
-    """A link stored for the sign-in route, and its count toward the
-    address's limit."""
+    """A sign-in email the route has counted: its counts toward the
+    limits (send_limits.Claim each), whether it is to be sent, and, once
+    stored, its link's token hash."""
 
-    def __init__(self, token_hash, claim):
-        self.token_hash = token_hash
-        self.claim = claim
+    def __init__(self, claims, send):
+        self.claims = claims
+        self.send = send
+        self.token_hash = None
 
 
-def issue_for_sending(address, token_hash, seconds, user_id):
-    """The sign-in route's link: counted toward the address's limit
-    (send_limits.ADDRESS_LIMITS), then stored. None when the address is
-    over the limit: nothing is stored, and the caller sends nothing."""
+def count_for_sending(address, remote_addr, has_account):
+    """Count a sign-in email to *address* asked for by the client at
+    *remote_addr*: toward the address's limit (send_limits.ADDRESS_LIMITS)
+    and the caps on sign-in emails (send_limits.claim_sign_in_caps). None
+    when the address is over its limit: nothing is counted or sent.
+
+    Every address is counted the same way, with an account or without, so
+    that no counter tells them apart. Whether the email goes out does
+    differ: over a cap only an address without an account goes without
+    it (*has_account* False), and the request keeps its counts either
+    way. Stores nothing; store_link does, when the email is sent."""
     held = send_limits.claim_address("sign-in", address)
     if held is None:
         return None
-    try:
-        record_link(address, token_hash, seconds, user_id)
-    except Exception:
-        send_limits.release(held)
-        raise
-    return Issued(token_hash, held)
+    caps, within = send_limits.claim_sign_in_caps("sign-in", remote_addr)
+    return Issued([held, *caps], has_account or within)
+
+
+def store_link(issued, address, token_hash, seconds, user_id):
+    """Store the link of the counted email *issued* (record_link)."""
+    record_link(address, token_hash, seconds, user_id)
+    issued.token_hash = token_hash
 
 
 def give_back(issued):
-    """The email of *issued* did not go out: its link is deleted and its
-    count given back. Never raises."""
+    """The email of *issued* did not go out: its link (if stored) is
+    deleted and its counts given back. Never raises."""
     if issued is None:
         return
-    send_limits.release(issued.claim)
+    send_limits.release(*issued.claims)
     from backend.extensions import db
     from backend.models import SignInLink
     try:
         db.session.rollback()
+        if issued.token_hash is None:
+            return
         SignInLink.query.filter_by(token_hash=issued.token_hash).delete(
             synchronize_session=False)
         db.session.commit()

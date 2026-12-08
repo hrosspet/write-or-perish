@@ -1241,6 +1241,19 @@ class Config:
         os.environ.get("SEND_LIMIT_CLIENT_PER_15_MIN") or "0") or None
     SEND_LIMIT_CLIENT_PER_DAY = int(
         os.environ.get("SEND_LIMIT_CLIENT_PER_DAY") or "0") or None
+    # Caps on sign-in emails per 24 hours: from one client (network
+    # address), and from all clients together. Every sign-in email counts,
+    # whatever the address; over a cap an address without an account gets
+    # none (the asker gets the usual answer), while an account's email is
+    # always sent. Sentry gets one event a day when the cap for all is
+    # reached. INTRODUCED HEURISTICS: unset means 10 per client and 200 for
+    # all (send_limits.EMAILS_PER_CLIENT_PER_DAY, EMAILS_PER_DAY, with the
+    # reasons); raise them before a workshop on one network or a day that
+    # may bring more sign-ups.
+    SIGN_IN_EMAILS_PER_CLIENT_PER_DAY = int(
+        os.environ.get("SIGN_IN_EMAILS_PER_CLIENT_PER_DAY") or "0") or None
+    SIGN_IN_EMAILS_PER_DAY = int(
+        os.environ.get("SIGN_IN_EMAILS_PER_DAY") or "0") or None
 
     FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:3000")
 
@@ -1295,3 +1308,14 @@ class Config:
     REMEMBER_COOKIE_SECURE = SESSION_COOKIE_SECURE
     REMEMBER_COOKIE_SAMESITE = "Lax"
     REMEMBER_COOKIE_DURATION = timedelta(days=30)
+    # Sign-ins from before A.153 carry the account id alone; they keep
+    # working and get the "<id>.<token>" form on their next request
+    # (backend/utils/session_tokens.py). Heuristic: turn this off
+    # (ACCEPT_BARE_SESSION_IDS=false) once every remember cookie issued
+    # before the deploy has expired, REMEMBER_COOKIE_DURATION (30 days)
+    # after the deploy plus a week; suggested from 2027-01-15. A browser
+    # or phone that made no request at all since the deploy is then
+    # signed out once.
+    ACCEPT_BARE_SESSION_IDS = (
+        os.environ.get("ACCEPT_BARE_SESSION_IDS") or "true"
+    ).lower() in ("true", "1", "yes")

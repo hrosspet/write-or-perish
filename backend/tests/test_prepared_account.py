@@ -37,6 +37,7 @@ from backend.tests import test_payments as tp  # noqa: E402
 from backend.tests.test_trial_card import (  # noqa: E402
     CardGateway, _card, _created, _fresh, _trial)
 from backend.utils import prepared_accounts, stripe_billing, trial_cards  # noqa: E402
+from backend.tests.session_ids import account_id  # noqa: E402
 
 FRONTEND = "https://loore.test"
 X_ID = "4242"
@@ -197,7 +198,7 @@ def _connect(app, user, x_id=X_ID, handle=HANDLE):
 
 
 def _signed_in_id(client):
-    uid = _session(client).get("_user_id")
+    uid = account_id(_session(client).get("_user_id"))
     return int(uid) if uid is not None else None
 
 
@@ -221,7 +222,7 @@ class TestTheQuestion:
         assert _fresh(anna).twitter_id is None
         assert _fresh(anna_x).twitter_id == X_ID
         sess = _session(client)
-        assert sess.get("_user_id") == str(anna.id)       # nothing moved yet
+        assert account_id(sess.get("_user_id")) == str(anna.id)       # nothing moved yet
         assert sess["twitter_oauth_token"]["user_id"] == X_ID  # the proof
         assert sess[prepared_accounts.OFFER_SESSION_KEY]["prepared_id"] == anna_x.id
 
@@ -424,7 +425,7 @@ class TestOpening:
 
         assert resp.status_code == 200
         sess = _session(client)
-        assert sess.get("_user_id") == str(anna.id)
+        assert account_id(sess.get("_user_id")) == str(anna.id)
         assert prepared_accounts.OFFER_SESSION_KEY not in sess
         assert "twitter_oauth_token" not in sess
         assert _fresh(anna).twitter_id is None
