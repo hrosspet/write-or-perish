@@ -660,11 +660,13 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
     newerMessage: NEWER_ENTRY_MESSAGE,
     notify: addToast,
   });
-  const handleCheckboxToggle = useCallback((itemText, checked) => applyChecklistEdit(
-    nodeRef.current?.id, tickEdit(itemText, checked), "Couldn't save change",
+  // `occurrence` of `count`: which of the lines with this text was clicked,
+  // so equal lines are not ticked together (MarkdownBody, toggleCheckbox).
+  const handleCheckboxToggle = useCallback((itemText, checked, occurrence, count) => applyChecklistEdit(
+    nodeRef.current?.id, tickEdit(itemText, checked, occurrence, count), "Couldn't save change",
   ), [applyChecklistEdit]);
-  const handleTaskInsert = useCallback((afterItemText, newText) => applyChecklistEdit(
-    nodeRef.current?.id, insertEdit(afterItemText, newText), "Couldn't add task",
+  const handleTaskInsert = useCallback((afterItemText, newText, occurrence, count) => applyChecklistEdit(
+    nodeRef.current?.id, insertEdit(afterItemText, newText, occurrence, count), "Couldn't add task",
   ), [applyChecklistEdit]);
 
   // The action row: [LLM Response | model] [Read further | model]. When
