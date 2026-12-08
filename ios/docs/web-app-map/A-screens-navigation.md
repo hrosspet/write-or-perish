@@ -513,7 +513,7 @@ Literal colours outside the tokens: overlays `rgba(0,0,0,0.7)` (dialogs), `rgba(
 | `utils/date.test.js` | `yyyy/mm/dd` padding; "Mon D, YYYY"; "today"; `yyyy/mm/dd HH:MM`; fallback. |
 | `utils/diff.test.js` | Line diff, collapse of unchanged runs, word-level refinement rules (version history drawer). |
 | `utils/intentions.test.js` | Intentions artifact parsing (Endorsed/Inferred, name/status/body/notes). |
-| `utils/markdown.test.js` | Link-bearing checklist items toggle/insert by stripped label. |
+| `utils/markdown.test.js` | Link-bearing checklist items toggle/insert by stripped label; of several equal labels only the named line (key, occurrence, count) changes. |
 | `utils/nodeLinks.test.js` | Node-link recognition (loore.org, www, staging, same origin, relative); batched, cached title lookups; failures not cached. |
 | `utils/references.test.js` | YouTube URL parsing (watch, youtu.be, shorts, live, embed, start time); source labels; `bodyWithoutTitle`. |
 | `utils/spendCap.test.js` | Reset date = first of next UTC month; toast names the refused action; only the spend-cap 402 is recognised. |
