@@ -14,6 +14,11 @@ read; drafts, private and deleted nodes must be structurally unreachable.
 Non-public URLs render the plain app shell with noindex and 404/410 —
 never content.
 
+A letter's page (/invitation/<code>, first letters) renders no content
+either: its head names the invitation's X handle while the letter is
+open, which the letter's own API gives anyone holding the link then, and
+nothing of the letter (letter_page below).
+
 Status codes: 200 published, 404 unknown/private (identical on purpose),
 410 for a permalink whose node was revoked or deleted (tombstone rows
 still carry public_slug through the 30-day grace window).
@@ -42,6 +47,7 @@ from backend.utils.public_threads import (
 )
 from backend.utils.public_html import (
     RenderBudget,
+    app_shell,
     base_url,
     plain_excerpt,
     render_markdown,
@@ -774,3 +780,79 @@ def marketing_login():
 @public_pages_bp.route("/alpha-thank-you")
 def marketing_beta_thanks():
     return _marketing_page("/beta-thank-you")
+
+
+# ---------------------------------------------------------------------------
+# First letters: the head of a letter's page (COHORT_V1)
+# ---------------------------------------------------------------------------
+
+# INTRODUCED WORDING (docs/experiments/FIRST-LETTERS.md, "The link's
+# preview"): what a messenger shows for the link of an open letter. Only
+# the invitation's X handle is filled in, never anything of the letter.
+LETTER_PREVIEW_TITLE = "A letter for @{handle}"
+LETTER_PREVIEW_DESCRIPTION = (
+    "Written for one person. Only @{handle} can read all of it.")
+# A letter without a private part: anyone with the link reads all of it.
+LETTER_PREVIEW_DESCRIPTION_NO_PRIVATE = "Written for one person: @{handle}."
+
+
+def _open_letter(code):
+    """The invitation behind /invitation/<code> while its link shows the
+    letter to anyone holding it: COHORT_V1 on, the invitation neither
+    accepted, declined nor closed, and made for an X handle. None
+    otherwise. Reads the invitation's times and handle (and whether a
+    private part exists, as the letter's own API says), never its
+    text."""
+    from backend.utils import cohort as ch
+    if not ch.cohort_enabled():
+        return None
+    inv = ch.invitation_by_code(code)
+    if inv is None or ch.public_state(inv) != "open":
+        return None
+    if not (inv.x_handle or "").strip():
+        return None
+    return inv
+
+
+@public_pages_bp.route("/invitation/<code>")
+def letter_page(code):
+    """A letter's link, for the messengers and crawlers that read a page's
+    head without running the web app (Peter, 2026-12-08: the preview
+    should say the letter is personal to one account).
+
+    The body is the web app's own page; the head says "A letter for
+    @<handle>" only while the letter is open (_open_letter), the handle
+    being what the letter's API gives anyone holding the link then. Every
+    other case (the flag off, an unknown code, an accepted, declined or
+    closed invitation, one without a handle) gets the web app's page
+    unchanged, generic tags and status 200, so that the preview does not
+    tell those cases apart.
+
+    Records nothing: no first opening and no reading-record event (the
+    page's own requests make those once it runs in a browser). Every
+    answer is private and no-store, and noindex: never kept by the page
+    cache or any shared cache, and never in a search engine."""
+    inv = _open_letter(code)
+    if inv is None:
+        body = app_shell()
+    else:
+        handle = inv.x_handle.strip()
+        title = LETTER_PREVIEW_TITLE.format(handle=handle)
+        description = (LETTER_PREVIEW_DESCRIPTION if inv.letter_private
+                       else LETTER_PREVIEW_DESCRIPTION_NO_PRIVATE)
+        origin = base_url()
+        # The pictures and card size of the generic page (index.html): no
+        # picture of its own for a letter.
+        body = render_page({
+            "title": f"{title} — Loore",
+            "og_title": title,
+            "description": description.format(handle=handle),
+            "robots": "noindex, nofollow",
+            "image": f"{origin}/og-image.png",
+            "twitter_card": "summary",
+            "twitter_image": f"{origin}/loore-logo.png",
+        })
+    resp = _html(body)
+    resp.headers["Cache-Control"] = "private, no-store"
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return resp
