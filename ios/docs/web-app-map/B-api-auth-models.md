@@ -2147,7 +2147,7 @@ Admin detection: `User.is_admin` (DB column). The server checks it in `admin_req
 | POST | `/users/<id>/toggle` | - | `{message, approved}` | 404 | AdminPanel |
 | GET | `/activity?days=` (7-60, default 14) | - | `activity_report()` dict | - | AdminPanel |
 | POST | `/users/<id>/build_profile` | - | 202 `{message, queued:true}` or 200 `{message, queued:false}` | 400 `{error, code}` (prefill refusal) | AdminPanel |
-| POST | `/users/<id>/infer_intentions` | `{mode?: "batch"\|"sync", cancel_pending?: bool}` | 202 `{task_id, mode, cancelled, errors}` | 400 | AdminPanel |
+| POST | `/users/<id>/infer_intentions` | `{cancel_pending?: bool}` | 202 `{run_id, run, cancelled, errors}` | 400 `{error, code}` (prefill refusal, `intentions_no_sync`), 409 `{error, code}` (`intentions_running`, `intentions_refused`) | AdminPanel |
 | POST | `/users/<id>/cancel_intentions` | - | `{cancelled, errors, message?}` | - | AdminPanel |
 | POST | `/users/<id>/toggle_spam` | - | `{message, spam}` | - | AdminPanel |
 | PUT | `/users/<id>/update_email` | `{email}` | `{message, email}` | 400, 409 | AdminPanel |
