@@ -34,7 +34,8 @@ concurrency:
 env:
   # The files scripts/refresh_dependency_lock.sh writes: the only files the
   # pull request may change. The exceptions file exists only while an
-  # exception is active.
+  # exception is active. Every job checks the patch against this list
+  # before it applies it (scripts/check_dependency_lock_patch.py).
   LOCK_FILES: >-
     backend/requirements.lock.txt
     backend/requirements-dev.lock.txt
@@ -48,10 +49,12 @@ jobs:
       changed: ${{ steps.diff.outputs.changed }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
@@ -79,7 +82,7 @@ jobs:
 
       - name: Upload the change
         if: steps.diff.outputs.changed == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dependency-lock-patch
           path: dependency-lock.patch
@@ -103,18 +106,24 @@ jobs:
     timeout-minutes: 40
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Download the change
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: dependency-lock-patch
 
       - name: Apply the change
-        run: git apply dependency-lock.patch
+        run: |
+          # $LOCK_FILES unquoted: one argument per file.
+          # shellcheck disable=SC2086
+          python3 -I scripts/check_dependency_lock_patch.py dependency-lock.patch $LOCK_FILES
+          git apply dependency-lock.patch
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
@@ -166,11 +175,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The checkout keeps no token: only the push step below gets one.
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Download the change
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: dependency-lock-patch
           path: ${{ runner.temp }}
@@ -181,6 +193,9 @@ jobs:
           PATCH: ${{ runner.temp }}/dependency-lock.patch
           RUN_NUMBER: ${{ github.run_number }}
         run: |
+          # $LOCK_FILES unquoted: one argument per file.
+          # shellcheck disable=SC2086
+          python3 -I scripts/check_dependency_lock_patch.py "$PATCH" $LOCK_FILES
           git apply "$PATCH"
           BRANCH="chore/dependency-lock-refresh-$(date -u +%Y-%m-%d)-$RUN_NUMBER"
           CUTOFF=$(grep -m1 -oE 'Releases uploaded before [0-9TZ:-]+' backend/requirements.lock.txt | awk '{print $4}')
@@ -193,9 +208,23 @@ jobs:
             fi
           done
           git commit -q -m "Dependency lock refresh: releases uploaded before $CUTOFF"
-          git push -q origin "$BRANCH"
           echo "name=$BRANCH" >> "$GITHUB_OUTPUT"
           echo "cutoff=$CUTOFF" >> "$GITHUB_OUTPUT"
+
+      # The job's token, for this one git command only: the same header
+      # actions/checkout sets when it keeps the token, here through git's
+      # environment instead of .git/config.
+      - name: Push the branch
+        env:
+          BRANCH: ${{ steps.branch.outputs.name }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          AUTH=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" \
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $AUTH" \
+            git push -q origin "$BRANCH"
 
       # This workflow opens no pull request (so it needs no token and no
       # repository setting): it names the branch and leaves the pull
@@ -214,7 +243,8 @@ jobs:
             echo
             echo "| Package | Before | After |"
             echo "|---|---|---|"
-            python3 - <<'PY'
+            # -I: Python imports nothing from the working directory.
+            python3 -I - <<'PY'
           import re
           import subprocess
 
