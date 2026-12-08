@@ -106,7 +106,8 @@ def _make_app():
 
     @login_manager.user_loader
     def load_user(user_id):
-        return User.query.get(int(user_id))
+        from backend.tests.session_ids import load_by_id
+        return load_by_id(User.query.get, user_id)
 
     # The subscription gate, as the app installs it (#438).
     from backend.utils.subscriptions import block_accounts_without_subscription
