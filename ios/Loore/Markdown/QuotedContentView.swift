@@ -33,12 +33,15 @@ struct QuotedContentView: View {
     var body: some View {
         let text = ContentSegmenter.applyGuidance(content, shareGuidance: contextArtifacts?.shareGuidance,
                                                   externalGuidance: contextArtifacts?.externalContentGuidance)
-        let segments = ContentSegmenter.segments(text)
+        // Ticks count checklist lines over all of `text` (the guidance texts
+        // put in have no `- [ ]` lines), so each piece gets where it starts.
+        let segments = ContentSegmenter.placedSegments(text)
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
-                switch segment {
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, placed in
+                switch placed.segment {
                 case .text(let piece):
-                    MarkdownView(markdown: piece, style: style, checklist: checklist)
+                    MarkdownView(markdown: piece, style: style, checklist: checklist,
+                                 checklistText: text, checklistOffset: placed.start)
                 case .quote(let id):
                     InlineQuoteBubble(quote: quotes.quotes[id] ?? nil, loaded: quotes.loaded) { quoteId in
                         NodePrefetch.shared.openThread(quoteId, app: app)  // opens once the node is in
