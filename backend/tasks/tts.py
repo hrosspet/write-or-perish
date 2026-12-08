@@ -181,6 +181,25 @@ class TTSBadAudio(Exception):
     is not temporary, so it stays when #382's workaround goes."""
 
 
+# The name as speech should say it. "Loore" is read with a long "oo" by
+# the speech model; "Lore" sounds right (Peter, 2026-12-08). Only the text
+# of the request changes: what is stored and shown keeps "Loore", and a
+# chunk's digest is made from the stored text, so audio made before this
+# is kept.
+_SPOKEN_NAME = re.compile(r"\bloore", re.IGNORECASE)
+
+
+def _spoken_name(match):
+    word = match.group(0)
+    return word[:2] + word[3:]      # one "o" less, the letters' case kept
+
+
+def spoken_text(text):
+    """*text* as it is sent to speech: every "Loore" (any case, also in
+    "Loore's" and "loore.org") as "Lore"."""
+    return _SPOKEN_NAME.sub(_spoken_name, text or "")
+
+
 def _stream_speech(client, text, path, mark=None):
     """One TTS call streamed to *path*; returns its decoded audio. Raises
     TTSCutOff, TTSSlowCall or TTSBadAudio instead of leaving incomplete or
@@ -189,7 +208,7 @@ def _stream_speech(client, text, path, mark=None):
     received = 0
     with client.with_options(max_retries=0).audio.speech \
             .with_streaming_response.create(
-        model=TTS_MODEL, input=text, voice=TTS_VOICE,
+        model=TTS_MODEL, input=spoken_text(text), voice=TTS_VOICE,
         timeout=httpx.Timeout(TTS_SLOW_CHECK_SECS, connect=5.0),
     ) as resp:
         request_id = resp.headers.get("x-request-id")
