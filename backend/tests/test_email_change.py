@@ -39,6 +39,7 @@ import flask_login as _real_flask_login  # noqa: E402
 from backend.extensions import db as _db  # noqa: E402
 from backend.models import User  # noqa: E402
 import backend.models as _real_backend_models  # noqa: E402
+from backend.tests.session_ids import account_id, load_by_id  # noqa: E402
 
 FRONTEND_URL = "https://loore.test"
 
@@ -55,7 +56,7 @@ def _make_app():
 
     @login_manager.user_loader
     def load_user(user_id):
-        return User.query.get(int(user_id))
+        return load_by_id(User.query.get, user_id)
 
     from backend.routes.auth import auth_bp
     from backend.routes.dashboard import dashboard_bp
@@ -180,7 +181,7 @@ def _anonymous(app):
 
 def _session_user_id(client):
     with client.session_transaction() as sess:
-        return sess.get("_user_id")
+        return account_id(sess.get("_user_id"))
 
 
 def _token(mails):

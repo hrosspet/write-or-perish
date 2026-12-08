@@ -103,15 +103,16 @@ def format_day(value):
 
 def session_user(user_id):
     """flask-login's user loader: the account behind a session or a
-    remember cookie, or None. A deleted account in its grace period is
-    signed out everywhere at once this way; signing in again offers a
-    restore (routes/auth.py)."""
-    try:
-        user = db.session.get(User, int(user_id))
-    except (TypeError, ValueError):
-        return None
+    remember cookie, or None. *user_id* is "<id>.<token>", or the bare id
+    of a sign-in from before A.153 (utils/session_tokens: refused once
+    the account's token changed; a bare id is upgraded). A deleted
+    account in its grace period is signed out everywhere at once this
+    way; signing in again offers a restore (routes/auth.py)."""
+    from backend.utils import session_tokens
+    user = session_tokens.user_for(user_id)
     if user is None or user.deleted_at is not None:
         return None
+    session_tokens.keep_cookies_current(user_id, user)
     return user
 
 
@@ -131,17 +132,23 @@ def refused_sign_in():
     once the deletion has started, or the account is gone.
 
     Read after flask-login has tried the session and the remember cookie:
-    either leaves the account id it carried in ``session["_user_id"]``.
-    Both cookies are signed by this server and already carry that id, so
-    the answer adds only whether and when the account is deleted. Ids and
-    a date only.
+    either leaves the value it carried in ``session["_user_id"]``. Both
+    cookies are signed by this server and already carry that id, so the
+    answer adds only whether and when the account is deleted. Only for a
+    sign-in that would still be the account's (its token current; a bare
+    id while those are accepted, utils/session_tokens): one ended by Sign
+    out everywhere gets the plain 401. Ids and a date only.
     """
-    try:
-        user_id = int(session.get("_user_id"))
-    except (TypeError, ValueError):
+    from backend.utils import session_tokens
+    value = session.get("_user_id")
+    parsed = session_tokens.parse(value)
+    if parsed is None:
         return None
+    user_id = parsed[0]
     user = db.session.get(User, user_id)
     if user is not None and user.deleted_at is None:
+        return None
+    if user is not None and session_tokens.user_for(value) is None:
         return None
     from backend.utils.timefmt import iso_utc
     job = deletion_job(user_id) if user is not None else None
@@ -448,7 +455,13 @@ def restore_account(user):
     cancel is a conditional update on the job's status, so a restore and
     the beat's claim have one winner. If the deletion replaced a "Delete
     all my content", the writing that request hid is shown again too
-    (restoring cancels both)."""
+    (restoring cancels both).
+
+    The sign-ins the account had before its deletion stay ended: its
+    session token is replaced (utils/session_tokens), so only the browser
+    that restores it, which signs in afterwards, is signed in. An admin's
+    Undo (``undo_admin_deletion``) puts the account back as it was,
+    sign-ins included."""
     if user.deleted_at is None:
         return True
     # A "Delete all my content" this deletion replaced is cancelled with
@@ -461,6 +474,8 @@ def restore_account(user):
         db.session.rollback()
         return False
     user.deleted_at = None
+    from backend.utils.session_tokens import rotate
+    rotate(user, commit=False)
     # An "alpha" account that was waiting to be deleted when the alpha free
     # month was given gets the same month now (#438).
     from backend.utils.subscriptions import convert_if_alpha

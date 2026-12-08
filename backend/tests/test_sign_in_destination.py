@@ -26,6 +26,7 @@ import pytest
 from backend.tests.test_x_login_linking import (  # noqa: F401 - fixtures
     FRONTEND_URL, User, _add, _db, _fake_x_exchange, _session, _x_callback,
     app)
+from backend.tests.session_ids import account_id  # noqa: E402
 
 CASES_FILE = (Path(__file__).resolve().parents[2]
               / "frontend" / "src" / "utils" / "destinationCases.json")
@@ -264,7 +265,7 @@ def _open_elsewhere(app, token):
     resp = c.get(f"/auth/magic-link/verify?token={token}")
     assert resp.status_code == 302
     with c.session_transaction() as sess:
-        return resp.headers["Location"], sess.get("_user_id")
+        return resp.headers["Location"], account_id(sess.get("_user_id"))
 
 
 class TestSignInByEmail:

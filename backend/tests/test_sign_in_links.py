@@ -34,6 +34,7 @@ from backend.extensions import db as _db  # noqa: E402
 from backend.models import SignInLink, User  # noqa: E402
 import backend.models as _real_backend_models  # noqa: E402
 from backend.utils import send_limits, sign_in_links  # noqa: E402
+from backend.tests.session_ids import account_id, load_by_id  # noqa: E402
 
 FRONTEND_URL = "https://loore.test"
 SIGN_IN_SUBJECT = "Your Loore sign-in link"
@@ -90,7 +91,7 @@ def _bare_app():
 
     @login_manager.user_loader
     def load_user(user_id):
-        return _db.session.get(User, int(user_id))
+        return load_by_id(lambda i: _db.session.get(User, i), user_id)
 
     from backend.routes.auth import auth_bp
     from backend.routes.admin import admin_bp
@@ -194,7 +195,7 @@ def _admin(app):
 
 def _session_user_id(client):
     with client.session_transaction() as sess:
-        return sess.get("_user_id")
+        return account_id(sess.get("_user_id"))
 
 
 def _ask(app, email, addr="203.0.113.1", **body):
