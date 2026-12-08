@@ -69,6 +69,7 @@ test('the timeline: visits, the reflection, the days after it and the way to Act
     ],
     events: [
       { at: '2026-12-07T10:01:00Z', kind: 'preview_shown', reader: 'signed_out', detail: { link: 'x.com/a/status/1' }, visit: 1 },
+      { at: '2026-12-07T10:01:30Z', kind: 'quotes_more', reader: 'signed_out', detail: { via: 'arrow' }, visit: 1 },
       { at: '2026-12-07T10:02:00Z', kind: 'signed_in', reader: 'invited', detail: {}, visit: null },
     ],
     reflection: {
@@ -93,6 +94,8 @@ test('the timeline: visits, the reflection, the days after it and the way to Act
   expect(mockGet).toHaveBeenCalledWith('/admin/cohorts/1/invitations/7/timeline');
   expect(screen.getByText(/Visit 1 .* signed out · phone · from t\.co · 2 min visible · read to the covered private part \(90% of the page\) · 4 of 6 testimonials seen/)).toBeInTheDocument();
   expect(screen.getByText('Card shown: x.com/a/status/1')).toBeInTheDocument();
+  // The move says how far it went: the testimonials seen in that visit.
+  expect(screen.getByText('Moved the testimonials (arrow), reached 4 of 6')).toBeInTheDocument();
   expect(screen.getByText('Back from X, signed in as @mara')).toBeInTheDocument();
   expect(screen.getByText(/Their turns: 1 write \(1 recorded\); Loore replied 1 time\./)).toBeInTheDocument();
   expect(screen.getByText(

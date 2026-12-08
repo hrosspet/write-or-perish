@@ -75,7 +75,7 @@ export function summaryLine(s, handle) {
 }
 
 /** One event of a visit, as a sentence. */
-export function eventLine(e, handle) {
+export function eventLine(e, handle, visits = []) {
   const d = e.detail || {};
   switch (e.kind) {
     case 'sign_in_started': return 'Pressed Sign in with X';
@@ -94,7 +94,13 @@ export function eventLine(e, handle) {
     case 'note_opened': return `Note opened: ${d.note}`;
     case 'link_clicked':
       return `Clicked ${d.link}${d.where === 'quote' ? ' (in a testimonial)' : d.where === 'card' ? ' (in a card)' : ''}`;
-    case 'quotes_more': return `Moved the testimonials (${d.via === 'arrow' ? 'arrow' : 'scrolled'})`;
+    case 'quotes_more': {
+      // How far: the testimonials seen by the end of that visit (the move
+      // itself is recorded once, at its start).
+      const visit = visits.find((v) => v.n === e.visit);
+      const far = visit && visit.quotes ? `, reached ${visit.quotes.seen} of ${visit.quotes.of}` : '';
+      return `Moved the testimonials (${d.via === 'arrow' ? 'arrow' : 'scrolled'})${far}`;
+    }
     case 'choice':
       return d.button === 'decline'
         ? 'Pressed Not for me'
@@ -208,7 +214,7 @@ export function LetterTimeline({ cohortId, invitation, onShowActivity }) {
       ) : (
         <p key={`e${i}`} style={{ ...lineStyle, paddingLeft: item.event.visit ? '12px' : 0 }}>
           <span style={timeStyle}>{item.event.visit ? clock(item.at) : formatDateTime(item.at)}</span>
-          {eventLine(item.event, handle)}
+          {eventLine(item.event, handle, data.visits)}
         </p>
       )))}
 
