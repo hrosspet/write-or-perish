@@ -58,7 +58,7 @@ beforeEach(() => {
   mockPut.mockReset();
 });
 
-const DEFAULT_FIRST = "Welcome to Loore, @Mara. Upon reading your public tweets I noticed a question you've been circling that I think you'd benefit from asking yourself. Are you ready for the question now?";
+const DEFAULT_FIRST = "Welcome to Loore, Mara. Upon reading your public tweets I noticed a question you've been circling that I think you'd benefit from asking yourself. Are you ready for the question now?";
 
 test('the cohort form: name, your name, the letter template, free until', () => {
   const form = formFromCohort(COHORT);
@@ -150,10 +150,10 @@ test('a new invitation sends every part, and the preview shows the page signed o
   fireEvent.change(screen.getByLabelText('X handle'), { target: { value: '@Mara' } });
   fireEvent.change(screen.getByLabelText('The part written for this person'), { target: { value: 'You wrote about boats.' } });
   fireEvent.change(screen.getByLabelText('The private part, with the closing'), { target: { value: 'PRIVATE-PART' } });
-  fireEvent.change(screen.getByLabelText('A question for their private reflection (optional)'),
+  fireEvent.change(screen.getByLabelText('The question for their private reflection'),
     { target: { value: 'What would you build?' } });
-  expect(screen.getByText(/Empty: Loore asks what brought them into this moment in time/))
-    .toBeInTheDocument();
+  expect(screen.getAllByText(/once they are, the model asks it word for word and nothing else/).length)
+    .toBeGreaterThan(0);
   fireEvent.click(screen.getByRole('button', { name: 'Preview the letter page' }));
   const preview = screen.getByTestId('letter-preview');
   // The opening left empty: the template with the handle as typed.
@@ -195,7 +195,7 @@ test('Edit letter shows every part of one letter and saves them', async () => {
     .toHaveValue('You wrote about boats.');
   expect(screen.getByLabelText('The private part, with the closing', { selector: '#invitation-7-private' }))
     .toHaveValue('PRIVATE-PART');
-  expect(screen.getByLabelText('A question for their private reflection (optional)', { selector: '#invitation-7-question' }))
+  expect(screen.getByLabelText('The question for their private reflection', { selector: '#invitation-7-question' }))
     .toHaveValue('What would you build?');
   fireEvent.change(opening, { target: { value: 'Dear Mara Example, I am Peter.' } });
   await act(async () => {
@@ -335,7 +335,7 @@ test('Edit letter: Draft it asks for the first message and puts it in the field'
     const sel = { selector: '#invitation-7-first-message' };
     // A row without one (from before it was required) starts as the default.
     expect(screen.getByLabelText('The first message of their reflection', sel))
-      .toHaveValue(DEFAULT_FIRST.replace('@Mara', '@mara'));
+      .toHaveValue(DEFAULT_FIRST.replace('Mara', 'mara'));
     // The last "Draft it" on the page is the letter's being edited (the
     // first is the new-invitation form's).
     const drafts = screen.getAllByRole('button', { name: 'Draft it' });
@@ -353,7 +353,7 @@ test('Edit letter: Draft it asks for the first message and puts it in the field'
     // The drafted message here holds the question itself: pointed out,
     // and not for a question it does not hold.
     expect(screen.getByText('The first message contains the question. The model then does not ask it again.')).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('A question for their private reflection (optional)',
+    fireEvent.change(screen.getByLabelText('The question for their private reflection',
       { selector: '#invitation-7-question' }), { target: { value: 'Another question?' } });
     expect(screen.queryByText('The first message contains the question. The model then does not ask it again.')).toBeNull();
   } finally {

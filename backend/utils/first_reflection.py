@@ -105,10 +105,10 @@ DRAFTING_DEFAULT = (
     "will be spoken aloud: plain sentences, no headings, no lists.")
 
 # The first message a form starts with (Peter, 2026-12-08), [handle]
-# replaced by the X handle as written; the founder edits it or has one
-# drafted. The same text is in the web app (cohort/firstMessage.js).
+# replaced by the X handle as written, without the @ the letter has: this
+# text is read aloud. The founder edits it or has one drafted. The same text is in the web app (cohort/firstMessage.js).
 DEFAULT_FIRST_MESSAGE = (
-    "Welcome to Loore, @[handle]. Upon reading your public tweets I "
+    "Welcome to Loore, [handle]. Upon reading your public tweets I "
     "noticed a question you've been circling that I think you'd benefit "
     "from asking yourself. Are you ready for the question now?")
 
@@ -116,7 +116,7 @@ DEFAULT_FIRST_MESSAGE = (
 def default_first_message(handle):
     handle = ch.handle_as_written(handle)
     if not handle:
-        return DEFAULT_FIRST_MESSAGE.replace(", @[handle]", "")
+        return DEFAULT_FIRST_MESSAGE.replace(", [handle]", "")
     return DEFAULT_FIRST_MESSAGE.replace("[handle]", handle)
 
 

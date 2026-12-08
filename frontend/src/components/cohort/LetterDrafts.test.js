@@ -240,7 +240,10 @@ test('an output that could not be read: the raw text shows and the fields are em
   expect(screen.getByText(/could not be read into the letter's parts/)).toBeInTheDocument();
   expect(screen.getByTestId('raw-output')).toHaveTextContent('SOMETHING ELSE');
   expect(screen.getByLabelText(/For you, public/)).toHaveValue('');
-  expect(screen.getByRole('radio', { name: /No prepared question/ })).toBeChecked();
+  // No question chosen: no Submit, and the reason beside it.
+  expect(screen.queryByRole('radio', { name: /No prepared question/ })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Submit: make the invitation' })).toBeDisabled();
+  expect(screen.getByText('Choose one of the questions.')).toBeInTheDocument();
 });
 
 test('submit shows the link to send and says Loore sends nothing', async () => {

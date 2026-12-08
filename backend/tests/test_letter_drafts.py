@@ -992,7 +992,7 @@ def test_generate_review_edit_and_submit(app, stubs):
 
     # The first message starts as the default with the handle as written.
     assert review["first_message"] == (
-        "Welcome to Loore, @Rowan_K. Upon reading your public tweets I "
+        "Welcome to Loore, Rowan_K. Upon reading your public tweets I "
         "noticed a question you've been circling that I think you'd "
         "benefit from asking yourself. Are you ready for the question now?")
     assert c.put(url, json={"first_message": FIRST}).status_code == 200
@@ -1016,7 +1016,7 @@ def test_generate_review_edit_and_submit(app, stubs):
     assert c.put(url, json={"chosen": 0}).status_code == 409
 
 
-def test_no_chosen_question_means_lorees_default(app, stubs):
+def test_no_invitation_without_a_chosen_question(app, stubs):
     cid = _cohort()
     _prepared()
     did = _find(app, cid).get_json()["draft"]["id"]
@@ -1025,10 +1025,13 @@ def test_no_chosen_question_means_lorees_default(app, stubs):
     _client(app, "peter").put(f"{_base(cid)}/{did}",
                               json={"first_message": FIRST})
     r = _client(app, "peter").post(f"{_base(cid)}/{did}/submit")
+    assert r.status_code == 400
+    assert r.get_json()["code"] == "cohort_question_required"
+    assert CohortInvitation.query.count() == 0
+    assert _client(app, "peter").put(
+        f"{_base(cid)}/{did}", json={"chosen": 0}).status_code == 200
+    r = _client(app, "peter").post(f"{_base(cid)}/{did}/submit")
     assert r.status_code == 201
-    inv = _db.session.get(CohortInvitation,
-                          r.get_json()["draft"]["invitation"]["id"])
-    assert inv.get_first_question() == ""
 
 
 def test_an_output_that_cannot_be_parsed_keeps_its_raw_text(app, stubs):

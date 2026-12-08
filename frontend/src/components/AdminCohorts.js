@@ -272,9 +272,8 @@ function CohortForm({ cohort, onSaved, freeDays }) {
   );
 }
 
-// The empty-question line of the form: what Loore asks then (Peter's
-// default).
-export const DEFAULT_QUESTION_HINT = 'The first message below asks whether they are ready for it; once they are, the model asks it word for word and nothing else. Empty: Loore asks what brought them into this moment in time, and what they expect from, or hope for, Loore.';
+// The line under the question field.
+export const DEFAULT_QUESTION_HINT = 'The first message below asks whether they are ready for it; once they are, the model asks it word for word and nothing else.';
 
 /**
  * The letter page as the invited person sees it: signed out, with the
@@ -340,7 +339,7 @@ function LetterFields({ idPrefix, opening, setOpening, openingHint, letter, setL
         same placeholder, whatever its length.
       </p>
       <div>
-        <label htmlFor={`${idPrefix}-question`} style={labelStyle}>A question for their private reflection (optional)</label>
+        <label htmlFor={`${idPrefix}-question`} style={labelStyle}>The question for their private reflection</label>
         <textarea id={`${idPrefix}-question`} value={question} maxLength={2000}
           onChange={(e) => setQuestion(e.target.value)} style={textareaStyle} />
         <p style={hintStyle}>{DEFAULT_QUESTION_HINT}</p>
@@ -386,12 +385,12 @@ function NewInvitation({ cohort, onAdded, fill }) {
   // template filled with the handle (as the server fills it).
   const openingShown = opening.trim() ? opening : openingFromTemplate(cohort.about, handle);
   const hasLetter = hasText(openingShown, letter, letterPrivate);
-  const canAdd = hasLetter && hasText(firstMessage);
+  const canAdd = hasLetter && hasText(question) && hasText(firstMessage);
 
   const submit = useCallback(async (xLookup = false) => {
     if (busy) return;
     if (!canAdd) {
-      setError(hasLetter ? FIRST_MESSAGE_TEXT.required
+      setError(hasLetter ? (hasText(question) ? FIRST_MESSAGE_TEXT.required : FIRST_MESSAGE_TEXT.questionRequired)
         : 'The letter is empty. Write at least one of its parts.');
       return;
     }
@@ -511,7 +510,8 @@ function LetterEditor({ cohort, invitation, onDone, onCancel }) {
   const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const canSave = hasText(opening, letter, letterPrivate) && hasText(firstMessage) && !firstDraft.busy;
+  const canSave = hasText(opening, letter, letterPrivate) && hasText(question) && hasText(firstMessage)
+    && !firstDraft.busy;
   const save = async () => {
     setBusy(true);
     setError('');

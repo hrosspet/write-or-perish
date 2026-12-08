@@ -777,6 +777,9 @@ _SETTERS = {"opening": "set_opening", "letter": "set_letter",
 # for a model at the press.
 FIRST_MESSAGE_REQUIRED = ("An invitation needs the first message of the "
                           "person's reflection.")
+# ... and the question the reflection asks (Peter, 2026-12-08).
+QUESTION_REQUIRED = ("An invitation needs the question for the person's "
+                     "reflection.")
 
 
 def _letter_is_empty(inv, cohort):
@@ -828,6 +831,9 @@ def create_invitation(cohort, data, payer_id):
         getattr(inv, _SETTERS[key])(value)
     if _letter_is_empty(inv, cohort):
         return jsonify({"error": LETTER_EMPTY}), 400
+    if not (inv.get_first_question() or "").strip():
+        return jsonify({"error": QUESTION_REQUIRED,
+                        "code": "cohort_question_required"}), 400
     if not inv.get_first_message().strip():
         return jsonify({"error": FIRST_MESSAGE_REQUIRED,
                         "code": "cohort_first_message_required"}), 400
@@ -905,6 +911,10 @@ def admin_update_invitation(cohort_id, invitation_id):
     if _letter_is_empty(inv, cohort):
         db.session.rollback()
         return jsonify({"error": LETTER_EMPTY}), 400
+    if not (inv.get_first_question() or "").strip():
+        db.session.rollback()
+        return jsonify({"error": QUESTION_REQUIRED,
+                        "code": "cohort_question_required"}), 400
     if not inv.get_first_message().strip():
         db.session.rollback()
         return jsonify({"error": FIRST_MESSAGE_REQUIRED,

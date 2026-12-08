@@ -442,13 +442,17 @@ def test_the_founder_edits_every_part_until_the_invitation_is_accepted(app):
     url = f"/api/admin/cohorts/{cid}/invitations/{iid}"
     r = p.put(url, json={"opening": "Dear Mara Example,\n\nA small edit.",
                          "letter_private": "Changed private part.",
-                         "first_question": ""})
+                         "first_question": "Another question?"})
     assert r.status_code == 200, r.get_json()
     row = r.get_json()["invitation"]
     assert row["opening"] == "Dear Mara Example,\n\nA small edit."
     assert row["letter"] == LETTER
     assert row["letter_private"] == "Changed private part."
-    assert row["first_question"] is None
+    assert row["first_question"] == "Another question?"
+    # The question can't be emptied: every invitation has one.
+    r = p.put(url, json={"first_question": ""})
+    assert r.status_code == 400
+    assert r.get_json()["code"] == "cohort_question_required"
     assert p.put(url, json={"first_question": "Q" * 2001}).status_code == 400
     # The template changes; this invitation keeps its own opening.
     assert p.put(f"/api/admin/cohorts/{cid}", json={
@@ -531,11 +535,19 @@ def test_the_invitation_makes_an_approved_account_for_the_handle(app):
     # is used as it is.
     r = _client(app, "peter").post(f"/api/admin/cohorts/{cid}/invitations",
                                    json={"x_handle": "mara", "letter": "x",
+                                         "first_question": QUESTION,
                                          "first_message": FIRST_MESSAGE})
     assert r.status_code == 409
-    # An invitation needs the first message of the reflection.
+    # An invitation needs the question and the first message of the
+    # reflection.
     r = _client(app, "peter").post(f"/api/admin/cohorts/{cid}/invitations",
-                                   json={"x_handle": "ben", "letter": "x"})
+                                   json={"x_handle": "ben", "letter": "x",
+                                         "first_message": FIRST_MESSAGE})
+    assert r.status_code == 400
+    assert r.get_json()["code"] == "cohort_question_required"
+    r = _client(app, "peter").post(f"/api/admin/cohorts/{cid}/invitations",
+                                   json={"x_handle": "ben", "letter": "x",
+                                         "first_question": QUESTION})
     assert r.status_code == 400
     assert r.get_json()["code"] == "cohort_first_message_required"
     assert CohortInvitation.query.count() == 1
@@ -544,6 +556,7 @@ def test_the_invitation_makes_an_approved_account_for_the_handle(app):
     # A handle nobody has: the whitelist's answer, nothing made.
     r = _client(app, "peter").post(f"/api/admin/cohorts/{cid}/invitations",
                                    json={"x_handle": "nobody", "letter": "x",
+                                         "first_question": QUESTION,
                                          "first_message": FIRST_MESSAGE})
     assert r.status_code == 404 and "x_lookup_cost_usd" in r.get_json()
     assert CohortInvitation.query.count() == 2

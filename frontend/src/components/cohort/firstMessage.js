@@ -19,17 +19,18 @@ export const FIRST_MESSAGE_TEXT = {
     + 'their profile, intentions and this letter, at their account\'s cost. Every invitation needs one: it and its audio are '
     + 'made ahead, so the person does not wait.',
   required: 'Write the first message of their reflection, or have it drafted.',
+  questionRequired: 'Write the question for their reflection.',
   draft: 'Draft it',
   drafting: 'Drafting…',
   questionInside: 'The first message contains the question. The model then does not ask it again.',
 };
 
 // The first message a form starts with (Peter, 2026-12-08), with the X
-// handle as typed; the same text as the server's
+// handle as typed, without the @ (it is read aloud); the same text as the server's
 // first_reflection.DEFAULT_FIRST_MESSAGE.
 export function defaultFirstMessage(handle) {
   const h = (handle || '').trim().replace(/^@/, '').trim();
-  return `Welcome to Loore${h ? `, @${h}` : ''}. Upon reading your public tweets I noticed a question `
+  return `Welcome to Loore${h ? `, ${h}` : ''}. Upon reading your public tweets I noticed a question `
     + "you've been circling that I think you'd benefit from asking yourself. Are you ready for the question now?";
 }
 
