@@ -101,6 +101,8 @@ function NavBar({ onNewEntryClick }) {
 
   const currentPath = location.pathname;
   const isAboutPage = aboutPaths.includes(currentPath);
+  // The References list or one reference's page.
+  const onReferences = currentPath === "/references" || currentPath.startsWith("/references/");
 
   // Close dropdowns on click outside
   useEffect(() => {
@@ -378,6 +380,21 @@ function NavBar({ onNewEntryClick }) {
               <div style={dropdownStyle}>
                 {user.approved && (
                   <>
+                    {/* References first: what the person saved from
+                        elsewhere, otherwise reachable only from the
+                        Import page (Peter, 2026-12-09: "make references
+                        more accessible for beta"; the bar has no room). */}
+                    <Link
+                      to="/references"
+                      onClick={() => setOverflowOpen(false)}
+                      aria-current={currentPath === "/references" ? "page" : (onReferences ? "true" : undefined)}
+                      style={{
+                        ...dropdownItemStyle,
+                        color: onReferences ? "var(--accent)" : "var(--text-muted)",
+                      }}
+                    >
+                      References
+                    </Link>
                     <Link to="/import" onClick={() => setOverflowOpen(false)} style={dropdownItemStyle}>
                       Import data
                     </Link>
