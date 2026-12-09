@@ -233,6 +233,28 @@ def _save(user, model_id, content, input_tokens, output_tokens, total_tokens,
             "llm_tokens": total_tokens, "batch": batch, "model_id": model_id}
 
 
+def _stop_if_refused(user, read_at, model_id):
+    """Raise RuntimeError when the run may no longer read and send the
+    user's archive, read from the database now: a sizing renders the
+    whole archive and counts it at the provider, up to MAX_SIZING_ROUNDS
+    times, and a resubmit comes when the first batch ended. The account's
+    writing must still be readable from ``read_at``
+    (profile_windows.reading_refused: the account not gone, deleted or on
+    hold, no "Delete all my content" requested since, AI usage not None),
+    and its model must still be ``model_id``'s provider (a user's model
+    is theirs). Called before each token count, each submit and each
+    synchronous call."""
+    from backend.tasks import profile_windows
+    row = profile_windows._account_now(user.id)
+    why = profile_windows.reading_refused(user, read_at, row=row)
+    if why is None and (profile_windows.provider_now(user, row=row)
+                        != profile_windows._provider_of(model_id)):
+        why = "the account's model is now another provider's"
+    if why is not None:
+        raise RuntimeError(
+            f"user {user.id}: {why}. Not sending their data to any LLM.")
+
+
 def _submit(user, template, budget, chronological, keys, label, built=None,
             confirmed=None, read_at=None):
     """Build at `budget` (or reuse `built` from the sizing loop), submit a
@@ -267,6 +289,7 @@ def _submit(user, template, budget, chronological, keys, label, built=None,
            "api_model": cfg["api_model"], "messages": messages,
            "max_tokens": token_limits(model_id)[1], "user_id": user.id,
            "one_shot": True}
+    _stop_if_refused(user, read_at, model_id)
     batch_ids = batch_submit({cfg["provider"]: [req]}, keys, "intentions")
     if not batch_ids:
         raise RuntimeError(f"user {user.id}: batch submit failed (see logs)")
@@ -290,11 +313,13 @@ def _submit(user, template, budget, chronological, keys, label, built=None,
     return {"provider_key": provider_key, "batch_id": batch_id, "item": item}
 
 
-def _prepare(user_id, confirmed=None):
+def _prepare(user_id, confirmed=None, read_at=None):
     """Shared prelude of both run modes: eligibility guard, prompt
     template, the user's model, and count-based sizing against the
     provider's token count (see module docstring). Returns everything a
-    submit or a sync call needs."""
+    submit or a sync call needs. ``read_at``: when the run began reading
+    the archive; the account is read again after each build, before its
+    token count (``_stop_if_refused``)."""
     from flask import current_app
     from backend.models import User
     from backend.utils.api_keys import get_api_keys_for_usage
@@ -327,9 +352,14 @@ def _prepare(user_id, confirmed=None):
     from backend.tasks.recent_context import _count_total_eligible_tokens
     # The input must leave room for the response inside the context window.
     limit, max_output = token_limits(model_id)
+
+    def build(b):
+        built = _build_messages(user, template, b, chronological)
+        _stop_if_refused(user, read_at, model_id)
+        return built
+
     built, budget, _real = fit_by_count(
-        model_id, api_keys, limit, cap,
-        lambda b: _build_messages(user, template, b, chronological),
+        model_id, api_keys, limit, cap, build,
         corpus_tokens=_count_total_eligible_tokens(user.id),
         max_rounds=MAX_SIZING_ROUNDS,
         safety=config.get("RETRY_SAFETY_FACTOR", 0.99))
@@ -350,7 +380,7 @@ def start_infer_intentions_impl(user_id, confirmed=None):
     from flask import current_app
     from backend.utils.llm_batch import apply_batch_key_override
     read_at = datetime.utcnow()   # before _prepare reads the export
-    prep = _prepare(user_id, confirmed)
+    prep = _prepare(user_id, confirmed, read_at=read_at)
     batch_keys = apply_batch_key_override(prep["api_keys"], current_app.config)
     label = "full-cap" if prep["budget"] == prep["cap"] else "count-calibrated"
     return "batch", _submit(prep["user"], prep["template"], prep["budget"],
@@ -377,7 +407,7 @@ def run_infer_intentions_sync_impl(user_id, progress=None,
     from backend.utils.tokens import reduce_export_tokens
     from datetime import datetime
     read_at = datetime.utcnow()
-    prep = _prepare(user_id, confirmed)
+    prep = _prepare(user_id, confirmed, read_at=read_at)
     user, template, chronological = prep["user"], prep["template"], prep["chronological"]
     built, budget = prep["built"], prep["budget"]
     model_id = prep["model_id"]
@@ -394,6 +424,7 @@ def run_infer_intentions_sync_impl(user_id, progress=None,
                      f"{', retry ' + str(attempt) if attempt else ''})")
         logger.info("intentions user %s: sync attempt %s, export ~%s est tokens, budget=%s",
                     user.id, attempt + 1, est, budget)
+        _stop_if_refused(user, read_at, model_id)
         try:
             # One-shot: no prompt cache write (#803).
             response = LLMProvider.get_completion(
@@ -578,6 +609,18 @@ def handle_failed_intentions_item(user, item, job, keys):
     if item.get("resubmitted"):
         mark_intentions_item_gave_up(item, job)
         logger.warning("intentions user %s: batch failed again after resubmit — giving up", user.id)
+        return
+    from backend.tasks.profile_windows import reading_refused
+    from backend.utils.hidden_rows import item_read_at
+    why = reading_refused(user, item_read_at(item))
+    if why is not None:
+        # The account read again before the archive is read and sent
+        # again, hours after the first submit: set to AI usage None,
+        # deleted or on hold meanwhile (a content deletion since the read
+        # was dropped by the poller already).
+        mark_intentions_item_gave_up(item, job)
+        logger.info("intentions user %s: batch failed and %s; not "
+                    "resubmitted", user.id, why)
         return
     from backend.utils.intentions_versions import may_replace
     if not may_replace(user.id, item.get("confirmed")):

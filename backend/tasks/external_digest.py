@@ -750,6 +750,17 @@ def _prepare(user, supported, refused=()):
         return None
     if rendered is None:
         return None
+    # The account read again just before its request goes out: the due
+    # check read every account when the run began, and the accounts
+    # before this one were rendered and sent since (profile_windows
+    # .reading_refused: deleted or on hold, AI usage None, or a "Delete
+    # all my content" requested since the read; a run that began after
+    # one goes on, #590). It is not sent; nothing is written for it.
+    from backend.tasks.profile_windows import reading_refused
+    why = reading_refused(user, corpus_at)
+    if why is not None:
+        logger.info("Digest for user %s not sent: %s", user.id, why)
+        return None
     _note_cut(user, rendered)
     custom_id = _custom_id(user.id)
     request = {

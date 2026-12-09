@@ -847,3 +847,117 @@ def test_intentions_read_before_a_content_deletion_are_not_saved(
     assert UserArtifact.query.filter_by(user_id=uid,
                                         kind="intentions").count() == 0
     assert APICostLog.query.filter_by(user_id=uid).count() == 1
+
+
+# ── The account read again before the archive goes out ──────────────────
+# A sizing renders the whole archive and counts it at the provider, up to
+# MAX_SIZING_ROUNDS times, and a resubmit comes when the first batch ended:
+# the account is read again before each count, each submit and each sync
+# call. Each change is written as another request would write it (a Core
+# statement, so the run's loaded User object keeps the value it began
+# with).
+
+def _set_ai_none(user):
+    from backend.models import User
+    _db.session.execute(User.__table__.update()
+                        .where(User.__table__.c.id == user.id)
+                        .values(default_ai_usage="none"))
+
+
+def _switch_to_openai(user):
+    from backend.models import User
+    _db.session.execute(User.__table__.update()
+                        .where(User.__table__.c.id == user.id)
+                        .values(preferred_model="gpt-6.2-astra"))
+
+
+def _after_first_export(monkeypatch, action):
+    import backend.routes.export_data as ed
+    real = ed.build_user_export_content
+    done = []
+
+    def export(user, **kw):
+        out = real(user, **kw)
+        if not done:
+            done.append(1)
+            action()
+        return out
+    monkeypatch.setattr(ed, "build_user_export_content", export)
+
+
+@pytest.mark.parametrize("change", ["AI usage None", "provider"])
+@pytest.mark.parametrize("mode", ["batch", "sync"])
+def test_a_change_while_the_archive_is_read_sends_nothing(
+        app, wired, monkeypatch, change, mode):  # noqa: F811
+    """The change lands while the archive is read for the first count:
+    no count, no batch, no call."""
+    import backend.llm_providers as lp
+    u = _make_user(f"changing-{mode}")
+    _db.session.commit()
+    counted = []
+    monkeypatch.setattr(lp.LLMProvider, "count_tokens", staticmethod(
+        lambda model_id, messages, keys: counted.append(model_id) or 500_000))
+    _after_first_export(monkeypatch, lambda: (
+        _set_ai_none if change == "AI usage None" else _switch_to_openai)(u))
+
+    with pytest.raises(RuntimeError):
+        if mode == "batch":
+            it.start_infer_intentions_impl(u.id)
+        else:
+            it.run_infer_intentions_sync_impl(u.id)
+    assert counted == [] and wired == []
+
+
+def test_a_failed_item_is_not_resubmitted_once_the_account_is_off(
+        app, wired, monkeypatch):  # noqa: F811
+    """The first batch failed; the account was set to AI usage None while
+    it was out: no resubmit, the item gives up."""
+    u = _make_user("off-meanwhile")
+    _db.session.commit()
+    item = {"custom_id": f"int-u{u.id}", "user_id": u.id, "kind": "intentions",
+            "budget": 1_000_000, "resubmitted": False}
+    job = _job_for(item)
+    monkeypatch.setattr(it, "_failed_item_tokens",
+                        lambda pk, bid, cid, keys: (None, None))
+    _set_ai_none(u)
+
+    it.handle_failed_intentions_item(u, item, job, {})
+
+    assert wired == []
+    assert ProfileBatchJob.query.count() == 1
+    assert ProfileBatchJob.query.get(job.id).items[0]["gave_up"] is True
+
+
+@pytest.mark.parametrize("mode", ["batch", "sync"])
+def test_an_ordinary_run_makes_the_same_requests_as_before(
+        app, wired, monkeypatch, mode):  # noqa: F811
+    """No account change: the same token counts and the same request or
+    call as with the account not read again (the run before)."""
+    import backend.llm_providers as lp
+    sent = []
+    monkeypatch.setattr(lp.LLMProvider, "count_tokens", staticmethod(
+        lambda model_id, messages, keys: sent.append(
+            ("count", model_id, repr(messages))) or 500_000))
+    monkeypatch.setattr(lp.LLMProvider, "get_completion", staticmethod(
+        lambda model_id, messages, keys, **kw: sent.append(
+            ("call", model_id, repr(messages), repr(sorted(
+                (k, v) for k, v in kw.items() if k != "user_id"))))
+        or {"content": "INTENTIONS", "input_tokens": 10,
+            "output_tokens": 5, "total_tokens": 15}))
+
+    def run(name):
+        u = _make_user(name)
+        _db.session.commit()
+        del sent[:], wired[:]
+        if mode == "batch":
+            it.start_infer_intentions_impl(u.id)
+        else:
+            it.run_infer_intentions_sync_impl(u.id)
+        reqs = [dict(r, custom_id=None, user_id=None)
+                for batch in wired for rs in batch.values() for r in rs]
+        return list(sent), repr(reqs)
+
+    now = run("ordinary-now")
+    monkeypatch.setattr(it, "_stop_if_refused", lambda *a, **k: None)
+    before = run("ordinary-before")
+    assert now[0] and now == before

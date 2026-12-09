@@ -746,3 +746,92 @@ def test_a_key_service_outage_tries_one_round_of_keys(
         _digest.sweep_external_digests()
     assert len(key_service.calls) == encryption.DEK_PREFETCH_CONCURRENCY + 1
     assert submitted == []
+
+
+# ── Each account read again before its request goes out ────────────────
+# The due check reads every account when the run begins; each account's
+# request goes out after the accounts before it were rendered and sent.
+# Each change is written as another request would write it (Core
+# statements, so the run's loaded User objects keep the values it began
+# with).
+
+def _set_none(user):
+    _db.session.execute(User.__table__.update()
+                        .where(User.__table__.c.id == user.id)
+                        .values(default_ai_usage="none"))
+
+
+def _delete_account(user):
+    from backend.models import UserDataPurge
+    now = datetime.utcnow()
+    _db.session.execute(UserDataPurge.__table__.insert().values(
+        user_id=user.id, source="self", scope="all", status="scheduled",
+        requested_at=now, scheduled_for=now + timedelta(days=30),
+        delete_account=True))
+    _db.session.execute(User.__table__.update()
+                        .where(User.__table__.c.id == user.id)
+                        .values(deleted_at=now))
+
+
+def _delete_content(user, when=None):
+    from backend.models import UserDataPurge
+    when = when or datetime.utcnow()
+    _db.session.execute(UserDataPurge.__table__.insert().values(
+        user_id=user.id, source="self", scope="hidden", status="scheduled",
+        requested_at=when, first_requested_at=when,
+        scheduled_for=when + timedelta(days=30), delete_account=False))
+
+
+def test_an_account_changed_after_the_due_check_is_not_sent(
+        app, monkeypatch):
+    """While the first account's list is rendered: its own content is
+    asked to be deleted, the second account is set to AI usage None, the
+    third account is deleted. None of the three is sent; the fourth is.
+    A fifth, whose "Delete all my content" came before the run, is sent:
+    the run reads only what is left (#590)."""
+    users = _accounts(5)
+    _delete_content(users[4], datetime.utcnow() - HOUR)
+    _db.session.commit()
+    submitted = dn._stub_batch_submit(monkeypatch)
+    real = _digest._render_digest_prompt
+
+    def render(uid):
+        out = real(uid)
+        if uid == users[0].id:
+            _delete_content(users[0])
+            _set_none(users[1])
+            _delete_account(users[2])
+        return out
+    monkeypatch.setattr(_digest, "_render_digest_prompt", render)
+
+    _digest.sweep_external_digests()
+
+    assert _sent_ids(submitted) == [users[3].id, users[4].id]
+    assert _job_user_ids() == [users[3].id, users[4].id]
+
+
+def test_an_ordinary_run_sends_the_same_requests_as_before(
+        app, monkeypatch):
+    """No account changes: the same requests, in the same order, as with
+    the accounts not read again before the send (the run before). Two
+    pairs of accounts with the same lists; the first pair is taken for
+    the night by the first run."""
+    import backend.tasks.profile_windows as pw
+
+    def run(tag):
+        users = [_night_account(f"{tag}{i}") for i in range(2)]
+        for i, user in enumerate(users):
+            _saved(user, f"page-{tag}{i}", datetime(2026, 12, 8, 1, 0))
+        submitted = dn._stub_batch_submit(monkeypatch)
+        _digest.sweep_external_digests()
+        names = {u.id: i for i, u in enumerate(users)}
+        return [(provider, repr(sorted(dict(
+                    r, custom_id=None, user_id=names[r["user_id"]])
+                    .items())).replace(tag, "TAG"))
+                for call in submitted for provider, reqs in call.items()
+                for r in reqs]
+
+    now = run("tagone")
+    monkeypatch.setattr(pw, "reading_refused", lambda *a, **k: None)
+    before = run("tagtwo")
+    assert len(now) == 2 and now == before
