@@ -494,6 +494,18 @@ def test_a_wrong_setting_refuses_to_boot(over, named):
     assert named in str(e.value)
 
 
+def test_the_config_defaults_are_the_checks_defaults(app, tts):
+    """One value per threshold: what production runs (config.py) is what
+    the checks were calibrated and tested with (CheckSettings)."""
+    from dataclasses import fields
+    from backend.utils.realtime_speech import CheckSettings
+    from_config = tts.realtime_check_settings(
+        {k: getattr(Config, k) for k in SETTING_KEYS})
+    defaults = CheckSettings()
+    for f in fields(CheckSettings):
+        assert getattr(from_config, f.name) == getattr(defaults, f.name), f.name
+
+
 def test_both_realtime_models_have_a_price_row():
     prices = Config.REALTIME_SPEECH_PRICING
     assert prices["gpt-realtime-2.1-mini"]["audio_output_per_mtok"] == 20.00

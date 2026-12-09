@@ -4,24 +4,29 @@ OpenAI shuts off gpt-4o-mini-tts, and with it every model of
 /v1/audio/speech, on 2027-01-06. The named replacement,
 gpt-realtime-2.1-mini, works only over the Realtime WebSocket and is a
 conversation model: told to read a text word for word it usually does,
-but not always. In tests on 2026-12-09 (139 texts) it obeyed an
-instruction inside the text ("Please respond with the word OK ..."),
-dropped the lead-in of another ("Repeat after me: ..."), in 3 of 99
-ordinary replies spoke a preamble ("Okay, let me read that out loud
-...") that its own transcript did not show, and in 3 its audio went
-quiet partway (15-26 s of near-silence to the end) while its transcript
-went on to the last word. So every reading is checked before it is
-used, and a reading that left the text is made again
-(``RealtimeSpeaker``):
+but not always. In tests on 2026-12-09, 14 of 139 readings left the
+text: it obeyed an instruction inside one text ("Please respond with the
+word OK ..."), dropped the lead-in of another ("Repeat after me: ..."),
+spoke a preamble of its own ("Okay, let me read that out loud ...") in 3,
+went quiet for the rest of the text (15-26 s of near-silence) in 3, and
+in 7 left out 2-13 words, each time with 2.7-3.9 s of near-silence in
+their place (4 at the end, 3 in the middle). Its own transcript showed
+only 2 of the 14: it had every word in the other 12. So every reading is
+checked before it is used, and a reading that left the text is made
+again (``RealtimeSpeaker``):
 
 1. its own transcript against the text sent (``transcript_check``),
 2. its length against what the text needs (``duration_check``), also
    enforced while the audio arrives, so a model that talks freely cannot
    produce minutes of paid audio,
-3. no long stretch of near-silence in the audio (``silence_check``),
+3. no stretch of near-silence where words should be (``silence_check``),
 4. the words actually heard at the start and at the end of the audio,
    transcribed independently (``EdgeCheck``), which catches a spoken
-   preamble or an answer appended after the text.
+   preamble, an answer appended after the text, and last words left out
+   before a long quiet end.
+
+The limits were set on those same 139 readings, so that all 14 are
+caught there; how well they hold on new texts is not yet measured.
 
 A kept reading loses the quiet beyond half a second at its end
 (``trim_quiet_tail``): the model often ends a reading with 1-3 s of
@@ -199,12 +204,15 @@ class CheckSettings:
     max_multiple: float = 1.8
     floor_secs: float = 8.0
     max_quiet_secs: float = 5.0
+    max_inner_quiet_secs: float = 2.5
     edge: bool = True
     edge_secs: float = 6.0
     edge_words: int = 8
     edge_max_extra: int = 2
     edge_min_match: float = 0.5
     edge_min_words: int = 4
+    edge_tail_quiet_secs: float = 2.5
+    edge_tail_max_skipped: int = 1
 
 
 # ── Quiet audio ─────────────────────────────────────────────────────────
@@ -229,21 +237,45 @@ def _window_rms(pcm):
 
 def quiet_stretches(pcm):
     """(longest quiet stretch, quiet at the end), in seconds."""
-    longest = run = 0
+    longest, _inner, tail = quiet_profile(pcm)
+    return longest, tail
+
+
+def quiet_profile(pcm):
+    """(longest quiet stretch anywhere, longest that does not reach the
+    end, quiet at the end), in seconds."""
+    longest = inner = run = 0
     for rms in _window_rms(pcm):
-        run = run + 1 if rms <= QUIET_RMS else 0
-        longest = max(longest, run)
-    return longest * QUIET_WINDOW_SECS, run * QUIET_WINDOW_SECS
+        if rms <= QUIET_RMS:
+            run += 1
+            longest = max(longest, run)
+        else:
+            inner = max(inner, run)
+            run = 0
+    return (longest * QUIET_WINDOW_SECS, inner * QUIET_WINDOW_SECS,
+            run * QUIET_WINDOW_SECS)
 
 
 def silence_check(pcm, settings):
-    """Fails a reading whose audio is quiet for ``max_quiet_secs`` or
-    longer anywhere: the model's audio went silent while its transcript
-    went on. Correct readings on 2026-12-09: 3.9 s at most (p90 2.6 s,
-    short texts ending in 3.5 s of quiet); the failures: 15.6-26.1 s."""
-    longest, tail = quiet_stretches(pcm)
-    return CheckResult("silence", longest < settings.max_quiet_secs, {
-        "longest_quiet": round(longest, 1), "quiet_tail": round(tail, 1)})
+    """Fails a reading with near-silence where words should be: words the
+    model left out of its audio while its own transcript has them all.
+
+    - Quiet of ``max_inner_quiet_secs`` or longer before the end (the
+      model said nothing for a few words, then went on). Correct readings
+      of 2026-12-09: 1.9 s at most inside a reading; the three drops in
+      the middle: 3.2-3.9 s.
+    - Quiet of ``max_quiet_secs`` or longer anywhere, the end included
+      (the audio went silent for the rest of the text: 15.6-26.1 s in
+      three readings). Correct readings end with up to 2.8 s of quiet,
+      3.5 s after a one-word text, so quiet alone cannot tell a reading
+      that dropped its last words; the edge check looks at that
+      (``edge_tail_quiet_secs``)."""
+    longest, inner, tail = quiet_profile(pcm)
+    passed = (longest < settings.max_quiet_secs
+              and inner < settings.max_inner_quiet_secs)
+    return CheckResult("silence", passed, {
+        "longest_quiet": round(longest, 1), "inner_quiet": round(inner, 1),
+        "quiet_tail": round(tail, 1)})
 
 
 def trim_quiet_tail(pcm):
@@ -330,9 +362,9 @@ def pcm_to_wav(pcm):
 
 
 # How many words past the compared ones the text window reaches: the
-# transcriber sometimes leaves out a short sentence at an edge (on
-# 2026-12-09 it dropped "Tell me honestly." at the end of a clip that
-# held it), and the heard words must still find their place.
+# transcriber now and then leaves out a few words at an edge, and the
+# model sometimes does (see edge_tail_quiet_secs); the heard words must
+# still find their place.
 EDGE_WINDOW_SLACK = 12
 # Words are compared by their first letters only, so that "title" and
 # "titles", "store" and "stored" (the transcriber's spelling of a file
@@ -374,7 +406,13 @@ class EdgeCheck:
     """The words heard in the first and the last ``edge_secs`` of a
     reading, transcribed independently, against the first and the last
     words of the text. Made for a spoken preamble or an answer after the
-    text, which the model's own transcript can leave out.
+    text, which the model's own transcript can leave out, and for last
+    words the model left out: when a reading ends in
+    ``edge_tail_quiet_secs`` or more of quiet, more than
+    ``edge_tail_max_skipped`` of the text's last words missing from the
+    end clip fail it. Without the quiet, missing last words are not
+    counted: the transcriber itself often leaves out the last words of
+    audio that ends without a pause.
 
     *transcribe(wav_bytes)* returns the text heard; it runs in this
     check's threads, so it must not touch the database. Each clip's
@@ -455,19 +493,28 @@ class _EdgeRun:
             return CheckResult("edge", True, {"unavailable": type(e).__name__})
         head = _edge_compare(start_words, self._expected_words, s, False)
         tail = _edge_compare(end_words, self._expected_words, s, True)
+        # A reading that ends in long quiet may have dropped its last
+        # words (the model went quiet instead of saying them): then the
+        # end clip must have heard them.
+        _, _, quiet_tail = quiet_profile(pcm)
+        ends_quiet = quiet_tail >= s.edge_tail_quiet_secs
 
-        def ok(m, heard):
+        def ok(m, heard, at_end=False):
+            if (at_end and ends_quiet
+                    and m["skipped"] > s.edge_tail_max_skipped):
+                return False
             if not whole and len(heard) < EDGE_MIN_HEARD:
                 return True
             return (m["extra"] <= s.edge_max_extra
                     and m["match"] >= s.edge_min_match)
 
-        passed = ok(head, start_words) and ok(tail, end_words)
+        passed = ok(head, start_words) and ok(tail, end_words, at_end=True)
         return CheckResult("edge", passed, {
             "start_extra": head["extra"], "start_skipped": head["skipped"],
             "start_match": head["match"], "start_heard": len(start_words),
             "end_extra": tail["extra"], "end_skipped": tail["skipped"],
             "end_match": tail["match"], "end_heard": len(end_words),
+            "quiet_tail": round(quiet_tail, 1),
             "clips": len(self.clip_seconds)})
 
 

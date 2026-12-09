@@ -277,6 +277,32 @@ def test_audio_that_goes_quiet_is_made_again():
     assert not rejected[-1].passed
 
 
+def test_words_left_out_in_the_middle_are_heard_as_quiet():
+    """Seen on 2026-12-09 in 3 of 139 readings: a few words replaced by
+    3.2-3.9 s of near-silence, the model's transcript complete. Correct
+    readings pause at most 1.9 s inside."""
+    pcm = speech_pcm(3) + quiet(3.2) + speech_pcm(4)
+    server = FakeServer(reading_events(pcm, TEXT), good())
+    sp = speaker(server)
+    sp.speak(TEXT)
+    silence = sp.billed[0][0].checks[-1]
+    assert silence.check == "silence" and not silence.passed
+    assert silence.metrics["inner_quiet"] == pytest.approx(3.2, abs=0.11)
+
+
+def test_a_pause_inside_a_reading_is_kept():
+    pcm = speech_pcm(3) + quiet(1.9) + speech_pcm(4)
+    sp = speaker(FakeServer(reading_events(pcm, TEXT)))
+    sp.speak(TEXT)
+    assert [accepted for _, accepted in sp.billed] == [True]
+
+
+def test_quiet_before_the_first_word_counts_as_inside():
+    pcm = quiet(3) + speech_pcm(6)
+    result = rs.silence_check(pcm, SETTINGS)
+    assert not result.passed and result.metrics["inner_quiet"] >= 2.9
+
+
 def test_a_kept_reading_loses_the_quiet_at_its_end():
     pcm = speech_pcm(7) + quiet(3)
     sp = speaker(FakeServer(reading_events(pcm, TEXT)))
@@ -540,6 +566,35 @@ def test_an_answer_appended_is_heard_at_the_end():
         sp.speak(LONG)
     edge = sp.billed[0][0].checks[-1]
     assert edge.metrics["end_extra"] > SETTINGS.edge_max_extra
+
+
+DROPPED_END = TEXT.rsplit(" ", 2)[0]       # "... when you did start"
+
+
+def test_last_words_left_out_before_long_quiet_are_made_again():
+    """Seen on 2026-12-09 in 4 of 139 readings: the last 2-4 words
+    replaced by 2.7-3.5 s of quiet, the model's transcript complete."""
+    pcm = speech_pcm(7) + quiet(3.0)
+    transcriber = Transcriber([DROPPED_END, TEXT], "")
+    server = FakeServer(reading_events(pcm, TEXT), reading_events(pcm, TEXT))
+    sp = edge_speaker(server, transcriber)
+    sp.speak(TEXT)
+    assert [accepted for _, accepted in sp.billed] == [False, True]
+    edge = sp.billed[0][0].checks[-1]
+    assert edge.check == "edge" and not edge.passed
+    assert edge.metrics["end_skipped"] == 2
+    assert edge.metrics["quiet_tail"] == pytest.approx(3.0, abs=0.11)
+
+
+def test_last_words_the_transcriber_missed_without_quiet_are_not_counted():
+    """Audio that ends without a pause often loses its last words in the
+    transcriber; without the long quiet that is not held against it."""
+    pcm = speech_pcm(9) + quiet(0.8)
+    sp = edge_speaker(FakeServer(reading_events(pcm, TEXT)),
+                      Transcriber(DROPPED_END, ""))
+    reading = sp.speak(TEXT)
+    assert reading.checks[-1].passed
+    assert reading.checks[-1].metrics["end_skipped"] == 2
 
 
 def test_a_short_reading_is_checked_as_one_clip():

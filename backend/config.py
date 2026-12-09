@@ -617,15 +617,18 @@ class Config:
     TTS_REALTIME_VOICE = (os.environ.get("TTS_REALTIME_VOICE")
                           or "alloy").strip().lower()
     # INTRODUCED HEURISTICS (#848), the realtime engine's checks of each
-    # reading (utils/realtime_speech.py), from 154 readings by
-    # gpt-realtime-2.1-mini on 2026-12-09:
+    # reading (utils/realtime_speech.py), set on 139 readings by
+    # gpt-realtime-2.1-mini on 2026-12-09, the same readings they were
+    # then measured on. The defaults equal utils/realtime_speech
+    # .CheckSettings' (a test keeps them so).
     # - A part is made again when a check fails, at most this many more
     #   times; then it fails as a failed speech call does.
     TTS_READ_CHECK_RETRIES = int(float_from_env("TTS_READ_CHECK_RETRIES", 2))
     # - Own transcript against the text: difflib ratio of the words at
     #   least this (correct readings: 0.968 or more), and no run of this
     #   many words added, left out or replaced (correct readings: 3 at
-    #   most).
+    #   most). It cannot see words left out of the audio alone: the
+    #   model's transcript then still has them.
     TTS_READ_CHECK_MIN_RATIO = float_from_env("TTS_READ_CHECK_MIN_RATIO", 0.9)
     TTS_READ_CHECK_MAX_RUN = int(float_from_env("TTS_READ_CHECK_MAX_RUN", 6))
     # - Duration: expected seconds = (speakable characters + 4 per digit)
@@ -642,12 +645,24 @@ class Config:
         "TTS_READ_CHECK_MAX_MULTIPLE", 1.8)
     TTS_READ_CHECK_FLOOR_SECS = float_from_env(
         "TTS_READ_CHECK_FLOOR_SECS", 8.0)
+    # - Silence (100 ms windows at RMS 1,000 or less): quiet of 2.5 s or
+    #   more before the end of a reading (correct readings: 1.9 s at
+    #   most; words dropped in the middle: 3.2-3.9 s), or of 5 s or more
+    #   anywhere (audio that went silent for the rest: 15.6-26.1 s).
+    TTS_READ_CHECK_MAX_INNER_QUIET_SECS = float_from_env(
+        "TTS_READ_CHECK_MAX_INNER_QUIET_SECS", 2.5)
+    TTS_READ_CHECK_MAX_QUIET_SECS = float_from_env(
+        "TTS_READ_CHECK_MAX_QUIET_SECS", 5.0)
     # - Edge check: the first and the last 6 s of each reading are
     #   transcribed (the transcription model the app uses, about $0.0012
     #   a part) and the first 8 words heard compared with the text's
     #   first words (the last 8 with its last): more than 2 words heard
-    #   before the text begins (or after it ends), or fewer than 60 % of
+    #   before the text begins (or after it ends), or fewer than 50 % of
     #   the heard words found in the text, and the part is made again.
+    #   A reading that ends in 2.5 s or more of quiet also fails when the
+    #   end clip did not hear more than 1 of the text's last words (the
+    #   model dropped them; without the quiet the transcriber's own habit
+    #   of leaving out final words would reject good readings).
     #   Texts under 4 words are not edge-checked. "false" turns it off.
     TTS_READ_CHECK_EDGE = _on_unless_off("TTS_READ_CHECK_EDGE")
     TTS_READ_CHECK_EDGE_SECS = float_from_env("TTS_READ_CHECK_EDGE_SECS", 6.0)
@@ -656,9 +671,13 @@ class Config:
     TTS_READ_CHECK_EDGE_MAX_EXTRA = int(float_from_env(
         "TTS_READ_CHECK_EDGE_MAX_EXTRA", 2))
     TTS_READ_CHECK_EDGE_MIN_MATCH = float_from_env(
-        "TTS_READ_CHECK_EDGE_MIN_MATCH", 0.6)
+        "TTS_READ_CHECK_EDGE_MIN_MATCH", 0.5)
     TTS_READ_CHECK_EDGE_MIN_WORDS = int(float_from_env(
         "TTS_READ_CHECK_EDGE_MIN_WORDS", 4))
+    TTS_READ_CHECK_EDGE_TAIL_QUIET_SECS = float_from_env(
+        "TTS_READ_CHECK_EDGE_TAIL_QUIET_SECS", 2.5)
+    TTS_READ_CHECK_EDGE_TAIL_MAX_SKIPPED = int(float_from_env(
+        "TTS_READ_CHECK_EDGE_TAIL_MAX_SKIPPED", 1))
 
     # --- Voice reply waits for its cache pre-warm (#187) ---
     # A voice reply that had an Anthropic cache pre-warm sent for it waits

@@ -944,10 +944,15 @@ typo shows as a failed deploy rather than as failing speech.
 
 ### Switching production
 
-1. Listen first: on staging or locally, set `TTS_ENGINE=realtime` and the
-   voice, restart, and play a few replies, a profile and a voice turn. The
-   local images need the `websockets` package from the lock: `make
-   dev-build` once (`docs/LOCAL-DEV.md`).
+1. Listen first, on staging: set `TTS_ENGINE=realtime` and the voice,
+   restart, and play to the end, listening for missing words and sentence
+   endings:
+   - one long reply (several parts of up to 4,096 characters),
+   - one reply in Slovak,
+   - a profile and a voice turn.
+
+   Locally works too; the local images need the `websockets` package from
+   the lock: `make dev-build` once (`docs/LOCAL-DEV.md`).
 2. Add to the server's environment file:
 
    ```bash
@@ -973,9 +978,13 @@ typo shows as a failed deploy rather than as failing speech.
 
    `request_ref` is `None` for a kept reading, `speech:rejected` for a
    reading that failed a check and was made again (paid all the same),
-   `speech:check` for the check's transcription. Expect about 3-6 % of
-   parts made again on `gpt-realtime-2.1-mini`. Sentry gets a warning
+   `speech:check` for the check's transcription. Expect about 10 % of
+   parts made again on `gpt-realtime-2.1-mini` (14 of 139 test readings
+   left the text), far fewer on `gpt-realtime-2.1`. Sentry gets a warning
    `Speech reading rejected: <check>` for each.
+5. In the first days, listen to replies to the end for missing words or a
+   missing sentence ending: the checks were set on the same 139 readings
+   they catch, so a kind of departure not seen there can still play.
 
 What changes for stored audio: nothing. Complete audio is served from its
 files whatever the engine. A run that stopped halfway and is retried after
