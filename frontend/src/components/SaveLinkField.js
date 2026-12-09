@@ -5,9 +5,28 @@ import useSubmitShortcut from '../hooks/useSubmitShortcut';
 
 // What the person reads after a save (the iPhone app says the same).
 export const SAVED_MESSAGE = 'Saved';
-export const SAVED_WITHOUT_TEXT_MESSAGE =
-  'Saved the link. Loore could not read this page; open it to paste the text.';
+const TWEET_SOURCES = ['twitter_bookmark', 'twitter_like', 'community_archive'];
+const what = (tweet) => (tweet ? 'tweet' : 'page');
+export const savedWithoutTextMessage = (tweet = false) =>
+  `Saved the link. Loore could not read this ${what(tweet)}; open it to paste the text.`;
+export const SAVED_WITHOUT_TEXT_MESSAGE = savedWithoutTextMessage(false);
 export const ALREADY_SAVED_MESSAGE = 'Already in your references';
+// Saved before, without text, and the text is in now.
+export const TEXT_FILLED_MESSAGE = 'Saved. The text is in now.';
+export const stillWithoutTextMessage = (tweet = false) =>
+  `Already in your references. Loore still could not read this ${what(tweet)}; open it to paste the text.`;
+
+/** The toast for a save's answer, and how long it shows. */
+export function saveToast(data) {
+  const tweet = TWEET_SOURCES.includes(data.source);
+  if (data.created) {
+    return data.text_missing
+      ? [savedWithoutTextMessage(tweet), 6000] : [SAVED_MESSAGE, 3000];
+  }
+  if (data.text_missing) return [stillWithoutTextMessage(tweet), 6000];
+  if (data.updated) return [TEXT_FILLED_MESSAGE, 3000];
+  return [ALREADY_SAVED_MESSAGE, 3000];
+}
 export const UNREACHABLE_MESSAGE = 'Loore could not be reached. Try again.';
 export const X_BOOKMARKS_NOTE =
   'For tweets, bookmarking on X also works: bookmarks come in every night.';
@@ -116,13 +135,11 @@ function SaveLinkField({ initialUrl = '', onSaved, onAlreadySaved }) {
       .then((res) => {
         const data = res.data || {};
         setUrl('');
+        addToast(...saveToast(data));
         if (data.created) {
-          addToast(data.text_missing ? SAVED_WITHOUT_TEXT_MESSAGE : SAVED_MESSAGE,
-            data.text_missing ? 6000 : 3000);
           if (onSaved) onSaved(data.item, data);
-        } else {
-          addToast(ALREADY_SAVED_MESSAGE, 3000);
-          if (onAlreadySaved) onAlreadySaved(data.item, data);
+        } else if (onAlreadySaved) {
+          onAlreadySaved(data.item, data);
         }
       })
       .catch((err) => {

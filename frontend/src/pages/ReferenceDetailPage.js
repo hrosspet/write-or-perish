@@ -37,6 +37,7 @@ const SOURCE_GLYPH = {
 // Shown in place of the text of a reference that has none (a link Save a
 // link kept when Loore could not read the page).
 export const TEXT_MISSING_NOTE = 'Loore could not read this page.';
+export const TWEET_TEXT_MISSING_NOTE = 'Loore could not read this tweet.';
 
 // The SpeakerIcon button at the end of the byline: a larger tap target
 // than the glyph (10 px above and below, 8 px each side). The wrapper's
@@ -375,7 +376,7 @@ function ReferenceDetailPage() {
             fontFamily: 'var(--sans)', fontSize: '0.9rem', fontWeight: 300,
             lineHeight: 1.6, color: 'var(--text-muted)', margin: '10px 0',
           }}>
-            {TEXT_MISSING_NOTE}{' '}
+            {referenceKind(item) === 'tweet' ? TWEET_TEXT_MISSING_NOTE : TEXT_MISSING_NOTE}{' '}
             <button
               type="button"
               onClick={() => setEditing(true)}

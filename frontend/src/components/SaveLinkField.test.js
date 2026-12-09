@@ -90,9 +90,28 @@ test('a link already saved says so and hands the reference over', async () => {
 });
 
 test.each([
+  [{ created: true, text_missing: true, source: 'twitter_bookmark' },
+    'Saved the link. Loore could not read this tweet; open it to paste the text.'],
+  [{ created: false, updated: true, text_missing: false, source: 'web_clip' },
+    'Saved. The text is in now.'],
+  [{ created: false, updated: false, text_missing: true, source: 'web_clip' },
+    'Already in your references. Loore still could not read this page; open it to paste the text.'],
+  [{ created: false, updated: false, text_missing: true, source: 'twitter_bookmark' },
+    'Already in your references. Loore still could not read this tweet; open it to paste the text.'],
+])('saving again or a tweet says what happened (%#)', async (answer, toast) => {
+  api.post.mockResolvedValue({ data: { id: 7, item, ...answer } });
+  render(<SaveLinkField />);
+  type(LINK);
+  submit();
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(toast, expect.any(Number)));
+});
+
+test.each([
   ['not_a_link', 'That is not a link. Paste an address that starts with https://.'],
-  ['private_address', 'That address is on a private network. Loore opens public pages only.'],
+  ['not_public', 'Loore could not open that address as a public web page. Check the link.'],
   ['too_many_clips', 'You saved many pages today. Please try again tomorrow'],
+  ['save_in_progress', 'A link is still being saved. Try again in a moment.'],
+  ['busy', 'Loore is busy saving other links. Try again in a moment.'],
 ])('a refusal (%s) stays under the field until the link changes', async (code, error) => {
   api.post.mockRejectedValue({ response: { status: 400, data: { code, error } } });
   render(<SaveLinkField />);

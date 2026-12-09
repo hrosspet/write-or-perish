@@ -286,6 +286,12 @@ test('a link saved without its text says so and opens the editor to paste it', a
   expect(screen.getByPlaceholderText('Title')).toHaveValue('A paid article');
 });
 
+test('a tweet saved without its text says "this tweet"', async () => {
+  show({ ...tweet, source: 'twitter_bookmark', title: 'Tweet by @miraokafor', content: '' });
+  expect(await screen.findByTestId('reference-text-missing'))
+    .toHaveTextContent('Loore could not read this tweet.');
+});
+
 test('the kebab keeps Open source, Edit and Delete', async () => {
   show(page);
   fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
