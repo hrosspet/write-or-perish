@@ -363,7 +363,7 @@ def _load_prompt(name, user_id=None):
 def _call_llm_with_retries(self, model_id, prompt_text, user_id,
                             api_keys, progress_base=50,
                             status_label='Generating profile',
-                            max_tokens=None):
+                            max_tokens=None, before_send=None):
     """Call LLM with retry logic for prompt-too-long errors.
 
     Before the first call, the prompt is counted (LLMProvider.count_tokens
@@ -372,6 +372,9 @@ def _call_llm_with_retries(self, model_id, prompt_text, user_id,
     reject round-trips. The truncation is the same proportional string cut
     the reject branch performs; that branch stays as the backstop for
     count drift.
+
+    ``before_send``: called before each token count and each call (the
+    prompt goes to the provider); it raises to stop (``check_run_account``).
 
     Returns (response_dict, profile_text, input_tokens, output_tokens).
     """
@@ -383,6 +386,8 @@ def _call_llm_with_retries(self, model_id, prompt_text, user_id,
     for _ in range(3):
         if not model_cfg:
             break
+        if before_send is not None:
+            before_send()
         real = LLMProvider.count_tokens(
             model_id, [{"role": "user", "content": [
                 {"type": "text", "text": prompt_text}]}], api_keys)
@@ -406,6 +411,8 @@ def _call_llm_with_retries(self, model_id, prompt_text, user_id,
             'status': status_label
         })
 
+        if before_send is not None:
+            before_send()
         try:
             # One-shot: the next step's prompt carries this one's
             # result, so no request starts with this prompt (#803).
@@ -446,6 +453,74 @@ def profile_read_started():
         yield
     finally:
         _profile_read_at.reset(token)
+
+
+# How many times a synchronous run renders a chunk again because an entry
+# in it changed after its render (_chunked_profile_loop); past it the run
+# ends unsent and the next scheduled run goes on. Introduced heuristic: a
+# bound, so entries that keep changing cannot keep a run rendering.
+CHUNK_RERENDERS = 2
+
+
+class _ChunkChanged(Exception):
+    """An entry of the chunk about to be counted or sent changed after its
+    render so that it may no longer be read (_chunked_profile_loop)."""
+
+
+class ProfileRunStopped(Exception):
+    """The account, read again before a step of a synchronous profile run
+    (``check_run_account``) or after its call returned
+    (``_drop_if_refused_after_call``), stops the run: nothing more of it
+    goes out. The versions saved before the stop stay; the next scheduled
+    run (check_pending_profile_updates) plans from them under the
+    account's rules as they are then."""
+
+
+def check_run_account(user, model_id):
+    """The synchronous run's account, read again from the database before
+    each token count and each call of the run (a run renders, counts and
+    calls chunk after chunk, minutes on a large corpus), as the window
+    build reads it before each step (profile_windows._Submission
+    .may_go_on). Raises ProfileRunStopped when its writing may no longer
+    be read from the time the run began reading (``profile_read_started``;
+    profile_windows.reading_refused: the account gone, deleted or on hold,
+    a "Delete all my content" requested since, AI usage None), or when the
+    account's chat model is now another provider's than the run's model:
+    a user's model is theirs, so nothing more goes to the provider the run
+    began with, and the next run is dispatched on the provider the person
+    chose (maybe_trigger_profile_update reads default_model_for then). A
+    run that began after "Delete all my content" reads only what the
+    account wrote since, and goes on (#590)."""
+    from backend.tasks import profile_windows
+    row = profile_windows._account_now(user.id)
+    why = profile_windows.reading_refused(user, _profile_read_at.get(),
+                                          row=row)
+    if why is None:
+        own = profile_windows._provider_of(model_id)
+        now = profile_windows.provider_now(user, row=row)
+        if now != own:
+            why = f"the account's provider is now {now}, not {own}"
+    if why is not None:
+        raise ProfileRunStopped(f"user {user.id}: {why}")
+
+
+def _drop_if_refused_after_call(user, model_id, response, job):
+    """After a step's call returned: when the account's writing may no
+    longer be read (``check_run_account``'s first part: a deletion or AI
+    usage None that landed while the call ran), nothing of the output is
+    saved or sent on; its cost row is written (the call was billed) and
+    the run stops, as the window build's collector drops such a result.
+    A change of provider while the call ran keeps the output: the call
+    went to the provider the person had chosen when it was sent (as a
+    batch already sent stays, #599), and the next step's check stops the
+    run."""
+    from backend.tasks import profile_windows
+    why = profile_windows.reading_refused(user, _profile_read_at.get())
+    if why is None:
+        return
+    _add_profile_cost_log(user, model_id, response)
+    db.session.commit()
+    raise ProfileRunStopped(f"user {user.id}: {job} not saved: {why}")
 
 
 def _save_profile(user, model_id, profile_text, response,
@@ -1027,12 +1102,14 @@ def _do_merge(self, user, model_id, base, version, api_keys):
     messages = build_merge_messages(user.id, base, version)
     if base_moved(user.id, base.id):
         raise ProfileBaseMoved(f"user {user.id}: merge")
+    check_run_account(user, model_id)
     self.update_state(state='PROGRESS', meta={
         'progress': 85, 'status': 'Merging your own version'
     })
     # One-shot: ends with the integration prompt (#803).
     response = LLMProvider.get_completion(model_id, messages, api_keys,
                                           user_id=user.id, one_shot=True)
+    _drop_if_refused_after_call(user, model_id, response, "merge")
     refuse_truncated_profile(user, model_id, response, "merge")
     _discard_if_base_moved(user, model_id, base.id, response, "merge")
     return response["content"], save_merge(
@@ -1620,6 +1697,13 @@ def update_user_profile(self, user_id: int, model_id: str,
             except ReadBeforeDeletion:
                 logger.info("User %s: content deleted during the profile "
                             "update; nothing saved from it", user_id)
+                return None
+            except ProfileRunStopped as e:
+                # The account read again before a step: nothing more of the
+                # run went out. The versions saved before stay; the next
+                # scheduled run plans from them under the account's rules
+                # then (after a change of provider, on the new one).
+                logger.info("Profile run stopped: %s", e)
                 return None
             except ProfileBaseMoved:
                 # The versions saved before the step stay; the next scheduled
@@ -2327,6 +2411,7 @@ def _do_integration(self, user, model_id, last_iterative_profile_id,
     # version the profile page shows, without the edit (#183).
     if base_moved(user.id, last_iterative_profile_id):
         raise ProfileBaseMoved(f"user {user.id}: integration")
+    check_run_account(user, model_id)
 
     self.update_state(state='PROGRESS', meta={
         'progress': 90, 'status': 'Integrating profile versions'
@@ -2335,6 +2420,7 @@ def _do_integration(self, user, model_id, last_iterative_profile_id,
     # One-shot: ends with the integration prompt (#803).
     response = LLMProvider.get_completion(model_id, messages, api_keys,
                                           user_id=user.id, one_shot=True)
+    _drop_if_refused_after_call(user, model_id, response, "integration")
     refuse_truncated_profile(user, model_id, response, "integration")
     _discard_if_base_moved(user, model_id, last_iterative_profile_id,
                            response, "integration")
@@ -2408,7 +2494,8 @@ def render_profile_window(user, units, cutoff, until=None, scope=None):
 
 
 def build_fitted_chunk(user, model_id, api_keys, input_cap, cutoff, budget,
-                       remaining_units, prompt_fn, until=None):
+                       remaining_units, prompt_fn, until=None,
+                       before_count=None):
     """Render the next window at ``budget`` units and its prompt, count the
     prompt (free and exact on Anthropic, tiktoken on OpenAI) and, while it
     exceeds ``input_cap``, shrink the window by the measured ratio and
@@ -2417,7 +2504,9 @@ def build_fitted_chunk(user, model_id, api_keys, input_cap, cutoff, budget,
     nothing renders after the cutoff. A window still over the cap after
     the sizing rounds is returned anyway: both callers keep a call-time
     backstop (the pre-call truncation in _call_llm_with_retries; the
-    failed-item machinery in the batch poller)."""
+    failed-item machinery in the batch poller). ``before_count``: called
+    with the rendered chunk after each render, before its token count (the
+    prompt goes to the provider); it raises to stop."""
     from flask import current_app
     from backend.llm_providers import fit_by_count
 
@@ -2428,6 +2517,8 @@ def build_fitted_chunk(user, model_id, api_keys, input_cap, cutoff, budget,
         if not chunk or not chunk.get("content"):
             return None
         prompt = prompt_fn(chunk)
+        if before_count is not None:
+            before_count(chunk)
         return _messages_for(prompt), chunk, prompt
 
     built, _budget, _real = fit_by_count(
@@ -2461,6 +2552,15 @@ def _chunked_profile_loop(self, user, model_id, update_template,
     everything. Nothing is deferred to "the next update cycle" — a
     pre-filled corpus never gets one.
 
+    The account is read again before each token count and each call
+    (``check_run_account``) and after each call (``_drop_if_refused_after
+    _call``): after a deletion or AI usage None nothing more goes out and
+    nothing more is saved, after a change of provider nothing more goes to
+    the old one (ProfileRunStopped). A chunk holding an entry that changed
+    after its render so that it may no longer be read
+    (profile_windows.changed_windows) is rendered again, at most
+    CHUNK_RERENDERS times in a run.
+
     Args:
         first_chunk_prompt_fn: Optional callable(chunk) -> prompt string
             for the first chunk (from-scratch generation). If None,
@@ -2474,6 +2574,7 @@ def _chunked_profile_loop(self, user, model_id, update_template,
         (current_profile_id, chunk_num, cumulative_units)
     """
     from flask import current_app
+    from backend.tasks.profile_windows import changed_windows
     model_cfg = current_app.config.get(
         "SUPPORTED_MODELS", {}).get(model_id) or {}
     input_cap = model_input_cap(model_cfg, max_output_tokens)
@@ -2485,6 +2586,7 @@ def _chunked_profile_loop(self, user, model_id, update_template,
     current_cutoff = initial_cutoff
     chunk_num = 0
     saved = None   # the version saved by the previous iteration
+    rerenders = 0  # chunks rendered again after an entry changed
 
     while True:
         # After a saved chunk, go on only over data that existed when its
@@ -2538,22 +2640,51 @@ def _chunked_profile_loop(self, user, model_id, update_template,
                 cumulative_units, chunk, cumulative_origin_stats)
 
         rendered_at = datetime.utcnow()
-        fitted = build_fitted_chunk(
-            user, model_id, api_keys, input_cap, current_cutoff, budget,
-            remaining, _prompt_for)
-        if fitted is None:
-            break
-        chunk, prompt = fitted
+
+        def step_check(chunk):
+            # Before each token count and each call of this chunk: the
+            # account (check_run_account), then the chunk's entries.
+            check_run_account(user, model_id)
+            if changed_windows(user.id, [(chunk.get("node_ids"),
+                                          rendered_at)])[0]:
+                raise _ChunkChanged()
+
+        try:
+            fitted = build_fitted_chunk(
+                user, model_id, api_keys, input_cap, current_cutoff, budget,
+                remaining, _prompt_for, before_count=step_check)
+            if fitted is None:
+                break
+            chunk, prompt = fitted
+            response = _call_llm_with_retries(
+                self, model_id, prompt, user.id, api_keys,
+                progress_base=progress,
+                status_label=f'{status_prefix}: Chunk {chunk_num + 1}',
+                max_tokens=max_output_tokens,
+                before_send=lambda: step_check(chunk),
+            )
+        except _ChunkChanged:
+            # An entry of the chunk was marked None, deleted or made
+            # private after the render: the chunk is not sent; the next
+            # pass of the loop plans and renders it again without it.
+            rerenders += 1
+            if rerenders > CHUNK_RERENDERS:
+                logger.warning(
+                    "User %s: entries of chunk %d kept changing after its "
+                    "render; the run ends unsent, the next scheduled run "
+                    "goes on", user.id, chunk_num + 1)
+                raise ProfileRunStopped(
+                    f"user {user.id}: chunk {chunk_num + 1} kept changing")
+            logger.info("User %s: an entry of chunk %d changed after its "
+                        "render; rendering it again", user.id, chunk_num + 1)
+            continue
         chunk_num += 1
         chunk_units = chunk["unit_count"]
         latest_ts = chunk["latest_node_created_at"]
-
-        response = _call_llm_with_retries(
-            self, model_id, prompt, user.id, api_keys,
-            progress_base=progress,
-            status_label=f'{status_prefix}: Chunk {chunk_num}',
-            max_tokens=max_output_tokens,
-        )
+        # A deletion or AI usage None that landed while the call ran: the
+        # output is not saved, its cost is (ProfileRunStopped).
+        _drop_if_refused_after_call(user, model_id, response,
+                                    f"chunk {chunk_num}")
         # A cut-off chunk (empty or partial) ends the run here, before it
         # can become the base of the next chunk; the chunks saved so far
         # stay (#368).
