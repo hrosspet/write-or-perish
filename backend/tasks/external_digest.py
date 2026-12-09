@@ -1019,10 +1019,15 @@ def _job_outcome(job, listed, keys):
     shows as still running costs no call of its own; an ended one is
     read from the listing's object (its results still fetched); one the
     listing does not show is retrieved on its own, as before."""
+    from backend.utils.user_purge import cancel_requested
     batch = listed.get(job.batch_id)
     if batch is not None and not batch_ended(job.provider_key, batch):
         return {}, {job.provider_key: job.batch_id}
     known = {"known": {job.batch_id: batch}} if batch is not None else {}
+    if cancel_requested(job):
+        # A batch Loore asked to cancel ends with requests that never
+        # ran: expected, so not logged as an error.
+        known["cancelled"] = {job.batch_id}
     try:
         results, still_pending, _ = batch_check_and_collect(
             {job.provider_key: job.batch_id}, keys, **known)
@@ -1037,7 +1042,10 @@ def _job_outcome(job, listed, keys):
 
 def _collect_digest_batches():
     """Core of the collector (plain function so tests can call it
-    without the Celery machinery)."""
+    without the Celery machinery). An item of a batch Loore asked to
+    cancel (user_purge.CANCEL_MARK) that has no result never ran: no
+    failure is logged for it."""
+    from backend.utils.user_purge import CANCEL_MARK
     now = datetime.utcnow()
     jobs = ExternalDigestBatchJob.query.filter_by(status="pending").all()
     settled = _settled_submitting(now)
@@ -1102,6 +1110,14 @@ def _collect_digest_batches():
                 _log_empty_digest_cost(
                     item["user_id"], item["model_id"], result, batch=True)
             user = User.query.get(item["user_id"]) if digest_text else None
+            if result is None and item.get(CANCEL_MARK):
+                # Loore cancelled the batch before the item ran (its
+                # account's writing could no longer be read): no failure.
+                logger.info(
+                    "External-digest item %s of batch %s never ran: the "
+                    "batch was cancelled by Loore", item["custom_id"],
+                    job.batch_id)
+                continue
             if user is None:
                 logger.warning(
                     "External-digest item %s of batch %s yielded no "
