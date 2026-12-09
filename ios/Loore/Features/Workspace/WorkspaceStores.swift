@@ -27,10 +27,11 @@ final class ArtifactsStore {
             // it: fetch once more rather than bring the bubble back.
             for _ in 0..<2 {
                 let deletesBefore = deletes
+                let editsBefore = localEdits
                 do {
                     let list: ArtifactList = try await api.get(APIPath.artifacts)
                     if deletes != deletesBefore { continue }
-                    artifacts = list.artifacts
+                    artifacts = keepingLocalEdits(list.artifacts, since: editsBefore)
                     deletedKinds = list.deletedKinds
                     loaded = true
                 } catch {
@@ -87,6 +88,7 @@ final class ArtifactsStore {
         deletedKinds = []
         loaded = false
         checklistEdits = [:]
+        localEdits = [:]
     }
 
     // MARK: Checklists
@@ -152,9 +154,14 @@ final class ArtifactsStore {
         ), failure: failure)
     }
 
+    /// Per kind, bumped by every change a tick or "+" makes to the listed row
+    /// (its text shown or undone, the saved version's row adopted).
+    @ObservationIgnored private var localEdits: [String: Int] = [:]
+
     private func setContent(_ kind: String, _ content: String) {
         guard let index = artifacts.firstIndex(where: { $0.kind == kind }) else { return }
         artifacts[index].content = content
+        localEdits[kind, default: 0] += 1
     }
 
     private func adoptSavedRow(_ saved: ArtifactDoc) {
@@ -162,6 +169,28 @@ final class ArtifactsStore {
         artifacts[index].rowId = saved.rowId
         artifacts[index].generatedBy = saved.generatedBy
         artifacts[index].createdAt = saved.createdAt
+        localEdits[saved.kind, default: 0] += 1
+    }
+
+    /// The fetched list, except for a kind ticked or added to on this device
+    /// after the list was requested, or with a save still on its way: the
+    /// server may have read the list before that save, so its row would put
+    /// the older text back on the page, and the next tap, made on that text,
+    /// would be refused as made on an older version (review of #858). Such a
+    /// kind keeps the text and version row the page shows; its title,
+    /// description and the rest come from the list. The next refresh with no
+    /// tap in between takes the server's row again.
+    private func keepingLocalEdits(_ fetched: [ArtifactDoc], since before: [String: Int]) -> [ArtifactDoc] {
+        fetched.map { row in
+            let tapped = localEdits[row.kind] != before[row.kind] || checklistEdits[row.kind]?.isSaving == true
+            guard tapped, let shown = artifact(row.kind), shown.exists else { return row }
+            var kept = row
+            kept.content = shown.content
+            kept.rowId = shown.rowId
+            kept.generatedBy = shown.generatedBy
+            kept.createdAt = shown.createdAt
+            return kept
+        }
     }
 }
 

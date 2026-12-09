@@ -280,3 +280,131 @@ final class EntryChecklistAddTests: StubbedAppTestCase {
         XCTAssertEqual(body(of: "PUT /api/nodes/10")?["base_content"] as? String, shown)
     }
 }
+
+/// The server's side of the artifact routes for the refresh tests: the list
+/// is read when it is requested and arrives after `listDelay` (the server
+/// decrypts every artifact); a PATCH is saved only over the text the server
+/// has, else 409 `content_changed`, as the route does.
+private final class FakeArtifactServer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: String
+    private var delay: TimeInterval = 0
+
+    init(_ text: String) { stored = text }
+
+    var text: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+
+    func set(text: String? = nil, listDelay: TimeInterval? = nil) {
+        lock.lock()
+        if let text { stored = text }
+        if let listDelay { delay = listDelay }
+        lock.unlock()
+    }
+
+    func answer(_ request: URLRequest) -> StubResponse {
+        lock.lock()
+        defer { lock.unlock() }
+        let path = request.url?.path(percentEncoded: true) ?? ""
+        if path == "/api/artifacts/" {
+            return StubResponse(status: 200, headers: ["Content-Type": "application/json"],
+                                chunks: [Data(listJSON(stored, generatedBy: "user").utf8)], chunkDelay: delay)
+        }
+        if request.httpMethod == "PATCH", path == "/api/artifacts/dev-map" {
+            let sent = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            guard sent?["base_content"] as? String == stored, let content = sent?["content"] as? String else {
+                return .json(409, #"{"error":"There's a newer version of this text","code":"content_changed"}"#)
+            }
+            stored = content
+            return .json(200, savedJSON(request, id: 5))
+        }
+        return .json(204, "")
+    }
+}
+
+/// A second visit shows the list cached by the first at once and asks for it
+/// again. A tap made before that list arrives is saved; the list, read by the
+/// server before the save, must not put the older text back on the page, or
+/// the next tap is refused as made on an older version (review of #858).
+@MainActor
+final class ArtifactChecklistRefreshTests: StubbedAppTestCase {
+    private var store: ArtifactsStore { app.artifacts }
+    private var toasts: [String] = []
+    private var content: String? { store.artifact("dev-map")?.content }
+
+    /// The first visit loads the list; the second asks for it again, and the
+    /// server has read it when this returns. The list arrives 0.5 s later.
+    private func secondVisit(_ server: FakeArtifactServer) async -> Task<Void, Never> {
+        StubURLProtocol.install { server.answer($0) }
+        await store.refresh(api: app.api)
+        server.set(listDelay: 0.5)
+        let (store, api) = (self.store, app.api)
+        let refreshing = Task { await store.refresh(api: api) }
+        let listRequests = {
+            StubURLProtocol.requests.filter { $0.url?.path(percentEncoded: true) == "/api/artifacts/" }.count
+        }
+        for _ in 0..<100 where listRequests() < 2 { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(listRequests(), 2, "the second visit asked for the list")
+        return refreshing
+    }
+
+    private func actions() throws -> ChecklistActions {
+        let artifact = try XCTUnwrap(store.artifact("dev-map"))
+        return try XCTUnwrap(ArtifactsPage.checklist(for: artifact, store: store, api: app.api,
+                                                     notify: { [unowned self] in self.toasts.append($0) }))
+    }
+
+    func testATickBeforeTheListArrivesStaysAndTheNextTickIsSaved() async throws {
+        let server = FakeArtifactServer(weeks)
+        let refreshing = await secondVisit(server)
+        let ticked = "## Week 1\n- [ ] Review\n- [ ] Done.\n\n## Week 2\n- [ ] Review\n- [x] Done."
+        try actions().toggle(try XCTUnwrap(rowRefs(weeks)[3]), false)
+        await store.checklistSettled("dev-map")
+        XCTAssertEqual(server.text, ticked, "saved before the list arrives")
+
+        await refreshing.value
+        XCTAssertEqual(content, ticked, "the list read before the save does not untick the row")
+
+        try actions().toggle(try XCTUnwrap(rowRefs(ticked)[0]), false)
+        await store.checklistSettled("dev-map")
+        let both = "## Week 1\n- [x] Review\n- [ ] Done.\n\n## Week 2\n- [ ] Review\n- [x] Done."
+        XCTAssertEqual(server.text, both, "the second tick is saved")
+        XCTAssertEqual(content, both)
+        XCTAssertTrue(toasts.isEmpty, "\(toasts)")
+    }
+
+    func testAnAddBeforeTheListArrivesStaysAndTheNextAddIsSaved() async throws {
+        let server = FakeArtifactServer(weeks)
+        let refreshing = await secondVisit(server)
+        let added = "## Week 1\n- [ ] Review\n- [ ] Plan\n- [ ] Done.\n\n## Week 2\n- [ ] Review\n- [ ] Done."
+        try actions().add?(try XCTUnwrap(rowRefs(weeks)[0]), "Plan")
+        await store.checklistSettled("dev-map")
+        XCTAssertEqual(server.text, added, "saved before the list arrives")
+
+        await refreshing.value
+        XCTAssertEqual(content, added, "the list read before the save does not remove the item")
+
+        try actions().add?(try XCTUnwrap(rowRefs(added)[4]), "Rest")
+        await store.checklistSettled("dev-map")
+        let twice = added + "\n- [ ] Rest"
+        XCTAssertEqual(server.text, twice, "the second add is saved")
+        XCTAssertEqual(content, twice)
+        XCTAssertTrue(toasts.isEmpty, "\(toasts)")
+    }
+
+    func testARefreshWithNoTapSinceItWasRequestedShowsTheServersText() async throws {
+        let server = FakeArtifactServer(weeks)
+        let refreshing = await secondVisit(server)
+        try actions().toggle(try XCTUnwrap(rowRefs(weeks)[3]), false)
+        await store.checklistSettled("dev-map")
+        await refreshing.value
+        // The AI writes a version; the next visit's list shows it.
+        let written = "## Week 1\n- [x] Review\n- [x] Done."
+        server.set(text: written, listDelay: 0)
+        await store.refresh(api: app.api)
+        XCTAssertEqual(content, written)
+    }
+}

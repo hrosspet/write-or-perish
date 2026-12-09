@@ -1374,11 +1374,19 @@ at desktop and phone width. No server change; on `fix/tick-one-of-equal-lines` (
   (`ArtifactsStore.newerArtifactMessage`; the web says to reload, the app's page fetches the list when it opens). Any
   other failure undoes that tap: "Couldn't save change — reverted (…)" / "Couldn't add task — reverted (…)", 8 s, as in
   the thread.
+- A later visit shows the cached list at once while `ArtifactsStore.refresh` fetches it again (the server decrypts every
+  artifact, so it takes a moment). A tap made before that list arrives is saved, but the list may have been read before
+  the save: `refresh` keeps the text and version row of a kind ticked or added to after the list was requested
+  (`localEdits`, a count per kind like `deletes`) or with a save still out (`ContentEditQueue.isSaving`); title,
+  description and the rest come from the list. Before, the list put the older text back and the next tap got a 409 and
+  the "newer version" toast (review of #858). The controls are not held back while the list loads.
 - Tests: `ArtifactChecklistTests.swift` — `ArtifactChecklistTests` (which artifacts get the actions; "+" adds below the
   row, trimmed, one save over the shown text; "+" under the second of two "Review" rows; a tick on the second "Done.";
   an add on the AI's version takes the new row and keeps the text; an add and a tick in quick succession; a refusal; a
   404), `ArtifactChecklistPageTests` (the artifact page and an entry with the same checklist drawn, images with
   `TEST_RUNNER_LOORE_SNAPSHOT_DIR`; an add that starts a new version fetches the version count again),
+  `ArtifactChecklistRefreshTests` (the list answer delayed 0.5 s: a tick, then an add, made before it arrives stays on
+  the page and the next one is saved without a 409; a later refresh with no tap shows the server's text),
   `EntryChecklistAddTests` (an entry's "+" under the second of two equal rows still
   adds below it). Seen in those renders (each row ends in the same "+" on both); not run against a backend and not on a
   phone.
