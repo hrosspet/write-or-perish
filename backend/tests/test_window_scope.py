@@ -984,19 +984,28 @@ def test_delete_all_my_writing_and_its_restore_are_seen(app):
 
 
 def test_delete_and_restore_during_the_pass_are_the_same(app, monkeypatch):
-    """"Delete all my writing" before the 5th window count and "Restore my
-    writing" before the 15th: each is seen before the next window, and
-    the build is the one the per-window reads make."""
+    """"Delete all my content" before the 5th window count: the pass sees
+    it before that window, with either read, and sends nothing of what it
+    read (the account is read again before each step). "Restore my
+    content" afterwards: the next build reads the restored writing, and it
+    is the one the per-window reads make."""
     state = {}
 
     def hook(count):
-        user = db.session.get(User, state["writer"])
         if count == 5:
-            _purge(user)
-        elif count == 15:
-            _restore(user)
+            _purge(db.session.get(User, state["writer"]))
 
-    _same(app, monkeypatch, _changed_build(state), changes=True, hook=hook,
+    changed = _changed_build(state)
+
+    def build(drive):
+        def stopped_restored_built(user):
+            drive(user)
+            assert not ProfileBatchJob.query.count()   # nothing went out
+            _restore(user)
+            drive(user)
+        return changed(stopped_restored_built)
+
+    _same(app, monkeypatch, build, changes=True, hook=hook,
           config=_small_cap(11_000))
 
 

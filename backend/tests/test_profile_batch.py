@@ -911,14 +911,18 @@ def test_the_seeder_builds_for_a_content_deletion_not_an_account_deletion(
     monkeypatch.setattr(pb, "_should_seed", lambda u, **k: True)
     from backend.tasks import profile_windows
     monkeypatch.setattr(profile_windows, "wants_window_build", lambda u: False)
+    # A request read now, as a built step carries its read time (the
+    # slice reads the account again before it goes out).
     monkeypatch.setattr(pb, "_build_next_profile_request",
                         lambda user, **k: built.append(user.id) or {
+                            "provider": "anthropic",
                             "request": {"custom_id": f"c{user.id}"},
-                            "meta": {"user_id": user.id}})
+                            "meta": {"user_id": user.id, "rendered_at":
+                                     datetime.utcnow().isoformat()}})
     monkeypatch.setattr(pb, "_submit_requests",
                         lambda reqs, keys: len(reqs))
     fresh, gone = _user(), _user()
-    _content_deletion(fresh)
+    _content_deletion(fresh, at=datetime.utcnow() - timedelta(seconds=1))
     _content_deletion(gone, account=True)
 
     assert pb._seed_profile_batches(users=[fresh, gone]) == 1
