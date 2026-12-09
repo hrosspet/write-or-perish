@@ -364,6 +364,51 @@ def _note_entry(licence, node):
                            row=node)
 
 
+class _QuotedEntries:
+    """The entries whose text an export puts into its output by quoting
+    them (``{quote:ID}``, nested quotes included), recorded from the
+    reports the render makes to its licence (``note_nodes``), and passed
+    on to the caller's licence, if any. ``add_to`` adds them to the
+    export's ``node_ids``, the rows the window selected, so a job that
+    checks the rows it read before it sends them (profile_windows
+    .changed_windows: the sync profile run, the window build, recent
+    context) checks a quoted entry too, also one from outside the window.
+    In memory only."""
+
+    def __init__(self, licence=None):
+        self.licence = licence
+        self.ids = set()
+
+    def track_row(self, table, row_ids):
+        if self.licence is not None:
+            self.licence.track_row(table, row_ids)
+
+    def note_usage(self, ai_usage, what, row=None):
+        if self.licence is not None:
+            self.licence.note_usage(ai_usage, what, row=row)
+
+    def note_nodes(self, node_ids, what="quoted node"):
+        self.ids.update(i for i in node_ids or () if i is not None)
+        if self.licence is not None:
+            self.licence.note_nodes(node_ids, what=what)
+
+    def note_external(self, item_ids, what="saved reference"):
+        if self.licence is not None:
+            self.licence.note_external(item_ids, what=what)
+
+    def add_to(self, user_id, node_ids):
+        """``node_ids`` with the quoted entries added. A pre-filled tweet
+        that every read leaves out after a no to the tweet seed (#662;
+        the quote resolver does not) is not added: the checks read the
+        same clause and would count it as changed on every check."""
+        extra = self.ids - set(node_ids or ())
+        clauses = withheld_prefill_clauses(user_id) if extra else []
+        if clauses:
+            extra = {i for (i,) in db.session.query(Node.id).filter(
+                Node.id.in_(extra), *clauses)}
+        return set(node_ids or ()) | extra
+
+
 def _note_resolver_preamble(licence, resolver):
     """Report the rows a budgeted export's preamble renders in full: the
     system prompts (by the node their text came from) and the pinned
@@ -2518,19 +2563,25 @@ def build_user_export_content(
         collapse_artifacts = True
 
     if created_after is not None or include_strategy == "engaged_threads":
-        return _build_user_export_incremental(
+        # With metadata, the entries the output quotes are recorded as the
+        # render reports them (the licence's hook), for ``node_ids``.
+        quoted = _QuotedEntries(licence) if return_metadata else None
+        result = _build_user_export_incremental(
             user, max_tokens=max_tokens, filter_ai_usage=filter_ai_usage,
             created_before=created_before, created_after=created_after,
             chronological_order=chronological_order,
             return_metadata=return_metadata,
             collapse_artifacts=collapse_artifacts,
-            licence=licence,
+            licence=quoted or licence,
             omit_artifacts=omit_artifacts,
             whole_window=whole_window,
             scope=scope,
             hold_others_markers=hold_others_markers,
             reference_titles=reference_titles,
         )
+        if quoted is not None and isinstance(result, dict):
+            result["node_ids"] = quoted.add_to(user.id, result["node_ids"])
+        return result
     if whole_window:
         raise ValueError(
             "whole_window needs the incremental export (created_after or "

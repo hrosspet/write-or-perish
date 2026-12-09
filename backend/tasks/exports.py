@@ -2677,6 +2677,11 @@ def _chunked_profile_loop(self, user, model_id, update_template,
                     f"user {user.id}: chunk {chunk_num + 1} kept changing")
             logger.info("User %s: an entry of chunk %d changed after its "
                         "render; rendering it again", user.id, chunk_num + 1)
+            # The commit expires what the session loaded, so the render
+            # reads the entries as they are now: a quoted entry is loaded
+            # by id and judged from the loaded row. What is pending is what
+            # the loop commits at its next step anyway.
+            db.session.commit()
             continue
         chunk_num += 1
         chunk_units = chunk["unit_count"]

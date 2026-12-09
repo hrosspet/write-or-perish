@@ -491,3 +491,83 @@ def test_an_ordinary_run_makes_the_same_requests_as_before(
                         lambda user_id, windows: [False] * len(windows))
     before = run("writer_before")
     assert len(now) == 7 and now == before
+
+
+# ── an entry quoted into the window from outside it ──────────────────────
+# The export reports, in ``node_ids``, every entry whose text it put into
+# the output: the rows the window selected and the entries their quotes
+# embed (also from before the window). The checks of the sync run, the
+# window build and recent context read that one set.
+
+def _quoting_pair(user, quoted_provenance=None):
+    """An older entry (before the base's cutoff) and a newer one quoting
+    it, and the base profile between them."""
+    old = Node(user_id=user.id, human_owner_id=user.id, node_type="user",
+               privacy_level="private", ai_usage="chat", token_count=100,
+               created_at=T0, updated_at=T0, provenance=quoted_provenance)
+    old.set_content("OLDQUOTED secret words")
+    _db.session.add(old)
+    _db.session.commit()
+    new_at = T0 + timedelta(days=10)
+    new = Node(user_id=user.id, human_owner_id=user.id, node_type="user",
+               privacy_level="private", ai_usage="chat", token_count=100,
+               created_at=new_at, updated_at=new_at)
+    new.set_content(f"NEWENTRY quoting {{quote:{old.id}}}")
+    _db.session.add(new)
+    base = UserProfile(user_id=user.id, generated_by="m", ai_usage="chat",
+                       generation_type="iterative", source_tokens_used=100,
+                       source_data_cutoff=T0 + timedelta(days=1),
+                       source_rendered_at=T0 + timedelta(days=1),
+                       created_at=T0 + timedelta(days=2))
+    base.set_content("BASE")
+    _db.session.add(base)
+    _db.session.commit()
+    return old, new, base
+
+
+def test_the_export_reports_an_entry_quoted_from_outside_its_window(
+        app, exports):
+    u = _user()
+    old, new, base = _quoting_pair(u)
+    chunk = exports.render_profile_window(u, 90_000,
+                                          base.source_data_cutoff)
+    assert "OLDQUOTED" in chunk["content"]
+    assert {old.id, new.id} <= chunk["node_ids"]
+
+
+def test_a_quoted_tweet_the_render_withholds_from_no_check_is_not_reported(
+        app, exports):
+    """After a no to the tweet seed, a quoted pre-filled tweet is not one
+    the checks can judge (they leave such tweets out of every read, the
+    quote resolver does not): it is not reported, so it cannot flag the
+    window as changed on every check. As before this change."""
+    u = _user(prefill_consent="no")
+    old, new, base = _quoting_pair(u, quoted_provenance="prefill_ca")
+    chunk = exports.render_profile_window(u, 90_000,
+                                          base.source_data_cutoff)
+    assert new.id in chunk["node_ids"] and old.id not in chunk["node_ids"]
+    import backend.tasks.profile_windows as pw
+    assert pw.changed_windows(u.id, [(chunk["node_ids"],
+                                      datetime.utcnow())]) == [False]
+
+
+def test_an_entry_quoted_from_outside_the_window_and_marked_none_is_not_sent(
+        app, exports, monkeypatch):
+    """Incremental update: a new entry quotes one from before the base's
+    cutoff, which is marked None right after the window was rendered. The
+    chunk is rendered again, and the quoted text goes out nowhere."""
+    u = _user()
+    old, new, base = _quoting_pair(u)
+    provider = Provider(exports, monkeypatch)
+
+    def change():
+        _db.session.execute(Node.__table__.update()
+                            .where(Node.__table__.c.id == old.id)
+                            .values(ai_usage="none"))
+    _after_render(exports, monkeypatch, 1, change)
+
+    _update(exports, u, "m", base)
+
+    assert provider.sent
+    assert not any("OLDQUOTED" in t for _k, _m, t in provider.sent)
+    assert any("NEWENTRY" in t for k, _m, t in provider.sent if k == "call")
