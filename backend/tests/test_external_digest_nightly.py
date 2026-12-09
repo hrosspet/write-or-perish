@@ -193,6 +193,52 @@ def test_digest_is_stale_only_while_the_corpus_is_ahead(app):
     assert _digest.digest_is_stale(uid) is True
 
 
+def _mk_link_without_text(user_id, external_id, fetched_at=None):
+    """A link Save a link kept when Loore could not read the page."""
+    item = ExternalItem(
+        user_id=user_id, source="web_clip", external_id=external_id,
+        url=f"https://example.com/{external_id}", title="A paid article",
+        fetched_at=fetched_at or datetime.utcnow(),
+    )
+    item.set_content("")
+    _db.session.add(item)
+    _db.session.commit()
+    return item
+
+
+def test_links_without_text_are_no_corpus(app, monkeypatch):
+    """A saved link without text is not counted in the header, does not
+    make the digest due, and an account whose only references are such
+    links gets no digest request at all."""
+    night_tz = _tz_at_hour(_digest.NIGHTLY_DIGEST_LOCAL_HOUR)
+    user = User.query.first()
+    user.timezone = night_tz
+    _db.session.commit()
+    _mk_link_without_text(user.id, "e1")
+    _mk_link_without_text(user.id, "e2")
+    assert _digest.digest_is_stale(user.id) is False
+    assert _digest._render_digest_prompt(user.id) is None
+    submitted = _stub_batch_submit(monkeypatch)
+    assert _digest.sweep_external_digests() == {"status": "ok",
+                                                "submitted": 0}
+    assert submitted == []
+    calls = _stub_llm(monkeypatch)
+    assert _digest.rebuild_external_digest(
+        _FakeSelf(), user.id, force=True)["status"] == "no_items"
+    assert calls == []
+
+    # With one readable reference: due, and the header counts it alone,
+    # though the links without text are newer.
+    _mk_item(user.id, "r1", fetched_at=datetime.utcnow() - timedelta(hours=3))
+    _mk_digest(user.id, created_at=datetime.utcnow() - timedelta(hours=2))
+    assert _digest.digest_is_stale(user.id) is False
+    _mk_link_without_text(user.id, "e3")
+    assert _digest.digest_is_stale(user.id) is False
+    rendered = _digest._render_digest_prompt(user.id)
+    assert (rendered.total, rendered.listed) == (1, 1)
+    assert "The corpus holds 1 saved items; ALL of them" in rendered.prompt
+
+
 def test_rebuild_skips_a_current_digest_without_calling_the_model(
         app, monkeypatch):
     """The expensive call is the whole point of the gate: a re-dispatch
