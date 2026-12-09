@@ -135,6 +135,7 @@ def _build_messages(user, template, budget, chronological):
     the check before each send (``_unchanged``)."""
     from datetime import datetime
     from backend.routes.export_data import build_user_export_content
+    from backend.tasks.profile_windows import rows_read
     from backend.utils.placeholders import USER_EXPORT_PATTERN
     from backend.utils.tokens import approximate_token_count
     rendered_at = datetime.utcnow()
@@ -150,7 +151,7 @@ def _build_messages(user, template, budget, chronological):
     prompt = USER_EXPORT_PATTERN.sub(lambda _m: export, template, count=1)
     messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
     return (messages, export, approximate_token_count(export),
-            (result.get("node_ids"), rendered_at))
+            (rows_read(result), rendered_at))
 
 
 # How many times a run renders the archive again because an entry in it

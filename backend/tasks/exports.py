@@ -2601,7 +2601,7 @@ def _chunked_profile_loop(self, user, model_id, update_template,
         (current_profile_id, chunk_num, cumulative_units)
     """
     from flask import current_app
-    from backend.tasks.profile_windows import changed_windows
+    from backend.tasks.profile_windows import changed_windows, rows_read
     model_cfg = current_app.config.get(
         "SUPPORTED_MODELS", {}).get(model_id) or {}
     input_cap = model_input_cap(model_cfg, max_output_tokens)
@@ -2672,7 +2672,7 @@ def _chunked_profile_loop(self, user, model_id, update_template,
             # Before each token count and each call of this chunk: the
             # account (check_run_account), then the chunk's entries.
             check_run_account(user, model_id)
-            if changed_windows(user.id, [(chunk.get("node_ids"),
+            if changed_windows(user.id, [(rows_read(chunk),
                                           rendered_at)])[0]:
                 raise _ChunkChanged()
 

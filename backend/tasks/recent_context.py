@@ -521,18 +521,23 @@ def _build_batch_request(user, profile, data_cutoff):
             # it drops the summary (#590).
             "read_at": read_at.isoformat(),
         },
-        "node_ids": export.get("node_ids"),
+        "node_ids": _rows_read(export),
     }
 
 
 def _entries_changed(user_id, export, read_at):
-    """Whether an entry the export put into its text (its ``node_ids``,
-    quoted entries included) changed since ``read_at`` so that it may no
-    longer be read (profile_windows.changed_windows: marked AI usage None,
-    deleted or made private since; ids and dates only)."""
+    """Whether an entry the export put into its text (profile_windows
+    .rows_read: quoted entries included) changed since ``read_at`` so that
+    it may no longer be read (profile_windows.changed_windows: marked AI
+    usage None, deleted or made private since; ids and dates only)."""
     from backend.tasks import profile_windows
     return profile_windows.changed_windows(
-        user_id, [((export or {}).get("node_ids"), read_at)])[0]
+        user_id, [(_rows_read(export), read_at)])[0]
+
+
+def _rows_read(export):
+    from backend.tasks import profile_windows
+    return profile_windows.rows_read(export)
 
 
 def _still_sendable(built):

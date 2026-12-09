@@ -369,11 +369,12 @@ class _QuotedEntries:
     them (``{quote:ID}``, nested quotes included), recorded from the
     reports the render makes to its licence (``note_nodes``), and passed
     on to the caller's licence, if any. ``add_to`` adds them to the
-    export's ``node_ids``, the rows the window selected, so a job that
-    checks the rows it read before it sends them (profile_windows
+    export's ``node_ids``, the rows the window selected, as its
+    ``read_ids``: every entry whose text the output carries, which a job
+    checks before it sends them (profile_windows.rows_read and
     .changed_windows: the sync profile run, the window build, recent
-    context) checks a quoted entry too, also one from outside the window.
-    In memory only."""
+    context, Infer intentions), so a quoted entry is checked too, also
+    one from outside the window. In memory only."""
 
     def __init__(self, licence=None):
         self.licence = licence
@@ -2564,7 +2565,7 @@ def build_user_export_content(
 
     if created_after is not None or include_strategy == "engaged_threads":
         # With metadata, the entries the output quotes are recorded as the
-        # render reports them (the licence's hook), for ``node_ids``.
+        # render reports them (the licence's hook), for ``read_ids``.
         quoted = _QuotedEntries(licence) if return_metadata else None
         result = _build_user_export_incremental(
             user, max_tokens=max_tokens, filter_ai_usage=filter_ai_usage,
@@ -2580,7 +2581,7 @@ def build_user_export_content(
             reference_titles=reference_titles,
         )
         if quoted is not None and isinstance(result, dict):
-            result["node_ids"] = quoted.add_to(user.id, result["node_ids"])
+            result["read_ids"] = quoted.add_to(user.id, result["node_ids"])
         return result
     if whole_window:
         raise ValueError(

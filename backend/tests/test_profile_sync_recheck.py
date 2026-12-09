@@ -532,7 +532,9 @@ def test_the_export_reports_an_entry_quoted_from_outside_its_window(
     chunk = exports.render_profile_window(u, 90_000,
                                           base.source_data_cutoff)
     assert "OLDQUOTED" in chunk["content"]
-    assert {old.id, new.id} <= chunk["node_ids"]
+    # node_ids stays the window's own rows; read_ids is what it carries.
+    assert chunk["node_ids"] == {new.id}
+    assert chunk["read_ids"] == {old.id, new.id}
 
 
 def test_a_quoted_tweet_the_render_withholds_from_no_check_is_not_reported(
@@ -545,9 +547,9 @@ def test_a_quoted_tweet_the_render_withholds_from_no_check_is_not_reported(
     old, new, base = _quoting_pair(u, quoted_provenance="prefill_ca")
     chunk = exports.render_profile_window(u, 90_000,
                                           base.source_data_cutoff)
-    assert new.id in chunk["node_ids"] and old.id not in chunk["node_ids"]
+    assert chunk["read_ids"] == {new.id}
     import backend.tasks.profile_windows as pw
-    assert pw.changed_windows(u.id, [(chunk["node_ids"],
+    assert pw.changed_windows(u.id, [(pw.rows_read(chunk),
                                       datetime.utcnow())]) == [False]
 
 

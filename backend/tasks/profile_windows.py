@@ -1301,6 +1301,16 @@ def provider_now(user, row=None):
 ENTRY_CHECK_CHUNK = 5000
 
 
+def rows_read(export):
+    """The ids of every entry whose text an export's output carries, for
+    ``changed_windows``: its ``read_ids`` (the rows the window selected
+    and the entries their quotes embed, build_user_export_content), else
+    its ``node_ids``. None without an export."""
+    if not export:
+        return None
+    return export.get("read_ids", export.get("node_ids"))
+
+
 def changed_windows(user_id, windows):
     """For each window rendered and not yet sent, given as (node_ids,
     rendered_at): whether one of its rows may no longer be read: it no
@@ -1827,7 +1837,7 @@ def _render_windows(user, state, models, sub, history, deadline,
                         models, models.version, cid,
                         [{"role": "user", "content": [
                             {"type": "text", "text": prompt}]}]), meta,
-                        node_ids=chunk.get("node_ids"))
+                        node_ids=rows_read(chunk))
                     if sub.stopped:
                         # A slice was refused at submission, or withdrawn
                         # before it: nothing rendered after it would go

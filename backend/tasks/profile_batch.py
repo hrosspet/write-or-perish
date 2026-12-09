@@ -551,7 +551,7 @@ def _build_next_profile_request(user, allow_chunk=True, chunk_num=1):
                 # The rows the chunk was rendered from, in memory only: the
                 # slice reads them again before it goes out
                 # (_still_sendable).
-                "node_ids": chunk.get("node_ids"),
+                "node_ids": profile_windows.rows_read(chunk),
                 "request": {
                     "custom_id": cid, "model_id": model_id,
                     "api_model": api_model,
