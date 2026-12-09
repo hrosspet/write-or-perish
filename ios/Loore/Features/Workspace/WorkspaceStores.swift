@@ -86,6 +86,82 @@ final class ArtifactsStore {
         artifacts = []
         deletedKinds = []
         loaded = false
+        checklistEdits = [:]
+    }
+
+    // MARK: Checklists
+
+    /// What the page says when a tick or the row "+" was refused because the
+    /// artifact changed elsewhere (#795: the AI wrote a version, another
+    /// device ticked a box). The page fetches the list again when the artifact
+    /// is opened again (web `NEWER_ARTIFACT_MESSAGE`, which says to reload).
+    static let newerArtifactMessage =
+        "There's a newer version of this artifact, so your change wasn't saved. Leave this artifact and open it again before continuing."
+
+    /// Ticks and the row "+" per kind (web ArtifactsPage `useChecklistEdits`):
+    /// shown at once, saved one after the other, each only over the text the
+    /// page shows (#795).
+    @ObservationIgnored private var checklistEdits: [String: ContentEditQueue] = [:]
+
+    /// A tick on the line `line` names in artifact `kind`: which of the lines
+    /// with that text was tapped, so equal lines are not ticked together.
+    func toggleCheckbox(_ kind: String, _ line: MarkdownEdits.LineRef, checked: Bool,
+                        api: APIClient, notify: @escaping (String) -> Void) {
+        applyChecklistEdit(kind, { MarkdownEdits.toggleCheckbox($0, line, currentChecked: checked) },
+                           api: api, notify: notify) { "Couldn't save change — reverted (\($0))" }
+    }
+
+    /// The row "+" in artifact `kind`: a new item below the line `line` names
+    /// (and below that line's sub-items), as on an entry.
+    func insertTask(_ kind: String, after line: MarkdownEdits.LineRef, _ newText: String,
+                    api: APIClient, notify: @escaping (String) -> Void) {
+        applyChecklistEdit(kind, {
+            MarkdownEdits.insertItemAfter($0, afterItemText: line.key, newText: newText,
+                                          occurrence: line.occurrence, count: line.count)
+        }, api: api, notify: notify) { "Couldn't add task — reverted (\($0))" }
+    }
+
+    /// Resolves once every queued tick and "+" of `kind` was saved (tests).
+    func checklistSettled(_ kind: String) async {
+        await checklistEdits[kind]?.settled()
+    }
+
+    /// `PATCH /api/artifacts/<kind>` with the edited text and the text it was
+    /// made on (`base_content`). The server edits the user's own latest
+    /// version in place, or starts a new version when the AI (or a revert)
+    /// wrote the latest one or a session pinned it. The answer's row (id,
+    /// author, date) replaces the listed one; the text stays the one on the
+    /// page, so a slow answer can't undo a later tap.
+    private func applyChecklistEdit(_ kind: String, _ edit: @escaping (String) -> String,
+                                    api: APIClient, notify: @escaping (String) -> Void,
+                                    failure: @escaping (String) -> String) {
+        let queue = checklistEdits[kind] ?? ContentEditQueue()
+        checklistEdits[kind] = queue
+        queue.apply(edit, to: ContentEditQueue.Target(
+            onScreen: { [weak self] in self?.artifact(kind)?.content },
+            show: { [weak self] in self?.setContent(kind, $0) },
+            save: { [weak self] content, base in
+                let answer: ArtifactSaveResponse = try await api.patch(APIPath.artifact(kind), json: .object([
+                    "content": .string(content),
+                    "base_content": .string(base),
+                ]))
+                self?.adoptSavedRow(answer.artifact)
+            },
+            notify: notify,
+            newerMessage: Self.newerArtifactMessage
+        ), failure: failure)
+    }
+
+    private func setContent(_ kind: String, _ content: String) {
+        guard let index = artifacts.firstIndex(where: { $0.kind == kind }) else { return }
+        artifacts[index].content = content
+    }
+
+    private func adoptSavedRow(_ saved: ArtifactDoc) {
+        guard let index = artifacts.firstIndex(where: { $0.kind == saved.kind }) else { return }
+        artifacts[index].rowId = saved.rowId
+        artifacts[index].generatedBy = saved.generatedBy
+        artifacts[index].createdAt = saved.createdAt
     }
 }
 
