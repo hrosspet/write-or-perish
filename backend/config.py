@@ -55,7 +55,13 @@ class Config:
     # Postgres's own DETAIL line can still quote the row: see
     # backend/utils/error_privacy.py for how that is kept out of
     # responses, logs and Sentry.
-    SQLALCHEMY_ENGINE_OPTIONS = {"hide_parameters": True}
+    #
+    # pool_pre_ping: a connection kept open is tested before it is used
+    # again, and replaced when the database no longer answers on it. A
+    # restart of the database closes every open connection; without the
+    # test, each web and worker process failed its next request or task
+    # once (the first query raised OperationalError) before reconnecting.
+    SQLALCHEMY_ENGINE_OPTIONS = {"hide_parameters": True, "pool_pre_ping": True}
 
     # Twitter OAuth configuration
     TWITTER_API_KEY = os.environ.get("TWITTER_API_KEY")
