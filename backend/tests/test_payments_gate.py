@@ -314,6 +314,9 @@ EXPECTED_OTHER_RULES = {
     # Sign out everywhere (A.153): open to every account, as Logout.
     ("POST", "/auth/sign-out-everywhere"),
     ("GET", "/landing"), ("GET", "/login"), ("GET", "/node/<int:node_id>"),
+    # A letter's page, its head for messengers (first letters): the web
+    # app's page, no account needed.
+    ("GET", "/invitation/<code>"),
     ("GET", "/ready"), ("GET", "/sitemap.xml"),
     ("GET", "/static/<path:filename>"), ("GET", "/vision"),
     ("GET", "/why-loore"),
