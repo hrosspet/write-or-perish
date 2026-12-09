@@ -136,7 +136,6 @@ CHAPTER_END_SILENCE_MS = 900
 # settings: TTS_REALTIME_MODEL, TTS_REALTIME_VOICE.
 TTS_MODEL = "gpt-4o-mini-tts"
 TTS_VOICE = "alloy"
-TTS_ENGINES = ("speech", "realtime")
 
 # OpenAI's TTS MP3 is 128 kbps CBR: bytes received = seconds of audio
 # received (measured on prod and local chunk files). The realtime
