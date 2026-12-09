@@ -160,7 +160,10 @@ def test_a_readable_page_is_saved_with_its_text_and_metadata(app, client, web):
     assert body["item"]["title"] == "The essay's title"
     row = _row(body["id"])
     text = row.get_content()
-    assert text.startswith("# The essay's title")
+    # The heading that repeats the title is left to the title: the list's
+    # preview starts with the page's own words.
+    assert text.startswith("A paragraph of the essay")
+    assert "# The essay's title" not in text
     assert "## A section" in text
     assert "- First point\n\n- Second point" in text
     assert "Home News" not in text and "Contact us" not in text
@@ -313,7 +316,7 @@ def test_saving_again_is_already_saved_and_a_fuller_read_fills_it(app, client,
     filled = _save(client, "https://news.example/paid").get_json()
     assert filled["created"] is False and filled["updated"] is True
     assert filled["text_missing"] is False
-    assert _row(first["id"]).get_content().startswith("# The essay")
+    assert _row(first["id"]).get_content().startswith("A paragraph of the essay")
     assert ExternalItem.query.count() == 1
 
 

@@ -236,6 +236,19 @@ def _answer(resp, current, deadline):
     return "page", (body, encoding)
 
 
+def _without_title(text, title):
+    """The text without a first heading that repeats the title (kept
+    apart as the reference's title), so the list's preview starts with
+    the page's own words."""
+    if not title or not text.startswith("#"):
+        return text
+    first, _sep, rest = text.partition("\n\n")
+    if re.sub(r"^#{1,6} ", "", first).strip().casefold() == (
+            title.strip().casefold()):
+        return rest.lstrip()
+    return text
+
+
 def _author(value):
     """An author meta value as a byline: not a profile address."""
     value = (value or "").strip()
@@ -291,14 +304,15 @@ def _read_link(url, get, check, deadline):
             page = nt.read_page(body, encoding, seconds=LINK_EXTRACT_SECONDS,
                                 cap=NODE_CHAR_CAP + 1, blocks=LINK_BLOCKS,
                                 loose_below=LINK_MIN_CHARS)
-            readable = len(page.text) >= LINK_MIN_CHARS
+            text = _without_title(page.text, page.title)
+            readable = len(text) >= LINK_MIN_CHARS
             # A page that could not be read and is on another site than the
             # link (a sign-in page the link redirected to) names itself,
             # not what the person saved: its title is not taken.
             own = readable or _site(current) == _site(url)
             return LinkRead(
                 "ok" if readable else "too_short",
-                text=page.text if readable else "",
+                text=text if readable else "",
                 title=page.title if own else None,
                 author=_author(page.author) if own else None,
                 page_date=page.page_date if own else None,
