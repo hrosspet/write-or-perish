@@ -181,3 +181,112 @@ def test_the_passs_memory_does_not_grow_with_the_number_of_users(
     peak = _peak_mb(24)
 
     assert peak < 20, f"the pass peaked at {peak:.1f} MB"
+
+
+# ── each request is read again before its slice goes out ─────────────────
+# A request joins the slice when it is built and goes out when the slice
+# is full or the pass ends, minutes later in a large pass. Just before its
+# slice is sent, each request's account is read again: its writing may
+# still be read (no deletion requested since the request read it, the
+# account not deleted or on hold, AI usage not None), and its provider is
+# still the one the request goes to. Each change is written as another
+# request would write it (Core statements, not through the pass's
+# objects).
+
+def _change_after_the_first_request(monkeypatch, change):
+    """The fixture's builder, with the time the request read the writing
+    in its meta, and ``change`` run once when the second user's request is
+    built: after the first user's request joined the slice, before the
+    slice goes out."""
+    from datetime import datetime
+    built = []
+
+    def build(user, **kw):
+        if len(built) == 1:
+            change(built[0])
+        req = _request_for(user, **kw)
+        req["meta"]["rendered_at"] = datetime.utcnow().isoformat()
+        built.append(user.id)
+        return req
+    monkeypatch.setattr(pb, "_build_next_profile_request", build)
+
+
+def _content_deletion(user_id):
+    from datetime import datetime, timedelta
+    from backend.models import UserDataPurge
+    now = datetime.utcnow()
+    db.session.execute(UserDataPurge.__table__.insert().values(
+        user_id=user_id, source="self", scope="hidden", status="scheduled",
+        requested_at=now, first_requested_at=now,
+        scheduled_for=now + timedelta(days=30), delete_account=False))
+
+
+def _account_deletion(user_id):
+    from datetime import datetime, timedelta
+    from backend.models import UserDataPurge
+    now = datetime.utcnow()
+    db.session.execute(UserDataPurge.__table__.insert().values(
+        user_id=user_id, source="self", scope="all", status="scheduled",
+        requested_at=now, scheduled_for=now + timedelta(days=30),
+        delete_account=True))
+
+
+def _ai_usage_none(user_id):
+    db.session.execute(User.__table__.update()
+                       .where(User.__table__.c.id == user_id)
+                       .values(default_ai_usage="none"))
+
+
+def _openai_model(user_id):
+    db.session.execute(User.__table__.update()
+                       .where(User.__table__.c.id == user_id)
+                       .values(preferred_model="test-openai"))
+
+
+@pytest.mark.parametrize("change", [
+    _content_deletion, _account_deletion, _ai_usage_none, _openai_model])
+def test_a_request_whose_account_changed_does_not_go_out(
+        app, monkeypatch, change):
+    """The first user's writing may no longer be read, or their model is
+    now another provider's: their request built earlier in the pass is
+    not sent; the second user's is. The first user is not left in flight,
+    and their work is held for a later pass, which builds it again under
+    the account's rules as they are then."""
+    app.config["SUPPORTED_MODELS"] = dict(MODELS, **{"test-openai": {
+        "provider": "openai", "api_model": "gpt-x",
+        "input_price_per_mtok": 5.0, "output_price_per_mtok": 30.0}})
+    provider = Provider()
+    monkeypatch.setattr(pb, "batch_submit", provider)
+    first, second = _users(2)
+    _change_after_the_first_request(monkeypatch, change)
+
+    assert pb._seed_profile_batches(users=[first, second]) == 1
+
+    assert [c["custom_ids"] for c in provider.calls] == [
+        [f"profile_{second.id}_0_chunk"]]
+    db.session.expire_all()
+    a = User.query.get(first.id)
+    assert a.profile_batch_pending is False
+    assert a.profile_work_held is True
+    assert User.query.get(second.id).profile_batch_pending is True
+
+
+def test_a_request_read_after_a_content_deletion_goes_out(app, monkeypatch):
+    """#590: a request that read the writing after "Delete all my
+    content" (the account's fresh start) goes out as usual."""
+    provider = Provider()
+    monkeypatch.setattr(pb, "batch_submit", provider)
+    (user,) = _users(1)
+    _content_deletion(user.id)
+    db.session.commit()
+    from datetime import datetime
+
+    def build(u, **kw):
+        req = _request_for(u, **kw)
+        req["meta"]["rendered_at"] = datetime.utcnow().isoformat()
+        return req
+    monkeypatch.setattr(pb, "_build_next_profile_request", build)
+
+    assert pb._seed_profile_batches(users=[user]) == 1
+    assert [c["custom_ids"] for c in provider.calls] == [
+        [f"profile_{user.id}_0_chunk"]]

@@ -1014,6 +1014,39 @@ def _hold_unsent(items):
     _hold_work(i["user_id"] for i in items if i.get("kind") != "intentions")
 
 
+def _still_sendable(built):
+    """The requests of a slice that may still go out, each account read
+    again just before the slice is sent: a request waits in the slice
+    while the pass builds and collects for others, minutes in a large
+    pass. Its account's writing must still be readable from the time the
+    request read it (profile_windows.reading_refused: no deletion of it
+    requested since, the account not deleted or on hold, AI usage not
+    None), and its chat model's provider must still be the request's (a
+    user's model is theirs: their writing goes only to the provider they
+    chose). The others are not sent; their work is held for a later pass
+    (_hold_unsent), which builds it again under the account's rules as
+    they are then."""
+    from backend.tasks import profile_windows
+    keep, dropped = [], []
+    for b in built:
+        meta = b["meta"]
+        user = db.session.get(User, meta["user_id"])
+        why = profile_windows.reading_refused(user, item_read_at(meta))
+        if why is None and "set" not in meta:
+            now = profile_windows.provider_now(user)
+            if now != b["provider"]:
+                why = f"the account's provider is now {now}"
+        if why is None:
+            keep.append(b)
+            continue
+        dropped.append(b)
+        logger.info(f"User {meta['user_id']}: profile step "
+                    f"{meta.get('custom_id')} not sent: {why}")
+    if dropped:
+        _hold_unsent([b["meta"] for b in dropped])
+    return keep
+
+
 class _RequestSlices:
     """Built requests of one seeder or poller pass, sent in slices of
     PROFILE_BATCH_MAX_BYTES (15 MB), as a window build sends its windows
@@ -1031,7 +1064,10 @@ class _RequestSlices:
     seeder). The slices sent before a failed one stay in flight and the
     ones after it go out as usual. The one-step-per-user rule
     (_keep_first_step) spans the slices, as it spanned the one
-    submission before.
+    submission before. Just before a slice goes out, each request's
+    account is read again (_still_sendable): a request whose account's
+    writing may no longer be read, or whose account now has another
+    provider's model, is not sent, and its work is held for a later pass.
 
     When a slice's submission raises (the task's soft time limit; the
     batches created before it are recorded and _submit_requests holds
@@ -1080,6 +1116,7 @@ class _RequestSlices:
         return self.sent
 
     def _submit(self, built):
+        built = _still_sendable(built)
         try:
             self.sent += _submit_requests(built, self.keys)
         except Exception:

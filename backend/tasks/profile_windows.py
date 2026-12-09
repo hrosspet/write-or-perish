@@ -60,6 +60,15 @@ The consent is read from the database at each check, and a pass that may
 cross providers checks it again before each slice goes out, so a user who
 withdraws their yes (#599) gets their own provider from that moment.
 
+A pass also reads the account again before each window's render and
+token count, each merge, each skip row and each slice
+(_Submission.may_go_on): when its writing may no longer be read (a
+deletion of it requested since the pass began reading, the account
+deleted or on hold, AI usage None), the pass sends nothing more and the
+batches it sent are cancelled (``cancel_dropped_batches``); when the
+account's chat model is now another provider's, nothing more goes to the
+provider the pass began with, and a new task plans the rest.
+
 State lives in the database, as on the chained batch path: the set's rows
 (window, window_skip, group, final), the items of pending ProfileBatchJob
 rows (what is in flight), and the outcomes the collector writes back onto
@@ -76,6 +85,7 @@ import math
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from uuid import uuid4
 
 from celery.utils.log import get_task_logger
@@ -98,7 +108,7 @@ from backend.utils.encryption import key_service_unavailable
 from backend.utils.error_privacy import describe_exception
 from backend.utils.heavy_slot import HeavyTask
 from backend.utils.hidden_rows import (
-    ReadBeforeDeletion, account_on_hold, item_read_at,
+    ReadBeforeDeletion, account_on_hold, corpus_changed, item_read_at,
 )
 from backend.utils.llm_batch import apply_batch_key_override, blocked_items
 from backend.utils.privacy import AI_ALLOWED, account_allows_ai
@@ -1240,11 +1250,93 @@ def _save_skip(user, meta):
     return row
 
 
+# ── the account, read again before each step ──────────────────────────────
+
+def _account_now(user_id):
+    """The account's row as the database holds it now (deletion, AI usage,
+    saved model), not as this session loaded it; None when it is gone."""
+    return (db.session.query(User.deleted_at, User.default_ai_usage,
+                             User.preferred_model)
+            .filter(User.id == user_id).first())
+
+
+def reading_refused(user, read_at):
+    """Why work that began reading ``user``'s writing at ``read_at`` may
+    not read or send any more of it, or None. Read from the database at
+    each call, so a change another request made meanwhile counts from the
+    next step: the account gone, deleted or on hold (an account deletion,
+    a purge of everything), a deletion of its writing requested since
+    ``read_at`` ("Delete all my content"), or ``read_at`` inside such a
+    deletion restored since (hidden_rows.corpus_changed: what the poller
+    would drop), or AI usage None (#346). Work that began after a "Delete
+    all my content" reads only what the account wrote since, and goes on
+    (#590)."""
+    row = _account_now(user.id) if user is not None else None
+    if row is None:
+        return "the account is gone"
+    if row.deleted_at is not None:
+        return "the account is deleted"
+    if corpus_changed(user.id, read_at):
+        return "a deletion of its writing was requested"
+    if row.default_ai_usage not in AI_ALLOWED:
+        return "its AI usage is None"
+    return None
+
+
+def provider_now(user):
+    """The provider of the account's chat model as the database holds it
+    now (its saved model read again, as ``agreed_to_both`` reads the yes),
+    or None when it can't be told."""
+    row = _account_now(user.id)
+    if row is None:
+        return None
+    return _provider_of(_batch._model_for(
+        SimpleNamespace(preferred_model=row.preferred_model)))
+
+
+def cancel_dropped_batches(user):
+    """Cancel at the provider each pending batch of this user's window set
+    whose every item the poller would only drop: read before a deletion
+    of the writing requested since (hidden_rows.corpus_changed), or any
+    item once the account is deleted, on hold or set to AI usage None.
+    Called when a pass stops for one of those, and when an advance finds
+    the account so. As "Delete all my content" cancels the batches read
+    before it (user_purge.cancel_batches_read_before): an OpenAI batch's
+    files are deleted with the cancel, an Anthropic batch is deleted once
+    it has ended (#693), and the job rows stay pending, so the poller
+    collects what ran before the cancel landed, drops it and logs its
+    cost. A batch that also carries another account's work is left to
+    run; the poller drops this account's items. Best effort. Returns how
+    many batches were asked to cancel."""
+    from backend.utils.user_purge import _cancel_provider_batch
+    if user is None:
+        return 0
+    # Every item counts when the account itself refuses, whenever it read.
+    whole = reading_refused(user, datetime.utcnow()) is not None
+    cancelled = 0
+    for job in (ProfileBatchJob.query.filter_by(status="pending")
+                .order_by(ProfileBatchJob.id).all()):
+        items = [i for i in job.items or [] if isinstance(i, dict)]
+        if not items or any(i.get("user_id") != user.id
+                            or i.get("kind") not in ITEM_KINDS
+                            for i in items):
+            continue
+        if not whole and not all(corpus_changed(user.id, item_read_at(i))
+                                 for i in items):
+            continue
+        if _cancel_provider_batch(job.provider_key, job.batch_id) is None:
+            cancelled += 1
+    if cancelled:
+        logger.info("User %s: %d profile batch(es) asked to cancel; what ran "
+                    "is collected, dropped and costed", user.id, cancelled)
+    return cancelled
+
+
 class _Submission:
     """Requests collected for one user's submission, sent in slices of
     PROFILE_BATCH_MAX_BYTES, every slice in the same run."""
 
-    def __init__(self, keys, providers, recheck=None, own=None):
+    def __init__(self, keys, providers, recheck=None, own=None, user=None):
         # When the pass began reading (next_work sets it before its
         # first read).
         self.read_at = datetime.utcnow()
@@ -1257,34 +1349,78 @@ class _Submission:
         # model, since rendering a pass can take many minutes (#599).
         self.recheck = recheck
         self.own = own
+        # The account whose writing the pass reads: read again before each
+        # step (``may_go_on``). None: the caller checks the account itself.
+        self.user = user
         self.built = []
         self.size = 0
         self.sent = 0
         self.skipped = 0     # windows given up, saved as window_skip rows
         self.failed = False
         # The user withdrew a yes to both providers (or their writing
-        # stopped being public only) while the pass rendered: nothing more
-        # goes out in this pass, and the next one plans again.
+        # stopped being public only), or their chat model is now another
+        # provider's, while the pass rendered: nothing more goes out in
+        # this pass, and the next one plans again.
         self.withdrawn = False
+        # Why the account's writing may no longer be read
+        # (``reading_refused``): nothing more goes out, and the caller
+        # cancels what the pass sent (``cancel_dropped_batches``).
+        self.refused = None
         self.max_bytes = int(_setting("PROFILE_BATCH_MAX_BYTES",
                                       DEFAULT_BATCH_MAX_BYTES))
 
     @property
     def stopped(self):
-        return self.failed or self.withdrawn
+        return self.failed or self.withdrawn or self.refused is not None
+
+    def may_go_on(self):
+        """Whether the pass may go on reading and sending, asked of the
+        database again before each window's render and token count, each
+        merge, each skip row and each slice, and right after a slice went
+        out (a pass renders for many minutes). The account's writing must
+        still be readable (``reading_refused``, from the time the pass
+        began reading); else the pass stops and drops what it built. The
+        provider of the account's chat model must still be ``own``, the
+        one the pass began with; else the pass is withdrawn, as after a
+        no (#599): nothing more goes to that provider, and a new task plans
+        the rest for the provider the person chose. Always True without
+        ``user``."""
+        if self.stopped:
+            return False
+        if self.user is None:
+            return True
+        refused = reading_refused(self.user, self.read_at)
+        if refused is not None:
+            logger.info("User %s: profile pass stopped (%s); nothing more "
+                        "of it goes out", self.user.id, refused)
+            self.refused = refused
+            self.built, self.size = [], 0
+            return False
+        own = provider_now(self.user)
+        if self.own is not None and own != self.own:
+            logger.info("User %s: the account's provider is now %s, not %s; "
+                        "nothing more of this pass goes out, the next pass "
+                        "plans again", self.user.id, own, self.own)
+            self.withdrawn = True
+            self.built, self.size = [], 0
+            return False
+        return True
 
     def may_reach(self, provider, user_id=None):
         """Whether anything of this pass, a request or a token count, may
         go to ``provider`` now. A provider outside the pass's providers
-        raises (the hard line). A provider other than the user's own is
-        checked again first: after a no, the pass is withdrawn and nothing
-        more goes out, not even a token count (#599)."""
+        raises (the hard line). The account is read again
+        (``may_go_on``); then a provider other than the user's own is
+        checked again: after a no, the pass is withdrawn and nothing more
+        goes out, not even a token count (#599)."""
         if self.stopped:
             return False
         if provider not in self.providers:
             raise ProfileModelError(
                 f"user {user_id}: a profile request to {provider} is not "
                 f"allowed for this user's writing")
+        if not self.may_go_on():
+            return False
         if self.recheck is None or provider == self.own:
             return True
         allowed = set(self.recheck())
@@ -1322,6 +1458,8 @@ class _Submission:
         if not self.built or self.stopped:
             self.built, self.size = [], 0
             return
+        if not self.may_go_on():
+            return
         if self.recheck is not None and any(
                 b["provider"] != self.own for b in self.built):
             allowed = set(self.recheck())
@@ -1336,6 +1474,9 @@ class _Submission:
             self.failed = True
         self.sent += n
         self.built, self.size = [], 0
+        # A change that landed while the slice went out stops the pass
+        # here; the caller then cancels what went out (next_work).
+        self.may_go_on()
 
 
 class _PassScope:
@@ -1407,7 +1548,7 @@ class _PassScope:
 
 
 def fit_window(user, model_id, keys, cap, cur, budget, end, prompt_fn,
-               rho, scope=None):
+               rho, scope=None, may_count=None):
     """Render the window after ``cur`` at ``budget`` units and count its
     prompt; while it is over ``cap`` tokens, render it again smaller by
     the counted overshoot. A window is never cut and never sent over the
@@ -1417,7 +1558,9 @@ def fit_window(user, model_id, keys, cap, cur, budget, end, prompt_fn,
     window that cannot shrink below the cap (one entry larger than it).
     When counting is unavailable, the tokens are estimated from the
     planner's ratio. ``scope``: the pass's _PassScope, which every render
-    is cut from."""
+    is cut from. ``may_count``: asked before each token count (the
+    prompt goes to the provider); when it says no, nothing is counted
+    and None is returned."""
     last = None
     for _ in range(FIT_ROUNDS):
         # The run is alive (run_locks): before each render, which can take
@@ -1429,6 +1572,8 @@ def fit_window(user, model_id, keys, cap, cur, budget, end, prompt_fn,
         if not chunk or not chunk.get("content"):
             return last
         prompt = prompt_fn(chunk)
+        if may_count is not None and not may_count():
+            return None
         counted = LLMProvider.count_tokens(model_id, [{
             "role": "user", "content": [{"type": "text", "text": prompt}]}],
             keys)
@@ -1490,6 +1635,8 @@ def _render_windows(user, state, models, sub, history, deadline,
                 units = scope.units(piece_start, piece_end)
                 if units <= 0:
                     continue
+                if not sub.may_go_on():
+                    return None
                 cumulative += units
                 _save_skip(user, {
                     "user_id": user.id, "kind": "window",
@@ -1533,9 +1680,15 @@ def _render_windows(user, state, models, sub, history, deadline,
                 if not sub.may_reach(provider, user.id):
                     # A no given while the pass rendered (#599): not even
                     # the window's token count goes to the other provider.
+                    # Nor anything more after a deletion or a change of
+                    # provider (may_go_on).
                     return None
-                fitted = fit_window(user, models.version, keys, cap, cur,
-                                    budget, end_, _prompt, rho, scope=scope)
+                fitted = fit_window(
+                    user, models.version, keys, cap, cur, budget, end_,
+                    _prompt, rho, scope=scope,
+                    may_count=lambda: sub.may_reach(provider, user.id))
+                if sub.stopped:
+                    return None
                 if fitted is None:
                     break
                 rendered = True
@@ -1869,7 +2022,8 @@ def next_work(user, keys, deadline, wait_for_imports=True, task_id=None):
                 user.id, set_id, len(state.windows),
                 len(state.windows_in_flight), len(state.due),
                 plan_windows[0], estimate)
-    sub = _Submission(keys, providers, recheck, own=models.provider)
+    sub = _Submission(keys, providers, recheck, own=models.provider,
+                      user=user)
     sub.read_at = read_at
     outcome = None
     if state.due:
@@ -1878,6 +2032,14 @@ def next_work(user, keys, deadline, wait_for_imports=True, task_id=None):
     if outcome != "partial" and not sub.stopped:
         _merge_requests(user, state, models, sub, keys, history)
     sub.flush()
+    if sub.refused:
+        # The account's writing may no longer be read: nothing more went
+        # out, and what the build sent that the poller would only drop is
+        # cancelled. No new task; the hourly seeder decides what comes
+        # next (after "Delete all my content", a build of what the account
+        # writes since, #590).
+        cancel_dropped_batches(user)
+        return "off"
     if sub.failed:
         return "failed"
     if outcome == "partial" or sub.withdrawn:
@@ -2251,6 +2413,10 @@ def advance(user_id, task_id, wait_for_imports=True):
         with run_locks.holding(lock):
             if not account_allows_ai(user) or account_on_hold(user_id):
                 outcome = "off"
+                # What an earlier part of the build sent that the poller
+                # would only drop is cancelled (an account deleted or set
+                # to None between two parts).
+                cancel_dropped_batches(user)
             else:
                 cfg = current_app.config
                 keys = apply_batch_key_override(
