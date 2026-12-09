@@ -835,3 +835,40 @@ def test_an_ordinary_run_sends_the_same_requests_as_before(
     monkeypatch.setattr(pw, "reading_refused", lambda *a, **k: None)
     before = run("tagtwo")
     assert len(now) == 2 and now == before
+
+
+@pytest.mark.parametrize("change", ["model", "both providers"])
+def test_a_provider_change_while_the_list_is_rendered_is_not_sent(
+        app, monkeypatch, change):
+    """The account's digest provider changes while its list is rendered
+    (it picks an OpenAI model, or answers yes to both providers, which
+    puts its digest on OpenAI): the request prepared for Anthropic is not
+    sent, and the account stays due for the next sweep, which sends it
+    on the new provider."""
+    users = _accounts(1)
+    submitted = dn._stub_batch_submit(monkeypatch)
+    real = _digest._render_digest_prompt
+    values = ({"preferred_model": "gpt-6-astra"} if change == "model"
+              else {"profile_both_providers": True,
+                    "profile_both_providers_answered_at":
+                        datetime.utcnow()})
+
+    def render(uid):
+        out = real(uid)
+        # Committed, as the request that made the change commits it.
+        _db.session.execute(User.__table__.update()
+                            .where(User.__table__.c.id == uid)
+                            .values(**values))
+        _db.session.commit()
+        return out
+    monkeypatch.setattr(_digest, "_render_digest_prompt", render)
+
+    _digest.sweep_external_digests()
+    assert submitted == []
+    assert _job_user_ids() == []
+
+    monkeypatch.setattr(_digest, "_render_digest_prompt", real)
+    _db.session.expire_all()
+    _digest.sweep_external_digests()
+    assert [list(call) for call in submitted] == [["openai"]]
+    assert _sent_ids(submitted) == [users[0].id]

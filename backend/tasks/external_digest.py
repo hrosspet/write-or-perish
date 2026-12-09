@@ -755,9 +755,21 @@ def _prepare(user, supported, refused=()):
     # before this one were rendered and sent since (profile_windows
     # .reading_refused: deleted or on hold, AI usage None, or a "Delete
     # all my content" requested since the read; a run that began after
-    # one goes on, #590). It is not sent; nothing is written for it.
-    from backend.tasks.profile_windows import reading_refused
-    why = reading_refused(user, corpus_at)
+    # one goes on, #590), and its digest's provider by the digest's own
+    # rule (``_digest_provider``: the yes to both providers, else the
+    # provider of its saved model, both read now), which may have changed
+    # while the list was rendered. It is not sent; nothing is written for
+    # it, and it stays due.
+    from types import SimpleNamespace
+    from backend.tasks.profile_windows import _account_now, reading_refused
+    row = _account_now(user.id)
+    why = reading_refused(user, corpus_at, row=row)
+    if why is None:
+        now = _digest_model_id(SimpleNamespace(
+            id=user.id, preferred_model=row.preferred_model))
+        if (supported.get(now) or {}).get("provider") \
+                != model_cfg["provider"]:
+            why = "its digest's provider changed while its list was read"
     if why is not None:
         logger.info("Digest for user %s not sent: %s", user.id, why)
         return None
