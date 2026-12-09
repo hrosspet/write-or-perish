@@ -805,6 +805,39 @@ def test_a_row_hidden_during_the_pass_is_never_sent(app, monkeypatch):
     assert not any("QMARKQ" in r[-1] for r in requests)
 
 
+@pytest.mark.parametrize("change", ["ai_none", "deleted"])
+def test_a_row_changed_after_its_window_was_rendered_is_never_sent(
+        app, monkeypatch, change):
+    """The writer marks an entry None, or deletes it, right after the
+    window holding it was rendered and fitted, while that window waits
+    for its slice. Before the slice goes out its rows are read again: the
+    window is not sent, a new task renders its range again without the
+    entry, and the build reaches its final."""
+    state = {}
+    real_fit = pw.fit_window
+    done = []
+
+    def fit_then_change(*a, **k):
+        out = real_fit(*a, **k)
+        if out and not done and "QMARKQ" in out[1]:
+            done.append(True)
+            node = db.session.get(Node, state["id"])
+            if change == "ai_none":
+                node.ai_usage = "none"
+            else:
+                node.deleted_at = datetime.utcnow()
+            db.session.commit()
+        return out
+    monkeypatch.setattr(pw, "fit_window", fit_then_change)
+    (requests, items, rows), _reads = _run(
+        app, monkeypatch, True, _changed_build(state),
+        config=_small_cap(11_000))
+    assert done
+    assert requests
+    assert not any("QMARKQ" in r[-1] for r in requests)
+    assert any(r[0] == "integration" for r in rows)   # the final is in
+
+
 def test_a_row_added_during_the_pass_is_read(app, monkeypatch):
     """An entry dated inside a later window is added while the pass
     renders (an import): read again, the pass's windows hold it, as the

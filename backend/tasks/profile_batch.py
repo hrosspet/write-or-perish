@@ -548,6 +548,10 @@ def _build_next_profile_request(user, allow_chunk=True, chunk_num=1):
             cid = f"profile_{user.id}_{prev_id or 0}_chunk"
             return {
                 "provider": provider,
+                # The rows the chunk was rendered from, in memory only: the
+                # slice reads them again before it goes out
+                # (_still_sendable).
+                "node_ids": chunk.get("node_ids"),
                 "request": {
                     "custom_id": cid, "model_id": model_id,
                     "api_model": api_model,
@@ -1021,21 +1025,39 @@ def _still_sendable(built):
     pass. Its account's writing must still be readable from the time the
     request read it (profile_windows.reading_refused: no deletion of it
     requested since, the account not deleted or on hold, AI usage not
-    None), and its chat model's provider must still be the request's (a
+    None), its chat model's provider must still be the request's (a
     user's model is theirs: their writing goes only to the provider they
-    chose). The others are not sent; their work is held for a later pass
-    (_hold_unsent), which builds it again under the account's rules as
-    they are then."""
+    chose), and no row of a rendered chunk may have changed so that it
+    may no longer be read (profile_windows.changed_windows: marked AI
+    usage None, deleted or made private since the render; one query per
+    account). The others are not sent; their work is held for a later
+    pass (_hold_unsent), which builds it again under the account's rules
+    as they are then."""
     from backend.tasks import profile_windows
     keep, dropped = [], []
+    chunks = {}
+    for b in built:
+        if b.get("node_ids"):
+            chunks.setdefault(b["meta"]["user_id"], []).append(b)
+    changed = set()
+    for user_id, reqs in chunks.items():
+        flags = profile_windows.changed_windows(user_id, [
+            (b["node_ids"], profile_windows._dt(b["meta"].get("rendered_at")))
+            for b in reqs])
+        changed.update(id(b) for b, c in zip(reqs, flags) if c)
     for b in built:
         meta = b["meta"]
         user = db.session.get(User, meta["user_id"])
-        why = profile_windows.reading_refused(user, item_read_at(meta))
+        row = (profile_windows._account_now(user.id)
+               if user is not None else None)
+        why = profile_windows.reading_refused(user, item_read_at(meta),
+                                              row=row)
         if why is None and "set" not in meta:
-            now = profile_windows.provider_now(user)
+            now = profile_windows.provider_now(user, row=row)
             if now != b["provider"]:
                 why = f"the account's provider is now {now}"
+        if why is None and id(b) in changed:
+            why = "a row of its chunk changed after it was rendered"
         if why is None:
             keep.append(b)
             continue
@@ -1544,6 +1566,7 @@ def _poll_profile_batches():
     submission raised (the soft time limit), nothing more goes out, the
     rest is held for a later pass, and the jobs not reached wait for the
     next poll."""
+    from backend.utils import user_purge
     from backend.utils.spend import user_is_capped
     config = current_app.config
     keys = apply_batch_key_override(
@@ -1575,16 +1598,20 @@ def _poll_profile_batches():
                         drop_openai_batch(keys.get("openai"), job.batch_id)
                     continue
                 batch = listed.get(job.batch_id)
+                # A batch Loore asked to cancel ends with requests that
+                # never ran: expected, so not logged as an error.
+                ours = ({"cancelled": {job.batch_id}}
+                        if user_purge.cancel_requested(job) else {})
                 try:
                     if batch is None:
                         results, still_pending, _ = batch_check_and_collect(
-                            {job.provider_key: job.batch_id}, keys)
+                            {job.provider_key: job.batch_id}, keys, **ours)
                     elif not batch_ended(job.provider_key, batch):
                         continue  # not ended yet, and no call made for it
                     else:
                         results, still_pending, _ = batch_check_and_collect(
                             {job.provider_key: job.batch_id}, keys,
-                            known={job.batch_id: batch})
+                            known={job.batch_id: batch}, **ours)
                 except Exception as e:
                     logger.warning(f"Poll failed for batch {job.batch_id}: {e}")
                     # Unreadable, not merely unfinished: the age check above
@@ -1696,7 +1723,9 @@ def _poll_profile_batches():
                         continue
                     if result is None:
                         if item["custom_id"] in getattr(
-                                results, "transient_failures", ()):
+                                results, "transient_failures", ()) or item.get(
+                                user_purge.CANCEL_MARK):
+                            # (Also a step Loore cancelled before it ran.)
                             # The provider was down or overloaded, or the account
                             # could not pay: not billed, and nothing wrong with
                             # the request. Not an attempt, as an account-refused

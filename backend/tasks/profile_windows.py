@@ -1260,7 +1260,7 @@ def _account_now(user_id):
             .filter(User.id == user_id).first())
 
 
-def reading_refused(user, read_at):
+def reading_refused(user, read_at, row=None):
     """Why work that began reading ``user``'s writing at ``read_at`` may
     not read or send any more of it, or None. Read from the database at
     each call, so a change another request made meanwhile counts from the
@@ -1270,8 +1270,10 @@ def reading_refused(user, read_at):
     deletion restored since (hidden_rows.corpus_changed: what the poller
     would drop), or AI usage None (#346). Work that began after a "Delete
     all my content" reads only what the account wrote since, and goes on
-    (#590)."""
-    row = _account_now(user.id) if user is not None else None
+    (#590). ``row``: the account's ``_account_now``, when the caller read
+    it already."""
+    if row is None and user is not None:
+        row = _account_now(user.id)
     if row is None:
         return "the account is gone"
     if row.deleted_at is not None:
@@ -1283,15 +1285,49 @@ def reading_refused(user, read_at):
     return None
 
 
-def provider_now(user):
+def provider_now(user, row=None):
     """The provider of the account's chat model as the database holds it
     now (its saved model read again, as ``agreed_to_both`` reads the yes),
-    or None when it can't be told."""
-    row = _account_now(user.id)
+    or None when it can't be told. ``row``: as for ``reading_refused``."""
+    if row is None:
+        row = _account_now(user.id)
     if row is None:
         return None
     return _provider_of(_batch._model_for(
         SimpleNamespace(preferred_model=row.preferred_model)))
+
+
+# How many row ids one query of ``changed_windows`` reads (one IN list).
+ENTRY_CHECK_CHUNK = 5000
+
+
+def changed_windows(user_id, windows):
+    """For each window rendered and not yet sent, given as (node_ids,
+    rendered_at): whether one of its rows may no longer be read: it no
+    longer passes the filter the render applied to every row
+    (export_data._scope_filter: AI usage, access, the tweet seed's
+    answer), it was deleted after the window was rendered (a row deleted
+    before then shows only as a placeholder and passes), or it is gone.
+    One query per ENTRY_CHECK_CHUNK ids; ids and dates only. A list of
+    bools, in the order of ``windows``."""
+    from backend.routes.export_data import _scope_filter
+    ids = sorted(set().union(*(set(n or ()) for n, _at in windows)))
+    if not ids:
+        return [False] * len(windows)
+    clauses = _scope_filter(user_id, True, None, None)
+    readable = {}
+    for i in range(0, len(ids), ENTRY_CHECK_CHUNK):
+        for node_id, deleted_at in db.session.query(
+                Node.id, Node.deleted_at).filter(
+                Node.id.in_(ids[i:i + ENTRY_CHECK_CHUNK]), *clauses):
+            readable[node_id] = deleted_at
+    out = []
+    for node_ids, at in windows:
+        out.append(any(
+            n not in readable or (readable[n] is not None
+                                  and (at is None or readable[n] > at))
+            for n in node_ids or ()))
+    return out
 
 
 def cancel_dropped_batches(user):
@@ -1301,14 +1337,18 @@ def cancel_dropped_batches(user):
     item once the account is deleted, on hold or set to AI usage None.
     Called when a pass stops for one of those, and when an advance finds
     the account so. As "Delete all my content" cancels the batches read
-    before it (user_purge.cancel_batches_read_before): an OpenAI batch's
-    files are deleted with the cancel, an Anthropic batch is deleted once
-    it has ended (#693), and the job rows stay pending, so the poller
-    collects what ran before the cancel landed, drops it and logs its
-    cost. A batch that also carries another account's work is left to
+    before it (user_purge.cancel_batches_read_before), each batch once
+    (``cancel_job_once``: a job already asked is skipped, so a later
+    advance never reaches a batch that ended and waits for the poller):
+    an OpenAI batch's input file is deleted with the cancel and its
+    output and error files stay for the poller, an Anthropic batch is
+    deleted once it has been collected (#693), and the job rows stay
+    pending, so the poller collects what ran before the cancel landed,
+    drops it and logs its cost, and counts an item that never ran as
+    dropped. A batch that also carries another account's work is left to
     run; the poller drops this account's items. Best effort. Returns how
     many batches were asked to cancel."""
-    from backend.utils.user_purge import _cancel_provider_batch
+    from backend.utils.user_purge import cancel_job_once
     if user is None:
         return 0
     # Every item counts when the account itself refuses, whenever it read.
@@ -1324,7 +1364,7 @@ def cancel_dropped_batches(user):
         if not whole and not all(corpus_changed(user.id, item_read_at(i))
                                  for i in items):
             continue
-        if _cancel_provider_batch(job.provider_key, job.batch_id) is None:
+        if cancel_job_once(ProfileBatchJob, job, where="profile build"):
             cancelled += 1
     if cancelled:
         logger.info("User %s: %d profile batch(es) asked to cancel; what ran "
@@ -1366,6 +1406,10 @@ class _Submission:
         # (``reading_refused``): nothing more goes out, and the caller
         # cancels what the pass sent (``cancel_dropped_batches``).
         self.refused = None
+        # Windows not sent because a row in them changed after they were
+        # rendered (``_drop_changed_windows``): a new task renders their
+        # ranges again.
+        self.changed = 0
         self.max_bytes = int(_setting("PROFILE_BATCH_MAX_BYTES",
                                       DEFAULT_BATCH_MAX_BYTES))
 
@@ -1389,14 +1433,15 @@ class _Submission:
             return False
         if self.user is None:
             return True
-        refused = reading_refused(self.user, self.read_at)
+        row = _account_now(self.user.id)
+        refused = reading_refused(self.user, self.read_at, row=row)
         if refused is not None:
             logger.info("User %s: profile pass stopped (%s); nothing more "
                         "of it goes out", self.user.id, refused)
             self.refused = refused
             self.built, self.size = [], 0
             return False
-        own = provider_now(self.user)
+        own = provider_now(self.user, row=row)
         if self.own is not None and own != self.own:
             logger.info("User %s: the account's provider is now %s, not %s; "
                         "nothing more of this pass goes out, the next pass "
@@ -1440,7 +1485,9 @@ class _Submission:
         self.withdrawn = True
         self.built, self.size = [], 0
 
-    def add(self, provider, request, meta):
+    def add(self, provider, request, meta, node_ids=None):
+        """``node_ids``: the rows a window's text was rendered from (kept
+        in memory only, for ``_drop_changed_windows``)."""
         if self.stopped:
             return          # nothing more goes out in this pass
         if provider not in self.providers:
@@ -1449,10 +1496,35 @@ class _Submission:
                 f"user {meta.get('user_id')}: a profile request to "
                 f"{provider} is not allowed for this user's writing")
         self.built.append({"provider": provider, "request": request,
-                           "meta": meta})
+                           "meta": meta, "node_ids": node_ids})
         self.size += _request_bytes(request)
         if self.size >= self.max_bytes:
             self.flush()
+
+    def _drop_changed_windows(self):
+        """Before a slice goes out: a window holding a row that may no
+        longer be read (``changed_windows``: marked AI usage None, deleted
+        or made private since the window was rendered, one query for the
+        slice) is not sent. The rest of the slice goes out, and the pass
+        ends with a new task, which renders the dropped windows' ranges
+        again (they are gaps of the set, ``set_state``)."""
+        if self.user is None:
+            return
+        windows = [b for b in self.built if b.get("node_ids")]
+        if not windows:
+            return
+        changed = changed_windows(self.user.id, [
+            (b["node_ids"], _dt(b["meta"].get("rendered_at")))
+            for b in windows])
+        drop = [b for b, c in zip(windows, changed) if c]
+        if not drop:
+            return
+        self.built = [b for b in self.built
+                      if not any(b is d for d in drop)]
+        self.changed += len(drop)
+        logger.info("User %s: %d profile window(s) not sent: a row in them "
+                    "changed after they were rendered; a new task renders "
+                    "their ranges again", self.user.id, len(drop))
 
     def flush(self):
         if not self.built or self.stopped:
@@ -1466,6 +1538,10 @@ class _Submission:
             if any(b["provider"] not in allowed for b in self.built):
                 self._withdraw(allowed, self.built[0]["meta"].get("user_id"))
                 return
+        self._drop_changed_windows()
+        if not self.built:
+            self.size = 0
+            return
         # The run is alive and still holds its user's lock: a run that
         # lost it while frozen (RunLockLost) sends nothing more.
         run_locks.beat()
@@ -1750,7 +1826,8 @@ def _render_windows(user, state, models, sub, history, deadline,
                     sub.add(provider, _request(
                         models, models.version, cid,
                         [{"role": "user", "content": [
-                            {"type": "text", "text": prompt}]}]), meta)
+                            {"type": "text", "text": prompt}]}]), meta,
+                        node_ids=chunk.get("node_ids"))
                     if sub.stopped:
                         # A slice was refused at submission, or withdrawn
                         # before it: nothing rendered after it would go
@@ -2042,9 +2119,10 @@ def next_work(user, keys, deadline, wait_for_imports=True, task_id=None):
         return "off"
     if sub.failed:
         return "failed"
-    if outcome == "partial" or sub.withdrawn:
+    if outcome == "partial" or sub.withdrawn or sub.changed:
         # Withdrawn: a new task plans the rest with the providers allowed
-        # now (the user's own, after a no).
+        # now (the user's own, after a no). Windows not sent because a row
+        # in them changed: a new task renders their ranges again.
         return "partial"
     # A pass that only gave windows up still changed the set: the caller
     # runs another pass, which may find the final due.
@@ -2718,11 +2796,15 @@ def collect(job, items, results, queue_full=False):
     group or final stops the account's build (``stop_for_blocked_merge``;
     Peter, 2026-11-04).
 
+    An item of a batch Loore asked to cancel (user_purge.CANCEL_MARK)
+    that has no result never ran: "dropped", not a provider failure.
+
     ``queue_full``: the batch failed only because the provider's queue was
     full (Peter, 2026-11-03). Every item gets the outcome "queue_full",
     which is neither a content nor a provider failure, so nothing is
     stopped or skipped; nobody is advanced at once (the queue is still
     full), and the hourly seeder sends the work again."""
+    from backend.utils.user_purge import CANCEL_MARK
     if queue_full:
         job.items = [dict(i, outcome="queue_full")
                      if i.get("kind") in ITEM_KINDS else i
@@ -2769,6 +2851,12 @@ def collect(job, items, results, queue_full=False):
                 outcomes[item["custom_id"]] = "error"
                 continue
             result = results.get(item["custom_id"])
+            if result is None and item.get(CANCEL_MARK):
+                # Loore cancelled the batch before the item ran (the
+                # account's writing could no longer be read): dropped,
+                # not a provider failure.
+                outcomes[item["custom_id"]] = "dropped"
+                continue
             try:
                 if item["kind"] == "window":
                     outcome = _collect_window(user, item, result, job,

@@ -271,6 +271,54 @@ def test_a_request_whose_account_changed_does_not_go_out(
     assert User.query.get(second.id).profile_batch_pending is True
 
 
+@pytest.mark.parametrize("change", ["ai_none", "deleted"])
+def test_a_request_whose_chunk_holds_a_row_changed_since_stays(
+        app, monkeypatch, change):
+    """The first user's chunk was rendered from an entry they then mark
+    None, or delete, before the slice goes out: the request is not sent,
+    and their work is held for a later pass, which renders the chunk
+    again without it. The second user's goes out."""
+    from datetime import datetime
+    from backend.models import Node
+    provider = Provider()
+    monkeypatch.setattr(pb, "batch_submit", provider)
+    first, second = _users(2)
+    rows = {}
+    for u in (first, second):
+        n = Node(user_id=u.id, node_type="user", ai_usage="chat",
+                 privacy_level="private", token_count=3)
+        n.set_content("synthetic writing")
+        db.session.add(n)
+        db.session.flush()
+        rows[u.id] = n.id
+    db.session.commit()
+    built = []
+
+    def build(user, **kw):
+        if len(built) == 1:
+            node = db.session.get(Node, rows[built[0]])
+            if change == "ai_none":
+                node.ai_usage = "none"
+            else:
+                node.deleted_at = datetime.utcnow()
+            db.session.commit()
+        req = _request_for(user, **kw)
+        req["meta"]["rendered_at"] = datetime.utcnow().isoformat()
+        req["node_ids"] = {rows[user.id]}
+        built.append(user.id)
+        return req
+    monkeypatch.setattr(pb, "_build_next_profile_request", build)
+
+    assert pb._seed_profile_batches(users=[first, second]) == 1
+
+    assert [c["custom_ids"] for c in provider.calls] == [
+        [f"profile_{second.id}_0_chunk"]]
+    db.session.expire_all()
+    a = User.query.get(first.id)
+    assert a.profile_batch_pending is False
+    assert a.profile_work_held is True
+
+
 def test_a_request_read_after_a_content_deletion_goes_out(app, monkeypatch):
     """#590: a request that read the writing after "Delete all my
     content" (the account's fresh start) goes out as usual."""

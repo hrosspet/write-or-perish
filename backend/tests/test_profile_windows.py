@@ -136,7 +136,7 @@ class Provider:
             return []
         return [r for reqs in self.submits[i].values() for r in reqs]
 
-    def collect(self, batch_ids, keys):
+    def collect(self, batch_ids, keys, **_kw):
         results = {}
         for reqs in [r for s in self.submits for rs in s.values() for r in rs]:
             res = self.respond(reqs["custom_id"], reqs)
@@ -5331,9 +5331,9 @@ def test_a_deletion_after_a_slice_went_out_cancels_it_and_saves_nothing(
     """Each window goes out in its own slice. "Delete all my content"
     comes while the second window renders: nothing more is counted or
     sent, the batch already out is cancelled at the provider (an OpenAI
-    batch's files deleted with it, as the request's own cancel does), its
-    job stays pending so what ran is collected, dropped and costed, and
-    no row is saved."""
+    batch's input file deleted with it; its output and error files stay
+    for the poller), its job stays pending so what ran is collected,
+    dropped and costed, and no row is saved."""
     app.config["PROFILE_BATCH_MAX_BYTES"] = 1
     world.corpus = _windows_corpus(4)
     u = _user(preferred_model=chat, profile_needs_full_regen=True)
@@ -5346,7 +5346,8 @@ def test_a_deletion_after_a_slice_went_out_cancels_it_and_saves_nothing(
     assert len(counted) == 1
     job = ProfileBatchJob.query.one()
     assert job.status == "pending"
-    assert cancels == [(provider, job.batch_id, provider == "openai")]
+    assert cancels == [(provider, job.batch_id,
+                        "input" if provider == "openai" else False)]
     _poll()
     assert _rows(u, "window") == []
     assert {i.get("outcome") for i in _items()} == {"dropped"}
@@ -5433,6 +5434,101 @@ def test_a_pass_that_began_after_a_content_deletion_goes_on(world):
     db.session.commit()
     assert _advance(u) == "submitted"
     assert world.provider.submits
+
+
+def test_a_second_content_deletion_during_a_fresh_start_pass_stops_it(
+        world, monkeypatch):
+    """The account pressed "Delete all my content" a minute ago, and a
+    build of what it wrote since runs (#590). It presses it again while
+    the first window renders: the waiting request takes the new time
+    (user_purge.extend_waiting_purge), which the pass reads from the
+    database, not from the request row it loaded at its first check.
+    Nothing it read goes out."""
+    from backend.models import UserDataPurge
+    world.corpus = _windows_corpus(4)
+    u = _user(profile_needs_full_regen=True)
+    first = datetime.utcnow() - timedelta(minutes=1)
+    db.session.execute(UserDataPurge.__table__.insert().values(
+        user_id=u.id, source="self", scope="hidden", status="scheduled",
+        requested_at=first, first_requested_at=first,
+        scheduled_for=first + timedelta(days=30), delete_account=False))
+    db.session.commit()
+    counted = _counts(monkeypatch)
+
+    def again():
+        db.session.execute(UserDataPurge.__table__.update()
+                           .where(UserDataPurge.__table__.c.user_id == u.id)
+                           .values(requested_at=datetime.utcnow()))
+    _render_then(world, monkeypatch, again)
+    assert _advance(u) == "off"
+    assert counted == []
+    assert world.provider.submits == []
+
+
+def test_the_deletion_cutoff_is_read_from_the_database(app):
+    """A second "Delete all my content" moves the waiting request's time
+    while a job keeps reading: the cut-off is the column as the database
+    holds it now, not a request row the job's session loaded before."""
+    from backend.models import UserDataPurge
+    from backend.utils.hidden_rows import content_deletion_cutoff
+    u = _user()
+    first = datetime.utcnow() - timedelta(minutes=1)
+    db.session.execute(UserDataPurge.__table__.insert().values(
+        user_id=u.id, source="self", scope="hidden", status="scheduled",
+        requested_at=first, first_requested_at=first,
+        scheduled_for=first + timedelta(days=30), delete_account=False))
+    db.session.commit()
+    assert content_deletion_cutoff(u.id) == first
+    # The session holds the request row (as code that loaded it would).
+    job = UserDataPurge.query.filter_by(user_id=u.id).one()
+    later = datetime.utcnow()
+    db.session.execute(UserDataPurge.__table__.update()
+                       .where(UserDataPurge.__table__.c.user_id == u.id)
+                       .values(requested_at=later))
+    assert content_deletion_cutoff(u.id) == later
+    assert job.requested_at == first   # the loaded row was not read again
+
+
+def test_a_cancelled_batch_is_asked_once_and_what_never_ran_is_dropped(
+        app, world, monkeypatch):
+    """An OpenAI account's build sends each window in its own slice; AI
+    usage is set to None while the third window renders. The pass
+    cancels the two batches it sent, keeping their output for the poller
+    (only the input file goes). The poller collects them, and each
+    collect starts an advance that finds the account None: it does not
+    ask again. The items that never ran end as dropped: no provider stop,
+    no "failed at the provider" note, no report."""
+    app.config["PROFILE_BATCH_MAX_BYTES"] = 1
+    world.corpus = _windows_corpus(12)
+    u = _user(preferred_model="gpt-6.2-astra",
+              profile_needs_full_regen=True)
+    cancels = _cancels(monkeypatch)
+    reports = []
+    monkeypatch.setattr(pw, "_report",
+                        lambda title, **k: reports.append(title))
+    _render_then(world, monkeypatch, lambda: _set_ai_usage_none(u),
+                 after=3)
+    assert _advance(u) == "off"
+    ids = [j.batch_id for j in
+           ProfileBatchJob.query.order_by(ProfileBatchJob.id).all()]
+    assert len(ids) == 2
+    assert cancels == [("openai", i, "input") for i in ids]
+
+    def advance_now(user_ids):
+        for uid in user_ids:
+            task_id = pw.dispatch_advance(User.query.get(uid))
+            if task_id:
+                pw.advance(uid, task_id)
+    monkeypatch.setattr(pb, "_advance_users", advance_now)
+    world.provider.respond = lambda cid, req: None   # nothing ran
+    _poll()
+    assert cancels == [("openai", i, "input") for i in ids]
+    assert {i.get("outcome") for i in _items()} == {"dropped"}
+    assert {j.status for j in ProfileBatchJob.query} == {"collected"}
+    db.session.expire_all()
+    u = User.query.get(u.id)
+    assert not (u.profile_seed_error or "").startswith(pw.STOP_NOTE)
+    assert reports == []
 
 
 def test_a_provider_change_while_a_pass_renders_sends_nothing_to_the_old(
