@@ -921,6 +921,76 @@ A table that has copies cannot be dropped without `CASCADE` (the copies'
 foreign keys point at `node_embedding` and `external_item_embedding`);
 nothing in the app drops them.
 
+## Speech engine: switching to the Realtime API (#848)
+
+OpenAI shuts off `gpt-4o-mini-tts`, and every model of `/v1/audio/speech`,
+on **2027-01-06**. From then on every spoken reply, profile and saved
+reference, the streamed voice reply and the announcement and refusal clips
+fail unless production runs the realtime engine. `TTS_ENGINE` chooses the
+engine for all of them; speech stays OpenAI's for everyone with either.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `TTS_ENGINE` | `speech` | `speech`: `/v1/audio/speech`, `gpt-4o-mini-tts`, voice `alloy` (until 2027-01-06). `realtime`: the Realtime API (`backend/utils/realtime_speech.py`) |
+| `TTS_REALTIME_MODEL` | `gpt-realtime-2.1-mini` | Needs a row in `REALTIME_SPEECH_PRICING` (`backend/config.py`); `gpt-realtime-2.1` has one too (about 3.4 times the price) |
+| `TTS_REALTIME_VOICE` | `alloy` | One of alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin, cedar |
+| `TTS_READ_CHECK_EDGE` | on | `false` turns off the transcription of each part's first and last 6 s |
+| `TTS_READ_CHECK_RETRIES` | `2` | How many more times a part is made when a reading fails a check |
+| `TTS_READ_CHECK_*` (others) | see `backend/config.py` | The checks' thresholds |
+
+A wrong engine name, a voice the Realtime API does not offer, or a model
+without a price row stops the app at boot (`validate_tts_settings`), so a
+typo shows as a failed deploy rather than as failing speech.
+
+### Switching production
+
+1. Listen first: on staging or locally, set `TTS_ENGINE=realtime` and the
+   voice, restart, and play a few replies, a profile and a voice turn. The
+   local images need the `websockets` package from the lock: `make
+   dev-build` once (`docs/LOCAL-DEV.md`).
+2. Add to the server's environment file:
+
+   ```bash
+   TTS_ENGINE=realtime
+   # optional, these are the defaults:
+   TTS_REALTIME_MODEL=gpt-realtime-2.1-mini
+   TTS_REALTIME_VOICE=alloy
+   ```
+
+3. Restart the web and worker services (or deploy). Each process reads the
+   setting at start. The deploy installs `websockets` from the lock.
+4. Check: make one spoken reply. The interactive worker's log shows
+   `Realtime speech: N chars, S s of audio, 1 reading(s), first audio ...`
+   per part. In a flask shell, today's speech cost rows:
+
+   ```python
+   from datetime import datetime, timedelta
+   from backend.models import APICostLog
+   since = datetime.utcnow() - timedelta(hours=1)
+   rows = APICostLog.query.filter(APICostLog.created_at >= since, APICostLog.model_id.in_(["gpt-realtime-2.1-mini", "gpt-realtime-2.1", "gpt-4o-transcribe"]), APICostLog.request_type.in_(["tts", "cohort_tts"])).all()
+   [(r.model_id, r.request_ref, r.audio_duration_seconds, r.cost_microdollars) for r in rows]
+   ```
+
+   `request_ref` is `None` for a kept reading, `speech:rejected` for a
+   reading that failed a check and was made again (paid all the same),
+   `speech:check` for the check's transcription. Expect about 3-6 % of
+   parts made again on `gpt-realtime-2.1-mini`. Sentry gets a warning
+   `Speech reading rejected: <check>` for each.
+
+What changes for stored audio: nothing. Complete audio is served from its
+files whatever the engine. A run that stopped halfway and is retried after
+the switch makes all of its parts again with the new engine (one audio,
+one voice). The four announcement and refusal clips are made once more
+with the new voice on their next request.
+
+### Switching back
+
+Before 2027-01-06 only: remove `TTS_ENGINE` (or set `speech`) and restart
+the web and worker services. Audio made with the realtime engine stays and
+plays; a run retried after switching back makes its parts again with the
+Speech API engine. After 2027-01-06 the Speech API engine fails every
+call; switch the realtime model or voice instead.
+
 ## Limits on emails to typed-in addresses
 
 `POST /auth/magic-link/send` (sign-in) and `POST /api/dashboard/email`
