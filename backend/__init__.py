@@ -121,6 +121,35 @@ def validate_digest_settings(config):
             f"DIGEST_MAX_PROMPT_TOKENS={tokens!r} must be at least 1.")
 
 
+def validate_tts_settings(config):
+    """Refuse to boot on a speech setting that would fail every spoken
+    reply or record it as free (#848): an unknown TTS_ENGINE, a
+    TTS_REALTIME_VOICE the Realtime API does not offer, or a
+    TTS_REALTIME_MODEL with no REALTIME_SPEECH_PRICING row. Checked with
+    either engine, so a typo shows before production is switched. As
+    with LLM_NAME, a red deploy instead of silent failures."""
+    from backend.utils.realtime_speech import REALTIME_VOICES
+    engine = config.get("TTS_ENGINE") or "speech"
+    if engine not in ("speech", "realtime"):
+        raise RuntimeError(
+            f"TTS_ENGINE={engine!r} is not 'speech' or 'realtime'.")
+    voice = config.get("TTS_REALTIME_VOICE")
+    if voice not in REALTIME_VOICES:
+        raise RuntimeError(
+            f"TTS_REALTIME_VOICE={voice!r} is not a Realtime API voice: "
+            f"{', '.join(REALTIME_VOICES)}.")
+    model = config.get("TTS_REALTIME_MODEL")
+    prices = config.get("REALTIME_SPEECH_PRICING") or {}
+    if model not in prices:
+        raise RuntimeError(
+            f"TTS_REALTIME_MODEL={model!r} has no REALTIME_SPEECH_PRICING "
+            f"row (priced: {', '.join(sorted(prices))}).")
+    retries = config.get("TTS_READ_CHECK_RETRIES")
+    if retries is not None and int(retries) < 0:
+        raise RuntimeError(
+            f"TTS_READ_CHECK_RETRIES={retries!r} must be 0 or more.")
+
+
 _encryption_off_noted = False
 
 
@@ -514,6 +543,7 @@ def create_app():
     validate_keys(app.config)
     note_encryption_off()
     validate_default_model(app.config, warn=_warn_once(app.logger))
+    validate_tts_settings(app.config)
     # Payments (#438): never on in production with a sandbox key.
     from backend.utils.subscriptions import check_payments_config
     _payments_off = check_payments_config(app.config)
