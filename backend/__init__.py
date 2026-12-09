@@ -1,6 +1,7 @@
 from flask import Flask, request, jsonify, redirect, url_for, current_app
 from dotenv import load_dotenv
 import logging
+import re
 import os
 
 # Load environment variables - check for .env.production first, then fall back to .env
@@ -429,7 +430,17 @@ def _drop_query_strings(event):
                 data.pop("http.fragment", None)
                 if isinstance(data.get("url"), str):
                     data["url"] = _without_query(data["url"])
+                    # A request to an address (the careful reader of the
+                    # news glean and Save a link) keeps only its origin:
+                    # its path is the page a person saved.
+                    data["url"] = _ADDRESS_PATH_RE.sub(r"\1", data["url"])
     return event
+
+
+# A public address (the careful reader never connects to loopback).
+_ADDRESS_PATH_RE = re.compile(
+    r"^(https?://(?:(?!127\.)\d{1,3}(?:\.\d{1,3}){3}|\[(?!::1\])[0-9A-Fa-f:.]+\])"
+    r"(?::\d+)?)/.*$")
 
 
 def create_app():

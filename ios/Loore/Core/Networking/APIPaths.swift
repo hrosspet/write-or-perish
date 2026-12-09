@@ -173,6 +173,8 @@ enum APIPath {
     // MARK: References and external sources (M4)
     static let externalItems = "/api/external/items"
     static func externalItem(_ id: Int) -> String { "/api/external/items/\(id)" }
+    /// Save a link: the server opens the page and keeps it as a reference.
+    static let saveLink = "/api/external/save-link"
     static func feedPicksRead(_ id: Int) -> String { "/api/nodes/\(id)/feed-picks/read" }
     /// A gleaning pick's verdicts, on the intro and the tweet (#502).
     static func feedPickVerdict(_ nodeId: Int, item itemId: Int) -> String {

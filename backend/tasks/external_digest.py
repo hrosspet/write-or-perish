@@ -36,7 +36,7 @@ from datetime import datetime, timedelta, timezone
 from itertools import islice
 
 from celery.utils.log import get_task_logger
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 
 from backend.celery_app import celery, flask_app
 from backend.config import Config
@@ -171,11 +171,20 @@ The corpus:
 """
 
 
+def _in_corpus():
+    """The references the digest reads: saved ones (never a glean's
+    unsaved pick, #352) that hold text. A link Save a link kept without
+    its text is not in the corpus: it is not counted in the header and
+    does not make the digest due."""
+    # Empty text is stored as it is, never encrypted.
+    return and_(ExternalItem.saved(), ExternalItem.content != "")
+
+
 def _newest_item_at(user_id):
     # Saved references only: a Read pick nobody saved is not in the
     # corpus, and a day's picks must not make the digest stale (#352).
     return db.session.query(func.max(ExternalItem.fetched_at)).filter(
-        ExternalItem.user_id == user_id, ExternalItem.saved()).scalar()
+        ExternalItem.user_id == user_id, _in_corpus()).scalar()
 
 
 def _digest_built_at(user_id):
@@ -336,7 +345,7 @@ def _key_group_size(room, listed, listed_tokens):
 
 def _render_digest_prompt(user_id):
     """The digest prompt over the user's current list (a Rendered), or
-    None when they have no saved references.
+    None when they have no saved references with text (or none listed).
 
     Lines are added newest-saved first (``_newest_first``) while the
     request stays within DIGEST_MAX_PROMPT_TOKENS, each counted with one
@@ -347,7 +356,7 @@ def _render_digest_prompt(user_id):
     that did not fit, nothing further — the one place that reads the
     corpus."""
     total = ExternalItem.query.filter(
-        ExternalItem.user_id == user_id, ExternalItem.saved()).count()
+        ExternalItem.user_id == user_id, _in_corpus()).count()
     if not total:
         return None
 
@@ -358,7 +367,7 @@ def _render_digest_prompt(user_id):
     cut = False
     rows = db.session.execute(
         select(ExternalItem).where(
-            ExternalItem.user_id == user_id, ExternalItem.saved())
+            ExternalItem.user_id == user_id, _in_corpus())
         .order_by(*_newest_first())
         .execution_options(yield_per=RENDER_ROWS_PER_FETCH))
     try:
@@ -383,6 +392,10 @@ def _render_digest_prompt(user_id):
         # Closed here, before any commit: on Postgres the rows stream
         # through a server-side cursor that a commit would invalidate.
         rows.close()
+    if not lines:
+        # Nothing to list (every text was blank): no request over an
+        # empty corpus.
+        return None
 
     if cut or len(lines) < total:
         header = HEADER_CUT.format(total=total, listed=len(lines),
@@ -580,7 +593,7 @@ def _staleness():
     newest_by_user = dict(
         db.session.query(
             ExternalItem.user_id, func.max(ExternalItem.fetched_at)
-        ).filter(ExternalItem.saved())
+        ).filter(_in_corpus())
         .group_by(ExternalItem.user_id).all()
     )
     built_by_user = dict(
@@ -633,7 +646,7 @@ def _changed_by(user_id, built, at):
     """Whether the user had saved a reference newer than their digest
     (built at *built*, or never) by *at*: the account was due then."""
     query = db.session.query(ExternalItem.id).filter(
-        ExternalItem.user_id == user_id, ExternalItem.saved(),
+        ExternalItem.user_id == user_id, _in_corpus(),
         ExternalItem.fetched_at <= at)
     if built is not None:
         query = query.filter(ExternalItem.fetched_at > built)
