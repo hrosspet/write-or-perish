@@ -1352,3 +1352,43 @@ change the old on/off switches also to this toggle? Both iPhone and web". This i
   saved value, the panel's condition, the words; `AccountSwitchesRenderingTests`: the Account screen light and dark
   with the panel, without it (Glean off; Glean on outside the experiment), with a refused Glean, source and External
   references save, and at accessibility size 3). Seen in those renders; not run against a backend and not on a phone.
+
+## Ticks and the row "+" in an artifact (Peter, 2026-12-09, A.164)
+
+Peter: "Checklists on artifacts don't inherit the functionality of easy adding new items from node checklist on
+iPhone." The app's artifacts page drew an artifact's checklist without the tick and without the row "+" (A.137 noted
+"the iPhone artifacts page has no ticking"); an entry in the thread has both, and so does the web artifacts page (A.39),
+at desktop and phone width. No server change; on `fix/tick-one-of-equal-lines` (A.160), whose line naming it uses.
+
+- The page gives its `MarkdownView` the `ChecklistActions` the thread gives an entry
+  (`ArtifactsPage.checklist(for:store:api:notify:)`), so `TaskItemView` draws the same round tick and "+" (VoiceOver
+  "Add an item below"; the input "New item…"; Return adds below the row and its sub-items; an empty input closes when it
+  loses focus). Only for an artifact with a version (the web's `active.created_at`): an empty one shows its "Write …"
+  form. Intentions' structured view stays read-only, as on the web.
+- Saving (`ArtifactsStore.toggleCheckbox` / `insertTask`, the thread's `ContentEditQueue`, one per kind): the change is
+  shown at once and sent as `PATCH /api/artifacts/<kind> {content, base_content}`, one request per tap or Return (none
+  while typing), one after the other. The server edits the user's own unpinned latest version in place, or starts a
+  new user version when the AI (or a revert) wrote the latest one or a session pinned it, as for a web tick. The
+  answer's row (`ArtifactSaveResponse`: id, `generated_by`, `created_at`) replaces the listed one, the text stays the one
+  on the page; the version chip is fetched again when the row id changes, and the meta line says "edited manually".
+- Refusals: an artifact changed elsewhere (409 `content_changed`) undoes every waiting tap and toasts "There's a newer
+  version of this artifact, so your change wasn't saved. Leave this artifact and open it again before continuing."
+  (`ArtifactsStore.newerArtifactMessage`; the web says to reload, the app's page fetches the list when it opens). Any
+  other failure undoes that tap: "Couldn't save change — reverted (…)" / "Couldn't add task — reverted (…)", 8 s, as in
+  the thread.
+- A later visit shows the cached list at once while `ArtifactsStore.refresh` fetches it again (the server decrypts every
+  artifact, so it takes a moment). A tap made before that list arrives is saved, but the list may have been read before
+  the save: `refresh` keeps the text and version row of a kind ticked or added to after the list was requested
+  (`localEdits`, a count per kind like `deletes`) or with a save still out (`ContentEditQueue.isSaving`); title,
+  description and the rest come from the list. Before, the list put the older text back and the next tap got a 409 and
+  the "newer version" toast (review of #858). The controls are not held back while the list loads.
+- Tests: `ArtifactChecklistTests.swift` — `ArtifactChecklistTests` (which artifacts get the actions; "+" adds below the
+  row, trimmed, one save over the shown text; "+" under the second of two "Review" rows; a tick on the second "Done.";
+  an add on the AI's version takes the new row and keeps the text; an add and a tick in quick succession; a refusal; a
+  404), `ArtifactChecklistPageTests` (the artifact page and an entry with the same checklist drawn, images with
+  `TEST_RUNNER_LOORE_SNAPSHOT_DIR`; an add that starts a new version fetches the version count again),
+  `ArtifactChecklistRefreshTests` (the list answer delayed 0.5 s: a tick, then an add, made before it arrives stays on
+  the page and the next one is saved without a 409; a later refresh with no tap shows the server's text),
+  `EntryChecklistAddTests` (an entry's "+" under the second of two equal rows still
+  adds below it). Seen in those renders (each row ends in the same "+" on both); not run against a backend and not on a
+  phone.

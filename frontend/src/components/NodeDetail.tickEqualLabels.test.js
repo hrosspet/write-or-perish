@@ -136,3 +136,24 @@ test('two quick ticks on two equal lines are saved one after the other, each on 
     base_content: first,
   });
 });
+
+// The row "+" on an entry (the control the artifacts page shares, 2026-12-09):
+// under the 3rd of four "Done." it adds below that row only, in one save.
+test('the row "+" under the 3rd "Done." adds below that row only', async () => {
+  renderEntry();
+  await screen.findByText('Stretch');
+  const plus = doneBoxes()[2].closest('li').querySelector('button[aria-label="Add an item below"]');
+  fireEvent.click(plus);
+  expect(screen.getAllByPlaceholderText('New item…')).toHaveLength(1);
+  const input = screen.getByPlaceholderText('New item…');
+  fireEvent.change(input, { target: { value: 'Journal' } });
+  expect(mockPut).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: 'Enter' });
+
+  await waitFor(() => expect(mockPut).toHaveBeenCalledTimes(1));
+  expect(mockPut).toHaveBeenCalledWith('/nodes/41', {
+    content: DAY.replace('- [ ] Read\n- [ ] Done.', '- [ ] Read\n- [ ] Done.\n- [ ] Journal'),
+    base_content: DAY,
+  });
+  expect(await screen.findByText('Journal')).toBeInTheDocument();
+});

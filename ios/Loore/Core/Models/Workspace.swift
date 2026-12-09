@@ -290,6 +290,13 @@ struct ArtifactDoc: Decodable, Identifiable, Equatable, Sendable {
     }
 }
 
+/// The answer to `PATCH /api/artifacts/<kind>` (a tick or the row "+"): the
+/// version the click was saved on, which is a new one when the AI wrote the
+/// latest version or a session pinned it.
+struct ArtifactSaveResponse: Decodable, Sendable {
+    var artifact: ArtifactDoc
+}
+
 struct ArtifactList: Decodable, Sendable {
     var artifacts: [ArtifactDoc]
     /// The user's deleted kinds that were not made again (#603): a link to one
