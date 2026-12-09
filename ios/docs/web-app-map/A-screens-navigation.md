@@ -151,22 +151,23 @@ Link style: sans 300, .85rem, letter-spacing .02em, `text-muted`; active = `acce
 **⋮ overflow menu** (dropdown: `bg-card`, 1px border, radius 8, padding 6px 0, min-width 220, shadow `0 8px 32px rgba(0,0,0,.4)`, z 1001; items 10px 16px, sans 300 .85rem `text-muted`). Closes on outside mousedown and on route change.
 
 Approved users only:
-1. **Import data** → `/import`
-2. divider
-3. **Admin** → `/admin` (only `is_admin`)
-4. **Account** → `/account`
-5. **My public page** → `/@{username}` (only `share_v1_enabled`)
-6. **Light mode** toggle row: sun icon (light) / moon icon (dark) + label "Light mode" (same label in both states) + pill switch (32×18, radius 9, knob 14px `text-primary`; on = `accent`, off = `border`; .2s). Calls `toggleTheme()`.
-7. (divider when craft on)
-8. **Craft mode** toggle row with sliders icon (`CraftIcon`), title tooltip "Shows extra controls: privacy & AI usage per entry, auto-generate toggle, model picker, prompt editing, export." Turning ON opens `CraftModeDialog`; turning OFF flips immediately + toast "Craft mode off."
-9. Craft-only block (each with sliders icon; one-shot `.craft-glow` 2.4s after turning on):
+1. **References** → `/references` (`accent` text on `/references` and `/references/:id`; since 2026-12-09)
+2. **Import data** → `/import`
+3. divider
+4. **Admin** → `/admin` (only `is_admin`)
+5. **Account** → `/account`
+6. **My public page** → `/@{username}` (only `share_v1_enabled`)
+7. **Light mode** toggle row: sun icon (light) / moon icon (dark) + label "Light mode" (same label in both states) + pill switch (32×18, radius 9, knob 14px `text-primary`; on = `accent`, off = `border`; .2s). Calls `toggleTheme()`.
+8. (divider when craft on)
+9. **Craft mode** toggle row with sliders icon (`CraftIcon`), title tooltip "Shows extra controls: privacy & AI usage per entry, auto-generate toggle, model picker, prompt editing, export." Turning ON opens `CraftModeDialog`; turning OFF flips immediately + toast "Craft mode off."
+10. Craft-only block (each with sliders icon; one-shot `.craft-glow` 2.4s after turning on):
    - **Write new entry** → opens the global "Write New Entry" modal
    - **Export data** → `GET /export/threads` (blob) → downloads `loore-export-YYYY-MM-DD.txt`
    - **Prompts** → `/prompts`
 
 Everyone logged in:
-10. divider, "ABOUT" label (.7rem uppercase, letter-spacing .08em, opacity .6), Why Loore / Vision / How To
-11. divider, **Logout** → `{BACKEND}/auth/logout`
+11. divider, "ABOUT" label (.7rem uppercase, letter-spacing .08em, opacity .6), Why Loore / Vision / How To
+12. divider, **Logout** → `{BACKEND}/auth/logout`
 
 Unapproved users therefore see only ⋮ with the About links and Logout. Logged-out visitors cannot change the theme (it follows the OS unless stored).
 
@@ -179,13 +180,13 @@ Craft mode persistence: `PUT /dashboard/user {craft_mode}` → `setUser(res.data
 | Home `/` | brand logo, Reflect, `returnUrl=/` after login, catch-all |
 | Voice | Home "Voice" card; NodeDetail "Voice Mode" (→ `/voice?parent=` or `?resume=`) |
 | Text | Home "Text" card; VoicePage "Text Mode" button before any reply exists |
-| Log | NavBar Log; NodeDetail after deleting a private thread |
+| Log | NavBar Log; "Log" in the References header; NodeDetail after deleting a private thread |
 | Thread `/node/:id` | Log cards, search results, Home Read card, Text/Voice submit, Commons/Share/public-page cards, in-markdown node links (render as the target's title via `GET /nodes/titles?ids=`), notifications |
 | Profile | NavBar "Artifacts"; `/dashboard`; own-username links in node footers (`/dashboard` → `/profile`); default post-login target |
 | Todo / Artifacts | `ArtifactsNav` bubble row (on Profile, Todo, Artifacts); "Actions taken" links in threads; Account "AI Preferences → View" |
 | Prompts | ⋮ (craft) Prompts; NodeDetail prompt-edit confirm dialog link |
 | Import | ⋮ Import data; Account "External references" helper link; WelcomePage import card (opens the picker in place) |
-| References | **no nav item**: Import page "View references" button (only when something is imported), ReferenceDetail "All references", external search results |
+| References | ⋮ References (first item, since 2026-12-09); "References" in the Log header; Import page "View references" button (only when something is imported), ReferenceDetail "All references", external search results |
 | Share | Home "Share" card (`share_v1_enabled`); Commons "Share →"; "Share page" link in thread actions |
 | Commons | NavBar Commons; Share "Commons →"; NodeDetail after deleting a public thread |
 | Account | ⋮ Account; ConfirmEmail "Back to your account"; X connect round trip |
@@ -206,7 +207,7 @@ Craft mode persistence: `PUT /dashboard/user {craft_mode}` → `setUser(res.data
 
 ## 3. Screens (medium depth)
 
-Common page chrome for app pages: centered column, `max-width` 720px (Log, References, Commons) or 800px (Profile, Todo, Artifacts, Share, Prompts); page title serif 300 2rem `text-primary`; under it a short accent rule (40px × 1px `accent` at .5 opacity) or a full-width `accent-dim` hairline at .3 opacity. Loading states are plain muted text ("Loading...", "Loading log...", "Loading node..."); errors are a line of `accent` text replacing the page.
+Common page chrome for app pages: centered column, `max-width` 720px (Log, References, Commons) or 800px (Profile, Todo, Artifacts, Share, Prompts); page title serif 300 2rem `text-primary` (Log and References: `RecordsHeader`, below); under it a short accent rule (40px × 1px `accent` at .5 opacity) or a full-width `accent-dim` hairline at .3 opacity. Loading states are plain muted text ("Loading...", "Loading log...", "Loading node..."); errors are a line of `accent` text replacing the page.
 
 ### 3.1 CORE
 
@@ -239,7 +240,7 @@ Common page chrome for app pages: centered column, `max-width` 720px (Log, Refer
 - API (medium): `POST /voice`, `POST /nodes/{llm}/tts`, `GET /nodes/{llm}/tts-status`, SSE `/api/sse/nodes/{id}/tts-stream`, streaming transcription (`/drafts/streaming/init|audio-chunk|finalize|status|save-as-node|discard`, SSE `/api/sse/drafts/{sid}/transcription-stream`), `POST /voice/timing`, `GET /voice/timing/clock`.
 
 #### Log `/log` — `components/Log.js`
-- Header: "Log" (serif 300 2rem) + magnifier button (aria "Search your entries", opens archive search) + 40px accent rule.
+- Header (`components/RecordsHeader.js`, shared with References since 2026-12-09): `<nav aria-label="Your records">` with "Log" then "References" on one baseline, gap 1.75rem, both serif 300 2rem, no wrap. The current page's name is the h2 (`text-primary`, `aria-current="page"`) with a 1px `accent` rule at .5 opacity the width of the name, .8rem below it; the other is a link (`text-muted`, `text-primary` on hover and keyboard focus, 2px `accent` focus ring). Magnifier on the right (here aria "Search your entries", opens archive search). The header also shows while loading and above the error line.
 - Data: `GET /log?per_page=20[&cursor=…]` → `{nodes, has_more, next_cursor}`. Cursor paging; dedupes ids. Auto-loads when within 300px of the bottom; "Load more..." fallback; page-2+ failure shows "Couldn't load more entries. Retry" without clearing cards.
 - Card = `Bubble`: title = `thread_name` or first line of `preview` (leading `# ` stripped, 120-char cut), body = rest (2-line clamp, 250-char cut), expand chevron when long; footer `NodeFooter` (username or model, "via {origin}", `yyyy/mm/dd HH:MM`, reply icon + count); tags (uppercase .65rem pills, `accent-dim` on `accent-subtle`): prompt label ("Read", "Textmode"…), "Pinned", "Voice Note".
 - Tap → `/node/{newest_node_id || id}`.
@@ -302,7 +303,7 @@ Common page chrome for app pages: centered column, `max-width` 720px (Log, Refer
   - Chrome clipper (only `external_content_enabled`): tokens list (`GET /external/tokens`), **Create token** (`POST /external/tokens {name:'Chrome clipper'}` → `NewTokenDialog`), Revoke (`DELETE /external/tokens/{id}`).
 
 #### References `/references`, `/references/:id` — `pages/ReferencesPage.js`, `ReferenceDetailPage.js`
-- List: `GET /external/items?sort=saved&page=&per_page=20` → `{items, has_more}`; cards reuse `Bubble` with `ReferenceFooter` and tag "{Read · }{source}"; kebab Open source / Delete (`DELETE /external/items/{id}`, toast "Reference deleted"). Magnifier → external search. Empty "Pages and tweets you save from elsewhere will appear here."
+- List: header = the Log's `RecordsHeader` with "References" current and "Log" the link (magnifier aria "Search your references" → external search); `GET /external/items?sort=saved&page=&per_page=20` → `{items, has_more}`; cards reuse `Bubble` with `ReferenceFooter` and tag "{Read · }{source}"; kebab Open source / Delete (`DELETE /external/items/{id}`, toast "Reference deleted"). Empty "References are what you save from elsewhere: you can read and search them next to your own writing, and they stay out of your profile. On the [Import page] you can add tweets from the Community Archive, your X bookmarks and PDFs written by someone else[, and set up the Chrome clipper for web pages — only with `external_content_enabled`]."
 - Detail: H2 "Reference" + "All references"; card with kebab (Open source, Edit → `NodeFormModal "Edit Reference"` + `ReferenceEditForm` → `PUT /external/items/{id} {title, content, regenerate_tts?}`, Delete); in the card (hairline border, no accent rail, since 2026-10-13): source line ("Tweet from the Community Archive"), byline, a page's title (serif), `MarkdownBody` in Newsreader (no tweet embed; a video's `YouTubeEmbed` with its description under "Show stored text"/"Hide stored text"), then `SpeakerIcon`, the link out ("Twitter ↗" / "Open page ↗" / "YouTube ↗"), ⊕/⊖ `ReferenceFeedback` (`POST /external/items/{id}/feedback`) and **Mark as read / Mark as unread** (`POST|DELETE /external/items/{id}/read`); under the card the stats line "Shown by Loore n× · last {date} · you read it {date} · edited {date}" or "Not yet shown by Loore in a conversation". Errors "This reference does not exist or was deleted." / "Error loading reference."
 
 #### Share `/share` — `pages/SharePage.js` (only `share_v1_enabled`)
@@ -519,14 +520,14 @@ Literal colours outside the tokens: overlays `rgba(0,0,0,0.7)` (dialogs), `rgba(
 | `utils/spendCap.test.js` | Reset date = first of next UTC month; toast names the refused action; only the spend-cap 402 is recognised. |
 | `utils/voiceTiming.test.js` | Voice turn timing sent once per turn keyed by first reply node; ignores other nodes, cancelled turns, non-first chunks. |
 
-Screens with no tests: Home, Log, NodeDetail, Voice, Write, Profile, Todo, Artifacts, Share, Commons, public pages, NavBar, modals other than those above.
+Screens with no tests: Home, NodeDetail, Voice, Write, Profile, Todo, Artifacts, Share, Commons, public pages, NavBar, modals other than those above.
 
 ---
 
 ## 7. Surprises worth knowing
 
 1. **No mobile navigation design.** NavBar has identical items on phone and desktop; `useIsMobile` is used only by `GlobalAudioPlayer` and `UpdatesModal`. Everything secondary lives in the ⋮ menu.
-2. **Several screens have no navigation entry**: References (only via Import's "View references" when counts > 0, search, or its detail page), Search (⌘K or the Log/References magnifier), Todo (only via the ArtifactsNav bubble row), Share (Home card / Commons link).
+2. **Several screens have no navigation entry**: Search (⌘K or the Log/References magnifier), Todo (only via the ArtifactsNav bubble row), Share (Home card / Commons link).
 3. The NavBar item labelled **"Artifacts" opens `/profile`**.
 4. **Default post-login destination is Profile**, not Home: LoginPage's default `returnUrl` and the backend's default `next` are both `/dashboard`, which redirects to `/profile`. The explicit Login/CTA links pass `returnUrl=/`.
 5. **Terms text is hard-coded in `TermsModal`** (v2.0, 2026-02-09); the backend only knows whether the accepted version is current.
