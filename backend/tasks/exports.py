@@ -473,7 +473,30 @@ class ProfileRunStopped(Exception):
     (``_drop_if_refused_after_call``), stops the run: nothing more of it
     goes out. The versions saved before the stop stay; the next scheduled
     run (check_pending_profile_updates) plans from them under the
-    account's rules as they are then."""
+    account's rules as they are then. ``kind``: "account" (a deletion or
+    AI usage None), "provider" (the account's model is now another
+    provider's) or "entries" (a chunk's entries kept changing)."""
+
+    def __init__(self, message, kind="account"):
+        super().__init__(message)
+        self.kind = kind
+
+
+def stopped_result(user_id, exc):
+    """The task's result for a run that stopped before its end: no
+    success is shown for it (/export/profile-progress answers "stopped",
+    routes/export_data._sync_task_outcome). ``reason``: the stop's kind
+    (ProfileRunStopped.kind), "account" for a "Delete all my content"
+    caught at a save (ReadBeforeDeletion), "base_moved" when the person
+    saved a version meanwhile (ProfileBaseMoved)."""
+    if isinstance(exc, ProfileRunStopped):
+        reason = exc.kind
+    elif isinstance(exc, ProfileBaseMoved):
+        reason = "base_moved"
+    else:
+        reason = "account"
+    return {"user_id": user_id, "profile_id": None, "status": "stopped",
+            "reason": reason}
 
 
 def check_run_account(user, model_id):
@@ -499,7 +522,9 @@ def check_run_account(user, model_id):
         own = profile_windows._provider_of(model_id)
         now = profile_windows.provider_now(user, row=row)
         if now != own:
-            why = f"the account's provider is now {now}, not {own}"
+            raise ProfileRunStopped(
+                f"user {user.id}: the account's provider is now {now}, "
+                f"not {own}", kind="provider")
     if why is not None:
         raise ProfileRunStopped(f"user {user.id}: {why}")
 
@@ -1694,23 +1719,25 @@ def update_user_profile(self, user_id: int, model_id: str,
                     notify_profile_ready(user_id)
                 return result
 
-            except ReadBeforeDeletion:
+            # A stop returns a "stopped" result, not None, so no success is
+            # shown for it (stopped_result).
+            except ReadBeforeDeletion as e:
                 logger.info("User %s: content deleted during the profile "
                             "update; nothing saved from it", user_id)
-                return None
+                return stopped_result(user_id, e)
             except ProfileRunStopped as e:
                 # The account read again before a step: nothing more of the
                 # run went out. The versions saved before stay; the next
                 # scheduled run plans from them under the account's rules
                 # then (after a change of provider, on the new one).
                 logger.info("Profile run stopped: %s", e)
-                return None
-            except ProfileBaseMoved:
+                return stopped_result(user_id, e)
+            except ProfileBaseMoved as e:
                 # The versions saved before the step stay; the next scheduled
                 # run builds on the newest version (#183).
                 logger.info("User %s: profile run ended early: a newer version "
                             "was saved while it ran", user_id)
-                return None
+                return stopped_result(user_id, e)
             except Exception as e:
                 code = policy_block_code(e)
                 if code:
@@ -2674,7 +2701,8 @@ def _chunked_profile_loop(self, user, model_id, update_template,
                     "render; the run ends unsent, the next scheduled run "
                     "goes on", user.id, chunk_num + 1)
                 raise ProfileRunStopped(
-                    f"user {user.id}: chunk {chunk_num + 1} kept changing")
+                    f"user {user.id}: chunk {chunk_num + 1} kept changing",
+                    kind="entries")
             logger.info("User %s: an entry of chunk %d changed after its "
                         "render; rendering it again", user.id, chunk_num + 1)
             # The commit expires what the session loaded, so the render

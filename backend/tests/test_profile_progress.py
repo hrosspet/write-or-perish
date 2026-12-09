@@ -206,6 +206,43 @@ def test_outcome_of_last_seen_sync_task(client, user, owners, monkeypatch,
         assert body["error"] == "The profile update failed."
 
 
+@pytest.mark.parametrize("reason,notice", [
+    ("provider",
+     "Your profile will continue on your new model within the hour."),
+    ("account", None),       # a deletion or AI usage None: the person did it
+    ("base_moved", None),    # the person saved a version meanwhile
+    ("entries", None),
+])
+def test_a_sync_run_that_stopped_is_not_reported_as_completed(
+        client, user, owners, monkeypatch, reason, notice):
+    """A run the account's change stopped returns a "stopped" result: the
+    endpoint answers "stopped", never "completed", so no success notice
+    is shown; after a change of provider it carries a plain line."""
+    owners("t-1", user.id)
+    _fake_celery(monkeypatch, {"t-1": ("SUCCESS", {
+        "user_id": user.id, "profile_id": None, "status": "stopped",
+        "reason": reason})})
+    body = client.get("/api/export/profile-progress?task_id=t-1").get_json()
+    assert body["running"] is False
+    assert body["status"] == "stopped"
+    assert body["progress"] == 0
+    assert body["notice"] == notice
+
+
+def test_the_stopped_results_of_the_sync_run(app):
+    """What update_user_profile returns for each stop."""
+    import backend.tasks.exports as exports
+    from backend.utils.hidden_rows import ReadBeforeDeletion
+    for exc, reason in (
+            (exports.ProfileRunStopped("x", kind="provider"), "provider"),
+            (exports.ProfileRunStopped("x"), "account"),
+            (ReadBeforeDeletion("x"), "account"),
+            (exports.ProfileBaseMoved("x"), "base_moved")):
+        assert exports.stopped_result(7, exc) == {
+            "user_id": 7, "profile_id": None, "status": "stopped",
+            "reason": reason}
+
+
 def test_another_users_task_id_reads_as_idle(client, user, owners,
                                              monkeypatch):
     owners("t-theirs", user.id + 1)

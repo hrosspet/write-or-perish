@@ -3429,6 +3429,28 @@ _SYNC_STATUS_MAP = {
 # A failed profile build's error, unless the failure was written for the
 # user (utils/task_owner.failure_text).
 PROFILE_FAILED_TEXT = "The profile update failed."
+# The line shown when a synchronous run stopped because the person chose a
+# model of the other provider: the hourly check goes on with it.
+PROFILE_PROVIDER_MOVED_NOTICE = (
+    "Your profile will continue on your new model within the hour.")
+
+
+def _sync_task_outcome(task):
+    """(status, error, notice) of a sync task that is no longer running:
+    "failed" with its text; "stopped" when it returned a stopped result
+    (tasks.exports.stopped_result: the account's change stopped it, and
+    nothing more of it was saved), with a line only after a change of
+    provider (a deletion or AI usage None is what the person just did);
+    else "completed" (SUCCESS, or PENDING for an id Celery no longer
+    knows)."""
+    if task.state in ('FAILURE', 'REVOKED'):
+        return "failed", failure_text(task.info, PROFILE_FAILED_TEXT), None
+    result = task.info if task.state == 'SUCCESS' else None
+    if isinstance(result, dict) and result.get("status") == "stopped":
+        notice = (PROFILE_PROVIDER_MOVED_NOTICE
+                  if result.get("reason") == "provider" else None)
+        return "stopped", None, notice
+    return "completed", None, None
 
 
 def _pending_batch_item(user_id):
@@ -3534,10 +3556,9 @@ def _sync_progress(user):
     task = celery.AsyncResult(task_id)
     if _is_task_stale(user):
         state = task.state
-        if state == 'SUCCESS':
-            status = 'completed'
-        elif state in ('FAILURE', 'REVOKED'):
-            status = 'failed'
+        error = notice = None
+        if state in ('SUCCESS', 'FAILURE', 'REVOKED'):
+            status, error, notice = _sync_task_outcome(task)
         else:
             status = 'stalled'
         current_app.logger.warning(
@@ -3553,8 +3574,8 @@ def _sync_progress(user):
             "progress": 100 if status == 'completed' else 0,
             "message": "",
             "task_id": task_id,
-            "error": (failure_text(task.info, PROFILE_FAILED_TEXT)
-                      if status == 'failed' else None),
+            "error": error,
+            "notice": notice,
             "latest_profile": _latest_profile_snapshot(user),
         }
 
@@ -3586,7 +3607,9 @@ def get_profile_progress():
     task's own `finally` clears the guard before the client can observe
     the terminal state, so with nothing in flight the outcome of that
     task is resolved from the Celery result (kept 24 h) — the client
-    gets `completed` / `failed` instead of a bare `idle`. Only for the
+    gets `completed` / `failed` instead of a bare `idle`, or `stopped`
+    for a run the account's change stopped (no success notice; `notice`
+    carries a line to show, after a change of provider). Only for the
     user's own task (the task records its owner, utils/task_owner);
     any other id is ignored. A failure says only text written for the
     user, else a fixed line.
@@ -3608,19 +3631,15 @@ def get_profile_progress():
     if merge is not None:
         return jsonify(_merge_progress(current_user, merge)), 200
 
-    status, error = "idle", None
+    status, error, notice = "idle", None, None
     last_task_id = request.args.get("task_id")
     if last_task_id and task_owned_by(last_task_id, current_user.id,
                                       current_app.config):
         from backend.celery_app import celery
-        task = celery.AsyncResult(last_task_id)
-        if task.state in ('FAILURE', 'REVOKED'):
-            status = "failed"
-            error = failure_text(task.info, PROFILE_FAILED_TEXT)
-        else:
-            # SUCCESS, or PENDING for an id Celery no longer knows: the
-            # task finished (the guard is gone).
-            status = "completed"
+        # The guard is gone: the task finished (SUCCESS, or PENDING for an
+        # id Celery no longer knows), failed, or stopped early.
+        status, error, notice = _sync_task_outcome(
+            celery.AsyncResult(last_task_id))
     last_merge_id = request.args.get("merge_id", type=int)
     if status == "idle" and last_merge_id is not None:
         merged = merge_status_of(last_merge_id, current_user.id)
@@ -3634,6 +3653,8 @@ def get_profile_progress():
         "message": "",
         "task_id": None,
         "error": error,
+        # A line to show for a run that stopped (``_sync_task_outcome``).
+        "notice": notice,
         "latest_profile": _latest_profile_snapshot(current_user),
         # The batch chain's last step failed and waits for the seeder's
         # retry (attempts reset to 0 whenever a step is applied), so a
