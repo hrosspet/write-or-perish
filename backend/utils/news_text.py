@@ -63,6 +63,7 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
@@ -213,14 +214,41 @@ def _address_is_public(address):
                 or not ip.is_global)
 
 
-def resolve_public(host, port):
-    """The addresses *host* resolves to, when every one of them is public;
-    raises Blocked otherwise (or when it does not resolve)."""
+# Name lookups made with a deadline (check_url's *deadline*) run here, so
+# that the caller stops waiting when the deadline passes. A lookup the
+# caller gave up on ends by the system resolver's own timeout.
+_DNS_WORKERS = 8
+_dns_pool = None
+_dns_pool_lock = threading.Lock()
+
+
+def _lookup(host, port, deadline=None):
+    if deadline is None:
+        return socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    global _dns_pool
+    with _dns_pool_lock:
+        if _dns_pool is None:
+            _dns_pool = ThreadPoolExecutor(max_workers=_DNS_WORKERS,
+                                           thread_name_prefix="loore-dns")
+    future = _dns_pool.submit(socket.getaddrinfo, host, port,
+                              type=socket.SOCK_STREAM)
     try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        return future.result(timeout=_time_left(deadline))
+    except FutureTimeout as e:
+        future.cancel()
+        raise DeadlineExceeded() from e
+
+
+def resolve_public(host, port, deadline=None):
+    """The addresses *host* resolves to, in the resolver's order without
+    repeats, when every one of them is public; raises Blocked otherwise
+    (or when it does not resolve). With a *deadline* (a time.monotonic()
+    value) the lookup waits at most until then (DeadlineExceeded)."""
+    try:
+        infos = _lookup(host, port, deadline)
     except (socket.gaierror, UnicodeError) as e:
         raise Blocked("unresolved") from e
-    addresses = sorted({info[4][0] for info in infos})
+    addresses = list(dict.fromkeys(info[4][0] for info in infos))
     if not addresses:
         raise Blocked("unresolved")
     for address in addresses:
@@ -233,10 +261,21 @@ def resolve_public(host, port):
     return addresses
 
 
-def check_url(url):
+def preferred_address(addresses):
+    """The address a request goes to: the first IPv4 address in the
+    resolver's order when the host has one (a server without an IPv6
+    route reaches it), else the first address."""
+    for address in addresses:
+        if ":" not in address:
+            return address
+    return addresses[0]
+
+
+def check_url(url, deadline=None):
     """(scheme, host, port, netloc, address) for a URL Loore may request:
     http or https, port 80 or 443, no user name, a host whose every
-    address is public. Raises Blocked."""
+    address is public; the address is preferred_address's. Raises Blocked
+    (DeadlineExceeded when a *deadline* passes during the lookup)."""
     try:
         parts = urlsplit(url)
         port = parts.port
@@ -253,11 +292,11 @@ def check_url(url):
     port = port or (443 if scheme == "https" else 80)
     if port not in ALLOWED_PORTS:
         raise Blocked("port")
-    addresses = resolve_public(host, port)
+    addresses = resolve_public(host, port, deadline)
     netloc = host if (parts.port is None) else f"{host}:{port}"
     if ":" in host:
         netloc = f"[{host}]" if parts.port is None else f"[{host}]:{port}"
-    return scheme, host, port, netloc, addresses[0]
+    return scheme, host, port, netloc, preferred_address(addresses)
 
 
 # ── One request, to the checked address ───────────────────────────────
@@ -497,9 +536,40 @@ _META_CHARS = 1024
 # A list item whose text is this much link text or more is a menu's entry
 # (a language list, a site's navigation), left out of the text.
 _LINKED_ITEM_SHARE = 0.8
-# Marks a line break in text kept outside paragraphs (read_page's
-# *loose_fallback*); never in a page's own text.
-_BREAK = "\x00"
+# Marks a line break among a block's pieces (text kept outside paragraphs,
+# read_page's *loose_below*): an object, never a page's own text.
+_BREAK = object()
+# Markdown in a page's own words is escaped as the clipper's Turndown
+# escapes it, so a page's text cannot make links, emphasis or lists: these
+# characters anywhere, and these line starts.
+_INLINE_ESCAPE_RE = re.compile(r"([\\*`\[\]_])")
+_LINE_START_ESCAPES = (
+    (re.compile(r"^-"), r"\\-"),
+    (re.compile(r"^\+ "), r"\\+ "),
+    (re.compile(r"^(=+)"), r"\\\1"),
+    (re.compile(r"^(#{1,6}) "), r"\\\1 "),
+    (re.compile(r"^~~~"), r"\\~~~"),
+    (re.compile(r"^>"), r"\\>"),
+    (re.compile(r"^(\d+)\. "), r"\1\\. "),
+)
+
+
+def _escape_line_start(text):
+    for pattern, replacement in _LINE_START_ESCAPES:
+        text = pattern.sub(replacement, text, count=1)
+    return text
+
+
+def _fenced(raw):
+    """A preformatted block as a fenced code block, its line breaks and
+    indentation kept; the fence is longer than any run of backticks in
+    it."""
+    raw = raw.strip("\n")
+    if not raw.strip():
+        return ""
+    longest = max((len(run) for run in re.findall(r"`+", raw)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}\n{raw}\n{fence}"
 
 
 class _Block:
@@ -507,27 +577,34 @@ class _Block:
     one heading, list item, quote or preformatted block), or of a
     container's text outside paragraphs: its pieces kept up to *cap*
     characters (NEWS_TEXT_CHARS unless given), its full length, and how
-    much of it is the text of links. A line break (break(), for text
-    outside paragraphs that a reader keeps) separates paragraphs."""
-    __slots__ = ("pieces", "kept", "length", "linked", "cap", "prefix",
-                 "item", "joiner")
+    much of it is the text of links. A line break (br(), for text outside
+    paragraphs that a reader keeps) separates paragraphs.
 
-    def __init__(self, cap=None, tag=None, joiner=" "):
+    With *markdown* (the saved-link reader) the text nodes are joined as
+    the page writes them (a link inside a sentence keeps the spacing
+    around it), Markdown characters in them are escaped, and a <pre>
+    block is a fenced code block with its line breaks. Without it (the
+    news glean) the pieces are joined with spaces, as plain text."""
+    __slots__ = ("pieces", "kept", "length", "linked", "cap", "prefix",
+                 "item", "markdown", "pre")
+
+    def __init__(self, cap=None, tag=None, markdown=False):
         self.pieces, self.kept, self.length, self.linked = [], 0, 0, 0
         self.cap = NEWS_TEXT_CHARS if cap is None else cap
         self.prefix = _BLOCK_PREFIX.get(tag, "")
         self.item = tag == "li"
-        # How the text nodes of a block are joined: with a space (the news
-        # glean's reader), or as the page writes them ("": a link inside
-        # a sentence keeps the spacing around it).
-        self.joiner = joiner
+        self.markdown = markdown
+        self.pre = markdown and tag == "pre"
 
-    def add(self, text, linked=False):
-        self.length += len(text)
-        if linked:
-            self.linked += len(text)
+    def add(self, text, linked=False, counted=True):
+        if counted:
+            self.length += len(text)
+            if linked:
+                self.linked += len(text)
         if self.kept < self.cap:
-            self.pieces.append(text.replace(_BREAK, " "))
+            if self.markdown and not self.pre:
+                text = _INLINE_ESCAPE_RE.sub(r"\\\1", text)
+            self.pieces.append(text)
             self.kept += len(text)
 
     def br(self):
@@ -535,12 +612,27 @@ class _Block:
             self.pieces.append(_BREAK)
 
     def text(self):
-        joined = self.joiner.join(self.pieces)
-        if _BREAK in joined:
-            parts = [_clean(p) for p in joined.split(_BREAK)]
-            return "\n\n".join(p for p in parts if p)
-        text = _clean(joined)
-        return self.prefix + text if text else ""
+        joiner = "" if self.markdown else " "
+        if self.pre:
+            return _fenced("".join(p for p in self.pieces if p is not _BREAK))
+        groups, current = [], []
+        for piece in self.pieces:
+            if piece is _BREAK:
+                groups.append(current)
+                current = []
+            else:
+                current.append(piece)
+        groups.append(current)
+        parts = []
+        for group in groups:
+            part = _clean(joiner.join(group))
+            if part and self.markdown:
+                part = _escape_line_start(part)
+            if part:
+                parts.append(part)
+        if len(groups) > 1:
+            return "\n\n".join(parts)
+        return self.prefix + parts[0] if parts else ""
 
     def mostly_links(self):
         """A list item that is a link and little else: a menu's entry."""
@@ -662,11 +754,13 @@ class _Reader(HTMLParser):
     given; a reader that also asks for headings, list items, quotes and
     <pre> gets them as Markdown blocks in page order (an <li> or a
     heading closes an open <p>, an <li> closes an open <li> of its own
-    list, as a browser does). Besides the date it keeps the page's first
-    <title> and its title, author and description meta tags."""
+    list, as a browser does). With *markdown* (the saved-link reader) the
+    blocks' text is Markdown (see _Block) and the spaces between inline
+    elements are kept. Besides the date it keeps the page's first <title>
+    and its title, author and description meta tags."""
 
     def __init__(self, started, seconds, cap=None, blocks=None,
-                 keep_loose=False):
+                 keep_loose=False, markdown=False):
         super().__init__(convert_charrefs=True)
         self.started, self.seconds = started, seconds
         self.cap = cap
@@ -675,8 +769,7 @@ class _Reader(HTMLParser):
         # kept per innermost element, its <br>s as paragraph breaks.
         self.keep_loose = keep_loose
         self.loose_any = {}
-        # A reader that asks for blocks keeps the page's own spacing.
-        self.joiner = "" if blocks else " "
+        self.markdown = markdown
         self.meta = {}           # meta name -> its first content
         self.title_tag = None
         self.root = _El("[document]")
@@ -719,17 +812,24 @@ class _Reader(HTMLParser):
         self.pending = []
         self._tick()
         el, para, article, main, dropped = self._top()
-        if dropped or not text.strip():
+        if dropped:
+            return
+        if not text.strip():
+            # Markdown text is joined as the page writes it: the space
+            # between two inline elements of a block is kept (all of it
+            # inside <pre>), not counted towards its length.
+            if self.markdown and para is not None:
+                para.add(text, counted=False)
             return
         if el.name == "title" and self.title_tag is None:
             self.title_tag = _clean(text)[:_META_CHARS]
-            return
         if para is not None:
             para.add(text, linked=bool(self.open.get("a")))
         elif article is not None or main is not None:
             container = article if article is not None else main
             self.loose.setdefault(
-                id(container), _Block(self.cap, joiner=self.joiner)).add(text)
+                id(container), _Block(self.cap, markdown=self.markdown)
+            ).add(text)
         elif self.keep_loose:
             self._loose_block(el).add(text)
 
@@ -739,7 +839,7 @@ class _Reader(HTMLParser):
         block = self.loose_any.get(id(el))
         if block is None:
             block = self.loose_any[id(el)] = _Block(self.cap,
-                                                    joiner=self.joiner)
+                                                    markdown=self.markdown)
         return block
 
     def handle_comment(self, data):
@@ -799,7 +899,7 @@ class _Reader(HTMLParser):
                     main = el
                     self.mains.append(el)
                 elif tag in self.blocks and para is None:
-                    para = _Block(self.cap, tag, self.joiner)
+                    para = _Block(self.cap, tag, self.markdown)
                     if tag == "li":
                         # A list item counts with the text around its
                         # list, not as the list's own paragraph.
@@ -979,11 +1079,11 @@ def _joined(blocks, cap=None):
 
 
 def _read(html, encoding, started, seconds, cap=None, blocks=None,
-          keep_loose=False):
+          keep_loose=False, markdown=False):
     """The page read by _Reader, fed a piece at a time so the clock is
     looked at during the parse too. Raises ExtractionTooSlow."""
     reader = _Reader(started, seconds, cap=cap, blocks=blocks,
-                     keep_loose=keep_loose)
+                     keep_loose=keep_loose, markdown=markdown)
     text = _decode(_bounded(html), encoding)
     try:
         for at in range(0, len(text), _FEED_CHARS):
@@ -1032,7 +1132,7 @@ def _first(*values):
 
 
 def read_page(html, encoding=None, seconds=NEWS_EXTRACT_SECONDS, cap=None,
-              blocks=None, metadata=True, loose_below=None):
+              blocks=None, metadata=True, loose_below=None, markdown=False):
     """A page read as extract() reads it, with the text cut at *cap*
     characters (NEWS_TEXT_CHARS unless given) and its blocks the elements
     in *blocks* (<p> unless given; see _Reader), and its metadata: the
@@ -1044,12 +1144,14 @@ def read_page(html, encoding=None, seconds=NEWS_EXTRACT_SECONDS, cap=None,
     gives way to the longest text outside paragraphs, articles and mains
     held by one element, its <br>s as paragraph breaks, when that is
     longer (a page written without <p>, its essay in one <font> or <td>).
-    Returns a PageText; raises ExtractionTooSlow past *seconds*."""
+    With *markdown* the text is Markdown: the page's own words escaped,
+    <pre> fenced (see _Block). Returns a PageText; raises
+    ExtractionTooSlow past *seconds*."""
     from backend.utils.news_feeds import parse_date
     cap = NEWS_TEXT_CHARS if cap is None else cap
     started = time.monotonic()
     reader = _read(html, encoding, started, seconds, cap=cap, blocks=blocks,
-                   keep_loose=loose_below is not None)
+                   keep_loose=loose_below is not None, markdown=markdown)
     page_date = reader.page_date()
     paragraphs, loose, times = reader.paragraphs, reader.loose, reader.times
     articles, mains = reader.articles, reader.mains

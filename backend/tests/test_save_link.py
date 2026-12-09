@@ -227,15 +227,19 @@ def test_an_http_error_keeps_the_link(app, client, web):
     assert body["reason"] == "http_403" and body["text_missing"] is True
 
 
-def test_a_redirect_to_a_private_address_is_never_requested(app, client,
-                                                            web):
-    web.pages["https://news.example/r"] = Resp(
-        302, b"", {"Location": "http://internal.example/admin"})
+@pytest.mark.parametrize("target", [
+    "http://internal.example/admin", "http://nowhere.example/a",
+    "http://internal.example:8080/admin"])
+def test_a_redirect_to_a_host_that_is_not_public_is_never_requested(
+        app, client, web, target):
+    """A private address and a name that does not resolve get one label,
+    on any port."""
+    web.pages["https://news.example/r"] = Resp(302, b"", {"Location": target})
     r = _save(client, "https://news.example/r")
     assert r.status_code == 201
     body = r.get_json()
-    assert body["reason"] == "blocked_address" and body["text_missing"]
-    assert not any("internal" in url for url, _a, _h in web.requests)
+    assert body["reason"] == "not_public" and body["text_missing"]
+    assert [u for u, _a, _h in web.requests] == ["https://news.example/r"]
 
 
 def test_a_sign_in_page_on_another_site_does_not_name_the_link(app, client,
@@ -274,10 +278,15 @@ def test_only_the_first_part_of_a_large_page_is_read(app, client, web,
 
 
 @pytest.mark.parametrize("url,code", [
-    ("http://internal.example/admin", "private_address"),
-    ("http://127.0.0.1:80/", "private_address"),
-    ("http://169.254.169.254/latest", "private_address"),
-    ("https://nowhere.example/a", "unresolved"),
+    ("http://internal.example/admin", "not_public"),
+    ("http://127.0.0.1:80/", "not_public"),
+    ("http://169.254.169.254/latest", "not_public"),
+    ("https://nowhere.example/a", "not_public"),
+    # Whatever the port: the address is checked before it.
+    ("http://internal.example:8080/", "not_public"),
+    ("http://127.0.0.1:5010/x", "not_public"),
+    ("http://localhost:5010/x", "not_public"),
+    ("https://nowhere.example:8443/a", "not_public"),
     ("https://user:pw@news.example/a", "credentials"),
     ("not a link at all", "not_a_link"),
     ("ftp://news.example/file", "not_a_link"),
@@ -383,8 +392,10 @@ def test_links_opened_in_an_hour_are_limited(app, client, web, counters,
 def test_the_shipped_limits():
     assert external.SAVE_LINKS_PER_HOUR == 60
     assert external.CLIPS_PER_DAY == 500
-    assert (sl.LINK_FETCH_SECONDS, sl.LINK_MAX_REDIRECTS, sl.LINK_MIN_CHARS,
-            sl.LINK_MAX_BYTES) == (15, 5, 200, 1024 * 1024)
+    assert (sl.LINK_SAVE_SECONDS, sl.LINK_MAX_REDIRECTS, sl.LINK_MIN_CHARS,
+            sl.LINK_MAX_BYTES, sl.LINK_READS_AT_ONCE) == (
+                15, 5, 200, 1024 * 1024, 8)
+    assert external.SAVE_LINK_LOCK_SECONDS == 25
 
 
 # ── Who may save ───────────────────────────────────────────────────────
@@ -551,14 +562,58 @@ def test_a_tweet_found_nowhere_keeps_the_link(app, client, web):
     row = _row(body["id"])
     assert row.source == "twitter_bookmark" and row.get_content() == ""
     assert row.author_handle == "jane_doe"
+    # Its card names it.
+    assert row.title == "Tweet by @jane_doe"
+    assert body["item"]["title"] == "Tweet by @jane_doe"
     # Asked the embed service once (404 here), never x.com.
     assert [u for u, _a, _h in web.requests] == [_embed_url()]
-    # Saving it again once the embed answers fills the text in.
+    # Saving it again while nothing answers: still without text.
+    still = _save(client, TWEET_URL).get_json()
+    assert still["created"] is False and still["updated"] is False
+    assert still["text_missing"] is True
+    # Saving it again once the embed answers fills the text in, and the
+    # stand-in title goes (tweets have none).
     web.pages[_embed_url()] = Resp(200, json.dumps(EMBED), {
         "Content-Type": "application/json"})
     again = _save(client, TWEET_URL).get_json()
     assert again["created"] is False and again["updated"] is True
     assert again["text_missing"] is False
+    assert _row(body["id"]).title is None
+
+
+def test_a_tweet_link_without_a_handle_is_titled_with_the_link(app, client,
+                                                               web):
+    body = _save(client, f"https://x.com/i/status/{TWEET_ID}").get_json()
+    assert _row(body["id"]).title == f"https://x.com/i/status/{TWEET_ID}"
+
+
+def test_the_bookmark_sync_fills_a_tweet_saved_without_text(app, client, web):
+    """The note under the field suggests bookmarking on X: the nightly
+    sync (and the bookmarks import) then fills the empty row in place; a
+    row with text stays as it is."""
+    from backend.tests.test_external_content import _upsert_items
+    body = _save(client, TWEET_URL).get_json()
+    user_id = User.query.first().id
+    other = ExternalItem(user_id=user_id, source="twitter_bookmark",
+                         external_id="99", author_handle="kept")
+    other.set_content("A tweet with its text.")
+    db.session.add(other)
+    db.session.commit()
+    created, skipped = _upsert_items(user_id, "twitter_bookmark", [
+        {"external_id": TWEET_ID, "content": "The tweet from the sync.",
+         "author_handle": "jane_doe", "posted_at": None,
+         "url": f"https://x.com/jane_doe/status/{TWEET_ID}",
+         "public_source": True},
+        {"external_id": "99", "content": "Another text.",
+         "author_handle": "other", "url": "https://x.com/other/status/99"},
+    ])
+    assert (created, skipped) == (0, 2)
+    row = _row(body["id"])
+    assert row.get_content() == "The tweet from the sync."
+    assert row.title is None and row.public_source is True
+    assert _row(other.id).get_content() == "A tweet with its text."
+    assert _row(other.id).author_handle == "kept"
+    assert ExternalItem.query.count() == 2
 
 
 def test_a_short_link_to_a_tweet_takes_the_tweet_path(app, client, web):
@@ -611,7 +666,7 @@ def test_redirects_are_capped(web):
 def _read_as_saved(html):
     from backend.utils.node_split import NODE_CHAR_CAP
     return nt.read_page(html, cap=NODE_CHAR_CAP + 1, blocks=sl.LINK_BLOCKS,
-                        loose_below=sl.LINK_MIN_CHARS).text
+                        loose_below=sl.LINK_MIN_CHARS, markdown=True).text
 
 
 def test_a_menu_of_links_is_left_out_and_spacing_kept():
@@ -623,7 +678,7 @@ def test_a_menu_of_links_is_left_out_and_spacing_kept():
             "</main></body></html>")
     text = _read_as_saved(html)
     assert "Deutsch" not in text and "Français" not in text
-    assert ("Hypertext links to text (hyperlinks) a reader can follow.[1]"
+    assert ("Hypertext links to text (hyperlinks) a reader can follow.\\[1\\]"
             in text)
     assert "- A point with a link in it" in text
 
@@ -641,7 +696,174 @@ def test_a_page_without_paragraphs_is_read_from_its_line_breaks():
 
 
 def test_the_news_reader_is_unchanged_by_the_link_reader():
-    """The glean's extraction keeps paragraphs only, at its own cap."""
+    """The glean's extraction keeps paragraphs only, at its own cap, as
+    plain text: nothing escaped, <pre> not fenced."""
     text, _date = nt.extract(ARTICLE)
     assert "## A section" not in text and "- First point" not in text
     assert "A paragraph of the essay" in text
+    plain, _date = nt.extract(
+        "<article><p>Read [the notice](https://example.org/x) * now</p>"
+        "<p><b>Hello</b> <i>world</i></p></article>")
+    assert plain == ("Read [the notice](https://example.org/x) * now\n\n"
+                     "Hello world")
+
+
+# ── Markdown in page text ──────────────────────────────────────────────
+
+def test_pre_is_a_fenced_block_with_its_line_breaks():
+    code = "#include <stdio.h>\ndef f(x):\n    return x * 2\n\nprint(f(3))"
+    text = _read_as_saved(
+        f"<article><p>{PARAGRAPH}</p><pre><code>{code.replace('<', '&lt;')}"
+        "</code></pre><p>After.</p></article>")
+    assert f"```\n{code}\n```" in text
+    # A block holding backticks gets a longer fence.
+    fenced = _read_as_saved(
+        f"<article><p>{PARAGRAPH}</p><pre>a ``` b</pre></article>")
+    assert "````\na ``` b\n````" in fenced
+
+
+def test_markdown_in_a_pages_words_is_escaped():
+    text = _read_as_saved(
+        "<article>"
+        "<p>Read [the notice](https://example.org/login) now.</p>"
+        "<p>* 5 * 3 and snake_case and `code` and a \\ slash</p>"
+        "<p>1. not a list</p><p># not a heading</p><p>&gt; not a quote</p>"
+        "<p>- not an item</p><p><b>Hello</b> <i>world</i></p>"
+        f"<p>{PARAGRAPH}</p></article>")
+    assert "Read \\[the notice\\](https://example.org/login) now." in text
+    assert ("\\* 5 \\* 3 and snake\\_case and \\`code\\` and a \\\\ slash"
+            in text)
+    assert "1\\. not a list" in text
+    assert "\\# not a heading" in text
+    assert "\\> not a quote" in text
+    assert "\\- not an item" in text
+    # The space between two inline elements stays.
+    assert "Hello world" in text
+
+
+def test_a_heading_with_escaped_characters_still_matches_the_title(app,
+                                                                  client,
+                                                                  web):
+    web.pages["https://news.example/u"] = Resp(
+        200, '<html><head><meta property="og:title" content="On snake_case">'
+             "</head><body><article><h1>On snake_case</h1>"
+             f"<p>{PARAGRAPH * 3}</p></article></body></html>")
+    body = _save(client, "https://news.example/u").get_json()
+    assert _row(body["id"]).get_content().startswith("A paragraph")
+
+
+# ── While Loore reads outside ──────────────────────────────────────────
+
+def test_no_database_connection_is_held_while_reading(app, client, web,
+                                                     monkeypatch):
+    seen = []
+
+    def get(url, checked, accept, deadline=None):
+        seen.append(db.session().in_transaction())
+        return Resp(200, ARTICLE)
+    monkeypatch.setattr(sl, "_pinned_get", get)
+    r = _save(client, "https://news.example/essay")
+    assert r.status_code == 201
+    assert seen == [False]
+    # The reference was saved after, for the signed-in account.
+    assert _row(r.get_json()["id"]).user_id == User.query.first().id
+
+
+def test_a_token_save_holds_no_connection_either(app, client, web,
+                                                 monkeypatch):
+    User.query.first().approved = True
+    db.session.commit()
+    headers = {"Authorization": f"Bearer {_mint(client)['token']}"}
+    seen = []
+
+    def get(url, checked, accept, deadline=None):
+        seen.append(db.session().in_transaction())
+        return Resp(200, ARTICLE)
+    monkeypatch.setattr(sl, "_pinned_get", get)
+    r = _no_session(app, "post", "/api/external/save-link", headers=headers,
+                    json={"url": "https://news.example/essay"})
+    assert r.status_code == 201 and seen == [False]
+
+
+def test_one_save_at_a_time_per_account(app, client, web, monkeypatch):
+    from backend.tests import fake_redis
+    fake = fake_redis.install(monkeypatch)
+    user_id = User.query.first().id
+    fake.set(external.SAVE_LINK_LOCK_KEY.format(user_id=user_id), "other",
+             nx=True, ex=external.SAVE_LINK_LOCK_SECONDS)
+    web.pages["https://news.example/essay"] = Resp(200, ARTICLE)
+    r = _save(client, "https://news.example/essay")
+    assert r.status_code == 429
+    assert r.get_json() == {"error": external.SAVE_LINK_RUNNING_MESSAGE,
+                            "code": "save_in_progress"}
+    assert web.requests == [] and ExternalItem.query.count() == 0
+    # Once the other save ends (or its key runs out), the next one reads.
+    fake.advance(external.SAVE_LINK_LOCK_SECONDS + 1)
+    assert _save(client, "https://news.example/essay").status_code == 201
+    # The key went with the save.
+    assert fake.get(external.SAVE_LINK_LOCK_KEY.format(
+        user_id=user_id)) is None
+
+
+def test_a_busy_process_answers_at_once(app, client, web, monkeypatch):
+    import threading
+    slots = threading.BoundedSemaphore(1)
+    slots.acquire()
+    monkeypatch.setattr(sl, "_read_slots", slots)
+    web.pages["https://news.example/essay"] = Resp(200, ARTICLE)
+    r = _save(client, "https://news.example/essay")
+    assert r.status_code == 503
+    assert r.get_json() == {"error": sl.BUSY_MESSAGE, "code": "busy"}
+    assert web.requests == []
+    slots.release()
+    assert _save(client, "https://news.example/essay").status_code == 201
+
+
+def test_a_slow_name_lookup_ends_at_the_saves_deadline(app, client, web,
+                                                        monkeypatch):
+    import time as _time
+    real = nt.socket.getaddrinfo
+
+    def slow(host, port, *a, **k):
+        if host == "slow.example":
+            _time.sleep(1.5)
+        return real(host, port, *a, **k)
+    monkeypatch.setattr(nt.socket, "getaddrinfo", slow)
+    monkeypatch.setattr(sl, "LINK_SAVE_SECONDS", 0.3)
+    web.pages["https://news.example/r"] = Resp(
+        302, b"", {"Location": "https://slow.example/a"})
+    started = _time.monotonic()
+    body = _save(client, "https://news.example/r").get_json()
+    assert _time.monotonic() - started < 1.2
+    assert body["reason"] == "timeout" and body["text_missing"] is True
+
+
+def test_a_tweets_lookups_share_the_saves_deadline(app, client, web,
+                                                    monkeypatch):
+    asked = []
+
+    def v1_get(path, params=None, timeout=None, on_request=None):
+        asked.append(timeout)
+        raise TimeoutError("slow")
+    monkeypatch.setattr(ca, "v1_enabled", lambda: True)
+    monkeypatch.setattr(ca, "_v1_get", v1_get)
+    monkeypatch.setattr(sl, "LINK_SAVE_SECONDS", 4)
+    web.pages["https://short.example/t"] = Resp(
+        301, b"", {"Location": TWEET_URL})
+    body = _save(client, "https://short.example/t").get_json()
+    assert body["reason"] == "tweet_unavailable"
+    assert len(asked) == 1 and asked[0] <= 4
+
+
+def test_an_ipv4_address_is_preferred(monkeypatch):
+    def getaddrinfo(host, port, *a, **k):
+        order = {"dual.example": ["2600:9000:2000::1", "52.84.12.7"],
+                 "first.example": ["93.184.216.34", "151.101.1.1"],
+                 "v6only.example": ["2606:4700::1111"]}[host]
+        return [(socket.AF_INET6 if ":" in ip else socket.AF_INET,
+                 socket.SOCK_STREAM, 6, "", (ip, port)) for ip in order]
+    monkeypatch.setattr(nt.socket, "getaddrinfo", getaddrinfo)
+    assert nt.check_url("https://dual.example/a")[4] == "52.84.12.7"
+    # The resolver's order, not the text order.
+    assert nt.check_url("https://first.example/a")[4] == "93.184.216.34"
+    assert nt.check_url("https://v6only.example/a")[4] == "2606:4700::1111"

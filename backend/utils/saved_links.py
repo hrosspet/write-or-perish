@@ -7,23 +7,31 @@ every request):
 
 - Only http and https, ports 80 and 443, no user name in the link, and a
   host whose every address is public; the request goes to the address
-  that was checked. A link that fails these checks on its first address
-  is refused (LinkRefused), except for the port: a link on another port
-  is kept without its text. A redirect is followed by hand, at most
-  LINK_MAX_REDIRECTS times, each hop checked again; a hop that fails the
-  checks ends the read, and the link is kept without its text.
+  that was checked (an IPv4 one when the host has one). A link whose own
+  host is not public (an address on a private network, or a name that
+  does not resolve: one answer for both, 'not_public') is refused, on
+  any port, and so is one with a user name in it (LinkRefused). A
+  public link on another port is kept without its text. A redirect is
+  followed by hand, at most LINK_MAX_REDIRECTS times, each hop checked
+  again; a hop that fails the checks ends the read, and the link is kept
+  without its text.
 - No cookies, no credentials, no proxy from the environment; the
   User-Agent names Loore's link reader (LINK_USER_AGENT), with no
   browser disguise and no person's contact details.
 - robots.txt is not read: this is one page a person asked for, as their
   browser or the clipper would open it, not a crawl.
-- The whole read, every hop, ends within LINK_FETCH_SECONDS (a watchdog
-  shuts the connections when it passes); at most LINK_MAX_BYTES of the
-  page are read, and only a text/html or application/xhtml+xml answer.
+- One deadline for the whole save (LINK_SAVE_SECONDS from its start):
+  every hop's name lookup, connection and read, and a tweet's lookups,
+  wait at most until then (a watchdog shuts the connections when it
+  passes). At most LINK_MAX_BYTES of a page are read, and only a
+  text/html or application/xhtml+xml answer. At most LINK_READS_AT_ONCE
+  saves read outside at a time in one process (read_slot).
 - The text is extracted as the news glean extracts it, with headings,
-  list items and quotes kept as Markdown blocks, cut at the clip cap;
-  less than LINK_MIN_CHARS of it is a sign-in wall, a paywall's teaser or
-  an app's empty shell, and the link is kept without text.
+  list items and quotes as Markdown blocks, <pre> as a fenced code block,
+  and the page's own Markdown characters escaped (as the clipper's
+  Turndown escapes them), cut at the clip cap; less than LINK_MIN_CHARS
+  of it is a sign-in wall, a paywall's teaser or an app's empty shell,
+  and the link is kept without text.
 
 A tweet link is not opened (X serves no tweet to a server without its
 paid interface, which this never calls). Its text comes from a row the
@@ -31,13 +39,16 @@ person already holds, else the Community Archive's API (one lookup by id),
 else X's public embed service (OEMBED_URL, a fixed host, read with the
 same careful reader); else the link is kept without its text.
 
-Nothing here calls a model.
+Nothing here calls a model, and nothing here touches the database: the
+route hands its database connection back before it reads outside.
 """
 import html as html_lib
 import json
 import logging
 import re
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from html.parser import HTMLParser
@@ -51,9 +62,13 @@ log = logging.getLogger(__name__)
 
 # ── Heuristics and limits (each named in the PR) ───────────────────────
 LINK_USER_AGENT = "LooreLinkSaver/0.1 (+https://loore.org)"
-# The whole read of one link, every redirect included. The person waits
-# with "Saving…" on the button.
-LINK_FETCH_SECONDS = 15
+# The whole outside part of one save: every redirect, every name lookup,
+# a tweet's archive and embed lookups. The person waits with "Saving…"
+# on the button.
+LINK_SAVE_SECONDS = 15
+# Saves reading outside at once in one web process (the news glean's
+# pool is NEWS_TEXT_POOL = 8); one more is answered "busy" at once.
+LINK_READS_AT_ONCE = 8
 # Short links often pass through two or three redirects (a shortener, a
 # tracker, http to https) before the page.
 LINK_MAX_REDIRECTS = 5
@@ -78,9 +93,10 @@ URL_COLUMN_CHARS = 512
 # publicness check asks it too, utils/external_content).
 OEMBED_URL = "https://publish.x.com/oembed"
 OEMBED_MAX_BYTES = 64 * 1024
+# The most of the save's time either tweet lookup takes (each also ends
+# by the save's deadline).
 OEMBED_SECONDS = 8
-# The Community Archive lookup of one tweet, waits included.
-ARCHIVE_LOOKUP_SECONDS = 8
+ARCHIVE_LOOKUP_SECONDS = 6
 # A tweet id is at most 19 digits today.
 TWEET_ID_MAX_DIGITS = 25
 
@@ -94,14 +110,38 @@ REFUSAL_MESSAGES = {
     "too_long": "That link is too long to save.",
     "credentials": "Loore does not open links that carry a user name or "
                    "password.",
-    "private_address": "That address is on a private network. Loore "
-                       "opens public pages only.",
-    "unresolved": "Loore could not find that site. Check the address.",
+    # One answer for a host on a private network and one that does not
+    # resolve.
+    "not_public": "Loore could not open that address as a public web "
+                  "page. Check the link.",
 }
 # news_text.Blocked labels of the pasted link's own address that refuse it.
 _REFUSED_LABELS = {"url": "not_a_link", "scheme": "not_a_link",
-                   "credentials": "credentials", "address": "private_address",
-                   "unresolved": "unresolved"}
+                   "credentials": "credentials", "address": "not_public",
+                   "unresolved": "not_public"}
+# The status of a read that a hop's host ended (not public, either way).
+NOT_PUBLIC = "not_public"
+
+
+class Busy(Exception):
+    """This process reads LINK_READS_AT_ONCE links already."""
+
+
+BUSY_MESSAGE = "Loore is busy saving other links. Try again in a moment."
+_read_slots = threading.BoundedSemaphore(LINK_READS_AT_ONCE)
+
+
+@contextmanager
+def read_slot():
+    """One of the process's LINK_READS_AT_ONCE places for an outside read,
+    for the block; raises Busy at once when none is free."""
+    if not _read_slots.acquire(blocking=False):
+        raise Busy()
+    try:
+        yield
+    finally:
+        _read_slots.release()
+
 
 _URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _BARE_HOST_RE = re.compile(
@@ -176,6 +216,24 @@ def _site(url):
     return host[4:] if host.startswith("www.") else host
 
 
+def tweet_stand_in_title(url):
+    """The title of a tweet saved without its text, so its card names it:
+    "Tweet by @handle" from the link, else None (the caller then uses
+    the link)."""
+    handle = handle_from_tweet_url(url or "")
+    return f"Tweet by @{handle}" if handle else None
+
+
+def deadline_for_save():
+    """The time.monotonic() value by which a save's outside part ends."""
+    return time.monotonic() + LINK_SAVE_SECONDS
+
+
+def _seconds_left(deadline, most=None):
+    left = max(0.0, deadline - time.monotonic())
+    return left if most is None else min(most, left)
+
+
 # ── Reading a page ─────────────────────────────────────────────────────
 
 @dataclass
@@ -183,8 +241,9 @@ class LinkRead:
     """What reading a link found. ``status`` is 'ok' when the page's text
     was read; 'tweet' when a redirect led to a tweet (``tweet_id``);
     otherwise why the text is missing ('not_html', 'too_short',
-    'http_403', 'timeout', 'blocked_port', ...). ``final_url`` is the
-    page that answered (after redirects)."""
+    'http_403', 'timeout', 'blocked_port', 'not_public' for a redirect to
+    a host that is not public, ...). ``final_url`` is the page that
+    answered (after redirects)."""
     status: str
     text: str = ""
     title: Optional[str] = None
@@ -243,8 +302,8 @@ def _without_title(text, title):
     if not title or not text.startswith("#"):
         return text
     first, _sep, rest = text.partition("\n\n")
-    if re.sub(r"^#{1,6} ", "", first).strip().casefold() == (
-            title.strip().casefold()):
+    heading = re.sub(r"\\(.)", r"\1", re.sub(r"^#{1,6} ", "", first))
+    if heading.strip().casefold() == title.strip().casefold():
         return rest.lstrip()
     return text
 
@@ -257,21 +316,47 @@ def _author(value):
     return value
 
 
-def read_link(url, get=None, check=None, seconds=LINK_FETCH_SECONDS):
-    """Read the page at *url* by the rules in the module docstring. Returns
-    a LinkRead (a failure is its status); raises LinkRefused when the
-    pasted link's own address may not be requested. *get* and *check* are
-    news_text.pinned_get and check_url (tests pass their own)."""
-    deadline = time.monotonic() + seconds
+def _checker(deadline):
+    """check_url with the save's deadline on its name lookup."""
+    def check(url):
+        return nt.check_url(url, deadline=deadline)
+    return check
+
+
+def _host_not_public(url, check_host):
+    """Whether *url*'s host resolves to an address that is not public, or
+    does not resolve: asked of a link refused for its port, so that a
+    private address is refused on any port."""
+    host = urlsplit(url).hostname
+    try:
+        check_host(host)
+    except nt.Blocked as e:
+        return str(e) in ("address", "unresolved")
+    except Exception:  # noqa: BLE001 - a lookup past the deadline
+        return False
+    return False
+
+
+def read_link(url, get=None, check=None, deadline=None, check_host=None):
+    """Read the page at *url* by the rules in the module docstring, all of
+    it by *deadline* (a time.monotonic() value; LINK_SAVE_SECONDS from
+    now unless given). Returns a LinkRead (a failure is its status);
+    raises LinkRefused when the pasted link itself may not be requested.
+    *get*, *check* and *check_host* are news_text.pinned_get, check_url
+    and resolve_public (tests pass their own)."""
+    deadline = deadline if deadline is not None else deadline_for_save()
+    check = check or _checker(deadline)
+    check_host = check_host or (
+        lambda host: nt.resolve_public(host, 443, deadline))
     with nt._Watchdog(deadline) as watchdog:
-        result = _read_link(url, get or _pinned_get, check or nt.check_url,
+        result = _read_link(url, get or _pinned_get, check, check_host,
                             deadline)
     if watchdog.fired and not result.ok:
         return LinkRead("timeout", final_url=result.final_url or url)
     return result
 
 
-def _read_link(url, get, check, deadline):
+def _read_link(url, get, check, check_host, deadline):
     from backend.utils.node_split import NODE_CHAR_CAP
     current = url
     try:
@@ -286,8 +371,12 @@ def _read_link(url, get, check, deadline):
                 checked = check(current)
             except nt.Blocked as e:
                 label = str(e)
+                if label == "port" and _host_not_public(current, check_host):
+                    label = "address"
                 if hop == 0 and label in _REFUSED_LABELS:
                     raise LinkRefused(_REFUSED_LABELS[label]) from e
+                if label in ("address", "unresolved"):
+                    return LinkRead(NOT_PUBLIC, final_url=current)
                 return LinkRead(f"blocked_{label}"[:32], final_url=current)
             resp = get(current, checked, ACCEPT_HTML, deadline=deadline)
             try:
@@ -303,7 +392,7 @@ def _read_link(url, get, check, deadline):
             # One more than the clip cap, so the save can say it cut.
             page = nt.read_page(body, encoding, seconds=LINK_EXTRACT_SECONDS,
                                 cap=NODE_CHAR_CAP + 1, blocks=LINK_BLOCKS,
-                                loose_below=LINK_MIN_CHARS)
+                                loose_below=LINK_MIN_CHARS, markdown=True)
             text = _without_title(page.text, page.title)
             readable = len(text) >= LINK_MIN_CHARS
             # A page that could not be read and is on another site than the
@@ -347,12 +436,16 @@ def _parse_iso(value):
     return when
 
 
-def tweet_from_archive(tweet_id, seconds=ARCHIVE_LOOKUP_SECONDS):
+def tweet_from_archive(tweet_id, deadline=None):
     """The tweet from the Community Archive's API (one lookup by id, with
     Loore's key), or None: no key set, not in the archive, or no answer
-    in time."""
+    in time (ARCHIVE_LOOKUP_SECONDS at most, and by *deadline*)."""
     from backend.utils import community_archive as ca
     if not ca.v1_enabled():
+        return None
+    deadline = deadline if deadline is not None else deadline_for_save()
+    seconds = _seconds_left(deadline, ARCHIVE_LOOKUP_SECONDS)
+    if seconds <= 0.5:
         return None
     try:
         page = ca._v1_get("/tweets", {"ids": tweet_id}, timeout=seconds)
@@ -435,14 +528,18 @@ def parse_embed(data):
                      posted_at=posted_at, via="embed")
 
 
-def tweet_from_embed(tweet_id, get=None, check=None, seconds=OEMBED_SECONDS):
+def tweet_from_embed(tweet_id, get=None, check=None, deadline=None):
     """The tweet from X's public embed service, read with the careful
-    reader at its fixed address (no redirect followed), or None."""
+    reader at its fixed address (no redirect followed), or None; in
+    OEMBED_SECONDS at most, and by *deadline*."""
     url = OEMBED_URL + "?" + urlencode({
         "url": f"https://x.com/i/status/{tweet_id}",
         "omit_script": "1", "dnt": "1"})
-    get, check = get or _pinned_get, check or nt.check_url
-    deadline = time.monotonic() + seconds
+    deadline = deadline if deadline is not None else deadline_for_save()
+    deadline = min(deadline, time.monotonic() + OEMBED_SECONDS)
+    if deadline - time.monotonic() <= 0:
+        return None
+    get, check = get or _pinned_get, check or _checker(deadline)
     try:
         with nt._Watchdog(deadline):
             checked = check(url)
@@ -463,8 +560,11 @@ def tweet_from_embed(tweet_id, get=None, check=None, seconds=OEMBED_SECONDS):
         return None
 
 
-def tweet_text(tweet_id, get=None, check=None):
+def tweet_text(tweet_id, get=None, check=None, deadline=None):
     """A tweet's text from the Community Archive, else the embed service,
-    else None. (A row the person holds is looked at first, by the route.)"""
-    return (tweet_from_archive(tweet_id)
-            or tweet_from_embed(tweet_id, get=get, check=check))
+    else None, all by *deadline*. (A row the person holds is looked at
+    first, by the route.)"""
+    deadline = deadline if deadline is not None else deadline_for_save()
+    return (tweet_from_archive(tweet_id, deadline)
+            or tweet_from_embed(tweet_id, get=get, check=check,
+                                deadline=deadline))

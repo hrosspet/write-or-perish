@@ -32,7 +32,7 @@ from backend.models import (
     TWEET_SOURCES, UserNotification, WORLD_RISK_PICK_SOURCE,
 )
 from backend.utils import document_reference, reference_log
-from backend.utils.reference_rows import save_pick_row
+from backend.utils.reference_rows import save_pick_row, stand_in_title
 from backend.utils.api_tokens import (
     SCOPE_EXTERNAL_WRITE, generate_api_token, token_or_login_required,
 )
@@ -1027,9 +1027,12 @@ def _upgrade_clip(item, content, title, author, posted_at, author_name=None):
     # No longer what a glean read (NEWS_GLEAN_V1): the user's own capture.
     item.pick_meta = None
     item.fetched_at = datetime.utcnow()
-    # A title that is only the reference's address (a link saved before
-    # its page could be read) is a stand-in, replaced like a missing one.
-    if title and (not item.title or item.title == item.url):
+    # A stand-in title (a link saved before its text could be read) gives
+    # way to the real one; a tweet's goes (tweets have none).
+    if stand_in_title(item):
+        item.title = title or (None if item.source in TWEET_SOURCES
+                               else item.title)
+    elif title and not item.title:
         item.title = title
     if author and not item.author_handle:
         item.author_handle = author
@@ -1209,6 +1212,14 @@ SAVE_LINKS_PER_HOUR = 60
 SAVE_LINK_COUNT_KEY = "loore:save_link_count:{user_id}"
 SAVE_LINKS_PER_HOUR_MESSAGE = (
     "You saved many links in the last hour. Try again later.")
+# One save at a time reads outside for an account: a second answers at
+# once. The key ends by itself after SAVE_LINK_LOCK_SECONDS, a little
+# more than the outside part (saved_links.LINK_SAVE_SECONDS) and the
+# extraction (LINK_EXTRACT_SECONDS) take at most.
+SAVE_LINK_LOCK_KEY = "loore:save_link_running:{user_id}"
+SAVE_LINK_LOCK_SECONDS = 25
+SAVE_LINK_RUNNING_MESSAGE = (
+    "A link is still being saved. Try again in a moment.")
 # The answer's `reason` when a tweet's text was found nowhere.
 REASON_TWEET_UNAVAILABLE = "tweet_unavailable"
 
@@ -1217,19 +1228,24 @@ REASON_TWEET_UNAVAILABLE = "tweet_unavailable"
 @token_or_login_required(SCOPE_EXTERNAL_WRITE)
 def save_link():
     """Save the page at a link as a reference: Loore opens the page itself
-    (backend.utils.saved_links: public addresses only, time and size
-    limits, no cookies) and stores it through save_clip, as the clipper
-    stores a page. No model is called.
+    (backend.utils.saved_links: public addresses only, one deadline for
+    the whole save, no cookies) and stores it through save_clip, as the
+    clipper stores a page. No model is called.
 
-    Body: {url}. Answers save_clip's payload (201 new, 200 already saved)
-    with `text_missing` (the saved reference has no text: Loore could not
-    read the page, and the person can paste the text into it) and, when
-    Loore could not read it, `reason`; a session also gets `item`, the
-    reference as the list shows it. 400 {error, code} refuses a link
-    (not a link, a private address, ...); 429 for SAVE_LINKS_PER_HOUR and
-    for CLIPS_PER_DAY. A clipper token may call it (scope external:write):
-    the iPhone's share sheet will need it; it gets what /clip gives a
-    token.
+    While Loore reads outside, the request holds no database connection
+    (_read_outside), at most one save of an account reads at a time
+    (SAVE_LINK_LOCK_KEY: 429 `save_in_progress`), and at most
+    saved_links.LINK_READS_AT_ONCE of a process (503 `busy`).
+
+    Body: {url}. Answers save_clip's payload (201 new, 200 already saved,
+    with `updated` when the stored text changed) with `text_missing` (the
+    saved reference has no text: Loore could not read it, and the person
+    can paste the text into it) and, when Loore could not read it,
+    `reason`; a session also gets `item`, the reference as the list shows
+    it. 400 {error, code} refuses a link (not a link, not a public
+    address, ...); 429 for SAVE_LINKS_PER_HOUR and for CLIPS_PER_DAY. A
+    clipper token may call it (scope external:write): the iPhone's share
+    sheet will need it; it gets what /clip gives a token.
     """
     from backend.utils import run_locks, saved_links
     data = request.get_json(silent=True) or {}
@@ -1243,21 +1259,47 @@ def save_link():
         return jsonify({"error": e.message, "code": e.code}), 400
 
     user = g.api_user
-    opened = run_locks.count(SAVE_LINK_COUNT_KEY.format(user_id=user.id), 3600)
+    user_id = user.id
+    opened = run_locks.count(SAVE_LINK_COUNT_KEY.format(user_id=user_id), 3600)
     if opened is not None and opened > SAVE_LINKS_PER_HOUR:
         return jsonify({"error": SAVE_LINKS_PER_HOUR_MESSAGE,
                         "code": "too_many_saves"}), 429
 
+    if tweet_id:
+        # A tweet the person already holds needs nothing from outside.
+        answer, held = _held_tweet(user, url, tweet_id)
+        if answer is not None:
+            return _save_link_answer(*answer)
+        if held is not None:
+            return _save_link_answer(*_save_tweet(user, url, held))
+
     try:
-        if tweet_id:
-            payload, status, reason = _save_tweet_link(user, url, tweet_id)
-        else:
-            payload, status, reason = _save_page_link(user, url)
+        with run_locks.single_run(SAVE_LINK_LOCK_KEY.format(user_id=user_id),
+                                  SAVE_LINK_LOCK_SECONDS) as mine:
+            if not mine:
+                return jsonify({"error": SAVE_LINK_RUNNING_MESSAGE,
+                                "code": "save_in_progress"}), 429
+            with saved_links.read_slot():
+                kind, url, found = _read_outside(user, url, tweet_id)
+    except saved_links.Busy:
+        return jsonify({"error": saved_links.BUSY_MESSAGE,
+                        "code": "busy"}), 503
     except saved_links.LinkRefused as e:
         return jsonify({"error": e.message, "code": e.code}), 400
+
+    if kind == "tweet":
+        answer, held = _held_tweet(user, url, classify_clip(url)[1])
+        if answer is not None:
+            return _save_link_answer(*answer)
+        return _save_link_answer(*_save_tweet(user, url, held or found))
+    return _save_link_answer(*_save_page(user, url, found))
+
+
+def _save_link_answer(payload, status, reason):
+    """save_link's answer: save_clip's payload with `text_missing`,
+    `reason` and the reference (`item`, for a session)."""
     if status >= 400:
         return _clip_answer(payload, status)
-
     item = db.session.get(ExternalItem, payload["id"])
     serialized = _serialize_item(item)
     payload["text_missing"] = not (serialized.get("preview") or "").strip()
@@ -1267,16 +1309,37 @@ def save_link():
     return _clip_answer(payload, status)
 
 
-def _save_page_link(user, url):
-    """(payload, status, reason) for a page: read it, then save_clip. A
+def _read_outside(user, url, tweet_id):
+    """Read the link outside Loore with no database connection held: the
+    request's transaction ends and its connection goes back to the pool
+    first; the user, detached meanwhile (nothing is read from it), is
+    attached again after. Returns ("page", url, LinkRead) or ("tweet",
+    url, TweetText or None); raises LinkRefused. One deadline
+    (saved_links.LINK_SAVE_SECONDS) covers every hop and lookup."""
+    from backend.utils import saved_links
+    deadline = saved_links.deadline_for_save()
+    db.session.commit()
+    db.session.close()
+    try:
+        if tweet_id:
+            return ("tweet", url,
+                    saved_links.tweet_text(tweet_id, deadline=deadline))
+        read = saved_links.read_link(url, deadline=deadline)
+        if read.status == "tweet":
+            return ("tweet", read.final_url,
+                    saved_links.tweet_text(read.tweet_id, deadline=deadline))
+        return ("page", url, read)
+    finally:
+        db.session.add(user)
+
+
+def _save_page(user, url, read):
+    """(payload, status, reason) for a page that was read (or not). A
     page that was read is kept under the address it answered at (a short
     link and its page are one reference); one that was not, under the
     link as pasted, with its title when one was found, else the link."""
     from backend.utils import saved_links
     from backend.utils.web_clip import canonical_url
-    read = saved_links.read_link(url)
-    if read.status == "tweet":
-        return _save_tweet_link(user, read.final_url, read.tweet_id)
     key_url = url
     if (read.ok and read.final_url
             and len(canonical_url(read.final_url))
@@ -1291,13 +1354,12 @@ def _save_page_link(user, url):
     return payload, status, (None if read.ok else read.status)
 
 
-def _save_tweet_link(user, url, tweet_id):
-    """(payload, status, reason) for a tweet. X serves no tweet to a
-    server without its paid interface, which this never calls, so the
-    text comes from (a) a row the person already holds (a tweet saved
-    from a like or the archive is already a reference: no second copy;
-    a glean's pick is saved in place), (b) the Community Archive, (c) X's
-    public embed service, else (d) the link is kept without text."""
+def _held_tweet(user, url, tweet_id):
+    """What the person already holds of a tweet: (answer, text). *answer*
+    is (payload, status, reason) when the held rows settle the save (a
+    tweet saved from a like or the archive is already a reference: no
+    second copy; a saved tweet with text answers as saved again); *text*
+    is a glean pick's TweetText, which the save keeps in place."""
     from backend.utils import saved_links
     from backend.utils.hidden_rows import reclaim_external_items
     from backend.utils.web_clip import SOURCE_TWITTER_BOOKMARK
@@ -1311,28 +1373,36 @@ def _save_tweet_link(user, url, tweet_id):
     other = next((r for r in held
                   if r.is_saved and r.source != SOURCE_TWITTER_BOOKMARK), None)
     if bookmark is None and other is not None:
-        return {
+        return ({
             "created": False, "updated": False, "id": other.id,
             "source": other.source, "title": other.title, "truncated": False,
-        }, 200, None
+        }, 200, None), None
     if bookmark is not None and (bookmark.get_content() or "").strip():
         payload, status = save_clip(user, url, "")
-        return payload, status, None
-
-    found = None
+        return (payload, status, None), None
     pick = next((r for r in held if r.source == READ_PICK_SOURCE), None)
     if bookmark is None and pick is not None:
         text = (pick.get_content() or "").strip()
         if text:
-            found = saved_links.TweetText(
+            return None, saved_links.TweetText(
                 text=text, author=pick.author_handle,
                 author_name=pick.author_name, posted_at=pick.posted_at,
                 via="held")
-    if found is None:
-        found = saved_links.tweet_text(tweet_id)
+    return None, None
+
+
+def _save_tweet(user, url, found):
+    """(payload, status, reason) for a tweet: its text from a held row,
+    the Community Archive or X's public embed service (*found*), or the
+    link alone, titled "Tweet by @handle" (else the link) so its card
+    names it. X's paid API is never called."""
+    from backend.utils import saved_links
     if found is None:
         payload, status = save_clip(
-            user, url, "", author=saved_links.handle_from_tweet_url(url))
+            user, url, "",
+            title=(saved_links.tweet_stand_in_title(url)
+                   or classify_clip(url)[2]),
+            author=saved_links.handle_from_tweet_url(url))
         return payload, status, REASON_TWEET_UNAVAILABLE
     payload, status = save_clip(
         user, url, found.text, author=found.author,
