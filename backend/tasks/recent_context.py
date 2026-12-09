@@ -459,19 +459,23 @@ def _build_batch_request(user, profile, data_cutoff):
     max_tokens = min(cfg.get("max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS),
                      DEFAULT_MAX_OUTPUT_TOKENS)
 
-    def refused():
+    def refused(export):
+        # Before each token count (the writing goes to the provider): the
+        # account, then the entries this export read (``_entries_changed``).
         why = _account_refuses(user.id, read_at, cfg["provider"])
+        if why is None and _entries_changed(user.id, export, read_at):
+            why = "an entry it read changed after it was read"
         if why is not None:
             logger.info("Recent context for user %s not built: %s; the "
                         "account stays due", user.id, why)
         return why is not None
 
-    if refused():
+    if refused(prep["export"]):
         return None
 
     def build(budget):
         export = _build_recent_export(user, data_cutoff, max_tokens=budget)
-        if not export or refused():
+        if not export or refused(export):
             return None
         return _messages_for(prep, export["content"]), export
 
@@ -521,6 +525,16 @@ def _build_batch_request(user, profile, data_cutoff):
     }
 
 
+def _entries_changed(user_id, export, read_at):
+    """Whether an entry the export put into its text (its ``node_ids``,
+    quoted entries included) changed since ``read_at`` so that it may no
+    longer be read (profile_windows.changed_windows: marked AI usage None,
+    deleted or made private since; ids and dates only)."""
+    from backend.tasks import profile_windows
+    return profile_windows.changed_windows(
+        user_id, [((export or {}).get("node_ids"), read_at)])[0]
+
+
 def _still_sendable(built):
     """The built requests that may still go out, each account read again
     just before the submission: a request waits while the pass builds the
@@ -531,14 +545,13 @@ def _still_sendable(built):
     usage None, deleted or made private since; one query per request). A
     request that fails either is not submitted; nothing is in flight or
     saved for its account, which stays due for a later pass."""
-    from backend.tasks import profile_windows
     keep = []
     for b in built:
         meta = b["meta"]
         read_at = item_read_at(meta)
         why = _account_refuses(meta["user_id"], read_at, b["provider"])
-        if why is None and profile_windows.changed_windows(
-                meta["user_id"], [(b.get("node_ids"), read_at)])[0]:
+        if why is None and _entries_changed(
+                meta["user_id"], {"node_ids": b.get("node_ids")}, read_at):
             why = "an entry it read changed after it was read"
         if why is None:
             keep.append(b)

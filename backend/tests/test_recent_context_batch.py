@@ -1453,3 +1453,29 @@ def test_an_item_of_a_batch_loore_cancelled_is_not_a_failure(
     assert asked == [{"cancelled": {job.batch_id}}]
     assert refusal_backoff.recent_context_batch_failures_since(
         user.id, None) == ([], [])
+
+
+@pytest.mark.parametrize("how", ["AI usage None", "deleted"])
+def test_an_entry_changed_before_its_token_count_is_not_counted(
+        app, rc, world, monkeypatch, how):
+    """An entry the account's own export read is marked None (or deleted)
+    right after that export was read: its writing is not counted at the
+    provider (a count is a send) and no request is built; the account
+    stays due."""
+    user = _user("entrychange")
+    entry = _entry(user, "SECRET ENTRY")
+
+    def change():
+        values = ({"ai_usage": "none"} if how == "AI usage None"
+                  else {"deleted_at": datetime.utcnow()
+                        + timedelta(seconds=1)})
+        _db.session.execute(Node.__table__.update()
+                            .where(Node.__table__.c.id == entry.id)
+                            .values(**values))
+    counted = _named_exports(world, monkeypatch,
+                             node_ids={user.id: [entry.id]},
+                             after={user.id: change})
+
+    assert _check(rc)["submitted"] == 0
+    assert not any("writing of entrychange" in t for t in counted)
+    assert _job_for(user) == []
