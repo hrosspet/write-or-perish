@@ -306,7 +306,7 @@ struct ReferenceDetailView: View {
             // A link Save a link kept without its text (Loore could not
             // read the page): the person can paste the text in.
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(SaveLinkCopy.textMissingNote)
+                Text(SaveLinkCopy.textMissingNote(tweet: item.isTweet))
                     .foregroundStyle(LooreColor.textMuted)
                 Button(SaveLinkCopy.pasteTheText) { editing = true }
                     .buttonStyle(.plain)

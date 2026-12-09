@@ -8,13 +8,26 @@ import SwiftUI
 enum SaveLinkCopy {
     static let placeholder = "Paste a link"
     static let saved = "Saved"
-    static let savedWithoutText = "Saved the link. Loore could not read this page; open it to paste the text."
+    static let savedWithoutText = savedWithoutText(tweet: false)
     static let alreadySaved = "Already in your references"
+    /// Saved before without text, and the text is in now.
+    static let textFilledIn = "Saved. The text is in now."
     static let unreachable = "Loore could not be reached. Try again."
     static let xBookmarksNote = "For tweets, bookmarking on X also works: bookmarks come in every night."
-    /// On a reference that has no text (`ReferenceDetailView`).
-    static let textMissingNote = "Loore could not read this page."
     static let pasteTheText = "Paste the text"
+
+    static func savedWithoutText(tweet: Bool) -> String {
+        "Saved the link. Loore could not read this \(tweet ? "tweet" : "page"); open it to paste the text."
+    }
+
+    static func stillWithoutText(tweet: Bool) -> String {
+        "Already in your references. Loore still could not read this \(tweet ? "tweet" : "page"); open it to paste the text."
+    }
+
+    /// On a reference that has no text (`ReferenceDetailView`).
+    static func textMissingNote(tweet: Bool) -> String {
+        "Loore could not read this \(tweet ? "tweet" : "page")."
+    }
 }
 
 /// `POST /api/external/save-link`: 201 new, 200 already saved.
@@ -50,8 +63,13 @@ struct SaveLinkAnswer: Decodable, Equatable, Sendable {
 /// What one press of Save came to.
 enum SaveLinkOutcome: Equatable {
     case saved(ExternalItem?)
-    case savedWithoutText(ExternalItem?)
+    case savedWithoutText(ExternalItem?, tweet: Bool)
+    /// Saved before, nothing changed.
     case alreadySaved(id: Int?, item: ExternalItem?)
+    /// Saved before without text; this save filled it in.
+    case textFilledIn(id: Int?, item: ExternalItem?)
+    /// Saved before without text, and still without it.
+    case stillWithoutText(id: Int?, item: ExternalItem?, tweet: Bool)
     /// Nothing saved; the words stay under the field.
     case refused(String)
 
@@ -59,12 +77,24 @@ enum SaveLinkOutcome: Equatable {
     var toast: (text: String, seconds: Double)? {
         switch self {
         case .saved: return (SaveLinkCopy.saved, 3)
-        case .savedWithoutText: return (SaveLinkCopy.savedWithoutText, 6)
+        case .savedWithoutText(_, let tweet): return (SaveLinkCopy.savedWithoutText(tweet: tweet), 6)
         case .alreadySaved: return (SaveLinkCopy.alreadySaved, 3)
+        case .textFilledIn: return (SaveLinkCopy.textFilledIn, 3)
+        case .stillWithoutText(_, _, let tweet): return (SaveLinkCopy.stillWithoutText(tweet: tweet), 6)
         case .refused: return nil
         }
     }
 
+    /// A reference saved before (scrolled to when listed, else opened).
+    var savedBefore: (id: Int?, item: ExternalItem?)? {
+        switch self {
+        case .alreadySaved(let id, let item), .textFilledIn(let id, let item),
+             .stillWithoutText(let id, let item, _):
+            return (id, item)
+        default:
+            return nil
+        }
+    }
 }
 
 /// The field's state: the link, whether a save is under way, and a refusal.
@@ -123,8 +153,14 @@ final class SaveLinkModel {
     }
 
     nonisolated static func outcome(of answer: SaveLinkAnswer) -> SaveLinkOutcome {
-        if !answer.created { return .alreadySaved(id: answer.id ?? answer.item?.id, item: answer.item) }
-        return answer.textMissing ? .savedWithoutText(answer.item) : .saved(answer.item)
+        let tweet = ReferenceUtils.tweetSources.contains(answer.source ?? "")
+        if answer.created {
+            return answer.textMissing ? .savedWithoutText(answer.item, tweet: tweet) : .saved(answer.item)
+        }
+        let id = answer.id ?? answer.item?.id
+        if answer.textMissing { return .stillWithoutText(id: id, item: answer.item, tweet: tweet) }
+        if answer.updated { return .textFilledIn(id: id, item: answer.item) }
+        return .alreadySaved(id: id, item: answer.item)
     }
 
     /// The server's own words for a refusal, as a sentence; without an

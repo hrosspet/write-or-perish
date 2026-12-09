@@ -145,14 +145,14 @@ struct ReferencesView: View {
         guard let outcome = await saveLink.save(api: app.api) else { return }
         if let toast = outcome.toast { app.toasts.show(toast.text, duration: toast.seconds) }
         switch outcome {
-        case .saved(let item), .savedWithoutText(let item):
+        case .saved(let item), .savedWithoutText(let item, _):
             guard let item else { await fetch(1); return }
             items.removeAll { $0.id == item.id }
             items.insert(item, at: 0)
-        case .alreadySaved(let id, let item):
-            guard let id else { return }
+        case .alreadySaved, .textFilledIn, .stillWithoutText:
+            guard let before = outcome.savedBefore, let id = before.id else { return }
             if let index = items.firstIndex(where: { $0.id == id }) {
-                if let item { items[index] = item }
+                if let item = before.item { items[index] = item }
                 scrollTarget = id
             } else {
                 app.open(.reference(id: id))

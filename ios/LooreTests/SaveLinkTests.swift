@@ -29,16 +29,30 @@ final class SaveLinkModelTests: XCTestCase {
         XCTAssertEqual(item?.id, 9)
         XCTAssertEqual(outcome.toast?.text, "Saved")
 
-        let unread = try decode(SaveLinkAnswer.self, #"{"created":true,"id":9,"text_missing":true}"#)
-        XCTAssertEqual(SaveLinkModel.outcome(of: unread), .savedWithoutText(nil))
+        let unread = try decode(SaveLinkAnswer.self, #"{"created":true,"id":9,"source":"web_clip","text_missing":true}"#)
+        XCTAssertEqual(SaveLinkModel.outcome(of: unread), .savedWithoutText(nil, tweet: false))
         XCTAssertEqual(SaveLinkModel.outcome(of: unread).toast?.text,
                        "Saved the link. Loore could not read this page; open it to paste the text.")
+        let tweet = try decode(SaveLinkAnswer.self, #"{"created":true,"id":9,"source":"twitter_bookmark","text_missing":true}"#)
+        XCTAssertEqual(SaveLinkModel.outcome(of: tweet).toast?.text,
+                       "Saved the link. Loore could not read this tweet; open it to paste the text.")
 
-        let known = try decode(SaveLinkAnswer.self, #"{"created":false,"updated":true,"id":4,"text_missing":false}"#)
+        let known = try decode(SaveLinkAnswer.self, #"{"created":false,"updated":false,"id":4,"text_missing":false}"#)
         XCTAssertEqual(SaveLinkModel.outcome(of: known), .alreadySaved(id: 4, item: nil))
         XCTAssertEqual(SaveLinkModel.outcome(of: known).toast?.text, "Already in your references")
 
+        let filled = try decode(SaveLinkAnswer.self, #"{"created":false,"updated":true,"id":4,"text_missing":false}"#)
+        XCTAssertEqual(SaveLinkModel.outcome(of: filled), .textFilledIn(id: 4, item: nil))
+        XCTAssertEqual(SaveLinkModel.outcome(of: filled).toast?.text, "Saved. The text is in now.")
+
+        let still = try decode(SaveLinkAnswer.self, #"{"created":false,"updated":false,"id":4,"source":"web_clip","text_missing":true}"#)
+        XCTAssertEqual(SaveLinkModel.outcome(of: still), .stillWithoutText(id: 4, item: nil, tweet: false))
+        XCTAssertEqual(SaveLinkModel.outcome(of: still).toast?.text,
+                       "Already in your references. Loore still could not read this page; open it to paste the text.")
+        XCTAssertEqual(SaveLinkModel.outcome(of: still).savedBefore?.id, 4)
+
         XCTAssertNil(SaveLinkOutcome.refused("No.").toast)
+        XCTAssertNil(SaveLinkOutcome.refused("No.").savedBefore)
     }
 
     func testTheLinkInPastedText() {
@@ -102,12 +116,12 @@ final class SaveLinkRequestTests: StubbedAppTestCase {
 
     func testARefusalKeepsTheLinkUntilItChanges() async {
         StubURLProtocol.install { _ in
-            .json(400, #"{"error":"That address is on a private network. Loore opens public pages only.","code":"private_address"}"#)
+            .json(400, #"{"error":"Loore could not open that address as a public web page. Check the link.","code":"not_public"}"#)
         }
         let model = SaveLinkModel(link: "http://10.0.0.1/admin")
         let outcome = await model.save(api: app.api)
-        XCTAssertEqual(outcome, .refused("That address is on a private network. Loore opens public pages only."))
-        XCTAssertEqual(model.refusal, "That address is on a private network. Loore opens public pages only.")
+        XCTAssertEqual(outcome, .refused("Loore could not open that address as a public web page. Check the link."))
+        XCTAssertEqual(model.refusal, "Loore could not open that address as a public web page. Check the link.")
         XCTAssertEqual(model.link, "http://10.0.0.1/admin")
         model.link = "https://example.com/"
         XCTAssertNil(model.refusal)
@@ -135,5 +149,7 @@ final class ReferenceTextMissingTests: XCTestCase {
         XCTAssertFalse(ReferenceDetailView.textMissing(video))
         // No speaker on a reference without text.
         XCTAssertFalse(ReferenceDetailView.showsBylineRow(empty, voiceMode: true))
+        XCTAssertEqual(SaveLinkCopy.textMissingNote(tweet: false), "Loore could not read this page.")
+        XCTAssertEqual(SaveLinkCopy.textMissingNote(tweet: true), "Loore could not read this tweet.")
     }
 }
