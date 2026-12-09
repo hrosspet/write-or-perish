@@ -129,20 +129,60 @@ def _template_and_params():
 
 
 def _build_messages(user, template, budget, chronological):
+    """(messages, export text, estimated tokens, read) or None, where
+    ``read`` is (the ids of every entry the export put into its text,
+    quoted ones included; when it began rendering), in memory only, for
+    the check before each send (``_unchanged``)."""
+    from datetime import datetime
     from backend.routes.export_data import build_user_export_content
     from backend.utils.placeholders import USER_EXPORT_PATTERN
     from backend.utils.tokens import approximate_token_count
+    rendered_at = datetime.utcnow()
     # The user's writing only: no system prompt, profile or todo list
     # (#550), the same as a profile build reads.
-    export = build_user_export_content(
+    result = build_user_export_content(
         user, max_tokens=budget, filter_ai_usage=True,
         chronological_order=chronological, include_strategy="engaged_threads",
-        omit_artifacts=True)
+        omit_artifacts=True, return_metadata=True)
+    export = result["content"] if result else None
     if not export:
         return None
     prompt = USER_EXPORT_PATTERN.sub(lambda _m: export, template, count=1)
     messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
-    return messages, export, approximate_token_count(export)
+    return (messages, export, approximate_token_count(export),
+            (result.get("node_ids"), rendered_at))
+
+
+# How many times a run renders the archive again because an entry in it
+# changed after the render (``_unchanged``); past it the run stops with
+# nothing sent. Introduced heuristic, as exports.CHUNK_RERENDERS.
+ENTRY_RERENDERS = 2
+
+
+def _unchanged(user, built, rebuild):
+    """``built`` (``_build_messages``) when no entry its export put into
+    its text changed since the render so that it may no longer be read
+    (profile_windows.changed_windows: marked AI usage None, deleted or
+    made private since, quoted entries included); else the archive
+    rendered again by ``rebuild()``, at most ENTRY_RERENDERS times, then
+    RuntimeError (nothing sent). Called before each token count, each
+    submit and each synchronous call."""
+    from backend.extensions import db
+    from backend.tasks.profile_windows import changed_windows
+    rerenders = 0
+    while built is not None and changed_windows(user.id, [built[3]])[0]:
+        if rerenders == ENTRY_RERENDERS:
+            raise RuntimeError(
+                f"user {user.id}: entries of the archive kept changing "
+                f"while it was read. Nothing was sent.")
+        rerenders += 1
+        logger.info("intentions user %s: an entry changed after the "
+                    "archive was rendered; rendering it again", user.id)
+        # The commit expires what the session loaded, so the render reads
+        # the entries as they are now (a quoted entry is loaded by id).
+        db.session.commit()
+        built = rebuild()
+    return built
 
 
 def _add_cost_log(user, model_id, input_tokens, output_tokens, batch,
@@ -275,9 +315,11 @@ def _submit(user, template, budget, chronological, keys, label, built=None,
         read_at = datetime.utcnow()
     if built is None:
         built = _build_messages(user, template, budget, chronological)
+    built = _unchanged(user, built, lambda: _build_messages(
+        user, template, budget, chronological))
     if built is None:
         raise RuntimeError(f"user {user.id}: no AI-readable archive")
-    messages, _, est = built
+    messages, _, est, _read = built
     # The user's model, resolved as _prepare does: the first submit sends
     # the prompt _prepare sized for it, and a resubmit after a failure
     # runs on the user's model as it is now. The item keeps it, so the
@@ -354,7 +396,9 @@ def _prepare(user_id, confirmed=None, read_at=None):
     limit, max_output = token_limits(model_id)
 
     def build(b):
-        built = _build_messages(user, template, b, chronological)
+        def render():
+            return _build_messages(user, template, b, chronological)
+        built = _unchanged(user, render(), render)
         _stop_if_refused(user, read_at, model_id)
         return built
 
@@ -415,9 +459,11 @@ def run_infer_intentions_sync_impl(user_id, progress=None,
     for attempt in range(SYNC_MAX_RETRIES + 1):
         if built is None:
             built = _build_messages(user, template, budget, chronological)
+        built = _unchanged(user, built, lambda: _build_messages(
+            user, template, budget, chronological))
         if built is None:
             raise RuntimeError(f"user {user_id}: no AI-readable archive")
-        messages, export, est = built
+        messages, export, est, _read = built
         built = None  # a retry rebuilds at the reduced budget
         if progress:
             progress(f"calling {model_id} synchronously (~{est:,} export tokens"
