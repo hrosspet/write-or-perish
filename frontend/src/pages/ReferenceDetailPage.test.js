@@ -275,6 +275,17 @@ test('Mark as read and Mark as unread toggle the mark', async () => {
   expect(window.open).not.toHaveBeenCalled();
 });
 
+test('a link saved without its text says so and opens the editor to paste it', async () => {
+  show({ ...page, title: 'A paid article', content: '' });
+  expect(await screen.findByTestId('reference-text-missing'))
+    .toHaveTextContent('Loore could not read this page.');
+  expect(screen.queryByTestId('reference-text')).toBeNull();
+  // Nothing to listen to yet.
+  expect(screen.queryByRole('button', { name: 'Play audio' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Paste the text' }));
+  expect(screen.getByPlaceholderText('Title')).toHaveValue('A paid article');
+});
+
 test('the kebab keeps Open source, Edit and Delete', async () => {
   show(page);
   fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));

@@ -317,11 +317,13 @@ def _pinned_adapter(host):
     return PinnedAdapter(max_retries=0)
 
 
-def pinned_get(url, checked, accept, deadline=None):
+def pinned_get(url, checked, accept, deadline=None, user_agent=None):
     """GET *url* at the address *checked* (check_url's answer): no
     redirects followed, no cookies, no proxy from the environment, the
-    honest User-Agent, connect and read timeouts of at most the time left
-    before *deadline*. Returns the streamed response."""
+    honest User-Agent (USER_AGENT, or *user_agent* for another of Loore's
+    readers: the saved-link reader, utils/saved_links), connect and read
+    timeouts of at most the time left before *deadline*. Returns the
+    streamed response."""
     import requests
     scheme, host, port, netloc, address = checked
     parts = urlsplit(url)
@@ -338,7 +340,8 @@ def pinned_get(url, checked, accept, deadline=None):
     session.mount("http://", adapter)
     try:
         resp = session.get(
-            target, headers={"User-Agent": USER_AGENT, "Host": netloc,
+            target, headers={"User-Agent": user_agent or USER_AGENT,
+                             "Host": netloc,
                              "Accept": accept,
                              "Accept-Language": "en;q=1, *;q=0.5"},
             timeout=timeout, stream=True, allow_redirects=False)
@@ -476,23 +479,73 @@ def _clean(text):
     return _SPACE_RE.sub(" ", text or "").strip()
 
 
+# What a block of another kind than a paragraph starts with in the text,
+# when a reader asks for those blocks (read_page's *blocks*; the saved-link
+# reader does, the news glean does not): Markdown, as a clip's text is.
+_BLOCK_PREFIX = {"h1": "# ", "h2": "## ", "h3": "### ", "h4": "#### ",
+                 "h5": "##### ", "h6": "###### ", "li": "- ",
+                 "blockquote": "> "}
+_HEADINGS = frozenset(("h1", "h2", "h3", "h4", "h5", "h6"))
+_LISTS = frozenset(("ul", "ol", "menu"))
+# The page's metadata a reader keeps besides its date (read_page): title,
+# author and description, from these meta tags, first found first.
+_TITLE_META = ("og:title", "twitter:title")
+_AUTHOR_META = ("author", "article:author", "parsely-author",
+                "sailthru.author", "dc.creator", "twitter:creator")
+_DESCRIPTION_META = ("og:description", "description", "twitter:description")
+_META_CHARS = 1024
+# A list item whose text is this much link text or more is a menu's entry
+# (a language list, a site's navigation), left out of the text.
+_LINKED_ITEM_SHARE = 0.8
+# Marks a line break in text kept outside paragraphs (read_page's
+# *loose_fallback*); never in a page's own text.
+_BREAK = "\x00"
+
+
 class _Block:
-    """The text of one paragraph, or of a container's text outside
-    paragraphs: its pieces kept up to NEWS_TEXT_CHARS, and its full
-    length."""
-    __slots__ = ("pieces", "kept", "length")
+    """The text of one paragraph (or, for a reader that asks for them, of
+    one heading, list item, quote or preformatted block), or of a
+    container's text outside paragraphs: its pieces kept up to *cap*
+    characters (NEWS_TEXT_CHARS unless given), its full length, and how
+    much of it is the text of links. A line break (break(), for text
+    outside paragraphs that a reader keeps) separates paragraphs."""
+    __slots__ = ("pieces", "kept", "length", "linked", "cap", "prefix",
+                 "item", "joiner")
 
-    def __init__(self):
-        self.pieces, self.kept, self.length = [], 0, 0
+    def __init__(self, cap=None, tag=None, joiner=" "):
+        self.pieces, self.kept, self.length, self.linked = [], 0, 0, 0
+        self.cap = NEWS_TEXT_CHARS if cap is None else cap
+        self.prefix = _BLOCK_PREFIX.get(tag, "")
+        self.item = tag == "li"
+        # How the text nodes of a block are joined: with a space (the news
+        # glean's reader), or as the page writes them ("": a link inside
+        # a sentence keeps the spacing around it).
+        self.joiner = joiner
 
-    def add(self, text):
+    def add(self, text, linked=False):
         self.length += len(text)
-        if self.kept < NEWS_TEXT_CHARS:
-            self.pieces.append(text)
+        if linked:
+            self.linked += len(text)
+        if self.kept < self.cap:
+            self.pieces.append(text.replace(_BREAK, " "))
             self.kept += len(text)
 
+    def br(self):
+        if self.kept < self.cap:
+            self.pieces.append(_BREAK)
+
     def text(self):
-        return _clean(" ".join(self.pieces))
+        joined = self.joiner.join(self.pieces)
+        if _BREAK in joined:
+            parts = [_clean(p) for p in joined.split(_BREAK)]
+            return "\n\n".join(p for p in parts if p)
+        text = _clean(joined)
+        return self.prefix + text if text else ""
+
+    def mostly_links(self):
+        """A list item that is a link and little else: a menu's entry."""
+        return (self.item and self.length > 0
+                and self.linked >= _LINKED_ITEM_SHARE * self.length)
 
 
 def _ld_date(raw):
@@ -521,6 +574,54 @@ def _ld_date(raw):
         elif isinstance(node, list):
             todo.extend(node[:100])
     return None
+
+
+def _ld_name(value):
+    """An author as JSON-LD gives it: a name, a Person ({"name": ...}) or
+    a list of them (the first with a name)."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        name = value.get("name")
+        return name if isinstance(name, str) else None
+    if isinstance(value, list):
+        for entry in value[:10]:
+            name = _ld_name(entry)
+            if name:
+                return name
+    return None
+
+
+def _ld_meta(raw):
+    """{"author": ..., "headline": ...} of one JSON-LD block, the first of
+    each found (either may be missing). A block that does not parse is
+    skipped, as for the date."""
+    import json as _json
+    found = {}
+    if not raw or len(raw) > _LD_MAX_CHARS:
+        return found
+    try:
+        data = _json.loads(raw)
+    except (ValueError, RecursionError):
+        return found
+    todo, looked = [data], 0
+    while todo and looked < 500 and len(found) < 2:
+        looked += 1
+        node = todo.pop()
+        if isinstance(node, dict):
+            if "author" not in found:
+                name = _ld_name(node.get("author"))
+                if name and name.strip():
+                    found["author"] = name
+            headline = node.get("headline")
+            if ("headline" not in found and isinstance(headline, str)
+                    and headline.strip()):
+                found["headline"] = headline
+            todo.extend(v for v in node.values()
+                        if isinstance(v, (dict, list)))
+        elif isinstance(node, list):
+            todo.extend(node[:100])
+    return found
 
 
 class _Stop(Exception):
@@ -554,11 +655,30 @@ class _Reader(HTMLParser):
     elements (_DROP) is skipped. An end tag closes the nearest open element
     of its name and those inside it, and is ignored when none is open; a
     <p> closes an open <p>, as a browser does. It counts every event and
-    looks at the clock every _CLOCK_EVERY of them."""
+    looks at the clock every _CLOCK_EVERY of them.
 
-    def __init__(self, started, seconds):
+    *cap* is the most text kept per block (NEWS_TEXT_CHARS unless given).
+    *blocks* are the elements that start a block of text: <p> unless
+    given; a reader that also asks for headings, list items, quotes and
+    <pre> gets them as Markdown blocks in page order (an <li> or a
+    heading closes an open <p>, an <li> closes an open <li> of its own
+    list, as a browser does). Besides the date it keeps the page's first
+    <title> and its title, author and description meta tags."""
+
+    def __init__(self, started, seconds, cap=None, blocks=None,
+                 keep_loose=False):
         super().__init__(convert_charrefs=True)
         self.started, self.seconds = started, seconds
+        self.cap = cap
+        self.blocks = frozenset(blocks) if blocks else frozenset(("p",))
+        # With keep_loose, text outside paragraphs, articles and mains is
+        # kept per innermost element, its <br>s as paragraph breaks.
+        self.keep_loose = keep_loose
+        self.loose_any = {}
+        # A reader that asks for blocks keeps the page's own spacing.
+        self.joiner = "" if blocks else " "
+        self.meta = {}           # meta name -> its first content
+        self.title_tag = None
         self.root = _El("[document]")
         self.stack = []          # (element, para, article, main, dropped)
         self.open = {}           # name -> how many are open
@@ -598,14 +718,29 @@ class _Reader(HTMLParser):
         text = "".join(self.pending)
         self.pending = []
         self._tick()
-        _el, para, article, main, dropped = self._top()
+        el, para, article, main, dropped = self._top()
         if dropped or not text.strip():
             return
+        if el.name == "title" and self.title_tag is None:
+            self.title_tag = _clean(text)[:_META_CHARS]
+            return
         if para is not None:
-            para.add(text)
+            para.add(text, linked=bool(self.open.get("a")))
         elif article is not None or main is not None:
             container = article if article is not None else main
-            self.loose.setdefault(id(container), _Block()).add(text)
+            self.loose.setdefault(
+                id(container), _Block(self.cap, joiner=self.joiner)).add(text)
+        elif self.keep_loose:
+            self._loose_block(el).add(text)
+
+    def _loose_block(self, el):
+        """The text kept outside paragraphs, articles and mains, per
+        innermost element (keep_loose)."""
+        block = self.loose_any.get(id(el))
+        if block is None:
+            block = self.loose_any[id(el)] = _Block(self.cap,
+                                                    joiner=self.joiner)
+        return block
 
     def handle_comment(self, data):
         self._flush()
@@ -626,10 +761,20 @@ class _Reader(HTMLParser):
         if tag == "meta":
             self._meta(attrs)
             return
+        if tag == "br" and self.keep_loose:
+            el, para, article, main, dropped = self._top()
+            if not dropped and para is None and article is None \
+                    and main is None:
+                self._loose_block(el).br()
         if tag in _VOID:
             return
         if tag == "p" and self.open.get("p"):
             self._close("p")
+        elif tag in self.blocks and tag != "p":
+            if (tag in _HEADINGS or tag == "li") and self.open.get("p"):
+                self._close("p")
+            if tag == "li" and self._open_li_of_this_list():
+                self._close("li")
         parent, para, article, main, dropped = self._top()
         el = _El(tag)
         if tag == "script" and len(self.ld_blocks) < _LD_BLOCKS and any(
@@ -653,8 +798,12 @@ class _Reader(HTMLParser):
                 elif tag == "main" and main is None:
                     main = el
                     self.mains.append(el)
-                elif tag == "p" and para is None:
-                    para = _Block()
+                elif tag in self.blocks and para is None:
+                    para = _Block(self.cap, tag, self.joiner)
+                    if tag == "li":
+                        # A list item counts with the text around its
+                        # list, not as the list's own paragraph.
+                        parent = self._outside_lists()
                     self.paragraphs.append((para, article, main, parent))
         self.stack.append((el, para, article, main, dropped))
         self.open[tag] = self.open.get(tag, 0) + 1
@@ -666,6 +815,28 @@ class _Reader(HTMLParser):
         self._tick()
         if self.open.get(tag):
             self._close(tag)
+
+    def _open_li_of_this_list(self):
+        """Whether the nearest open <li> is in the innermost open list: a
+        new <li> then closes it, as a browser does (an <li> inside a list
+        nested in that item does not)."""
+        if not self.open.get("li"):
+            return False
+        for entry in reversed(self.stack):
+            name = entry[0].name
+            if name == "li":
+                return True
+            if name in _LISTS:
+                return False
+        return False
+
+    def _outside_lists(self):
+        """The innermost open element that is not a list (the element
+        a list item's text belongs with)."""
+        for entry in reversed(self.stack):
+            if entry[0].name not in _LISTS:
+                return entry[0]
+        return self.root
 
     def _close(self, tag):
         while self.stack:
@@ -686,6 +857,11 @@ class _Reader(HTMLParser):
                or values.get("itemprop"))
         if key in _DATE_META and values.get("content"):
             self.meta_dates.append(values["content"])
+        if isinstance(key, str) and values.get("content"):
+            key = key.strip().lower()
+            if (key in _TITLE_META or key in _AUTHOR_META
+                    or key in _DESCRIPTION_META) and key not in self.meta:
+                self.meta[key] = _clean(values["content"])[:_META_CHARS]
 
     def page_date(self):
         """The page's published date from its metadata: the article and
@@ -787,22 +963,27 @@ def _bounded(html):
     return b"".join(out)
 
 
-def _joined(blocks):
+def _joined(blocks, cap=None):
+    cap = NEWS_TEXT_CHARS if cap is None else cap
     out, size = [], 0
     for block in blocks:
+        if block.mostly_links():
+            continue
         text = block.text()
         if text:
             out.append(text)
             size += len(text) + 2
-            if size >= NEWS_TEXT_CHARS:
+            if size >= cap:
                 break
     return "\n\n".join(out)
 
 
-def _read(html, encoding, started, seconds):
+def _read(html, encoding, started, seconds, cap=None, blocks=None,
+          keep_loose=False):
     """The page read by _Reader, fed a piece at a time so the clock is
     looked at during the parse too. Raises ExtractionTooSlow."""
-    reader = _Reader(started, seconds)
+    reader = _Reader(started, seconds, cap=cap, blocks=blocks,
+                     keep_loose=keep_loose)
     text = _decode(_bounded(html), encoding)
     try:
         for at in range(0, len(text), _FEED_CHARS):
@@ -818,6 +999,17 @@ def _read(html, encoding, started, seconds):
     return reader
 
 
+@dataclass
+class PageText:
+    """What read_page found on a page: its readable text and its
+    metadata (each None when the page does not give it)."""
+    text: str
+    page_date: Optional[datetime] = None
+    title: Optional[str] = None
+    author: Optional[str] = None
+    description: Optional[str] = None
+
+
 def extract(html, encoding=None, seconds=NEWS_EXTRACT_SECONDS):
     """(text, page_date) of an article page, read in one pass as it is
     parsed: the <article> with the most paragraph text, else the <main>,
@@ -828,9 +1020,36 @@ def extract(html, encoding=None, seconds=NEWS_EXTRACT_SECONDS):
     page's metadata, else from the first <time datetime> inside the chosen
     article or main (never from navigation). Raises ExtractionTooSlow past
     *seconds*, the parse included."""
+    page = read_page(html, encoding, seconds, metadata=False)
+    return page.text, page.page_date
+
+
+def _first(*values):
+    for value in values:
+        if value and value.strip():
+            return value.strip()
+    return None
+
+
+def read_page(html, encoding=None, seconds=NEWS_EXTRACT_SECONDS, cap=None,
+              blocks=None, metadata=True, loose_below=None):
+    """A page read as extract() reads it, with the text cut at *cap*
+    characters (NEWS_TEXT_CHARS unless given) and its blocks the elements
+    in *blocks* (<p> unless given; see _Reader), and its metadata: the
+    title (og:title, twitter:title, else <title>, else a JSON-LD
+    headline), the author (the author meta tags, else a JSON-LD author's
+    name) and the description (og:description, description,
+    twitter:description); with *metadata* False only the text and the
+    date. With *loose_below*, a text shorter than that many characters
+    gives way to the longest text outside paragraphs, articles and mains
+    held by one element, its <br>s as paragraph breaks, when that is
+    longer (a page written without <p>, its essay in one <font> or <td>).
+    Returns a PageText; raises ExtractionTooSlow past *seconds*."""
     from backend.utils.news_feeds import parse_date
+    cap = NEWS_TEXT_CHARS if cap is None else cap
     started = time.monotonic()
-    reader = _read(html, encoding, started, seconds)
+    reader = _read(html, encoding, started, seconds, cap=cap, blocks=blocks,
+                   keep_loose=loose_below is not None)
     page_date = reader.page_date()
     paragraphs, loose, times = reader.paragraphs, reader.loose, reader.times
     articles, mains = reader.articles, reader.mains
@@ -847,7 +1066,7 @@ def extract(html, encoding=None, seconds=NEWS_EXTRACT_SECONDS):
             if entry[index] is not None:
                 totals[id(entry[index])] += entry[0].length
         chosen = max(containers, key=lambda c: totals[id(c)])
-        text = _joined(members(index, chosen))
+        text = _joined(members(index, chosen), cap)
         if not text and id(chosen) in loose:
             text = loose[id(chosen)].text()
         if text:
@@ -861,10 +1080,30 @@ def extract(html, encoding=None, seconds=NEWS_EXTRACT_SECONDS):
             totals[id(parent)] = totals.get(id(parent), 0) + block.length
             parents.setdefault(id(parent), []).append(block)
         if totals:
-            text = _joined(parents[max(totals, key=totals.get)])
+            text = _joined(parents[max(totals, key=totals.get)], cap)
     if page_date is None and chosen is not None:
         page_date = parse_date(times.get(id(chosen)) or "")
-    return text[:NEWS_TEXT_CHARS], page_date
+    if loose_below is not None and len(text) < loose_below \
+            and reader.loose_any:
+        longest = max(reader.loose_any.values(), key=lambda b: b.length)
+        loose_text = longest.text()
+        if len(loose_text) > len(text):
+            text = loose_text
+    if not metadata:
+        return PageText(text=text[:cap], page_date=page_date)
+    meta = reader.meta
+    ld = {}
+    for raw in reader.ld_blocks:
+        for key, value in _ld_meta(raw).items():
+            ld.setdefault(key, value)
+    return PageText(
+        text=text[:cap], page_date=page_date,
+        title=_first(*(meta.get(k) for k in _TITLE_META), reader.title_tag,
+                     _clean(ld.get("headline") or "")),
+        author=_first(*(meta.get(k) for k in _AUTHOR_META),
+                      _clean(ld.get("author") or "")),
+        description=_first(*(meta.get(k) for k in _DESCRIPTION_META)),
+    )
 
 
 # ── One article ────────────────────────────────────────────────────────

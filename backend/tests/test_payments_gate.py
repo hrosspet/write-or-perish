@@ -320,10 +320,11 @@ EXPECTED_OTHER_RULES = {
 }
 
 # Routes that take a personal API token (utils/api_tokens) as well as the
-# session: the clipper's.
+# session: the clipper's, and Save a link (for the iPhone's share sheet).
 EXPECTED_TOKEN_ROUTES = {
     ("POST", "/api/external/clip"),
     ("GET", "/api/external/clip/status"),
+    ("POST", "/api/external/save-link"),
 }
 
 
