@@ -2030,7 +2030,7 @@ Item JSON (`_serialize_item`), used by list and detail:
 - GET 200: `{ "tokens": [Token] }` (active only, newest first)
 - POST request `{ "name"?: str /* default "Chrome clipper", max 64 */ }` -> 201 `Token + { "token": "loore_<43 url-safe chars>" }` (plaintext shown only here). Errors: 403 `Turn on external content under Account first.` (`external_content_enabled` false); 400 `You already have 10 active tokens; revoke one first.`
 - DELETE 200: `{ "revoked": true, "id": int }`; 404 `not found`.
-- Notes: tokens have a single scope, `external:write`. It authorizes only `POST /api/external/clip` and `GET /api/external/clip/status`, so it cannot serve as a general native-app credential without backend changes.
+- Notes: tokens have a single scope, `external:write`. It authorizes only `POST /api/external/clip`, `GET /api/external/clip/status` and `POST /api/external/save-link` (A.162), so it cannot serve as a general native-app credential without backend changes.
 
 ##### `POST /api/external/clip` and `GET /api/external/clip/status` (Chrome extension)
 - Backend: routes/external.py:clip / clip_status
@@ -2038,6 +2038,12 @@ Item JSON (`_serialize_item`), used by list and detail:
 - Called from: `extension/background.js` (clip) and `extension/options.js` (status). The web app does not call them.
 - clip request: `{ "url": "http(s)://…", "content": str, "title"?: str, "author"?: str, "posted_at"?: ISO str, "author_protected"?: true }`. Responses: 201 `{ "created": true, "id", "source", "title", "truncated": bool }`; 200 for an already-known URL `{ "created": false, "updated": bool, "id", "source", "title", "truncated": bool }`. Errors 400 `url is required` / `content is required`. Content is truncated (not rejected) at 100,000 chars.
 - status 200: `{ "ok": true, "username": str, "counts": {source: int}, "token_name": str|null }`.
+
+##### `POST /api/external/save-link` (Save a link, A.162)
+- Backend: routes/external.py:save_link; utils/saved_links.py (the page read with news_text's careful reader; tweets from a held row, the Community Archive API or X's public embed service). Stores through `save_clip`, as `/clip` does.
+- Auth: as `/clip` (session, or a token with `external:write`).
+- Called from: the References page (web `SaveLinkField.js`, iOS `SaveLink.swift`).
+- Request `{ "url": str }` (a link inside shared text and a bare `example.com/a` are taken). Responses: 201 `{ "created": true, "id", "source", "title", "truncated", "text_missing": bool, "reason"?: str, "item": ExternalItem }`; 200 for one saved before `{ "created": false, "updated": bool, … }`. A token gets neither `id`, `title` nor `item`. Errors: 400 `{error, code}` with `not_a_link`, `too_long`, `credentials`, `not_public` (a host on a private network or one that does not resolve, on any port; nothing saved); 429 `too_many_saves` (60 links an hour), `too_many_clips` (500 new references a day, shared with the clipper) or `save_in_progress` (another save of the account is reading); 503 `busy` (the server reads many links at once); 401 signed out. `reason` values include `too_short`, `not_html`, `http_<status>`, `timeout`, `blocked_port`, `not_public` (a redirect to such a host) and `tweet_unavailable`.
 - Notes: a native share extension could reuse this route: the user mints a token in the app via `POST /api/external/tokens`, and the extension posts clips with it.
 
 ---

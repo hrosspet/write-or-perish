@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import api from '../api';
 import Bubble from '../components/Bubble';
 import ReferenceFooter from '../components/ReferenceFooter';
 import DeleteConfirmDialog from '../components/DeleteConfirmDialog';
 import RecordsHeader from '../components/RecordsHeader';
+import SaveLinkField, { linkFromShare, SHARE_PARAMS } from '../components/SaveLinkField';
 import { useToast } from '../contexts/ToastContext';
 import { useUser } from '../contexts/UserContext';
 import { asCardNode, sourceLabel } from '../utils/references';
@@ -30,6 +31,38 @@ function ReferencesPage({ onSearchClick }) {
   // The Chrome clipper is offered on the Import page only with external
   // references switched on (Account), so the empty page names it only then.
   const clipper = !!(user && user.external_content_enabled);
+
+  const location = useLocation();
+  // A link shared into the page (the manifest's share target) only fills
+  // the field; the person presses Save. The parameters then leave the
+  // address, so a reload does not fill it again.
+  const [sharedLink] = useState(() => linkFromShare(location.search));
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (!SHARE_PARAMS.some((name) => params.has(name))) return;
+    SHARE_PARAMS.forEach((name) => params.delete(name));
+    const rest = params.toString();
+    navigate(`${location.pathname}${rest ? `?${rest}` : ''}`, { replace: true });
+  }, [location.search, location.pathname, navigate]);
+
+  const handleSaved = useCallback((item) => {
+    if (!item) return;
+    setItems((prev) => [item, ...prev.filter((i) => i.id !== item.id)]);
+  }, []);
+
+  // Already saved: its card, when the list holds it, is shown (with the
+  // text a fuller read may have just filled in); otherwise it is opened.
+  const handleAlreadySaved = useCallback((item, data) => {
+    const id = (item && item.id) || (data && data.id);
+    if (!id) return;
+    const card = document.getElementById(`reference-${id}`);
+    if (!items.some((i) => i.id === id) || !card) {
+      navigate(`/references/${id}`);
+      return;
+    }
+    if (item) setItems((prev) => prev.map((i) => (i.id === id ? item : i)));
+    if (card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [items, navigate]);
 
   const fetchPage = useCallback((pageNum) => {
     const isFirst = pageNum === 1;
@@ -118,6 +151,11 @@ function ReferencesPage({ onSearchClick }) {
   return (
     <div style={pageStyle}>
       {header}
+      <SaveLinkField
+        initialUrl={sharedLink}
+        onSaved={handleSaved}
+        onAlreadySaved={handleAlreadySaved}
+      />
       {items.length === 0 ? (
         <p style={{
           color: 'var(--text-muted)',
@@ -136,25 +174,27 @@ function ReferencesPage({ onSearchClick }) {
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
           {items.map((item) => (
-            <Bubble
-              key={item.id}
-              node={asCardNode(item)}
-              onClick={handleCardClick}
-              footer={<ReferenceFooter item={item} />}
-              tag={item.read_at ? `Read · ${sourceLabel(item)}` : sourceLabel(item)}
-              actions={[
-                ...(item.url ? [{
-                  label: 'Open source',
-                  action: () => window.open(item.url, '_blank', 'noopener,noreferrer'),
-                  color: 'var(--text-primary)',
-                }] : []),
-                {
-                  label: 'Delete',
-                  action: () => setDeleteTarget(item),
-                  color: 'var(--accent)',
-                },
-              ]}
-            />
+            // The id lets a link saved again scroll to its card.
+            <div key={item.id} id={`reference-${item.id}`}>
+              <Bubble
+                node={asCardNode(item)}
+                onClick={handleCardClick}
+                footer={<ReferenceFooter item={item} />}
+                tag={item.read_at ? `Read · ${sourceLabel(item)}` : sourceLabel(item)}
+                actions={[
+                  ...(item.url ? [{
+                    label: 'Open source',
+                    action: () => window.open(item.url, '_blank', 'noopener,noreferrer'),
+                    color: 'var(--text-primary)',
+                  }] : []),
+                  {
+                    label: 'Delete',
+                    action: () => setDeleteTarget(item),
+                    color: 'var(--accent)',
+                  },
+                ]}
+              />
+            </div>
           ))}
         </div>
       )}

@@ -21,5 +21,14 @@
   "start_url": ".",
   "display": "standalone",
   "theme_color": "#0e0d0b",
-  "background_color": "#0e0d0b"
+  "background_color": "#0e0d0b",
+  "share_target": {
+    "action": "/references",
+    "method": "GET",
+    "params": {
+      "url": "save",
+      "text": "text",
+      "title": "title"
+    }
+  }
 }
