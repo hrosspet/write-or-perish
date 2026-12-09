@@ -433,7 +433,7 @@ def _start_voice_tts_stream(llm_node, user_id, source_mode):
         OpenAITTSAudio, VoiceTTSStream, audio_root_path)
     turn = VoiceTTSStream(
         flask_app, user_id, audio_root_path(),
-        audio=OpenAITTSAudio(api_key), threaded=TTS_STREAM_THREADED)
+        audio=OpenAITTSAudio(api_key, user_id), threaded=TTS_STREAM_THREADED)
     llm_node.tts_task_status = 'processing'
     llm_node.tts_task_id = LIVE_TTS_TASK_ID
     db.session.commit()
