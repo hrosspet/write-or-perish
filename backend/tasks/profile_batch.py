@@ -697,6 +697,19 @@ def _apply_result(user, item, result, submitted_at):
     deterministic chunk-1 cutoff), and matching those historic rows
     discarded every result and re-submitted chunk 1 forever."""
     response = _response_from_result(result)
+    if not account_allows_ai(user):
+        # Set to AI usage None while the step was in the batch: nothing of
+        # it is saved (no 'none' version) and nothing more is built; its
+        # cost is recorded. As the synchronous run and the window build's
+        # collector drop such a result. A rebuild's pending merge stays,
+        # so it runs once the account allows AI again.
+        _exports._add_profile_cost_log(user, item["model_id"], response,
+                                       batch=True)
+        user.profile_batch_attempts = 0
+        db.session.commit()
+        logger.info(f"User {user.id}: batch {item.get('kind', 'chunk')} "
+                    f"collected after AI usage was set to None; not saved")
+        return None
     # A cut-off result (empty or partial) saves nothing and raises (#368):
     # the poller counts a failed attempt, and the re-seed — after the
     # refusal backoff in _should_seed — builds on the last good version
