@@ -184,6 +184,7 @@ def _rows_of_a_person(user_id):
     from backend.models import (
         ApiToken, Draft, ExternalAccount, PollResponse, ShareDraft,
         UserFeedback, UserTodo)
+    from backend.utils.cohort import LOORE_PROMPT_WRITERS
     for model in (Draft, ShareDraft, ApiToken, UserFeedback, PollResponse,
                   UserTodo, ExternalAccount):
         if db.session.query(model.id).filter(
@@ -191,7 +192,7 @@ def _rows_of_a_person(user_id):
             return True
     return db.session.query(UserPrompt.id).filter(
         UserPrompt.user_id == user_id,
-        UserPrompt.generated_by.notin_(("default", "cohort"))
+        UserPrompt.generated_by.notin_(LOORE_PROMPT_WRITERS)
     ).first() is not None
 
 
