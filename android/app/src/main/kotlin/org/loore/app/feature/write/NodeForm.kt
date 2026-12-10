@@ -32,7 +32,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -223,9 +226,21 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
     val placeholder = config.placeholder ?: "What's present for you right now..."
     val shape = RoundedCornerShape(LooreRadius.small)
     var focused by remember { mutableStateOf(false) }
+    // The field owns its text (review B3): typing never waits for the model's flow to come back,
+    // so fast or composing keyboards lose nothing. The model's own changes (a loaded draft,
+    // Discard, a refused paste) come in when they are the model's current text.
+    var field by remember(model) { mutableStateOf(TextFieldValue(content, TextRange(content.length))) }
+    LaunchedEffect(content) {
+        if (content != field.text && content == model.content) field = TextFieldValue(content, TextRange(content.length))
+    }
     BasicTextField(
-        value = content,
-        onValueChange = { model.contentChanged(content, it) },
+        value = field,
+        onValueChange = { next ->
+            val old = model.content
+            if (next.text != old) model.contentChanged(old, next.text)
+            val now = model.content
+            field = if (now == next.text) next else TextFieldValue(now, TextRange(now.length))
+        },
         // An edit form waits until it has read the entry (#799 review).
         enabled = ready,
         minLines = if (config.compact) 3 else 6,
@@ -242,7 +257,7 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
             .testTag("nodeForm.text.$tag"),
         decorationBox = { inner ->
             Box(Modifier.padding(vertical = 14.dp, horizontal = 16.dp)) {
-                if (content.isEmpty()) Text(placeholder, style = LooreType.sans(16.8f), color = c.textMuted)
+                if (field.text.isEmpty()) Text(placeholder, style = LooreType.sans(16.8f), color = c.textMuted)
                 inner()
             }
         },

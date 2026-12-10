@@ -228,9 +228,31 @@ fun LooreTextField(
     val c = Loore.colors
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(LooreRadius.small)
+    // The field owns its text (review B3): [value] may come back through a flow a frame late,
+    // and a late value must not undo newer typing. Values this field sent are remembered until
+    // they come back; any other value is a change from outside (a reset, a loaded draft).
+    var field by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(value, androidx.compose.ui.text.TextRange(value.length))) }
+    val sent = remember { ArrayDeque<String>() }
+    androidx.compose.runtime.LaunchedEffect(value) {
+        val i = sent.indexOf(value)
+        if (i >= 0) {
+            repeat(i + 1) { sent.removeFirst() }
+        } else if (value != field.text) {
+            sent.clear()
+            field = androidx.compose.ui.text.input.TextFieldValue(value, androidx.compose.ui.text.TextRange(value.length))
+        }
+    }
     BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
+        value = field,
+        onValueChange = { next ->
+            val changed = next.text != field.text
+            field = next
+            if (changed) {
+                sent.addLast(next.text)
+                if (sent.size > 64) sent.removeFirst()
+                onValueChange(next.text)
+            }
+        },
         enabled = enabled,
         singleLine = singleLine,
         maxLines = maxLines,
@@ -246,7 +268,7 @@ fun LooreTextField(
             .semantics { contentDescription = placeholder },
         decorationBox = { inner ->
             Box(Modifier.padding(vertical = 12.dp, horizontal = 14.dp)) {
-                if (value.isEmpty()) Text(placeholder, style = LooreType.sans(15f), color = c.textMuted)
+                if (field.text.isEmpty()) Text(placeholder, style = LooreType.sans(15f), color = c.textMuted)
                 inner()
             }
         },
