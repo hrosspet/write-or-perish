@@ -307,7 +307,6 @@ def _claim(app, who, code):
     return _client(app, who).post("/api/cohort/claim", json={"code": code})
 
 
-
 def _claim_by_date(app, who, code):
     """Accept as before #849: the account is offered no period of its own,
     so its cohort's Free until applies (D7)."""
@@ -323,6 +322,7 @@ def _claim_by_date(app, who, code):
             reconcile_trial_cap(user, app.config)
             _db.session.commit()
     return r
+
 
 def _inv(code):
     return CohortInvitation.query.filter_by(code=code).first()
@@ -3525,8 +3525,8 @@ def test_a_long_entry_in_parts_is_one_turn(app):
     assert parts >= 3
     usage = fp.reflection_usage(_user("mara"))
     assert usage.turns == 1
-    tip = max(n.id for n in Node.query.filter(Node.node_type == "user",
-                                                Node.id > asked))
+    tip = max(n.id for n in Node.query.filter(
+        Node.node_type == "user", Node.id > asked))
     assert fp.reply_allowed(_user("mara"), tip)
 
 
@@ -3541,6 +3541,7 @@ def test_without_the_question_every_turn_after_the_first_counts(app):
 def test_recorded_minutes_reach_the_limit(app):
     from backend.utils import free_period as fp
     _root, asked = _reflection_at_question(app)
+
     def recorded(node_id, seconds):
         # The transcription's cost rows, as the transcription task writes
         # them (the real finalize: test_free_period_recorded_time.py).
@@ -3745,3 +3746,293 @@ def test_the_reflections_prompt_says_what_the_period_costs(app):
     plain = ch.reflection_prompt_text("Peter", LETTER, QUESTION)
     assert "$" not in plain and "14 days" in plain
     assert "tells them the price" in plain
+
+
+# ── A prepared account on "alpha" gets the free period (#849, A.180) ────
+#
+# An account prepared while payments were off was made on the "alpha"
+# plan (models._default_plan). Invited and accepted after payments are on,
+# it would have access of its own and no free period. When the founder
+# adds the invitation, Loore records whether nobody had signed in to the
+# account yet (prepared_accounts.is_prepared); at the acceptance, with
+# payments on, such an account still on "alpha" (no alpha month, not an
+# admin) moves to "free" before its free period is offered. The alpha
+# testers' month is not given to it either.
+
+def _prepared(app, name="dana", plan="alpha", approved=True):
+    """An account prepared ahead of its owner (a pre-fill while payments
+    were off): on *plan*, never signed in to; approved or still waiting
+    for the admin's approval."""
+    user = User(username=name, twitter_id=X_IDS[name], twitter_handle=name,
+                approved=approved, plan=plan, default_ai_usage="chat")
+    _db.session.add(user)
+    _db.session.commit()
+    return user
+
+
+def _alpha_month_running():
+    """The alpha testers' month has been given (another account has it)."""
+    now = datetime.utcnow()
+    tester = User(username="tester", approved=True, plan="free",
+                  alpha_free_granted_at=now,
+                  alpha_free_start=now - timedelta(days=1),
+                  alpha_free_until=now + timedelta(days=29))
+    _db.session.add(tester)
+    _db.session.commit()
+    return tester
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_a_prepared_alpha_account_gets_the_dialog_and_the_days(app, approved):
+    dana = _prepared(app, approved=approved)
+    app.config["PAYMENTS_ENABLED"] = True
+    app.config.setdefault("SUBSCRIPTION_PRICE_CENTS_STANDARD", 3000)
+    _alpha_month_running()
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="dana")
+    inv = _inv(code)
+    assert inv.account_prepared is True
+    # Not swept into the alpha testers' month at the invitation: it leaves
+    # "alpha" there, with payments on.
+    dana = _user("dana")
+    assert dana.alpha_free_granted_at is None and dana.plan == "free"
+    assert _claim(app, "dana", code).status_code == 200
+    dana = _user("dana")
+    assert dana.plan == "free"
+    fp = _client(app, "dana").get("/api/dashboard/").get_json()[
+        "user"]["free_period"]
+    assert fp["state"] == "not_started" and fp["days"] == 14
+    # The gate holds it until the start; then it is in.
+    r = _client(app, "dana").post("/api/nodes/", json={
+        "content": "x", "privacy_level": "private", "ai_usage": "chat"})
+    assert r.get_json()["error"] == "free_period_not_started"
+    assert _client(app, "dana").post("/api/free-period/start",
+                                     json={}).status_code == 200
+    r = _client(app, "dana").post("/api/nodes/", json={
+        "content": "x", "privacy_level": "private", "ai_usage": "chat"})
+    assert r.status_code == 201
+
+
+def test_an_account_someone_used_keeps_its_plan(app):
+    ben = _user("ben")   # signed in before: a last-seen on record
+    ben.last_seen_at = datetime.utcnow()
+    ben.plan = "alpha"
+    _db.session.commit()
+    app.config["PAYMENTS_ENABLED"] = True
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="ben")
+    assert _inv(code).account_prepared is False
+    assert _claim(app, "ben", code).status_code == 200
+    ben = _user("ben")
+    assert ben.plan == "alpha"
+    assert _client(app, "ben").get("/api/dashboard/").get_json()[
+        "user"]["free_period"] is None
+
+
+def test_with_payments_off_nothing_moves(app):
+    _prepared(app)
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="dana")
+    assert _inv(code).account_prepared is True
+    assert _claim(app, "dana", code).status_code == 200
+    assert _user("dana").plan == "alpha"
+
+
+def test_the_alpha_month_command_leaves_prepared_accounts_out(app):
+    from backend.utils.subscriptions import alpha_free_month_candidates
+    dana = _prepared(app)
+    chidi = _user("chidi")
+    chidi.plan = "alpha"
+    chidi.last_seen_at = datetime.utcnow()
+    _db.session.commit()
+    names = {u.username for u in alpha_free_month_candidates()}
+    assert "chidi" in names
+    assert dana.username not in names
+
+
+# One rule for prepared accounts on "alpha" (A.180, second round): with
+# payments on, an approved account prepared ahead of its owner that nobody
+# has signed in to, on "alpha" without an alpha month and not an admin,
+# moves to "free": when the founder adds an invitation for it, in the
+# alpha-month command, when it is let in later (convert_if_alpha), and at
+# the first sign-in to it. An account someone used is never moved.
+
+def _x_sign_in_end(app, name):
+    """The end of an X sign-in to *name*'s account (routes/auth)."""
+    from backend.routes.auth import _finish_x_sign_in
+    with app.test_request_context("/auth/x/callback"):
+        _finish_x_sign_in(_user(name), False, None, name)
+
+
+def test_an_invited_prepared_account_never_keeps_alpha(app):
+    """Invited with payments on, signed in, never accepting: the account
+    is not let in on "alpha" (it has the subscribe page)."""
+    _prepared(app)
+    app.config["PAYMENTS_ENABLED"] = True
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="dana")
+    assert _inv(code).account_prepared is True
+    assert _user("dana").plan == "free"
+    r = _client(app, "dana").post("/api/nodes/", json={
+        "content": "x", "privacy_level": "private", "ai_usage": "chat"})
+    assert r.status_code == 402
+    assert r.get_json()["error"] == "no_subscription"
+
+
+def test_the_first_sign_in_to_a_prepared_account_leaves_alpha(app):
+    _prepared(app)
+    app.config["PAYMENTS_ENABLED"] = True
+    _x_sign_in_end(app, "dana")
+    dana = _user("dana")
+    assert dana.plan == "free" and dana.alpha_free_granted_at is None
+    # Its owner signed in: not again, and nothing else moves.
+    dana.plan = "alpha"
+    _db.session.commit()
+    _x_sign_in_end(app, "dana")
+    assert _user("dana").plan == "alpha"
+
+
+def test_an_account_someone_used_is_never_moved(app):
+    chidi = _user("chidi")
+    chidi.plan = "alpha"
+    chidi.last_seen_at = datetime.utcnow()
+    _db.session.commit()
+    app.config["PAYMENTS_ENABLED"] = True
+    _x_sign_in_end(app, "chidi")
+    assert _user("chidi").plan == "alpha"
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="chidi")
+    assert _inv(code).account_prepared is False
+    assert _user("chidi").plan == "alpha"
+    from backend.utils.prepared_accounts import leave_alpha
+    assert not leave_alpha(_user("chidi"))
+
+
+def test_with_payments_off_the_sign_in_moves_nothing(app):
+    _prepared(app)
+    _x_sign_in_end(app, "dana")
+    assert _user("dana").plan == "alpha"
+
+
+def test_the_alpha_month_command_moves_prepared_accounts_to_free(app):
+    from backend.billing_cli import alpha_free_month_command
+    app.config["PAYMENTS_ENABLED"] = True
+    _prepared(app)
+    chidi = _user("chidi")
+    chidi.plan = "alpha"
+    chidi.last_seen_at = datetime.utcnow()
+    # ben has signed in before too (the fixture's accounts never did).
+    _user("ben").last_seen_at = datetime.utcnow()
+    _db.session.commit()
+    result = app.test_cli_runner().invoke(
+        alpha_free_month_command, ["--start", "2026-12-20", "--apply"])
+    assert result.exit_code == 0, result.output
+    assert ("1 prepared account(s) nobody has signed in to move to the "
+            "free plan without the month.") in result.output
+    dana, chidi = _user("dana"), _user("chidi")
+    assert dana.plan == "free" and dana.alpha_free_granted_at is None
+    assert chidi.plan == "free" and chidi.alpha_free_granted_at is not None
+
+
+def test_let_in_later_a_prepared_account_gets_no_alpha_month(app):
+    from backend.utils.subscriptions import convert_if_alpha
+    app.config["PAYMENTS_ENABLED"] = True
+    _alpha_month_running()
+    dana = _prepared(app)
+    assert convert_if_alpha(dana) is False
+    assert dana.plan == "free" and dana.alpha_free_granted_at is None
+
+
+def test_an_invitation_from_before_is_covered_by_the_first_sign_in(app):
+    """account_prepared NULL (an invitation from before A.180): the claim
+    cannot tell, so it moves nothing; the first sign-in with payments on
+    did it already."""
+    _prepared(app)
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="dana")   # payments off: stays alpha
+    inv = _inv(code)
+    inv.account_prepared = None
+    _db.session.commit()
+    assert _user("dana").plan == "alpha"
+    app.config["PAYMENTS_ENABLED"] = True
+    app.config.setdefault("SUBSCRIPTION_PRICE_CENTS_STANDARD", 3000)
+    _x_sign_in_end(app, "dana")
+    assert _user("dana").plan == "free"
+    assert _claim(app, "dana", code).status_code == 200
+    fp = _client(app, "dana").get("/api/dashboard/").get_json()[
+        "user"]["free_period"]
+    assert fp["state"] == "not_started"
+
+
+# Every sign-in finisher asks the rule (A.180, third round): the email
+# link (web and iPhone; the invite question's email branch finishes the
+# same way) and a restore, as the X sign-in; and an account not approved
+# yet moves at its owner's first sign-in, so a later approval finds
+# "free".
+
+def _email_sign_in_end(app, name, email):
+    """The end of an email-link sign-in to *name*'s account."""
+    from backend.routes.auth import _finish_email_sign_in
+    with app.test_request_context("/auth/magic-link/verify"):
+        _finish_email_sign_in(_user(name), email, None, None)
+
+
+def test_an_email_sign_in_to_a_prepared_account_leaves_alpha(app):
+    dana = _prepared(app)
+    dana.email = "dana@example.com"
+    _db.session.commit()
+    app.config["PAYMENTS_ENABLED"] = True
+    _email_sign_in_end(app, "dana", "dana@example.com")
+    dana = _user("dana")
+    assert dana.plan == "free" and dana.alpha_free_granted_at is None
+    # The sign-in was recorded after the move: not prepared any more.
+    from backend.utils.prepared_accounts import is_prepared
+    assert not is_prepared(dana)
+
+
+def test_an_email_sign_in_with_payments_off_moves_nothing(app):
+    dana = _prepared(app)
+    dana.email = "dana@example.com"
+    _db.session.commit()
+    _email_sign_in_end(app, "dana", "dana@example.com")
+    assert _user("dana").plan == "alpha"
+
+
+def test_a_restore_sign_in_to_a_prepared_account_leaves_alpha(
+        app, monkeypatch):
+    import time
+    from flask import session
+    from backend.routes import account_deletion as acc
+    dana = _prepared(app)
+    dana.deleted_at = datetime.utcnow()
+    _db.session.commit()
+    app.config["PAYMENTS_ENABLED"] = True
+
+    def restore_account(user):
+        user.deleted_at = None
+        _db.session.commit()
+        return True
+    monkeypatch.setattr(acc, "restore_account", restore_account)
+    with app.test_request_context("/api/account/restore", method="POST"):
+        session[acc.RESTORE_SESSION_KEY] = {"user_id": dana.id,
+                                            "at": time.time()}
+        response = acc.restore()
+        assert response[1] == 200
+    assert _user("dana").plan == "free"
+
+
+def test_a_prepared_account_approved_after_its_first_sign_in_is_free(app):
+    """Not approved yet when its owner first signs in: it moves then, and
+    the admin's approval later finds "free" (no alpha month)."""
+    from backend.utils.subscriptions import convert_if_alpha
+    app.config["PAYMENTS_ENABLED"] = True
+    _alpha_month_running()
+    _prepared(app, approved=False)
+    _x_sign_in_end(app, "dana")
+    dana = _user("dana")
+    assert dana.plan == "free"
+    dana.approved = True
+    convert_if_alpha(dana)
+    _db.session.commit()
+    dana = _user("dana")
+    assert dana.plan == "free" and dana.alpha_free_granted_at is None

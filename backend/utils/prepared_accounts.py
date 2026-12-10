@@ -105,6 +105,41 @@ def is_prepared(user):
                 and not is_blocked(user))
 
 
+def leave_alpha(user, config=None):
+    """With payments on, an account prepared ahead of its owner that
+    nobody has signed in to (is_prepared) and that is still on the
+    "alpha" plan it was made with while payments were off, with no alpha
+    testers' month and not an admin, moves to "free": an "alpha" plan is
+    access of its own, which such an account never had a person for
+    (#849, A.180). Asked when the founder adds an invitation for it, by
+    the alpha-month command, when an account is let in on "alpha" later
+    (subscriptions.convert_if_alpha), and at the first sign-in to it
+    (leave_alpha_at_sign_in), approved or not: an account approved after
+    its owner's first sign-in is no longer one nobody has signed in to,
+    so the move is made at the sign-in, and the approval finds "free".
+    Does not commit. Returns True when it moved."""
+    from backend.utils.subscriptions import payments_enabled
+    if user is None or not payments_enabled(config):
+        return False
+    if (user.is_admin or user.plan != "alpha"
+            or user.alpha_free_granted_at is not None
+            or user.deleted_at is not None):
+        return False
+    if not is_prepared(user):
+        return False
+    user.plan = "free"
+    return True
+
+
+def leave_alpha_at_sign_in(user):
+    """Every sign-in finisher asks this before ``login_user`` and before
+    the sign-in is recorded (which ends "nobody has signed in"): X, the
+    email link (web and iPhone, the invite question's email branch
+    included) and a restore. Commits when the account moved."""
+    if leave_alpha(user):
+        db.session.commit()
+
+
 def holds_writing(user_id):
     """Whether the account holds anything the person wrote or kept:
     entries (an AI reply under them included), drafts, share drafts,

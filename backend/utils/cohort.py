@@ -461,8 +461,12 @@ def prepare_invited_account(handle, x_lookup=False, payer_id=None):
     X id; an account that already holds that id is used as it is. Then
     the account is approved by hand when it is not (payments off, the
     whitelist leaves it unapproved for the pre-fill workflow). Returns
-    (user, x_id). Raises CohortError with the whitelist's answer, or for
-    an account the admin blocked. Commits."""
+    (user, x_id, prepared): *prepared*, nobody had signed in to the
+    account (prepared_accounts.is_prepared), asked before anything here
+    changes it. Such an account is not given the alpha testers' month
+    (convert_if_alpha): its free period comes at the acceptance
+    (leave_alpha_if_prepared). Raises CohortError with the whitelist's
+    answer, or for an account the admin blocked. Commits."""
     from backend.routes.admin import WhitelistRefused, whitelist_x_handle
     from backend.utils.approval import (
         approved_by_hand, counts_as_approved, is_blocked)
@@ -483,14 +487,39 @@ def prepare_invited_account(handle, x_lookup=False, payer_id=None):
         raise CohortError(f"@{user.username}'s account is blocked. Unblock "
                           "it in Users first.", 409,
                           code="cohort_account_blocked")
+    from backend.utils.prepared_accounts import is_prepared, leave_alpha
+    prepared = is_prepared(user)
     if not counts_as_approved(user):
         user.approved = True
         user.approved_at = datetime.utcnow()
         approved_by_hand(user)
+        # Not the alpha testers' month for an account nobody used
+        # (convert_if_alpha asks leave_alpha itself).
         from backend.utils.subscriptions import convert_if_alpha
         convert_if_alpha(user)
-        db.session.commit()
-    return user, user.twitter_id
+    # With payments on, an account nobody used leaves "alpha" now.
+    leave_alpha(user)
+    db.session.commit()
+    return user, user.twitter_id, prepared
+
+
+def leave_alpha_if_prepared(inv, user):
+    """At the acceptance (#849, A.180): with payments on, an account that
+    nobody had signed in to when the founder added the invitation
+    (``account_prepared``) and that is still on the "alpha" plan it was
+    made with while payments were off, with no alpha testers' month and
+    not an admin, moves to "free", so that its free period applies (an
+    "alpha" plan is access of its own). Before the period is offered.
+    Does not commit. Returns True when it moved."""
+    from backend.utils.subscriptions import payments_enabled
+    if not (payments_enabled() and inv is not None and user is not None
+            and inv.account_prepared):
+        return False
+    if (user.plan != "alpha" or user.is_admin
+            or user.alpha_free_granted_at is not None):
+        return False
+    user.plan = "free"
+    return True
 
 
 def claim_refusal(inv, user):

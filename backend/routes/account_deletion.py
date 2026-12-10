@@ -218,6 +218,10 @@ def restore():
                                  "account can no longer be restored.",
                         "code": "already_started"}), 409
     offer = session.pop(RESTORE_SESSION_KEY, None) or {}
+    # As at every sign-in (#849, A.180): a prepared account nobody has
+    # signed in to leaves "alpha" before the sign-in is recorded.
+    from backend.utils.prepared_accounts import leave_alpha_at_sign_in
+    leave_alpha_at_sign_in(user)
     login_user(user, remember=True)
     from backend.utils.activity import touch_last_seen
     touch_last_seen(user, None)
