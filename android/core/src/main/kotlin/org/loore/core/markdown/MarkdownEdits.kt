@@ -75,4 +75,52 @@ object MarkdownEdits {
         lines.add(insertAt, "$indent$bullet $checkbox$text")
         return lines.joinToString("\n")
     }
+
+    /**
+     * Quick-add: [task] appended to the section titled [sectionTitle] (a `##`
+     * heading), after its last non-empty line; the section is made when
+     * missing, at the start with [createAtStart].
+     */
+    fun appendItemToSection(
+        content: String?,
+        sectionTitle: String,
+        task: String,
+        headingLevel: Int = 2,
+        includes: Boolean = false,
+        itemPrefix: String = "- [ ] ",
+        createTitle: String? = null,
+        createAtStart: Boolean = false,
+    ): String {
+        val cleanTask = JsText.trim(task)
+        val base = content ?: ""
+        if (cleanTask.isEmpty()) return base
+        val newItem = "$itemPrefix$cleanTask"
+        val lines = lines(base).toMutableList()
+        val hashes = "#".repeat(headingLevel)
+        val headingRe = Regex("^#{$headingLevel}$WS+(.+)")
+        val boundaryRe = Regex("^#{1,$headingLevel}$WS+")
+        val wanted = JsText.trim(sectionTitle).lowercase()
+        fun matches(h: String) = if (includes) h.contains(wanted) else h == wanted
+        val headingIdx = lines.indexOfFirst { line -> headingRe.find(line)?.let { matches(JsText.trim(it.groupValues[1]).lowercase()) } == true }
+        if (headingIdx == -1) {
+            val newSection = "$hashes ${createTitle ?: sectionTitle}\n\n$newItem\n"
+            if (createAtStart) {
+                val body = JsText.trim(base)
+                return if (body.isEmpty()) newSection else "$newSection\n$body\n"
+            }
+            val sep = if (base.isNotEmpty() && !base.endsWith("\n")) "\n\n" else if (base.endsWith("\n\n")) "" else "\n"
+            return "$base$sep$newSection"
+        }
+        var sectionEnd = lines.size
+        for (i in (headingIdx + 1) until lines.size) {
+            if (boundaryRe.containsMatchIn(lines[i])) {
+                sectionEnd = i
+                break
+            }
+        }
+        var insertAt = headingIdx + 1
+        for (i in (headingIdx + 1) until maxOf(headingIdx + 1, sectionEnd)) if (JsText.trim(lines[i]).isNotEmpty()) insertAt = i + 1
+        lines.add(insertAt, newItem)
+        return lines.joinToString("\n")
+    }
 }

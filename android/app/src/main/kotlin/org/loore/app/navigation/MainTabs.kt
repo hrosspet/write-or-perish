@@ -210,6 +210,7 @@ private fun RouteScreen(route: AppRoute, tab: AppTab, index: Int, container: App
         is AppRoute.TextMode -> org.loore.app.feature.write.TextModeScreen(app, models, route.glean)
         AppRoute.References -> org.loore.app.feature.references.ReferencesScreen(app)
         is AppRoute.Reference -> org.loore.app.feature.references.ReferenceScreen(app, route.id, route.fromNode)
+        AppRoute.Todo -> org.loore.app.feature.workspace.TodoScreen(app, models.scope, onLink = { openLink(app, models, it) })
         else -> PlaceholderScreen(route, app.capabilities.showsCommons)
     }
 }
