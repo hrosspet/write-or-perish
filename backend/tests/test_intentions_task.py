@@ -50,8 +50,12 @@ def wired(app, monkeypatch, tmp_path):  # noqa: F811
     import backend.routes.export_data as ed
     import backend.utils.llm_batch as lb
     import backend.tasks.recent_context as rc
-    monkeypatch.setattr(ed, "build_user_export_content",
-                        lambda user, **kw: f"EXPORT[{kw.get('max_tokens')}]")
+
+    def export(user, **kw):
+        text = f"EXPORT[{kw.get('max_tokens')}]"
+        return ({"content": text, "node_ids": set()}
+                if kw.get("return_metadata") else text)
+    monkeypatch.setattr(ed, "build_user_export_content", export)
     submitted = []
     # Keyed as llm_batch.batch_submit keys its batches: "anthropic", or
     # "openai:<api_model>".

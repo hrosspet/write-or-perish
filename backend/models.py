@@ -26,6 +26,12 @@ def _default_plan():
     return "alpha"
 
 
+def _new_session_token():
+    """A new account's session token (utils/session_tokens)."""
+    from backend.utils.session_tokens import new_token
+    return new_token()
+
+
 # Subscription levels (#438), their order in the Subscribe view. The
 # discounted level is opened by a code and is never offered.
 SUBSCRIPTION_LEVELS = ("standard", "supporter", "discounted")
@@ -98,7 +104,19 @@ class User(db.Model, UserMixin):
     # only its hash, like the sign-in and email-change links.
     account_deletion_token_hash = db.Column(db.String(128), nullable=True)
     account_deletion_expires_at = db.Column(db.DateTime, nullable=True)
-    
+    # What every sign-in of this account carries next to its id (A.153,
+    # backend/utils/session_tokens.py): the session and the "stay signed
+    # in" cookie hold "<id>.<this>". Replacing it ends all of them at once
+    # (Sign out everywhere, a confirmed email change, a restore). New
+    # accounts get one at creation; accounts from before the change have
+    # none until their first sign-in needs one (made then).
+    session_token = db.Column(db.String(64), nullable=True,
+                              default=_new_session_token)
+    # When every sign-in of the account was last ended (the token above
+    # replaced). From then on a sign-in from before A.153, which carries
+    # the bare id and no token, does not sign in either. Null: never.
+    sessions_ended_at = db.Column(db.DateTime, nullable=True)
+
     # Relationship to text nodes (explicit foreign_keys needed because Node has
     # multiple FKs pointing to User: user_id and pinned_by)
     nodes = db.relationship("Node", backref="user", lazy=True, foreign_keys="Node.user_id")
@@ -628,7 +646,25 @@ class User(db.Model, UserMixin):
                    cls.cohort_free_clause())
 
     def get_id(self):
-        return str(self.id)
+        """What flask-login keeps in the session and the remember cookie:
+        "<id>.<session_token>" (utils/session_tokens). An account without
+        a token gets one here, which commits."""
+        from backend.utils.session_tokens import session_id
+        return session_id(self)
+
+    # flask-login's UserMixin compares users by get_id(), which now carries
+    # the session token and may write one: two users are the same account
+    # when their ids are, as before A.153, and comparing writes nothing.
+    __hash__ = object.__hash__
+
+    def __eq__(self, other):
+        if isinstance(other, UserMixin):
+            return self.id == getattr(other, "id", None)
+        return NotImplemented
+
+    def __ne__(self, other):
+        equal = self.__eq__(other)
+        return equal if equal is NotImplemented else not equal
 
     @classmethod
     def profile_eligible_query(cls):

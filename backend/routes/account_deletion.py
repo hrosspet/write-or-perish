@@ -10,6 +10,10 @@ deleted account signs in during its grace period.
 - Scheduling (either route) also revokes at X the "Sign in with X" token
   this session holds, if it is the account's, and drops it from the
   session; best effort, it never stops the deletion.
+- schedule_and_sign_out is also the delete button under a declined
+  invitation (routes/cohort.py, POST /api/invitation/<code>/delete-account),
+  which schedules the deletion due now for an X sign-in account holding
+  nothing of the person's own.
 - GET / POST /api/account/restore and POST /api/account/restore/decline:
   the question a sign-in into a deleted account leads to. The offer is
   in the browser's session (set by routes/auth.py), not a sign-in: the
@@ -52,21 +56,35 @@ def _refused(e):
     return jsonify({"error": e.message, "code": e.code}), status
 
 
-def _schedule_and_sign_out(user):
-    """Schedule the user's own deletion, end this session, mail the
-    confirmation. Returns the JSON response."""
+def schedule_and_sign_out(user, at=None):
+    """Schedule the user's own deletion (due at *at*; default after the
+    grace period), end this session (the X sign-in it holds, the sign-in
+    itself, a restore offer), mail the notice to an account with an email
+    address. Returns the job. Raises AccountDeletionRefused.
+
+    Also the delete button under a declined invitation, for an account
+    that holds nothing of the person's own (routes/cohort.py), with *at*
+    now."""
     job = schedule_account_deletion(
-        user, requested_by_id=user.id, source="self")
+        user, requested_by_id=user.id, source="self", at=at)
     email, username, due = user.email, user.username, job.scheduled_for
     # The X sign-in this session holds is revoked now (best effort); the
-    # stored bookmark connection is revoked by the purge after 30 days.
+    # stored bookmark connection is revoked by the purge.
     end_x_sign_in(user)
     logout_user()
     session.pop(RESTORE_SESSION_KEY, None)
     if email:
         from backend.utils.email import send_account_deletion_scheduled_email
         send_account_deletion_scheduled_email(email, username, format_day(due))
-    return jsonify({"status": "scheduled", "delete_on": iso_utc(due),
+    return job
+
+
+def _schedule_and_sign_out(user):
+    """schedule_and_sign_out after the grace period. Returns the JSON
+    response."""
+    job = schedule_and_sign_out(user)
+    return jsonify({"status": "scheduled",
+                    "delete_on": iso_utc(job.scheduled_for),
                     "grace_days": ACCOUNT_DELETION_GRACE_DAYS}), 202
 
 

@@ -1,17 +1,21 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import api from '../api';
 import Bubble from '../components/Bubble';
 import ReferenceFooter from '../components/ReferenceFooter';
 import DeleteConfirmDialog from '../components/DeleteConfirmDialog';
+import RecordsHeader from '../components/RecordsHeader';
+import SaveLinkField, { linkFromShare, SHARE_PARAMS } from '../components/SaveLinkField';
 import { useToast } from '../contexts/ToastContext';
+import { useUser } from '../contexts/UserContext';
 import { asCardNode, sourceLabel } from '../utils/references';
 
 /**
  * The References log (#232): everything the user saved from elsewhere
- * (clipped pages, tweets, archive tweets), newest saved first, shown
- * with the Log's cards. Mirrors Log so the two read as one family;
- * cards open the reference page the way Log cards open a thread.
+ * (clipped pages, tweets, archive tweets, PDFs), newest saved first,
+ * shown with the Log's cards. Mirrors Log so the two read as one family
+ * (one header names both, RecordsHeader); cards open the reference page
+ * the way Log cards open a thread.
  */
 function ReferencesPage({ onSearchClick }) {
   const [items, setItems] = useState([]);
@@ -22,7 +26,43 @@ function ReferencesPage({ onSearchClick }) {
   const [page, setPage] = useState(1);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const { addToast } = useToast();
+  const { user } = useUser();
   const navigate = useNavigate();
+  // The Chrome clipper is offered on the Import page only with external
+  // references switched on (Account), so the empty page names it only then.
+  const clipper = !!(user && user.external_content_enabled);
+
+  const location = useLocation();
+  // A link shared into the page (the manifest's share target) only fills
+  // the field; the person presses Save. The parameters then leave the
+  // address, so a reload does not fill it again.
+  const [sharedLink] = useState(() => linkFromShare(location.search));
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (!SHARE_PARAMS.some((name) => params.has(name))) return;
+    SHARE_PARAMS.forEach((name) => params.delete(name));
+    const rest = params.toString();
+    navigate(`${location.pathname}${rest ? `?${rest}` : ''}`, { replace: true });
+  }, [location.search, location.pathname, navigate]);
+
+  const handleSaved = useCallback((item) => {
+    if (!item) return;
+    setItems((prev) => [item, ...prev.filter((i) => i.id !== item.id)]);
+  }, []);
+
+  // Already saved: its card, when the list holds it, is shown (with the
+  // text a fuller read may have just filled in); otherwise it is opened.
+  const handleAlreadySaved = useCallback((item, data) => {
+    const id = (item && item.id) || (data && data.id);
+    if (!id) return;
+    const card = document.getElementById(`reference-${id}`);
+    if (!items.some((i) => i.id === id) || !card) {
+      navigate(`/references/${id}`);
+      return;
+    }
+    if (item) setItems((prev) => prev.map((i) => (i.id === id ? item : i)));
+    if (card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [items, navigate]);
 
   const fetchPage = useCallback((pageNum) => {
     const isFirst = pageNum === 1;
@@ -86,61 +126,36 @@ function ReferencesPage({ onSearchClick }) {
       .finally(() => setDeleteTarget(null));
   };
 
-  if (loading) return <div style={{ padding: '20px', color: 'var(--text-muted)' }}>Loading references...</div>;
-  if (error) return <div style={{ padding: '20px', color: 'var(--accent)' }}>{error}</div>;
+  // The header stays while the cards load or fail, so moving between
+  // the Log and References keeps the names in their places.
+  const header = <RecordsHeader current="references" onSearchClick={onSearchClick} />;
+  const pageStyle = { padding: '3rem 2rem 4rem', maxWidth: '720px', margin: '0 auto' };
+
+  if (loading) {
+    return (
+      <div style={pageStyle}>
+        {header}
+        <div style={{ color: 'var(--text-muted)' }}>Loading references...</div>
+      </div>
+    );
+  }
+  if (error) {
+    return (
+      <div style={pageStyle}>
+        {header}
+        <div style={{ color: 'var(--accent)' }}>{error}</div>
+      </div>
+    );
+  }
 
   return (
-    <div style={{ padding: '3rem 2rem 4rem', maxWidth: '720px', margin: '0 auto' }}>
-      <div style={{ marginBottom: '2.5rem' }}>
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-        }}>
-          {/* The rule runs the width of the title, not the Log's 40px stub. */}
-          <div style={{ display: 'inline-block' }}>
-            <h2 style={{
-              color: 'var(--text-primary)',
-              fontFamily: 'var(--serif)',
-              fontWeight: 300,
-              fontSize: '2rem',
-              margin: '0 0 0.8rem 0',
-            }}>
-              References
-            </h2>
-            <div style={{ height: '1px', backgroundColor: 'var(--accent)', opacity: 0.5 }} />
-          </div>
-          {onSearchClick && (
-            <button
-              type="button"
-              onClick={onSearchClick}
-              aria-label="Search your references"
-              title="Search your references (⌘K)"
-              style={{
-                background: 'none',
-                border: 'none',
-                cursor: 'pointer',
-                color: 'var(--text-muted)',
-                // Larger tap target for mobile without shifting the layout.
-                padding: '8px',
-                margin: '-8px',
-                display: 'flex',
-                alignItems: 'center',
-                transition: 'color 0.15s ease',
-              }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--accent)'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-muted)'; }}
-            >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none"
-                stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"
-                strokeLinejoin="round" aria-hidden="true">
-                <circle cx="11" cy="11" r="7" />
-                <line x1="20" y1="20" x2="16.05" y2="16.05" />
-              </svg>
-            </button>
-          )}
-        </div>
-      </div>
+    <div style={pageStyle}>
+      {header}
+      <SaveLinkField
+        initialUrl={sharedLink}
+        onSaved={handleSaved}
+        onAlreadySaved={handleAlreadySaved}
+      />
       {items.length === 0 ? (
         <p style={{
           color: 'var(--text-muted)',
@@ -148,30 +163,38 @@ function ReferencesPage({ onSearchClick }) {
           fontSize: '0.95rem',
           lineHeight: 1.6,
         }}>
-          Pages and tweets you save from elsewhere will appear here.
+          References are what you save from elsewhere: you can read and
+          search them next to your own writing, and they stay out of your
+          profile. On the{' '}
+          <Link to="/import" style={{ color: 'var(--accent)' }}>Import page</Link>{' '}
+          you can add tweets from the Community Archive, your X bookmarks and
+          PDFs written by someone else
+          {clipper ? ', and set up the Chrome clipper for web pages' : ''}.
         </p>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
           {items.map((item) => (
-            <Bubble
-              key={item.id}
-              node={asCardNode(item)}
-              onClick={handleCardClick}
-              footer={<ReferenceFooter item={item} />}
-              tag={item.read_at ? `Read · ${sourceLabel(item)}` : sourceLabel(item)}
-              actions={[
-                ...(item.url ? [{
-                  label: 'Open source',
-                  action: () => window.open(item.url, '_blank', 'noopener,noreferrer'),
-                  color: 'var(--text-primary)',
-                }] : []),
-                {
-                  label: 'Delete',
-                  action: () => setDeleteTarget(item),
-                  color: 'var(--accent)',
-                },
-              ]}
-            />
+            // The id lets a link saved again scroll to its card.
+            <div key={item.id} id={`reference-${item.id}`}>
+              <Bubble
+                node={asCardNode(item)}
+                onClick={handleCardClick}
+                footer={<ReferenceFooter item={item} />}
+                tag={item.read_at ? `Read · ${sourceLabel(item)}` : sourceLabel(item)}
+                actions={[
+                  ...(item.url ? [{
+                    label: 'Open source',
+                    action: () => window.open(item.url, '_blank', 'noopener,noreferrer'),
+                    color: 'var(--text-primary)',
+                  }] : []),
+                  {
+                    label: 'Delete',
+                    action: () => setDeleteTarget(item),
+                    color: 'var(--accent)',
+                  },
+                ]}
+              />
+            </div>
           ))}
         </div>
       )}

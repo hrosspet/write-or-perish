@@ -31,11 +31,15 @@ const COMBINED_PATTERN = /(\{quote_ext:\d+\}|\{quote:\d+\}|\{user_(?:profile|tod
  *     bad verdict; a user's own quotes get only the read toggle (#363)
  *   onExternalIntroVerdictChange: (itemId, verdict) after the verdict on
  *     a gleaning pick's intro changed (#502)
+ *   checklistText, checklistOffset: when `content` is only a part of the
+ *     text ticks edit (NodeDetail's text above a proposal card), that text
+ *     and where `content` starts in it, so ticks count over all of it
  */
-const QuotedContent = ({ content, quotes, externalQuotes, contextArtifacts, onQuoteClick, onCheckboxToggle, onAddTask, onExternalReadChange, onExternalFeedbackChange, onExternalIntroVerdictChange, nodeId, showRecommendationFeedback = false, referenceBackLabel }) => {
+const QuotedContent = ({ content, quotes, externalQuotes, contextArtifacts, onQuoteClick, onCheckboxToggle, onAddTask, onExternalReadChange, onExternalFeedbackChange, onExternalIntroVerdictChange, nodeId, showRecommendationFeedback = false, referenceBackLabel, checklistText, checklistOffset = 0 }) => {
   if (!content) {
     return null;
   }
+  const given = content;
 
   // {share_guidance} is a render-time template marker (SHARE_V1). The
   // backend mirrors the LLM-path substitution in
@@ -59,6 +63,14 @@ const QuotedContent = ({ content, quotes, externalQuotes, contextArtifacts, onQu
     /\{external_content_guidance\}\n?/g,
     externalGuidance ? `${externalGuidance}\n` : ''
   );
+  // The text ticks count checklist lines over, and where `content` starts in
+  // it: the caller's whole text when `content` is a part of it, else
+  // `content`, the stored text with the two guidance texts put in (those
+  // texts have no `- [ ]` lines, so the count is the stored text's). When a
+  // guidance text was put into a part, its offsets no longer match the
+  // caller's text, so the part counts alone.
+  const whole = checklistText != null && content === given ? checklistText : content;
+  const wholeOffset = whole === content ? 0 : checklistOffset;
 
   const hasQuotes = quotes && Object.keys(quotes).length > 0;
   const hasExternalQuotes = externalQuotes && Object.keys(externalQuotes).length > 0;
@@ -67,17 +79,27 @@ const QuotedContent = ({ content, quotes, externalQuotes, contextArtifacts, onQu
   // If no special data provided, just render the content as-is with markdown
   if (!hasQuotes && !hasExternalQuotes && !hasArtifacts && !ARTIFACT_PATTERN.test(content)) {
     return (
-      <MarkdownBody onCheckboxToggle={onCheckboxToggle} onAddTask={onAddTask}>
+      <MarkdownBody
+        onCheckboxToggle={onCheckboxToggle}
+        onAddTask={onAddTask}
+        checklistText={whole}
+        checklistOffset={wholeOffset}
+      >
         {content}
       </MarkdownBody>
     );
   }
 
-  // Parse content into segments using the combined pattern
+  // Parse content into segments using the combined pattern. A text segment
+  // keeps where it starts in `content`: its MarkdownBody counts which line a
+  // tick is on in the whole text, not only in its own piece.
   const segments = [];
   const parts = content.split(COMBINED_PATTERN);
+  let partStart = 0;
 
   for (const part of parts) {
+    const start = partStart;
+    partStart += part.length;
     if (!part) continue;
 
     // Check if this part is an external-reference quote placeholder
@@ -102,7 +124,7 @@ const QuotedContent = ({ content, quotes, externalQuotes, contextArtifacts, onQu
     }
 
     // Regular text
-    segments.push({ type: 'text', content: part });
+    segments.push({ type: 'text', content: part, start });
   }
 
   // Render segments
@@ -111,7 +133,13 @@ const QuotedContent = ({ content, quotes, externalQuotes, contextArtifacts, onQu
       {segments.map((segment, index) => {
         if (segment.type === 'text') {
           return (
-            <MarkdownBody key={index} onCheckboxToggle={onCheckboxToggle} onAddTask={onAddTask}>
+            <MarkdownBody
+              key={index}
+              onCheckboxToggle={onCheckboxToggle}
+              onAddTask={onAddTask}
+              checklistText={whole}
+              checklistOffset={wholeOffset + segment.start}
+            >
               {segment.content}
             </MarkdownBody>
           );

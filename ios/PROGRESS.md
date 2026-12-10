@@ -210,7 +210,7 @@ ios/scripts/                    check_terms_text.py, local_backend.sh
   Updates sheet once per launch (notifications, polls with the two-step opt-in, changelog);
   spend-cap flag from `spend_blocked`; time-zone PATCH for approved users.
 - Tab shell with Home (greeting, Voice/Text/Share cards).
-- More: Import · Admin (web view, admins) · Account · My public page (flag) · References ·
+- More: References · Import · Admin (web view, admins) · Account · My public page (flag) ·
   Light mode · Craft mode (+ dialog, toast, glow, persistence) · Write new entry · Export
   data (share sheet) · Prompts · About (Safari views) · Logout.
 - Debug launch arguments (`LaunchOptions`), `ios/README.md`, this file.
@@ -391,6 +391,9 @@ reached by routes that never push (admin, waitlist, web pages).
   sanitiser and validation, description required, unsaved-changes guard, `viewed` ping, Intentions view, history).
 - **Version history**: list → detail sheet; line diff with word refinement, folded unchanged runs, Changes/Full
   text (heavy rewrites open in Full), "Initial version", revert; prompts' file default as v0.
+- **Save a link** (A.162, 2026-12-09): a "Paste a link" field with the system Paste control and Save at the top of
+  References (also when empty), the web's toasts and refusal line, the X bookmarks note when X is connected; a
+  reference saved without text says "Loore could not read this page." with "Paste the text" (opens the Edit sheet).
 - **References**: list (cards with reference footer and tags, page paging, Open source, Delete), detail (title
   with speaker, tweet embed via widgets.js, YouTube nocookie embed, stored text toggle, footer and tags,
   surfacing line, Good/Bad verdict, read toggle, Edit sheet with the cap and regenerate-audio question, Delete).
@@ -533,7 +536,7 @@ doc §6. **parity** = same behaviour (a web view where §6 says so); **deviation
 | 15–17 | `/feed`, `/dashboard`, `/dashboard/:u` | Log, Profile, `/@u` web view | parity | legacy redirects |
 | 18–19 | `/prompts`, `/prompts/:key` | `PromptsView`, `PromptDetailView` (More, craft) | parity | default-updated banner unseen (staging) |
 | 20 | `/import` | `ImportView` | deviation | native file picker, 200 MB pre-check, 504 wording (Deviations, M4) |
-| 21–22 | `/references`, `/references/:id` | `ReferencesView` (More), `ReferenceDetailView` | deviation | listed in More (web has no entry); embeds in small web views; YouTube unseen |
+| 21–22 | `/references`, `/references/:id` | `ReferencesView` (More), `ReferenceDetailView` | deviation | first in More, as in the web's ⋮ menu since 2026-12-09; no Log / References header (web `RecordsHeader`); embeds in small web views; YouTube unseen |
 | 23–25 | `/ai-preferences`, `/artifacts`, `/artifacts/:kind`, `?create=1` | Artifacts tab documents | parity | documents switch in place (Deviations, M4) |
 | 26 | `/share` | `ShareView` | parity | "Not available." without the flag |
 | 27 | `/commons` | Commons tab (flag) | deviation | cards open the thread by id; never opened locally (staging) |
@@ -580,15 +583,14 @@ doc §6. **parity** = same behaviour (a web view where §6 says so); **deviation
 | About ▾ (signed out) | links under the sign-in card | parity | M5 |
 | Login | sign-in screen | parity | |
 | ⋮ | More tab | deviation | design §5 |
-| Import data, Admin, Account, My public page | More rows | parity | |
-| References | More row | deviation | not in the web menu |
+| References, Import data, Admin, Account, My public page | More rows | parity | References first, as on the web since 2026-12-09 |
 | Light mode, Craft mode (+ dialog, toast, glow) | More rows | parity | |
 | Write new entry, Export data, Prompts (craft) | More rows | parity | export via the share sheet |
 | About: Why Loore, Vision, How To | More rows | parity | |
 | Logout | More row | deviation | asks for confirmation |
 
 Totals (a range of routes counts as one row): routes 15 parity · 11 deviation · 1 gap; global UI 12 parity ·
-7 deviation; NavBar/⋮ 6 parity · 4 deviation. Overall **33 parity, 22 deviation, 1 gap** (56 rows).
+7 deviation; NavBar/⋮ 6 parity · 3 deviation. Overall **33 parity, 21 deviation, 1 gap** (55 rows).
 
 ---
 
@@ -625,7 +627,7 @@ Sign-out does not warn about unsent chunks (the review's optional logout warning
   step and paste field, plus a note that sign-up links work once. After sign-in the app opens Reflect (the
   web's default target is `/profile`); a link minted with another landing page (`/welcome`, `/confirm-email`)
   opens that page (M5).
-- **More is a tab/screen**, not a dropdown; it also lists **References** (the web has no entry).
+- **More is a tab/screen**, not a dropdown.
   Menu rows use `text-secondary` instead of the dropdown's `text-muted` for legibility on a full screen.
 - **Logout asks for confirmation** (the web logs out on click): re-signing in on a phone
   means fetching a new email link.
@@ -1350,3 +1352,43 @@ change the old on/off switches also to this toggle? Both iPhone and web". This i
   saved value, the panel's condition, the words; `AccountSwitchesRenderingTests`: the Account screen light and dark
   with the panel, without it (Glean off; Glean on outside the experiment), with a refused Glean, source and External
   references save, and at accessibility size 3). Seen in those renders; not run against a backend and not on a phone.
+
+## Ticks and the row "+" in an artifact (Peter, 2026-12-09, A.164)
+
+Peter: "Checklists on artifacts don't inherit the functionality of easy adding new items from node checklist on
+iPhone." The app's artifacts page drew an artifact's checklist without the tick and without the row "+" (A.137 noted
+"the iPhone artifacts page has no ticking"); an entry in the thread has both, and so does the web artifacts page (A.39),
+at desktop and phone width. No server change; on `fix/tick-one-of-equal-lines` (A.160), whose line naming it uses.
+
+- The page gives its `MarkdownView` the `ChecklistActions` the thread gives an entry
+  (`ArtifactsPage.checklist(for:store:api:notify:)`), so `TaskItemView` draws the same round tick and "+" (VoiceOver
+  "Add an item below"; the input "New item…"; Return adds below the row and its sub-items; an empty input closes when it
+  loses focus). Only for an artifact with a version (the web's `active.created_at`): an empty one shows its "Write …"
+  form. Intentions' structured view stays read-only, as on the web.
+- Saving (`ArtifactsStore.toggleCheckbox` / `insertTask`, the thread's `ContentEditQueue`, one per kind): the change is
+  shown at once and sent as `PATCH /api/artifacts/<kind> {content, base_content}`, one request per tap or Return (none
+  while typing), one after the other. The server edits the user's own unpinned latest version in place, or starts a
+  new user version when the AI (or a revert) wrote the latest one or a session pinned it, as for a web tick. The
+  answer's row (`ArtifactSaveResponse`: id, `generated_by`, `created_at`) replaces the listed one, the text stays the one
+  on the page; the version chip is fetched again when the row id changes, and the meta line says "edited manually".
+- Refusals: an artifact changed elsewhere (409 `content_changed`) undoes every waiting tap and toasts "There's a newer
+  version of this artifact, so your change wasn't saved. Leave this artifact and open it again before continuing."
+  (`ArtifactsStore.newerArtifactMessage`; the web says to reload, the app's page fetches the list when it opens). Any
+  other failure undoes that tap: "Couldn't save change — reverted (…)" / "Couldn't add task — reverted (…)", 8 s, as in
+  the thread.
+- A later visit shows the cached list at once while `ArtifactsStore.refresh` fetches it again (the server decrypts every
+  artifact, so it takes a moment). A tap made before that list arrives is saved, but the list may have been read before
+  the save: `refresh` keeps the text and version row of a kind ticked or added to after the list was requested
+  (`localEdits`, a count per kind like `deletes`) or with a save still out (`ContentEditQueue.isSaving`); title,
+  description and the rest come from the list. Before, the list put the older text back and the next tap got a 409 and
+  the "newer version" toast (review of #858). The controls are not held back while the list loads.
+- Tests: `ArtifactChecklistTests.swift` — `ArtifactChecklistTests` (which artifacts get the actions; "+" adds below the
+  row, trimmed, one save over the shown text; "+" under the second of two "Review" rows; a tick on the second "Done.";
+  an add on the AI's version takes the new row and keeps the text; an add and a tick in quick succession; a refusal; a
+  404), `ArtifactChecklistPageTests` (the artifact page and an entry with the same checklist drawn, images with
+  `TEST_RUNNER_LOORE_SNAPSHOT_DIR`; an add that starts a new version fetches the version count again),
+  `ArtifactChecklistRefreshTests` (the list answer delayed 0.5 s: a tick, then an add, made before it arrives stays on
+  the page and the next one is saved without a 409; a later refresh with no tap shows the server's text),
+  `EntryChecklistAddTests` (an entry's "+" under the second of two equal rows still
+  adds below it). Seen in those renders (each row ends in the same "+" on both); not run against a backend and not on a
+  phone.

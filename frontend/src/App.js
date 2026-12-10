@@ -11,6 +11,7 @@ import TermsModal from "./components/TermsModal";
 import SubscribePage from "./pages/SubscribePage";
 import InvitePage from "./pages/InvitePage";
 import InviteMismatchPage from "./pages/InviteMismatchPage";
+import SwitchAccountPage from "./pages/SwitchAccountPage";
 import { notLetIn } from "./utils/subscription";
 import AdminPanel from "./components/AdminPanel";
 import NodeDetailWrapper from "./components/NodeDetailWrapper";
@@ -238,6 +239,8 @@ function App() {
           <Route path="/account-restore" element={<AccountRestorePage />} />
           {/* Connect X found the account prepared for this person (#714). */}
           <Route path="/prepared-account" element={<PreparedAccountPage />} />
+          {/* A sign-in link opened while signed in to another account (A.153). */}
+          <Route path="/switch-account" element={<SwitchAccountPage />} />
           <Route path="*" element={<SubscribePage />} />
         </Routes>
       </>
@@ -312,6 +315,10 @@ function App() {
           <Route path="/invite/:code" element={<InvitePage />} />
           {/* A sign-in as someone the invite was not made for (#439). */}
           <Route path="/invite-mismatch" element={<InviteMismatchPage />} />
+          {/* A sign-in link opened while signed in to another account
+              (A.153): asks before switching. Not ProtectedRoute: a
+              waitlisted account is asked too. */}
+          <Route path="/switch-account" element={<SwitchAccountPage />} />
           {/* Public about pages */}
           <Route path="/vision" element={<VisionPage />} />
           <Route path="/why-loore" element={<WhyLoorePage />} />
@@ -364,7 +371,9 @@ function App() {
           <Route path="/commons" element={<ProtectedRoute><CommonsPage /></ProtectedRoute>} />
           <Route path="/account" element={<ProtectedRoute><AccountPage /></ProtectedRoute>} />
           <Route path="/node/:id" element={<NodeRoute />} />
-          <Route path="/admin" element={<ProtectedRoute><AdminPanel /></ProtectedRoute>} />
+          {/* /admin/<tab>: each tab has its own address, so a reload stays
+              on it; the bare /admin shows the default tab (AdminPanel). */}
+          <Route path="/admin/:tab?" element={<ProtectedRoute><AdminPanel /></ProtectedRoute>} />
           <Route path="/:atName" element={<AtRoute />} />
           <Route path="/:atName/:slug" element={<AtRoute />} />
           <Route path="*" element={<Navigate to="/" replace />} />

@@ -511,6 +511,129 @@ def test_gcs_storage_turns_every_failure_into_a_storage_error(monkeypatch):
         GCSStorage("bkt", client=Slow()).read_range("x", 0, 1)
 
 
+# A stand-in service-account key file: the fields a real one has, no real
+# key in it.
+_KEY_INFO = {"type": "service_account", "project_id": "staging-project",
+             "private_key_id": "0" * 40, "private_key": "not a key",
+             "client_email": "bundles@staging-project.example",
+             "client_id": "1",
+             "token_uri": "https://oauth2.example.invalid/token"}
+
+
+def _b64(data):
+    import base64
+    if not isinstance(data, bytes):
+        data = json.dumps(data).encode()
+    return base64.b64encode(data).decode()
+
+
+@pytest.fixture
+def client_factory(monkeypatch):
+    """storage.Client stands in: ``made`` records how each client was
+    made, by the machine's default credentials or from a key."""
+    import google.cloud.storage as gcs_lib
+    made, client = [], _FakeClient()
+    client.store["pf/bundles/1/manifest.json"] = b"{}"
+
+    class StubClient:
+        def __new__(cls, *a, **k):
+            made.append(("default", a, k))
+            return client
+
+        @classmethod
+        def from_service_account_info(cls, info, *a, **k):
+            made.append(("key", info, k))
+            return client
+    monkeypatch.setattr(gcs_lib, "Client", StubClient)
+    return made
+
+
+def test_gcs_storage_uses_the_key_when_one_is_set(client_factory):
+    """PREFILL_BUNDLE_KEY_B64 set: the client is made from the key's info
+    (its project the key's), never from the machine's credentials. A
+    value wrapped over several lines, as `base64` wraps it, reads the
+    same."""
+    s = storage_for("gs://bkt/pf", key_b64=_b64(_KEY_INFO))
+    assert s.read_bytes("bundles/1/manifest.json") == b"{}"
+    assert s.exists("bundles/1/manifest.json") is True
+    assert client_factory == [("key", _KEY_INFO, {})]
+
+    client_factory.clear()
+    wrapped = _b64(_KEY_INFO)
+    wrapped = "\n".join(wrapped[i:i + 76] for i in range(0, len(wrapped), 76))
+    GCSStorage("bkt", "pf", key_b64=f"  {wrapped}\n").read_bytes("x")
+    assert client_factory == [("key", _KEY_INFO, {})]
+
+
+def test_a_real_key_makes_a_client_of_the_keys_project():
+    """With the real library and a key made for the test (no network:
+    making a client calls nothing): the client signs in as the key's
+    account, in the key's project."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = private.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption()).decode()
+    s = GCSStorage("bkt", key_b64=_b64(dict(_KEY_INFO, private_key=pem)))
+    client = s._make_client()
+    assert client.project == "staging-project"
+    assert (client._credentials.service_account_email
+            == "bundles@staging-project.example")
+
+
+@pytest.mark.parametrize("key_b64", [None, "", "  \n"])
+def test_gcs_storage_without_a_key_uses_the_machine_credentials(
+        client_factory, key_b64):
+    """Unset or empty: storage.Client() with no arguments, as before."""
+    s = storage_for("gs://bkt/pf", key_b64=key_b64)
+    assert s.read_bytes("bundles/1/manifest.json") == b"{}"
+    assert client_factory == [("default", (), {})]
+
+
+def test_every_way_of_making_the_storage_passes_the_key(client_factory):
+    """The load, the admin's routes and the letters make their storage
+    with configured_storage; the script with its own _storage. Both read
+    PREFILL_BUNDLE_KEY_B64 beside the location."""
+    key = _b64(_KEY_INFO)
+    config = {"PREFILL_BUNDLE_LOCATION": "gs://bkt/pf",
+              "PREFILL_BUNDLE_KEY_B64": key}
+    pb.configured_storage(config).read_bytes("bundles/1/manifest.json")
+    app = Flask("script")
+    app.config.update(config)
+    with app.app_context():
+        cli._storage(None).read_bytes("bundles/1/manifest.json")
+    assert client_factory == [("key", _KEY_INFO, {}), ("key", _KEY_INFO, {})]
+    # A directory ignores the key.
+    assert isinstance(storage_for("/tmp/x", key_b64=key), LocalDirStorage)
+
+
+@pytest.mark.parametrize("key_b64", [
+    "not base64 at all!",
+    _b64(b"not json, the secret part"),
+    _b64(["a", "list"]),
+    # JSON, but not a key the library accepts (fields missing).
+    _b64({"type": "service_account", "private_key": "the secret part"}),
+    # Every field, but the private key is not one.
+    _b64(_KEY_INFO),
+])
+def test_a_key_that_is_not_one_is_a_storage_error_naming_the_setting(
+        key_b64):
+    """The real library reads the value (no network): every bad value is
+    the same StorageError, which names the setting and carries neither
+    the value nor what it decodes to, in its message or in any exception
+    it was raised from."""
+    import traceback
+    with pytest.raises(StorageError) as caught:
+        GCSStorage("bkt", key_b64=key_b64).read_bytes("bundles/1/manifest.json")
+    message = str(caught.value)
+    assert "PREFILL_BUNDLE_KEY_B64" in message
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+    shown = "".join(traceback.format_exception(caught.value))
+    for secret in (key_b64, "the secret part", "not a key"):
+        assert secret not in shown
+
+
 # ── Export on the lab ─────────────────────────────────────────────────────
 
 def _seed_lab_population():

@@ -124,6 +124,8 @@
     "/invite-mismatch?for=x",
     "/account-restore",
     "/account-deleted?on=2026-12-01",
+    "/switch-account",
+    "/Switch-Account/x",
     "/account?subscription=success&session_id=cs_test_1#subscription",
     "/account?session_id=cs_test_1",
     "/account?Subscription=cancelled",

@@ -8,7 +8,7 @@
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.2.0",
     "@testing-library/user-event": "^13.5.0",
-    "axios": "1.8.3",
+    "axios": "1.21.1",
     "chart.js": "^4.4.8",
     "diff": "^9.0.0",
     "jszip": "^3.10.1",
@@ -48,7 +48,13 @@
   },
   "jest": {
     "transformIgnorePatterns": [
-      "node_modules/(?!(axios|react-markdown|remark-gfm|unist-.*|mdast-.*|remark-.*|micromark.*|decode-named-character-reference|character-entities|property-information|hast-util-.*|space-separated-tokens|comma-separated-tokens|vfile|vfile-message|bail|is-plain-obj|trough|unified|devlop|ccount|escape-string-regexp)/)"
-    ]
+      "node_modules/(?!(axios|react-markdown|remark-gfm|unist-.*|mdast-.*|remark-.*|micromark.*|decode-named-character-reference|character-entities.*|character-reference-invalid|property-information|hast-util-.*|space-separated-tokens|comma-separated-tokens|vfile|vfile-message|bail|is-plain-obj|trough|unified|devlop|ccount|escape-string-regexp|estree-util-.*|html-url-attributes|is-alphabetical|is-alphanumerical|is-decimal|is-hexadecimal|longest-streak|markdown-table|parse-entities|stringify-entities|trim-lines|zwitch|@ungap/structured-clone)/)"
+    ],
+    "moduleNameMapper": {
+      "^unist-util-visit-parents/do-not-use-color$": "<rootDir>/node_modules/unist-util-visit-parents/lib/color.node.js",
+      "^#minpath$": "<rootDir>/node_modules/vfile/lib/minpath.browser.js",
+      "^#minproc$": "<rootDir>/node_modules/vfile/lib/minproc.browser.js",
+      "^#minurl$": "<rootDir>/node_modules/vfile/lib/minurl.browser.js"
+    }
   }
 }

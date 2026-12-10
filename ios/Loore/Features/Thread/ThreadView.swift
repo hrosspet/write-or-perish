@@ -650,12 +650,16 @@ private struct FocalCard: View {
             let showProposal = model.showProposal
             let split = showProposal ? ProposalParser.splitProposalText(node.content, shareOnly: !model.isLLMNode) : nil
             let display = split?.before ?? node.content
+            // A tick above the card edits the whole entry, so it counts over it.
+            let displayOffset = split.flatMap { ProposalParser.beforeOffset($0.before, in: node.content) }
             if !showProposal || !display.isEmpty {
                 QuotedContentView(
                     content: display, quotes: model.quotes, contextArtifacts: node.systemPrompt.contextArtifacts,
                     nodeId: node.id,
                     checklist: model.isOwner ? ChecklistActions(toggle: { model.toggleCheckbox($0, checked: $1) },
                                                                 add: { model.insertTask(after: $0, $1) }) : nil,
+                    checklistText: displayOffset == nil ? nil : node.content,
+                    checklistOffset: displayOffset ?? 0,
                     onExternalReadChange: { model.updateExternalRead($0, readAt: $1) },
                     onExternalFeedbackChange: { model.updateExternalFeedback($0, feedback: $1) },
                     onExternalIntroVerdictChange: { model.updateExternalIntroVerdict($0, verdict: $1) },

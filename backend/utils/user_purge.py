@@ -789,26 +789,70 @@ def _batch_keys(key_type="chat"):
         current_app.config)
 
 
-def _cancel_provider_batch(provider_key, batch_id, key_type="chat"):
+def _cancel_provider_batch(provider_key, batch_id, key_type="chat",
+                           keep_results=False, where="user purge"):
     """Best-effort provider cancel of a batch that carries only this
     user's requests. Returns None, or the error class name. Nothing
     reads the batch again, so an OpenAI batch's files (the user's
-    requests and what came back) are deleted too (#667)."""
+    requests and what came back) are deleted too (#667). With
+    ``keep_results`` the batch's collector still reads it (to log the
+    cost of what ran): only the input file goes now, and the collector
+    deletes the output and error files once it has read them. ``where``:
+    the caller, for the log."""
     from backend.utils import llm_batch
     try:
         keys = _batch_keys(key_type)
         if provider_key == "anthropic":
             llm_batch.anthropic_batch_cancel_one(keys.get("anthropic"), batch_id)
         elif provider_key.startswith("openai"):
-            llm_batch.openai_batch_cancel_one(keys.get("openai"), batch_id,
-                                              delete_files=True)
+            llm_batch.openai_batch_cancel_one(
+                keys.get("openai"), batch_id,
+                delete_files="input" if keep_results else True)
         else:
             return "UnknownProvider"
         return None
     except Exception as e:  # noqa: BLE001 - a cancel never blocks the purge
-        logger.warning("user purge: provider cancel of batch %s failed (%s)",
+        logger.warning("%s: provider cancel of batch %s failed (%s)", where,
                        batch_id, type(e).__name__)
         return type(e).__name__
+
+
+# The key an item of a batch job gets when Loore asks the provider to
+# cancel the job's batch while its collector will still read it: the
+# time of the request. A job whose items carry it is not asked again, and
+# its collector counts an item that never ran as dropped, not as a
+# provider failure.
+CANCEL_MARK = "cancel_requested_at"
+
+
+def cancel_requested(job):
+    """Whether Loore asked the provider to cancel this job's batch."""
+    return any(isinstance(i, dict) and i.get(CANCEL_MARK)
+               for i in job.items or [])
+
+
+def cancel_job_once(model, job, where="user purge"):
+    """Ask the provider to cancel a pending job's batch, once: its items
+    record the request (CANCEL_MARK) before the provider is asked, and a
+    job that carries it is not asked again, so a second request never
+    reaches a batch that has ended and is waiting for its collector. The
+    collector reads what ran before the cancel landed, logs its cost and
+    drops it, then deletes the batch (an OpenAI batch keeps its output
+    and error files until then; its input file goes now). The mark is a
+    conditional update on the job still being pending. Commits. Returns
+    True when the provider was asked now and accepted."""
+    if cancel_requested(job):
+        return False
+    marked = [dict(i, **{CANCEL_MARK: _now().isoformat()})
+              if isinstance(i, dict) else i for i in job.items or []]
+    n = model.query.filter(model.id == job.id,
+                           model.status == "pending").update(
+        {model.items: marked}, synchronize_session=False)
+    db.session.commit()
+    if n != 1:
+        return False
+    return _cancel_provider_batch(job.provider_key, job.batch_id,
+                                  keep_results=True, where=where) is None
 
 
 @contextmanager
@@ -1850,9 +1894,12 @@ def cancel_batches_read_before(user_id, job_id, cutoff):
     the user's work read after the cutoff) is left to run: the
     collectors drop the user's old items from it and log their cost.
 
-    The job rows are not changed: a provider cancel can land after some
+    The job rows stay pending: a provider cancel can land after some
     requests ran, and those are billed, so the collector still collects
-    the job and drops each result with its cost row. The Reads (Glean)
+    the job and drops each result with its cost row. Each job's batch is
+    asked once (``cancel_job_once``: its items record the request, and a
+    second request skips it), and an OpenAI batch keeps its output and
+    error files for the collector. The Reads (Glean)
     on the user's nodes that wait in a provider batch are cancelled the
     same way; their nodes were hidden, so the collect drops them too.
     Nothing is cancelled once the request was restored. Returns how many
@@ -1869,10 +1916,12 @@ def cancel_batches_read_before(user_id, job_id, cutoff):
                                                   scope):
             for job in model.query.filter_by(status="pending").all():
                 items = [i for i in (job.items or []) if isinstance(i, dict)]
-                if items and all(belongs(i, job) for i in items):
-                    if _cancel_provider_batch(job.provider_key,
-                                              job.batch_id) is None:
-                        cancelled += 1
+                # Once per batch (a second request finds it marked), and
+                # its results kept for the collector to cost.
+                if (items and all(belongs(i, job) for i in items)
+                        and cancel_job_once(model, job,
+                                            where="content deletion")):
+                    cancelled += 1
         for entry in _node_batch_entries(job_id=job_id):
             if _cancel_provider_batch(entry.get("provider") or "anthropic",
                                       entry["batch_id"],
@@ -2230,13 +2279,27 @@ def dispatch_due_jobs(dispatch, now=None):
 
 
 def start_job_now(job, dispatch):
-    """Claim and dispatch *job* at once (a job due now, e.g. one created
-    from a shell with ``scope="all"``). False when another runner holds
-    it."""
+    """Claim and dispatch *job* at once (a job due now: one created from a
+    shell with ``scope="all"``, or the delete button under a declined
+    invitation, routes/cohort.py). False when another runner holds it.
+    When the dispatch raises, the claim is marked stale (no heartbeat) so
+    that the next beat claims the job again within a minute, not after
+    PURGE_STALE_AFTER; the job stays "running", so the deletion is still
+    taken as started. Then raises."""
     token = str(uuid.uuid4())
     if not claim_job(job.id, token):
         return False
-    dispatch(job.id, token)
+    try:
+        dispatch(job.id, token)
+    except Exception:
+        db.session.rollback()
+        UserDataPurge.query.filter(
+            UserDataPurge.id == job.id, UserDataPurge.task_id == token,
+            UserDataPurge.runner_started_at.is_(None),
+        ).update({UserDataPurge.heartbeat_at: None},
+                 synchronize_session=False)
+        db.session.commit()
+        raise
     return True
 
 

@@ -29,11 +29,30 @@ struct ReferencesView: View {
     @State private var page = 1
     @State private var deleteTarget: ExternalItem?
     @State private var searching = false
+    @State private var saveLink = SaveLinkModel()
+    @State private var xConnected = false
+    /// A card to scroll to: a link saved again that the list already shows.
+    @State private var scrollTarget: Int?
 
     var body: some View {
+        ScrollViewReader { proxy in
+            list
+                .onChange(of: scrollTarget) { _, id in
+                    guard let id else { return }
+                    withAnimation { proxy.scrollTo(id, anchor: .center) }
+                    scrollTarget = nil
+                }
+        }
+    }
+
+    private var list: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
                 header.padding(.bottom, 24)
+                SaveLinkField(model: saveLink, xConnected: xConnected) {
+                    Task { await saveTheLink() }
+                }
+                .padding(.bottom, 16)
                 if loading {
                     LoadingLine(text: "Loading references...")
                 } else if let error {
@@ -53,6 +72,7 @@ struct ReferencesView: View {
                         .onAppear { if item.id == items.last?.id { loadMoreIfNeeded() } }
                         .accessibilityElement(children: .contain)
             .accessibilityIdentifier("reference.card.\(item.id)")
+                        .id(item.id)
                     }
                     if loadingMore {
                         Text("Loading more...").frame(maxWidth: .infinity).padding(20)
@@ -74,6 +94,7 @@ struct ReferencesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await fetch(1) }
         .task { if loading { await fetch(1) } }
+        .task { await fetchXStatus() }
         .onChange(of: app.signals.referencesChanged) { _, _ in Task { await fetch(1) } }
         .looreDialog(isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
             DeleteConfirmDialog(mode: .reference, onConfirm: { _ in confirmDelete() }, onCancel: { deleteTarget = nil })
@@ -116,6 +137,35 @@ struct ReferencesView: View {
         }
         list.append(BubbleAction(label: "Delete", destructive: true) { deleteTarget = item })
         return list
+    }
+
+    /// Save a link: a new reference goes to the top of the list; one saved
+    /// before is scrolled to when the list shows it, else opened.
+    private func saveTheLink() async {
+        guard let outcome = await saveLink.save(api: app.api) else { return }
+        if let toast = outcome.toast { app.toasts.show(toast.text, duration: toast.seconds) }
+        switch outcome {
+        case .saved(let item), .savedWithoutText(let item, _):
+            guard let item else { await fetch(1); return }
+            items.removeAll { $0.id == item.id }
+            items.insert(item, at: 0)
+        case .alreadySaved, .textFilledIn, .stillWithoutText:
+            guard let before = outcome.savedBefore, let id = before.id else { return }
+            if let index = items.firstIndex(where: { $0.id == id }) {
+                if let item = before.item { items[index] = item }
+                scrollTarget = id
+            } else {
+                app.open(.reference(id: id))
+            }
+        case .refused:
+            break
+        }
+    }
+
+    /// The note on X bookmarks shows for an account with X connected.
+    private func fetchXStatus() async {
+        let status: TwitterSyncStatus? = try? await app.api.get(APIPath.twitterStatus)
+        xConnected = (status?.connected ?? false) && !(status?.revoked ?? false)
     }
 
     private func loadMoreIfNeeded() {

@@ -141,9 +141,12 @@ final class ThreadChecklistBaseTests: StubbedAppTestCase {
         return condition()
     }
 
+    /// The row the renderer names for "deploy" (the 1st of 1 lines with that text).
+    private let deploy = MarkdownEdits.LineRef(key: "deploy", occurrence: 0, count: 1)
+
     func testATickSendsTheShownTextAsItsBase() async {
         let model = await loadedModel { [focal] _ in .json(200, #"{"node":\#(focal)}"#) }
-        model.toggleCheckbox("deploy", checked: false)
+        model.toggleCheckbox(deploy, checked: false)
         XCTAssertEqual(model.node?.content, "- [x] deploy\n- [ ] write the note")
         let sent = await eventually { self.calls.contains("PUT /api/nodes/10") }
         XCTAssertTrue(sent)
@@ -155,7 +158,7 @@ final class ThreadChecklistBaseTests: StubbedAppTestCase {
         let model = await loadedModel { _ in
             .json(409, #"{"error":"There's a newer version of this text","code":"content_changed"}"#)
         }
-        model.toggleCheckbox("deploy", checked: false)
+        model.toggleCheckbox(deploy, checked: false)
         let toasted = await eventually { !self.app.toasts.toasts.isEmpty }
         XCTAssertTrue(toasted)
         XCTAssertEqual(app.toasts.toasts.last?.message, ThreadModel.newerEntryMessage)

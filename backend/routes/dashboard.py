@@ -455,6 +455,14 @@ def confirm_email_change():
     # (or none): they stop working (utils/sign_in_links.py).
     from backend.utils.sign_in_links import withdraw_links
     withdraw_links(old_email, new_email)
+    # The address that signed in to the account until now no longer does:
+    # every sign-in made with it, or anywhere else, ends with the change;
+    # this browser, which confirmed it, signs in again below (A.153). An
+    # address added to an account that had none replaces nothing.
+    from backend.utils import session_tokens
+    if old_email:
+        session_tokens.rotate(current_user._get_current_object(),
+                              commit=False)
     try:
         db.session.commit()
     except IntegrityError:
@@ -466,6 +474,7 @@ def confirm_email_change():
         _clear_pending_email(user)
         db.session.commit()
         return taken_error, 409
+    session_tokens.keep_this_browser(current_user._get_current_object())
     logger.info("User %s bound a confirmed email (had one before: %s)",
                 user_id, bool(old_email))
     if old_email and old_email.lower() != new_email:

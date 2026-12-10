@@ -65,6 +65,9 @@ services:
       # Pre-fill bundles from the lab (#698, docs/PREFILL-BUNDLES.md); off by default.
       - PREFILL_BUNDLE_LOCATION=${PREFILL_BUNDLE_LOCATION:-}
       - PREFILL_BUNDLES_ENABLED=${PREFILL_BUNDLES_ENABLED:-false}
+      # A read-only key of this server's own for that bucket (a secret);
+      # empty = the machine's default credentials.
+      - PREFILL_BUNDLE_KEY_B64=${PREFILL_BUNDLE_KEY_B64:-}
       - COMMUNITY_ARCHIVE_API_KEY=${COMMUNITY_ARCHIVE_API_KEY:-}
       - PROFILE_UPDATES_PAUSED=${PROFILE_UPDATES_PAUSED:-false}
       - GLEAN_FOR_ALL=${GLEAN_FOR_ALL:-false}
@@ -147,6 +150,9 @@ services:
       # Pre-fill bundles from the lab (#698, docs/PREFILL-BUNDLES.md); off by default.
       - PREFILL_BUNDLE_LOCATION=${PREFILL_BUNDLE_LOCATION:-}
       - PREFILL_BUNDLES_ENABLED=${PREFILL_BUNDLES_ENABLED:-false}
+      # A read-only key of this server's own for that bucket (a secret);
+      # empty = the machine's default credentials.
+      - PREFILL_BUNDLE_KEY_B64=${PREFILL_BUNDLE_KEY_B64:-}
       - COMMUNITY_ARCHIVE_API_KEY=${COMMUNITY_ARCHIVE_API_KEY:-}
       - PROFILE_UPDATES_PAUSED=${PROFILE_UPDATES_PAUSED:-false}
       - GLEAN_FOR_ALL=${GLEAN_FOR_ALL:-false}

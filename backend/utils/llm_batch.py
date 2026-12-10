@@ -955,11 +955,14 @@ def batch_ended(key, batch):
     return getattr(batch, "status", None) in OPENAI_BATCH_TERMINAL
 
 
-def batch_check_and_collect(batch_ids, api_keys, known=None):
+def batch_check_and_collect(batch_ids, api_keys, known=None, cancelled=()):
     """Check batch statuses and collect completed results.
 
     ``known``: {batch_id: batch object} already read (``list_batches``,
     ``retrieve_batch``); such a batch is not retrieved again.
+    ``cancelled``: the ids of batches Loore asked to cancel. That such a
+    batch ended with requests that never ran is expected: it is logged as
+    a warning, not an error.
 
     Returns (results_by_custom_id, still_pending, batch_durations) where:
         results_by_custom_id: dict mapping custom_id -> result dict with
@@ -1058,9 +1061,11 @@ def batch_check_and_collect(batch_ids, api_keys, known=None):
             # nothing collected, or requests that never ran.
             if not collected or not_collected.keys() & {"expired",
                                                         "canceled"}:
-                log.error(f"Anthropic batch {batch_id} ended: {collected} "
-                          f"result(s) collected, not collected: "
-                          f"{not_collected}")
+                (log.warning if batch_id in cancelled else log.error)(
+                    f"Anthropic batch {batch_id} ended: {collected} "
+                    f"result(s) collected, not collected: {not_collected}"
+                    + (" (cancelled by Loore)" if batch_id in cancelled
+                       else ""))
             # Read in full: the batch goes once the caller has saved
             # (#693).
             results.anthropic_batches.append(batch_id)
@@ -1175,10 +1180,13 @@ def batch_check_and_collect(batch_ids, api_keys, known=None):
             if batch.status != "completed" or not collected:
                 errors = getattr(getattr(batch, "errors", None), "data",
                                  None)
-                log.error(f"OpenAI batch {batch_id} ended with "
-                          f"status={batch.status}: {collected} result(s) "
-                          f"collected, counts={batch.request_counts}"
-                          + (f", errors={errors}" if errors else ""))
+                (log.warning if batch_id in cancelled else log.error)(
+                    f"OpenAI batch {batch_id} ended with "
+                    f"status={batch.status}: {collected} result(s) "
+                    f"collected, counts={batch.request_counts}"
+                    + (f", errors={errors}" if errors else "")
+                    + (" (cancelled by Loore)" if batch_id in cancelled
+                       else ""))
             # Read in full: its files go once the caller has saved (#667).
             results.batch_files.extend(openai_batch_file_ids(batch))
 
@@ -1392,22 +1400,45 @@ def openai_batch_cancel_one(api_key, batch_id, delete_files=False):
     the input file, and the output and error files the batch already has.
     One a cancelling batch writes later stays until the next manual
     clean-up. A cancel whose result is still collected (a withdrawal at
-    the spend cap) keeps them; the collect deletes them."""
+    the spend cap) keeps them; the collect deletes them.
+    ``delete_files="input"``: the results are still collected (and
+    costed) after the cancel, so only the input file goes now, also when
+    the batch has already ended and refuses the cancel; the collect
+    deletes the output and error files once it has read them."""
     from openai import OpenAI
     client = OpenAI(api_key=api_key)
     try:
         batch = client.batches.cancel(batch_id)
     except Exception:
-        if delete_files:
+        if delete_files == "input":
+            _delete_openai_input_file(client, batch_id)
+        elif delete_files:
             # Refused for a batch that has already ended: its files can
             # all go.
             delete_openai_batch_files_by_id(api_key, batch_id)
         raise
     log.info("OpenAI batch %s cancel requested: status=%s", batch_id,
              batch.status)
-    if delete_files:
+    if delete_files == "input":
+        delete_openai_files(client, [batch.input_file_id]
+                            if getattr(batch, "input_file_id", None) else [])
+    elif delete_files:
         delete_openai_files(client, openai_batch_file_ids(batch))
     return batch.status
+
+
+def _delete_openai_input_file(client, batch_id):
+    """Delete the input file of a batch read again by its id (one that
+    refused a cancel). Never raises but the soft limit."""
+    try:
+        batch = client.batches.retrieve(batch_id)
+        input_id = getattr(batch, "input_file_id", None)
+        if isinstance(input_id, str) and input_id:
+            delete_openai_files(client, [input_id])
+    except Exception as e:  # noqa: BLE001 - the cancel's error is raised
+        soft_limit.reraise(e)
+        log.warning("Deleting the input file of OpenAI batch %s failed "
+                    "(%s); left", batch_id, type(e).__name__)
 
 
 def openai_batch_collect_one(api_key, batch_id, custom_id):

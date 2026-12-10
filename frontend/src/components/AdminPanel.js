@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, Suspense, lazy } from "react";
+import { useNavigate, useParams } from "react-router-dom";
 import XLookupConfirmDialog from "./XLookupConfirmDialog";
 import PurgeDataDialog from "./PurgeDataDialog";
 import AdminDeleteAccountDialog from "./AdminDeleteAccountDialog";
@@ -111,6 +112,17 @@ const SUBSCRIPTIONS_TAB = { key: "subscriptions", label: "Subscriptions" };
 // The first cohort: shown only while COHORT_V1 is on (the current user
 // then carries a `cohort` field, null for most accounts).
 const COHORTS_TAB = { key: "cohorts", label: "Cohorts" };
+
+// Each tab has its own address, /admin/<key> (the route is
+// /admin/:tab? in App.js), so that a reload stays on it (Peter,
+// 2026-12-08). The bare /admin, a name that is not a tab, and the address
+// of a tab not shown (Cohorts with COHORT_V1 off, Subscriptions with
+// payments off) show the default tab.
+export const DEFAULT_ADMIN_TAB = "users";
+export const adminTabPath = (key) => `/admin/${key}`;
+export function adminTabFromAddress(param, tabs) {
+  return tabs.some((t) => t.key === param) ? param : DEFAULT_ADMIN_TAB;
+}
 
 // Same select treatment as AccountPage's Settings (inputStyle+selectStyle
 // there) so admin controls don't render as bare browser widgets.
@@ -670,7 +682,6 @@ export function intentionsInFlightLabel(intentions) {
 }
 
 function AdminPanel() {
-  const [activeTab, setActiveTab] = useState("users");
   // The account Admin -> Cohorts' timeline asked to see in Activity.
   const [activityFocus, setActivityFocus] = useState(null);
   const userCtx = useUser();
@@ -680,6 +691,14 @@ function AdminPanel() {
     ...(userCtx?.user?.payments_enabled ? [SUBSCRIPTIONS_TAB] : []),
     ...(cohortsOn ? [COHORTS_TAB] : []),
   ];
+  const { tab: tabParam } = useParams();
+  const navigate = useNavigate();
+  const activeTab = adminTabFromAddress(tabParam, tabs);
+  // A press on a tab is a history entry of its own: Back returns to the
+  // tab before.
+  const openTab = (key) => {
+    if (tabParam !== key) navigate(adminTabPath(key));
+  };
   // Payments on (#697): nobody waits for approval, and the Users tab's
   // switch blocks and unblocks.
   const letInWithoutApproval = !!userCtx?.user?.payments_enabled;
@@ -1280,7 +1299,7 @@ function AdminPanel() {
         {tabs.map((t) => (
           <button
             key={t.key}
-            onClick={() => { setActivityFocus(null); setActiveTab(t.key); }}
+            onClick={() => { setActivityFocus(null); openTab(t.key); }}
             style={adminBubbleStyle(activeTab === t.key)}
           >
             {t.label}
@@ -1302,7 +1321,7 @@ function AdminPanel() {
         <Suspense fallback={<div style={{ color: "var(--text-muted)" }}>Loading…</div>}>
           <AdminCohorts onShowActivity={(username) => {
             setActivityFocus(username);
-            setActiveTab("activity");
+            openTab("activity");
           }} />
         </Suspense>
       )}

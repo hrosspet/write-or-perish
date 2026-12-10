@@ -39,8 +39,10 @@ services:
       # Server-rendered public pages read the built SPA shell.
       - FRONTEND_BUILD_DIR=/app/frontend/build-staging
     volumes:
-      # Mount migrations from repo root (not in Docker build context)
-      - ./migrations:/app/migrations
+      # Mount migrations from repo root (not in Docker build context).
+      # Read-only: staging only reads them (flask init-db: create_all and
+      # stamp head on the freshly dropped schema).
+      - ./migrations:/app/migrations:ro
       # CI-built frontend shell for server-rendered public pages
       - ./frontend/build-staging:/app/frontend/build-staging:ro
     deploy:

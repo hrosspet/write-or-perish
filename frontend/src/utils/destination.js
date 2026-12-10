@@ -30,6 +30,7 @@ const DECODE_ROUNDS = 2;
 export const EXCLUDED_PATHS = [
   '/auth', '/api', '/media', '/static', '/health', '/ready',
   '/login', '/invite', '/invite-mismatch', '/account-restore', '/account-deleted',
+  '/switch-account',
 ];
 
 // A checkout's return to the Account page completes it when opened.

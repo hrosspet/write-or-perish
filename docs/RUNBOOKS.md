@@ -921,6 +921,85 @@ A table that has copies cannot be dropped without `CASCADE` (the copies'
 foreign keys point at `node_embedding` and `external_item_embedding`);
 nothing in the app drops them.
 
+## Speech engine: switching to the Realtime API (#848)
+
+OpenAI shuts off `gpt-4o-mini-tts`, and every model of `/v1/audio/speech`,
+on **2027-01-06**. From then on every spoken reply, profile and saved
+reference, the streamed voice reply and the announcement and refusal clips
+fail unless production runs the realtime engine. `TTS_ENGINE` chooses the
+engine for all of them; speech stays OpenAI's for everyone with either.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `TTS_ENGINE` | `speech` | `speech`: `/v1/audio/speech`, `gpt-4o-mini-tts`, voice `alloy` (until 2027-01-06). `realtime`: the Realtime API (`backend/utils/realtime_speech.py`) |
+| `TTS_REALTIME_MODEL` | `gpt-realtime-2.1-mini` | Needs a row in `REALTIME_SPEECH_PRICING` (`backend/config.py`); `gpt-realtime-2.1` has one too (about 3.4 times the price) |
+| `TTS_REALTIME_VOICE` | `alloy` | One of alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin, cedar |
+| `TTS_READ_CHECK_EDGE` | on | `false` turns off the transcription of each part's first and last 6 s |
+| `TTS_READ_CHECK_RETRIES` | `2` | How many more times a part is made when a reading fails a check |
+| `TTS_READ_CHECK_*` (others) | see `backend/config.py` | The checks' thresholds |
+
+A wrong engine name, a voice the Realtime API does not offer, or a model
+without a price row stops the app at boot (`validate_tts_settings`), so a
+typo shows as a failed deploy rather than as failing speech.
+
+### Switching production
+
+1. Listen first, on staging: set `TTS_ENGINE=realtime` and the voice,
+   restart, and play to the end, listening for missing words and sentence
+   endings:
+   - one long reply (several parts of up to 4,096 characters),
+   - one reply in Slovak,
+   - a profile and a voice turn.
+
+   Locally works too; the local images need the `websockets` package from
+   the lock: `make dev-build` once (`docs/LOCAL-DEV.md`).
+2. Add to the server's environment file:
+
+   ```bash
+   TTS_ENGINE=realtime
+   # optional, these are the defaults:
+   TTS_REALTIME_MODEL=gpt-realtime-2.1-mini
+   TTS_REALTIME_VOICE=alloy
+   ```
+
+3. Restart the web and worker services (or deploy). Each process reads the
+   setting at start. The deploy installs `websockets` from the lock.
+4. Check: make one spoken reply. The interactive worker's log shows
+   `Realtime speech: N chars, S s of audio, 1 reading(s), first audio ...`
+   per part. In a flask shell, today's speech cost rows:
+
+   ```python
+   from datetime import datetime, timedelta
+   from backend.models import APICostLog
+   since = datetime.utcnow() - timedelta(hours=1)
+   rows = APICostLog.query.filter(APICostLog.created_at >= since, APICostLog.model_id.in_(["gpt-realtime-2.1-mini", "gpt-realtime-2.1", "gpt-4o-transcribe"]), APICostLog.request_type.in_(["tts", "cohort_tts"])).all()
+   [(r.model_id, r.request_ref, r.audio_duration_seconds, r.cost_microdollars) for r in rows]
+   ```
+
+   `request_ref` is `None` for a kept reading, `speech:rejected` for a
+   reading that failed a check and was made again (paid all the same),
+   `speech:check` for the check's transcription. Expect about 10 % of
+   parts made again on `gpt-realtime-2.1-mini` (14 of 139 test readings
+   left the text), far fewer on `gpt-realtime-2.1`. Sentry gets a warning
+   `Speech reading rejected: <check>` for each.
+5. In the first days, listen to replies to the end for missing words or a
+   missing sentence ending: the checks were set on the same 139 readings
+   they catch, so a kind of departure not seen there can still play.
+
+What changes for stored audio: nothing. Complete audio is served from its
+files whatever the engine. A run that stopped halfway and is retried after
+the switch makes all of its parts again with the new engine (one audio,
+one voice). The four announcement and refusal clips are made once more
+with the new voice on their next request.
+
+### Switching back
+
+Before 2027-01-06 only: remove `TTS_ENGINE` (or set `speech`) and restart
+the web and worker services. Audio made with the realtime engine stays and
+plays; a run retried after switching back makes its parts again with the
+Speech API engine. After 2027-01-06 the Speech API engine fails every
+call; switch the realtime model or voice instead.
+
 ## Limits on emails to typed-in addresses
 
 `POST /auth/magic-link/send` (sign-in) and `POST /api/dashboard/email`
@@ -940,6 +1019,40 @@ A client over the bound gets a 429 with a calm message. To let a network
 in at once, delete its counters:
 `redis-cli --scan --pattern 'loore:send-limit:*:client:*' | xargs -r redis-cli del`
 (that clears every client's counters, not one network's).
+
+Sign-in emails also have two caps a day, counted for every address alike
+(with an account or without): per client, `SIGN_IN_EMAILS_PER_CLIENT_PER_DAY`
+(unset: 10), and for all clients together, `SIGN_IN_EMAILS_PER_DAY`
+(unset: 200; `send_limits.EMAILS_PER_CLIENT_PER_DAY`, `EMAILS_PER_DAY`).
+Over a cap an address without an account gets no email, while an
+account's sign-in email is always sent; the asker gets the usual "link
+sent" answer either way. When the cap for all is reached, Sentry gets one
+event a day ("… reached their cap of N a day. They came from M different
+clients …"). New people cannot sign up by email until the 24-hour window
+ends, so when that event arrives, look at whether the sign-ups are real;
+if they are, raise the setting and restart the web service, or let them
+in at once by deleting the counters:
+`redis-cli --scan --pattern 'loore:send-limit:sign-in:all-emails*' | xargs -r redis-cli del`
+(and `'loore:send-limit:sign-in:client-emails:*'` for the per-client
+ones). Raise `SIGN_IN_EMAILS_PER_DAY` beforehand for a day that may bring
+more sign-ups (a launch, a post that spreads), and
+`SIGN_IN_EMAILS_PER_CLIENT_PER_DAY` for a workshop on one network: with
+the default, the eleventh new person on one network that day gets no
+email and no message saying so.
+
+A group on one network also meets the web server's own request limits
+per address (`configs/nginx.txt`, the `limit_req` lines): sign-in routes
+allow 60 requests at once and then one every 3 seconds (an X sign-in is
+4 requests), and `/api/` allows 200 at once and then 10 a second (opening
+the app is 6 to 12). About 25 people opening the app in the same moment
+on one network can reach the `/api/` limit; some first page loads then
+fail and work on reload. Before such an event, raise `burst` on those
+lines and deploy.
+
+The sign-in email is handed to the mail relay after the answer has gone
+out (`routes/auth._send_after_answer`), so how long the answer takes
+does not depend on whether an email was sent. A relay failure shows in
+the log as "Error in magic link send", as before.
 
 ## A dependency advisory email arrived: what to do
 

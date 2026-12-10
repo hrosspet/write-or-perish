@@ -238,6 +238,16 @@ enum ProposalParser {
         return lines.joined(separator: "\n")
     }
 
+    /// Where `before` (`splitProposalText`'s text above the card) starts in
+    /// `text`, in UTF-16 units, so ticks above the card count over the whole
+    /// entry. `before` is `text`'s first lines, trimmed, so it is found where
+    /// `text`'s first non-blank starts. nil when it is empty or not found.
+    static func beforeOffset(_ before: String, in text: String) -> Int? {
+        guard !before.isEmpty else { return nil }
+        let range = (text as NSString).range(of: before, options: .literal)
+        return range.location == NSNotFound ? nil : range.location
+    }
+
     /// The prose around a proposal: the lead-in (`before`, above the card) and
     /// trailing commentary (`after`, below it); the structured sections and the
     /// share fences are left out. `shareOnly` (user-authored nodes) removes

@@ -9,6 +9,7 @@ import { emailState } from "../utils/emailState";
 import DeleteWritingDialog from "../components/DeleteWritingDialog";
 import DeleteAccountDialog from "../components/DeleteAccountDialog";
 import DisconnectXDialog from "../components/DisconnectXDialog";
+import SignOutEverywhereDialog from "../components/SignOutEverywhereDialog";
 import SubscriptionSection from "../components/SubscriptionSection";
 import InviteSection from "../components/InviteSection";
 import BothProvidersDialog, { ownProviderName } from "../components/BothProvidersDialog";
@@ -104,6 +105,43 @@ export default function AccountPage() {
     }
   };
   const closeDisconnectX = useCallback(() => setDisconnectXOpen(false), []);
+
+  // Sign out everywhere (A.153): every sign-in of the account ends, this
+  // browser's too, so it is asked first. Logout in the menu ends only this
+  // browser's.
+  const [signOutAllOpen, setSignOutAllOpen] = useState(false);
+  const [signOutAllBusy, setSignOutAllBusy] = useState(false);
+  const [signOutAllError, setSignOutAllError] = useState(null);
+  const closeSignOutAll = useCallback(() => {
+    setSignOutAllOpen(false);
+    setSignOutAllError(null);
+  }, []);
+  const signOutEverywhere = async () => {
+    setSignOutAllBusy(true);
+    setSignOutAllError(null);
+    try {
+      const res = await fetch(`${backendUrl}/auth/sign-out-everywhere`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: "{}",
+      });
+      let data = {};
+      try {
+        data = await res.json();
+      } catch (e) {
+        data = {};
+      }
+      if (res.ok) {
+        window.location.href = data.redirect || "/";
+        return;
+      }
+      setSignOutAllError(data.error || "Could not sign out everywhere. Please try again.");
+    } catch (e) {
+      setSignOutAllError("Could not sign out everywhere. Please try again.");
+    }
+    setSignOutAllBusy(false);
+  };
 
   // Deep-link anchors (e.g. /account#model from the changelog): scroll
   // the target row into view on arrival. BrowserRouter doesn't handle
@@ -706,6 +744,30 @@ export default function AccountPage() {
           busy={xSaving}
           onChoose={disconnectX}
           onClose={closeDisconnectX}
+        />
+      </div>
+
+      {/* Sign out everywhere (A.153), beside the ways to sign in. Anchor:
+          /account#sign-out-everywhere */}
+      <div id="sign-out-everywhere" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
+        <div style={labelStyle}>Signed-in devices</div>
+        <button
+          type="button"
+          onClick={() => setSignOutAllOpen(true)}
+          style={{ ...quietButtonStyle, color: "var(--text-primary)" }}
+        >
+          Sign out everywhere…
+        </button>
+        <div style={helperStyle}>
+          Signs you out on every browser and phone, this one too. Logout in
+          the menu signs out only this browser.
+        </div>
+        <SignOutEverywhereDialog
+          open={signOutAllOpen}
+          busy={signOutAllBusy}
+          error={signOutAllError}
+          onConfirm={signOutEverywhere}
+          onClose={closeSignOutAll}
         />
       </div>
 

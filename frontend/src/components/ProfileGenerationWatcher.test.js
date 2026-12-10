@@ -174,3 +174,36 @@ test('no running flag in the payload: nothing is followed', () => {
   expect(mockEndpoints.every((e) => e === null)).toBe(true);
   expect(mockAddToast).not.toHaveBeenCalled();
 });
+
+// A sync run the account's change stopped (a deletion, AI usage None, a
+// change of provider, an edit saved meanwhile): the endpoint answers
+// `stopped`, never `completed`, so no success notice comes; after a
+// change of provider it carries a plain line, shown as it is.
+const syncRunning = {
+  running: true, status: 'progress', source: 'sync', task_id: 't-1',
+  message: 'Processing chunk 2', latest_profile: { id: 1 },
+};
+
+test.each([
+  [null, []],
+  ['Your profile will continue on your new model within the hour.',
+    [['Your profile will continue on your new model within the hour.', 6000]]],
+])('a stopped sync run gives no success notice (notice %s)', (notice, toasts) => {
+  const done = jest.fn();
+  window.addEventListener('loore_profile_done', done);
+  mockUser = { profile_generation_task_id: 't-1' };
+  const { rerender } = render(<ProfileGenerationWatcher />);
+  mockPolling = { data: { ...syncRunning }, error: null };
+  act(() => { rerender(<ProfileGenerationWatcher />); });
+
+  // A version was saved before the stop: still no success notice.
+  mockPolling = {
+    data: { running: false, status: 'stopped', notice, latest_profile: { id: 2 } },
+    error: null,
+  };
+  act(() => { rerender(<ProfileGenerationWatcher />); });
+
+  expect(done).toHaveBeenCalledTimes(1);
+  expect(mockAddToast.mock.calls).toEqual(toasts);
+  window.removeEventListener('loore_profile_done', done);
+});

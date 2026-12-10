@@ -341,17 +341,17 @@ def clips(monkeypatch, tmp_path):
     monkeypatch.setattr(announcement_audio, "_tts_settings",
                         lambda: ("gpt-4o-mini-tts", state["voice"]))
 
-    def synthesize(text, path):
+    def synthesize(text, path, user_id):
+        # The speech engine records the cost of what it made, billed to
+        # *user_id* (#848).
         if state["fail"]:
             raise RuntimeError("no TTS key")
         state["calls"].append(text)
         path.write_bytes(b"ID3" + text.encode())
+        state["costs"].append((user_id, 4.2))
         return 4.2
 
     monkeypatch.setattr(announcement_audio, "_synthesize", synthesize)
-    monkeypatch.setattr(announcement_audio, "_log_cost",
-                        lambda user_id, seconds: state["costs"].append(
-                            (user_id, seconds)))
     return state
 
 

@@ -145,9 +145,10 @@ server {
    }
 
    # Server-rendered public pages (SEO/no-JS pass) — same as production
-   # (configs/nginx.txt) but proxying to the staging backend container.
-   # On backend failure, fall through to the frontend container's shell.
-   location ~ "^/(?:@|node/[0-9]+/?$)|^/(?:sitemap\.xml|landing|why-loore|vision|how-to|login|beta-thank-you|alpha-thank-you)?$" {
+   # (configs/nginx.txt) but proxying to the staging backend container,
+   # a letter's link (/invitation/<code>) included. On backend failure,
+   # fall through to the frontend container's shell.
+   location ~ "^/(?:@|node/[0-9]+/?$|invitation/[A-Za-z0-9_-]+$)|^/(?:sitemap\.xml|landing|why-loore|vision|how-to|login|beta-thank-you|alpha-thank-you)?$" {
        proxy_pass http://127.0.0.1:5011;
        proxy_set_header Host $host;
        proxy_set_header X-Forwarded-Host $host;

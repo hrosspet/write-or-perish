@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import api from '../api';
 import {
   NEWER_MESSAGE_MS, NEWER_TODO_MESSAGE, NEWER_TODO_SHOWN_MESSAGE,
-  appendItemToSection, hasCheckboxItem, insertItemAfter, stripInlineMarkdown, toggleCheckbox,
+  appendItemToSection, checklistLines, hasCheckboxItem, insertItemAfter, toggleCheckbox,
 } from '../utils/markdown';
 import { useToast } from '../contexts/ToastContext';
 import MarkdownBody from '../components/MarkdownBody';
@@ -26,8 +26,12 @@ function parseTodoSections(content) {
   const lines = content.split('\n');
   const sections = [];
   let currentSection = null;
+  // A checkbox item's key, which line with that key it is and how many there
+  // are: a tick or "+" names its line by these, so equal items are not
+  // ticked together (checklistLines in utils/markdown.js).
+  const checklist = new Map(checklistLines(content).map((l) => [l.index, l]));
 
-  for (const line of lines) {
+  for (const [lineIndex, line] of lines.entries()) {
     const headingMatch = line.match(/^##\s+(.+)/);
     if (headingMatch) {
       currentSection = { title: headingMatch[1].trim(), items: [] };
@@ -57,6 +61,9 @@ function parseTodoSections(content) {
             raw: line,
             depth,
             children: [],
+            key: checklist.get(lineIndex).key,
+            occurrence: checklist.get(lineIndex).occurrence,
+            count: checklist.get(lineIndex).count,
           }
         : {
             checked: null, // plain item, no checkbox
@@ -112,7 +119,9 @@ function TodoItem({ item, onToggle, onInsertAfter, addingKey, setAddingKey, dept
   const hasChildren = item.children && item.children.length > 0;
   const childCount = hasChildren ? countAllItems(item.children) : 0;
   const addable = item.checked !== null && typeof onInsertAfter === 'function';
-  const adding = addingKey === item.text;
+  // Only checkbox items have a "+"; their key and occurrence name the row.
+  const rowKey = `${item.occurrence}:${item.key}`;
+  const adding = addable && addingKey === rowKey;
   const closeAdd = () => { setAddingKey(null); setAddText(''); };
 
   const submitAdd = () => {
@@ -191,8 +200,8 @@ function TodoItem({ item, onToggle, onInsertAfter, addingKey, setAddingKey, dept
         {addable && (
           <button
             type="button"
-            onMouseDown={(e) => { e.preventDefault(); setAddText(''); setAddingKey(item.text); }}
-            onClick={() => { setAddText(''); setAddingKey(item.text); }}
+            onMouseDown={(e) => { e.preventDefault(); setAddText(''); setAddingKey(rowKey); }}
+            onClick={() => { setAddText(''); setAddingKey(rowKey); }}
             title="Add an item below"
             aria-label="Add an item below"
             style={{
@@ -351,7 +360,8 @@ export default function TodoPage() {
   const [editConflict, setEditConflict] = useState(null);
   const [keptTexts, setKeptTexts] = useState([]);
 
-  // Which per-row "+" inline add-input is open (keyed by item text). Lifted so
+  // Which per-row "+" inline add-input is open (keyed by the item's
+  // occurrence and key, so of equal items only one opens it). Lifted so
   // opening one closes any other, and clicking a second "+" switches to it.
   const [addingKey, setAddingKey] = useState(null);
 
@@ -499,21 +509,24 @@ export default function TodoPage() {
     fetchTodo();
   }, [fetchTodo]);
 
-  // item.text is the raw source label (may contain links/bold); the markdown
-  // helpers match lines by their stripped plain text, so key on that.
+  // A checkbox item carries its key (the label with inline markdown
+  // stripped, which the markdown helpers match lines by) and which line with
+  // that key it is, so only the clicked one of several equal items changes.
   const handleToggle = (item) => {
-    const key = stripInlineMarkdown(item.text).trim();
+    const { key, occurrence, count } = item;
     const checked = item.checked;
     applyEdit(
-      (content) => (hasCheckboxItem(content, key) ? toggleCheckbox(content, key, checked) : null),
+      (content) => (hasCheckboxItem(content, key, occurrence, count)
+        ? toggleCheckbox(content, key, checked, occurrence, count)
+        : null),
       { failure: "Couldn't save change", onShownVersion: true },
     );
   };
   const handleInsertAfter = (item, text) => {
-    const key = stripInlineMarkdown(item.text).trim();
+    const { key, occurrence, count } = item;
     applyEdit(
       (content) => {
-        const next = insertItemAfter(content, key, text);
+        const next = insertItemAfter(content, key, text, occurrence, count);
         return next === content ? null : next;
       },
       {

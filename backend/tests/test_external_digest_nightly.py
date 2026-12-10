@@ -193,6 +193,52 @@ def test_digest_is_stale_only_while_the_corpus_is_ahead(app):
     assert _digest.digest_is_stale(uid) is True
 
 
+def _mk_link_without_text(user_id, external_id, fetched_at=None):
+    """A link Save a link kept when Loore could not read the page."""
+    item = ExternalItem(
+        user_id=user_id, source="web_clip", external_id=external_id,
+        url=f"https://example.com/{external_id}", title="A paid article",
+        fetched_at=fetched_at or datetime.utcnow(),
+    )
+    item.set_content("")
+    _db.session.add(item)
+    _db.session.commit()
+    return item
+
+
+def test_links_without_text_are_no_corpus(app, monkeypatch):
+    """A saved link without text is not counted in the header, does not
+    make the digest due, and an account whose only references are such
+    links gets no digest request at all."""
+    night_tz = _tz_at_hour(_digest.NIGHTLY_DIGEST_LOCAL_HOUR)
+    user = User.query.first()
+    user.timezone = night_tz
+    _db.session.commit()
+    _mk_link_without_text(user.id, "e1")
+    _mk_link_without_text(user.id, "e2")
+    assert _digest.digest_is_stale(user.id) is False
+    assert _digest._render_digest_prompt(user.id) is None
+    submitted = _stub_batch_submit(monkeypatch)
+    assert _digest.sweep_external_digests() == {"status": "ok",
+                                                "submitted": 0}
+    assert submitted == []
+    calls = _stub_llm(monkeypatch)
+    assert _digest.rebuild_external_digest(
+        _FakeSelf(), user.id, force=True)["status"] == "no_items"
+    assert calls == []
+
+    # With one readable reference: due, and the header counts it alone,
+    # though the links without text are newer.
+    _mk_item(user.id, "r1", fetched_at=datetime.utcnow() - timedelta(hours=3))
+    _mk_digest(user.id, created_at=datetime.utcnow() - timedelta(hours=2))
+    assert _digest.digest_is_stale(user.id) is False
+    _mk_link_without_text(user.id, "e3")
+    assert _digest.digest_is_stale(user.id) is False
+    rendered = _digest._render_digest_prompt(user.id)
+    assert (rendered.total, rendered.listed) == (1, 1)
+    assert "The corpus holds 1 saved items; ALL of them" in rendered.prompt
+
+
 def test_rebuild_skips_a_current_digest_without_calling_the_model(
         app, monkeypatch):
     """The expensive call is the whole point of the gate: a re-dispatch
@@ -1226,3 +1272,30 @@ def test_payments_on_the_sweep_needs_both_use_and_the_paid_set(
     assert _digest.sweep_external_digests() == {"status": "ok",
                                                 "submitted": 1}
     assert _sent_users(submitted) == [users['tester'].id]
+
+
+def test_an_item_of_a_batch_loore_cancelled_logs_no_failure(
+        app, monkeypatch):
+    """A batch Loore asked to cancel (its items carry the cancel mark,
+    user_purge.cancel_job_once, after "Delete all my content"): its end is
+    not logged as an error, and an item that never ran is no failure."""
+    from backend.utils.user_purge import CANCEL_MARK
+    user = User.query.first()
+    job = _pending_job(user, datetime.utcnow())
+    job.items = [dict(i, **{CANCEL_MARK: datetime.utcnow().isoformat()})
+                 for i in job.items]
+    _db.session.commit()
+    asked = []
+
+    def fake_collect(batch_ids, api_keys, **kw):
+        asked.append(kw)
+        return {}, {}, {}
+    monkeypatch.setattr(_digest, "batch_check_and_collect", fake_collect)
+    log = MagicMock()
+    monkeypatch.setattr(_digest, "logger", log)
+
+    assert _digest._collect_digest_batches() == {"collected": 1,
+                                                 "abandoned": 0}
+    assert asked == [{"cancelled": {"batch_x"}}]
+    assert not log.warning.called and not log.error.called
+    assert UserArtifact.latest_for(user.id, _digest.DIGEST_KIND) is None
