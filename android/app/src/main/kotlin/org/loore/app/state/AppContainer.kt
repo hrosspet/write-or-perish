@@ -23,6 +23,7 @@ import org.loore.core.net.ApiClient
 import org.loore.core.net.MemoryCookieJar
 import org.loore.core.state.AppEnvironment
 import org.loore.core.state.AppState
+import org.loore.core.state.PrefKey
 import org.loore.core.state.ThemeManager
 import java.io.File
 
@@ -64,6 +65,11 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         debugSessionCookie = options.sessionCookie,
     )
 
+    init {
+        app.launchRoute = options.route
+        app.skipUpdates = options.skipUpdates
+    }
+
     private val _session = MutableStateFlow(SessionModels(app))
 
     /** The screens' models for the current sign-in session; new ones at every sign-out. */
@@ -89,6 +95,25 @@ class AppContainer(context: Context, val options: LaunchOptions) {
                 scope.launch { app.refreshPayments() }
             }
         })
+    }
+
+    /**
+     * Debug builds: switch the backend. Signs out of the current one, stores
+     * the choice and the local URLs, and restarts the app, which then makes
+     * its objects for the new backend.
+     */
+    fun switchEnvironment(context: Context, env: AppEnvironment, localBackend: String, localFrontend: String) {
+        if (!BuildConfig.DEBUG) return
+        scope.launch {
+            app.signOut()
+            prefs.setStringNow(PrefKey.LOCAL_BACKEND_URL, localBackend.trim().ifEmpty { AppEnvironment.DEFAULT_LOCAL_BACKEND })
+            prefs.setStringNow(PrefKey.LOCAL_FRONTEND_URL, localFrontend.trim().ifEmpty { AppEnvironment.DEFAULT_LOCAL_FRONTEND })
+            prefs.setStringNow(PrefKey.ENVIRONMENT, env.id)
+            val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return@launch
+            launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            context.startActivity(launch)
+            Runtime.getRuntime().exit(0)
+        }
     }
 
     /**

@@ -46,7 +46,7 @@ class ScreensTest {
         // Pointed at a closed port: nothing here reaches a server.
         val api = ApiClient(AppEnvironment.PRODUCTION, originOverride = "http://127.0.0.1:9")
         val app = AppState(api, AuthService(api, CookieVault(InMemorySecureStore(), AppEnvironment.PRODUCTION)), InMemoryPrefs(), scope)
-        return SignInModel(app, scope)
+        return SignInModel(app, scope).also { apps[it] = app }
     }
 
     @Test
@@ -73,6 +73,40 @@ class ScreensTest {
         compose.onNodeWithText("Vision").performClick()
         assertEquals(listOf<AppRoute>(AppRoute.WebPage("/vision")), opened)
     }
+
+    @Test
+    fun theTermsShowTheirTextAndTheAgreeButton() {
+        val model = signInModel()
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) { org.loore.app.feature.gates.TermsScreen(modelApp(model), onLink = {}) }
+        }
+        compose.onNodeWithText("Terms & Conditions").assertIsDisplayed()
+        compose.onNodeWithText("TL;DR — The 5 Things You Need to Know").assertExists()
+        compose.onNodeWithTag("terms.agree").assertExists()
+    }
+
+    @Test
+    fun markdownBasicsRender() {
+        val links = mutableListOf<String>()
+        compose.setContent {
+            LooreTheme(ThemeChoice.LIGHT) {
+                org.loore.app.markdown.MarkdownView(
+                    "# A heading\n\nOne line\nnext line with **strong** text.\n\n- first\n- second",
+                    org.loore.app.markdown.MarkdownStyle.focal,
+                    onLink = { links.add(it) },
+                )
+            }
+        }
+        compose.onNodeWithText("A heading").assertIsDisplayed()
+        compose.onNodeWithText("One line\nnext line with strong text.").assertIsDisplayed()
+        compose.onNodeWithText("first").assertIsDisplayed()
+        compose.onNodeWithText("second").assertIsDisplayed()
+    }
+
+    private val apps = mutableMapOf<SignInModel, AppState>()
+
+    /** The app state behind a sign-in model made by [signInModel]. */
+    private fun modelApp(model: SignInModel): AppState = apps.getValue(model)
 
     @Test
     fun aLogCardShowsItsTitleBodyFooterAndTags() {

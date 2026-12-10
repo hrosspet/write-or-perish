@@ -8,7 +8,11 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import org.loore.core.feature.LogModel
+import org.loore.core.feature.NodePrefetch
 import org.loore.core.feature.SignInModel
+import org.loore.core.feature.ThreadModel
+import org.loore.core.nav.AppRoute
+import org.loore.core.nav.AppTab
 import org.loore.core.state.AppState
 
 /**
@@ -31,5 +35,31 @@ class SessionModels(val app: AppState) {
         }
     }
 
-    fun close() = scope.cancel()
+    /** Opening a node without a loading page. */
+    val prefetch = NodePrefetch(scope, fetch = { ThreadModel.fetch(app.api, it) })
+
+    /** Opens [id]'s thread once its node is in. */
+    fun openThread(id: Int) = prefetch.openThread(id, app.router, app::open)
+
+    private val threads = mutableMapOf<String, ThreadModel>()
+
+    /** The model of the thread page at [index] of [tab]'s stack: one per page, kept while the page is on the stack. */
+    fun thread(tab: AppTab, index: Int, id: Int): ThreadModel = threads.getOrPut("${tab.name}/$index/$id") {
+        ThreadModel(id, app.api, prefetch, scope, viewerId = { app.user.value?.id })
+    }
+
+    /** Drops the models of pages no longer on any stack. */
+    fun prune(paths: Map<AppTab, List<AppRoute>>) {
+        val live = paths.flatMap { (tab, path) ->
+            path.withIndex().mapNotNull { (i, route) -> (route as? AppRoute.Thread)?.let { "${tab.name}/$i/${it.id}" } }
+        }.toSet()
+        threads.keys.retainAll { key ->
+            (key in live).also { kept -> if (!kept) threads[key]?.stop() }
+        }
+    }
+
+    fun close() {
+        prefetch.reset()
+        scope.cancel()
+    }
 }

@@ -49,7 +49,13 @@ class DataStorePrefs private constructor(
         }
     }
 
-    private fun write(key: String, value: Any, edit: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
+    /** Writes [value] and waits until it is on disk (before the process restarts). */
+    suspend fun setStringNow(key: String, value: String) {
+        synchronized(values) { values[key] = value }
+        store.edit { it[stringPreferencesKey(key)] = value }
+    }
+
+    private fun write(key: String, value: Any, edit:(androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
         synchronized(values) { values[key] = value }
         scope.launch { store.edit { edit(it) } }
     }

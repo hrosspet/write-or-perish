@@ -2,6 +2,7 @@ package org.loore.app.navigation
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,8 +35,12 @@ import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreGlyphs
 import org.loore.app.designsystem.LooreLogo
 import org.loore.app.designsystem.LooreType
+import org.loore.app.feature.account.AccountScreen
+import org.loore.app.feature.account.EnvironmentSwitcher
 import org.loore.app.feature.log.LogScreen
 import org.loore.app.feature.more.MoreScreen
+import org.loore.app.feature.thread.ThreadScreen
+import org.loore.app.state.AppContainer
 import org.loore.app.state.SessionModels
 import org.loore.core.nav.AppRoute
 import org.loore.core.nav.AppTab
@@ -47,7 +53,8 @@ import org.loore.core.state.AppState
  * root selects Home, at Home's root leaves the app (§3.1).
  */
 @Composable
-fun MainTabs(app: AppState, models: SessionModels) {
+fun MainTabs(container: AppContainer, models: SessionModels) {
+    val app = container.app
     val router = app.router
     val c = Loore.colors
     val selected by router.selectedTab.collectAsState()
@@ -92,18 +99,48 @@ fun MainTabs(app: AppState, models: SessionModels) {
         Box(Modifier.fillMaxSize().padding(padding)) {
             val top = stack.lastOrNull()
             // Each tab root and each pushed screen keeps its own saved state.
-            stateHolder.SaveableStateProvider("${selected.name}/${stack.size}") {
+            stateHolder.SaveableStateProvider("${selected.name}/${stack.size}/$top") {
                 if (top == null) {
-                    TabRoot(selected, app, models)
+                    TabRoot(selected, container, models)
                 } else {
                     Column(Modifier.fillMaxSize().background(c.bgDeep)) {
                         BackRow(onBack = { router.pop() })
-                        Box(Modifier.weight(1f)) { RouteScreen(top, app, models) }
+                        Box(Modifier.weight(1f)) { RouteScreen(top, selected, stack.size - 1, container, models) }
                     }
                 }
             }
+            NodeOpeningSpinner(models, Modifier.align(Alignment.Center))
         }
     }
+    LaunchedEffect(paths) { models.prune(paths) }
+}
+
+/**
+ * A node is loading while the current screen stays (NodePrefetch): a small
+ * ring on a dark disc in the middle; taps go through to the screen below.
+ */
+@Composable
+private fun NodeOpeningSpinner(models: SessionModels, modifier: Modifier) {
+    val c = Loore.colors
+    val pending by models.prefetch.isPending.collectAsState()
+    if (pending) {
+        Box(
+            modifier
+                .size(40.dp)
+                .background(c.bgCard, androidx.compose.foundation.shape.CircleShape)
+                .border(1.dp, c.border, androidx.compose.foundation.shape.CircleShape)
+                .semantics { contentDescription = "Loading node" },
+            contentAlignment = Alignment.Center,
+        ) {
+            androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp), color = c.accent, strokeWidth = 2.dp)
+        }
+    }
+}
+
+/** Opens a link from a body: node links without a loading page, the rest through the router. */
+private fun openLink(app: AppState, models: SessionModels, link: String) {
+    val route = AppRoute.parse(link, app.environment) ?: return
+    if (route is AppRoute.Thread) models.openThread(route.id) else app.open(route)
 }
 
 @Composable
@@ -143,21 +180,51 @@ private fun BackRow(onBack: () -> Unit) {
 
 /** A tab's root screen. */
 @Composable
-private fun TabRoot(tab: AppTab, app: AppState, models: SessionModels) {
+private fun TabRoot(tab: AppTab, container: AppContainer, models: SessionModels) {
+    val app = container.app
     when (tab) {
         AppTab.REFLECT -> PlaceholderScreen(AppRoute.Home, app.capabilities.showsCommons)
         AppTab.ARTIFACTS -> PlaceholderScreen(AppRoute.Profile, app.capabilities.showsCommons)
-        AppTab.LOG -> LogScreen(app, models.log, onOpenNode = { app.open(AppRoute.Thread(it)) })
+        AppTab.LOG -> LogScreen(app, models.log, onOpenNode = models::openThread)
         AppTab.COMMONS -> PlaceholderScreen(AppRoute.Commons, app.capabilities.showsCommons)
-        AppTab.MORE -> MoreScreen(app)
+        AppTab.MORE -> MoreScreen(app, container.theme)
     }
 }
 
 /** Maps a pushed route to its screen; routes without a native screen yet get the placeholder. */
 @Composable
-private fun RouteScreen(route: AppRoute, app: AppState, models: SessionModels) {
+private fun RouteScreen(route: AppRoute, tab: AppTab, index: Int, container: AppContainer, models: SessionModels) {
+    val app = container.app
     when (route) {
-        AppRoute.Log -> LogScreen(app, models.log, onOpenNode = { app.open(AppRoute.Thread(it)) })
+        is AppRoute.Account -> AccountRoute(container)
+        AppRoute.Log -> LogScreen(app, models.log, onOpenNode = models::openThread)
+        is AppRoute.Thread -> ThreadScreen(
+            models.thread(tab, index, route.id),
+            openNode = models::openThread,
+            onLink = { openLink(app, models, it) },
+            severalGleanSources = app.capabilities.choosesGleanSource,
+        )
         else -> PlaceholderScreen(route, app.capabilities.showsCommons)
+    }
+}
+
+/** Account, with the debug builds' environment switcher on its version line. */
+@Composable
+private fun AccountRoute(container: AppContainer) {
+    val app = container.app
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var switching by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    AccountScreen(app, onSwitchEnvironment = if (org.loore.app.BuildConfig.DEBUG) ({ switching = true }) else null)
+    if (switching) {
+        EnvironmentSwitcher(
+            current = app.environment,
+            localBackend = org.loore.core.state.AppEnvironment.localBackendOverride ?: org.loore.core.state.AppEnvironment.DEFAULT_LOCAL_BACKEND,
+            localFrontend = org.loore.core.state.AppEnvironment.localFrontendOverride ?: org.loore.core.state.AppEnvironment.DEFAULT_LOCAL_FRONTEND,
+            onSwitch = { env, backend, frontend ->
+                switching = false
+                container.switchEnvironment(context, env, backend, frontend)
+            },
+            onClose = { switching = false },
+        )
     }
 }

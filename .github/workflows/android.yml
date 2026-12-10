@@ -32,6 +32,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Terms text matches the web
+        run: python3 android/scripts/check_terms_text.py
+
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin

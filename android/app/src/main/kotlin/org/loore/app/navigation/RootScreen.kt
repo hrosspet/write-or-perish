@@ -15,20 +15,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
-import kotlinx.coroutines.launch
 import org.loore.app.designsystem.BottomNotices
 import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreColors
+import org.loore.app.feature.gates.AccountDeletedScreen
+import org.loore.app.feature.gates.AccountNotActiveScreen
+import org.loore.app.feature.gates.AccountRestoreScreen
 import org.loore.app.feature.gates.LaunchScreen
-import org.loore.app.feature.gates.PlainGate
+import org.loore.app.feature.gates.NoSubscriptionScreen
+import org.loore.app.feature.gates.TermsScreen
 import org.loore.app.feature.gates.UnreachableScreen
+import org.loore.app.feature.gates.WaitlistScreen
+import org.loore.app.feature.updates.UpdatesSheet
+import org.loore.core.feature.UpdatesModel
 import org.loore.app.feature.signin.SignInScreen
 import org.loore.app.state.AppContainer
 import org.loore.core.nav.WebPresentation
@@ -52,8 +58,8 @@ fun RootScreen(container: AppContainer) {
     val spendCap by app.spendCapBannerMessage.collectAsState()
     val subscription by app.subscriptionBannerMessage.collectAsState()
     val web by app.router.presentedWeb.collectAsState()
+    val pendingUpdates by app.pendingUpdates.collectAsState()
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     LaunchedEffect(web) {
         val presentation = web ?: return@LaunchedEffect
@@ -67,45 +73,20 @@ fun RootScreen(container: AppContainer) {
             Screen.LAUNCH -> LaunchScreen()
             Screen.SIGN_IN -> SignInScreen(models.signIn, openRoute = app::open)
             Screen.UNREACHABLE -> UnreachableScreen(app, (phase as? Phase.Unreachable)?.message ?: "")
-            Screen.RESTORE_OFFER -> PlainGate(
-                title = "Restore your account?",
-                body = "This account is deleted and can still be restored. Restoring it comes to the app with the account pages; on the web it works now.",
-                actionTitle = "Sign out",
-                onAction = { scope.launch { app.leaveAccountDeletionScreen() } },
-            )
-            Screen.ACCOUNT_DELETED -> PlainGate(
-                title = "Your account is deleted",
-                body = "It can be restored until the end of its grace period by signing in again.",
-                actionTitle = "Back to sign in",
-                onAction = { scope.launch { app.leaveAccountDeletionScreen() } },
-            )
-            Screen.NO_SUBSCRIPTION -> PlainGate(
-                title = "No subscription",
-                body = "Your account has no active subscription yet.",
-                actionTitle = "Sign out",
-                onAction = { scope.launch { app.signOut() } },
-            )
-            Screen.ACCOUNT_NOT_ACTIVE -> PlainGate(
-                title = "Account not active",
-                body = "This account is not active. Write to info@loore.org.",
-                actionTitle = "Sign out",
-                onAction = { scope.launch { app.signOut() } },
-            )
-            Screen.WAITLIST -> PlainGate(
-                title = "You're part of this now.",
-                body = "Thank you for signing up for the Loore Beta. We're letting people in gradually — to keep things intimate and to give each person the attention they deserve as they begin.",
-                actionTitle = "Logout",
-                onAction = { scope.launch { app.signOut() } },
-            )
-            Screen.TABS -> MainTabs(app, models)
+            Screen.RESTORE_OFFER -> AccountRestoreScreen(app)
+            Screen.ACCOUNT_DELETED -> AccountDeletedScreen(app, (phase as? Phase.AccountDeleted)?.deleteOn)
+            Screen.NO_SUBSCRIPTION -> NoSubscriptionScreen(app)
+            Screen.ACCOUNT_NOT_ACTIVE -> AccountNotActiveScreen(app)
+            Screen.WAITLIST -> WaitlistScreen(app)
+            Screen.TABS -> MainTabs(container, models)
         }
-        if (Gates.needsTerms(phase, user)) {
-            PlainGate(
-                title = "Terms of Service",
-                body = "Loore's terms have changed. The terms come to the app in the next build; until then, accept them on the web.",
-                actionTitle = "Logout",
-                onAction = { scope.launch { app.signOut() } },
-            )
+        val terms = Gates.needsTerms(phase, user)
+        if (terms) TermsScreen(app, onLink = { app.openLink(it) })
+        // The Updates sheet: once per launch, never over the Terms.
+        val updates = pendingUpdates
+        if (updates != null && !terms && screen == Screen.TABS) {
+            val model = remember(updates) { UpdatesModel(updates, app.api, models.scope) }
+            UpdatesSheet(app, model, onClose = { app.pendingUpdates.value = null })
         }
         BottomNotices(
             toasts = toasts,

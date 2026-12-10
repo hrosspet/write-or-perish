@@ -32,7 +32,10 @@ class AppStateTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var platformCleared = 0
     private val app = AppState(backend.client, backend.auth, prefs, scope, deviceZone = { "Europe/Prague" },
-        clearPlatformSession = { platformCleared += 1 })
+        clearPlatformSession = { platformCleared += 1 }).apply {
+        // The Updates fetch has its own test; here the requests are counted.
+        skipUpdates = true
+    }
 
     /** Answers by path; everything else is `{}`. */
     private fun serve(routes: Map<String, () -> MockResponse>) {
@@ -87,7 +90,7 @@ class AppStateTest {
         assertEquals(Phase.SignedIn, app.phase.value)
         assertEquals("seowriter", app.user.value?.username)
         assertEquals(RootScreen.TABS, Gates.rootScreen(app.phase.value, app.user.value))
-        val request = backend.server.takeRequest()
+        val request = backend.take()
         assertEquals("/api/dashboard/?profile=0", request.path)
         assertEquals("session=s1", request.getHeader("Cookie"))
         assertEquals(false, prefs.bool(PrefKey.CRAFT_MODE))
@@ -146,8 +149,8 @@ class AppStateTest {
         )
         app.start()
         assertTrue(eventually { app.user.value?.timezone == "Europe/Prague" })
-        backend.server.takeRequest()
-        val patch = backend.server.takeRequest()
+        backend.take()
+        val patch = backend.take()
         assertEquals("PATCH", patch.method)
         assertEquals("""{"timezone":"Europe/Prague"}""", patch.body.readUtf8())
     }
@@ -197,6 +200,34 @@ class AppStateTest {
         app.acceptTerms()
         assertFalse(app.needsTerms)
         assertEquals(listOf<AppRoute>(AppRoute.Thread(41)), openedRoutes)
+    }
+
+    @Test
+    fun theUpdatesAreFetchedOncePerLaunchAndNotBeforeTheTerms() = runBlocking {
+        app.skipUpdates = false
+        signInCookie()
+        var fetched = 0
+        var terms = false
+        serve(
+            mapOf(
+                "/api/dashboard/" to { backend.json(200, user(terms = terms)) },
+                "/api/terms/accept" to { backend.json(200, "{}") },
+                "/api/updates" to {
+                    fetched += 1
+                    backend.json(200, """{"notifications":[{"id":1,"type":"fix_ready","title":"Fixed"}]}""")
+                },
+            ),
+        )
+        app.start()
+        delay(200)
+        assertEquals("not while the terms are out of date", 0, fetched)
+        terms = true
+        app.acceptTerms()
+        assertTrue(eventually { app.pendingUpdates.value != null })
+        app.loadUser()
+        delay(200)
+        assertEquals(1, fetched)
+        assertEquals("Fixed", app.pendingUpdates.value?.notifications?.single()?.title)
     }
 
     @Test
@@ -267,8 +298,8 @@ class AppStateTest {
         assertFalse(backend.vault.hasRecord)
         assertEquals(1, reset)
         assertEquals(1, platformCleared)
-        backend.server.takeRequest()
-        assertEquals("/auth/logout", backend.server.takeRequest().requestUrl?.encodedPath)
+        backend.take()
+        assertEquals("/auth/logout", backend.take().requestUrl?.encodedPath)
     }
 
     @Test
@@ -328,12 +359,12 @@ class AppStateTest {
         assertTrue(eventually { !model.state.value.loading })
         assertEquals(5, model.state.value.cards.size)
         assertTrue(model.state.value.hasMore)
-        backend.server.takeRequest().let { assertEquals("/api/log?per_page=20", it.path) }
+        backend.take().let { assertEquals("/api/log?per_page=20", it.path) }
 
         model.cardAppeared(model.state.value.cards.first().id) // not the last: nothing
         model.cardAppeared(model.state.value.cards.last().id)
         assertTrue(eventually { model.state.value.loadMoreError })
-        val second = backend.server.takeRequest()
+        val second = backend.take()
         assertEquals("2026-09-28T20:50:32.771218|201080", second.requestUrl?.queryParameter("cursor"))
 
         model.loadMore()

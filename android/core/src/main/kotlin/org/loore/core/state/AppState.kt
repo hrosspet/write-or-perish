@@ -6,10 +6,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.loore.core.auth.AuthService
 import org.loore.core.json.int
+import org.loore.core.json.obj
 import org.loore.core.json.string
 import org.loore.core.nav.AppRoute
 import org.loore.core.nav.Router
@@ -17,6 +19,7 @@ import org.loore.core.model.AccountDeletion
 import org.loore.core.model.CurrentUser
 import org.loore.core.model.DashboardResponse
 import org.loore.core.model.DeletedAccount
+import org.loore.core.model.UpdatesPayload
 import org.loore.core.model.UserCapabilities
 import org.loore.core.net.ApiClient
 import org.loore.core.net.ApiError
@@ -116,6 +119,18 @@ class AppState(
     /** Tabs, their stacks and the web page to show. */
     val router = Router()
 
+    /** Unread dev updates for the Updates sheet (fetched once per launch). */
+    val pendingUpdates = MutableStateFlow<UpdatesPayload?>(null)
+    private var updatesFetched = false
+
+    /** Debug builds: do not fetch the updates at launch (screenshots). */
+    @Volatile
+    var skipUpdates = false
+
+    /** Debug builds: a route to open once the user can see the app (`loore.route`). */
+    @Volatile
+    var launchRoute: String? = null
+
     private var timezoneJob: Job? = null
 
     init {
@@ -174,6 +189,7 @@ class AppState(
         SpendCap.liftsWithPayment = newUser.spendBlocked && newUser.spendCapLiftsWithPayment
         applyPayments(newUser)
         syncTimezoneIfNeeded()
+        fetchUpdatesIfNeeded()
         openLandingIfReady()
     }
 
@@ -222,9 +238,28 @@ class AppState(
         }
     }
 
+    /** Once per launch, when approved, let in and the terms are current: `GET /api/updates`. */
+    fun fetchUpdatesIfNeeded() {
+        val user = _user.value ?: return
+        if (!user.approved || user.notLetIn || !user.termsUpToDate || updatesFetched || skipUpdates) return
+        updatesFetched = true
+        scope.launch {
+            val payload = try {
+                api.get(ApiPath.UPDATES, read = UpdatesPayload::from)
+            } catch (_: ApiError) {
+                return@launch
+            }
+            if (!payload.isEmpty) pendingUpdates.value = payload
+        }
+    }
+
     private fun openLandingIfReady() {
         val user = _user.value ?: return
         if (!user.approved || !user.termsUpToDate) return
+        launchRoute?.let { path ->
+            launchRoute = null
+            AppRoute.parse(path, environment)?.let(::open)
+        }
         val path = pendingLandingPath ?: return
         pendingLandingPath = null
         AppRoute.parse(path, environment)?.let(::open)
@@ -272,7 +307,33 @@ class AppState(
     suspend fun acceptTerms() {
         api.post(ApiPath.TERMS_ACCEPT) { it }
         _user.value = _user.value?.copy(termsUpToDate = true)
+        fetchUpdatesIfNeeded()
         openLandingIfReady()
+    }
+
+    // Account
+
+    /** `PUT /api/dashboard/user` with only the changed fields; replaces the user. */
+    suspend fun updateUser(fields: JsonObject): CurrentUser {
+        val user = api.put(ApiPath.USER, fields) { CurrentUser.from(it.obj("user") ?: throw IllegalArgumentException("missing user")) }
+        replaceUser(user)
+        return user
+    }
+
+    /** Craft mode: flips at once, mirrors to the device, then saves to the server; a failed save keeps the local value. */
+    suspend fun setCraftMode(on: Boolean) {
+        prefs.setBool(PrefKey.CRAFT_MODE, on)
+        _user.value = _user.value?.copy(craftMode = on)
+        try {
+            updateUser(buildJsonObject { put("craft_mode", on) })
+        } catch (_: ApiError) {
+        }
+    }
+
+    /** Restore answered: the jar holds a new sign-in; load the user as after any sign-in. */
+    suspend fun restoreCompleted() {
+        auth.captureCookies()
+        signInCompleted()
     }
 
     // Sign-in and sign-out
@@ -289,6 +350,7 @@ class AppState(
         }
         pendingLandingPath = landing
         _phase.value = Phase.Launching
+        updatesFetched = false
         loadUser()
     }
 
@@ -333,6 +395,8 @@ class AppState(
         ApiError.paymentsEnabled = false
         SpendCap.liftsWithPayment = false
         pendingLandingPath = null
+        pendingUpdates.value = null
+        updatesFetched = false
         timezoneJob?.cancel()
         router.reset()
         toasts.clear()

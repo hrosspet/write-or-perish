@@ -131,12 +131,13 @@ class ModelDecodingTest {
     }
 
     @Test
-    fun aLogCardWithoutAnIdIsSkipped() {
+    fun aLogCardWithoutItsIdLeavesThePageEmptyAsOnTheIPhone() {
         val page = LogPage.parse("""{"nodes": [{"preview": "no id"}, {"id": 7}], "has_more": "no"}""")
-        assertEquals(listOf(7), page.nodes.map { it.id })
-        assertEquals(7, page.nodes[0].threadRootId)
-        assertTrue(page.nodes[0].canRename)
+        assertEquals(emptyList<Int>(), page.nodes.map { it.id })
         assertFalse(page.hasMore)
+        val ok = LogPage.parse("""{"nodes": [{"id": 7}]}""")
+        assertEquals(7, ok.nodes[0].threadRootId)
+        assertTrue(ok.nodes[0].canRename)
     }
 
     @Test

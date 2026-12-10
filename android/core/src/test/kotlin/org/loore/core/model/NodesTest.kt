@@ -1,0 +1,127 @@
+package org.loore.core.model
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.loore.core.fixture
+
+/** Port of the thread parts of `ModelDecodingTests`: the node detail, its tree, deep trees, the reply rows. */
+class NodesTest {
+    @Test
+    fun nodeDetailTree() {
+        val node = NodeDetail.parse(fixture("node_detail.json"))
+        assertEquals(201084, node.id)
+        assertEquals(NodeType.USER, node.nodeType)
+        assertEquals(NodeAuthor(5, "seowriter"), node.user)
+        assertEquals(AIUsage.CHAT, node.aiUsage)
+        assertEquals(1, node.ancestors.size)
+        val root = node.ancestors[0]
+        assertTrue(root.systemPrompt.isSystemPrompt)
+        assertEquals("textmode", root.systemPrompt.promptKey)
+        assertEquals(2, node.children.size)
+        val deepest = node.children.first().children.first().children.first()
+        assertEquals(201088, deepest.id)
+        assertEquals(NodeType.LLM, deepest.nodeType)
+        assertEquals("claude-opus-5.5", deepest.llmModel)
+        assertEquals(2, node.children.first().descendantCount)
+    }
+
+    @Test
+    fun treeVariants() {
+        val json = """
+        {"id": 1, "content": "root", "node_type": "user", "created_at": "2026-09-30T10:00:00Z",
+         "llm_task_status": "streaming_v2", "privacy_level": "public", "ai_usage": "train",
+         "ancestors": [{"id": 0, "deleted": true, "deleted_at": "2026-09-29T10:00:00Z", "username": null,
+                        "node_type": "user", "created_at": "2026-09-28T10:00:00Z", "child_count": 1,
+                        "ai_usage": "chat", "privacy_level": "private", "is_system_prompt": false}],
+         "children": [
+           {"id": 2, "deleted": true, "deleted_at": "2026-09-30T11:00:00Z", "username": null, "node_type": "llm",
+            "created_at": "2026-09-30T10:05:00Z", "child_count": 1, "descendant_count": 1,
+            "children": [{"id": 3, "content": "kept", "node_type": "brand_new_type", "child_count": 0,
+                          "created_at": "2026-09-30T10:06:00+00:00", "updated_at": "2026-09-30T10:06:00",
+                          "username": "seowriter", "descendant_count": 0, "user_id": 5, "children": [],
+                          "has_tts": false, "is_system_prompt": false}]},
+           {"id": 4, "inaccessible": true}
+         ]}
+        """
+        val node = NodeDetail.parse(json)
+        assertEquals(TaskStatus("streaming_v2"), node.llmTaskStatus)
+        assertEquals(PrivacyLevel.PUBLIC, node.privacyLevel)
+        assertEquals(AIUsage.TRAIN, node.aiUsage)
+        assertTrue(node.ancestors[0].deleted)
+        assertNull(node.ancestors[0].content)
+        assertTrue(node.children[0].deleted)
+        assertEquals(NodeType("brand_new_type"), node.children[0].children[0].nodeType)
+        assertFalse(NodeType("brand_new_type").isKnown)
+        assertTrue(node.children[1].inaccessible)
+        assertEquals(0, node.childCount)
+    }
+
+    @Test
+    fun aChildThatDoesNotReadEmptiesItsSiblingsAsOnTheIPhone() {
+        val json = """
+        {"id": 1, "content": "root", "node_type": "user", "children": [
+          {"id": 2, "content": "a", "children": [{"id": 3, "children": []}, {"content": "no id", "children": []}]},
+          {"id": 4, "content": "b \"quoted\" {[", "children": [{"id": 5, "content": "c", "children": []}]},
+          {"id": 6, "inaccessible": true}
+        ], "ancestors": [{"id": 0, "children": [{"id": 99}]}]}
+        """
+        val node = NodeDetail.parse(json)
+        assertEquals(listOf(2, 4, 6), node.children.map { it.id })
+        assertEquals(emptyList<Int>(), node.children[0].children.map { it.id })
+        assertEquals(listOf(5), node.children[1].children.map { it.id })
+        assertEquals(listOf(0), node.ancestors.map { it.id })
+    }
+
+    /** A focal node with a single chain of [depth] replies below it. */
+    private fun chain(depth: Int): String {
+        val sb = StringBuilder("""{"id": 1, "content": "root", "node_type": "user", "child_count": 1, "children": [""")
+        for (level in 1..depth) {
+            // Content that looks like structure must not confuse the parser.
+            sb.append("""{"id": ${level + 1}, "content": "level $level {\"children\": [ ] } \\", """)
+            sb.append(""""node_type": "${if (level % 2 == 0) "llm" else "user"}", "child_count": 1, """)
+            sb.append(""""descendant_count": ${depth - level}, "tool_calls_meta": [{"children": [1, 2]}], "children": [""")
+        }
+        repeat(depth) { sb.append("]}") }
+        sb.append("]}")
+        return sb.toString()
+    }
+
+    /** 3,000 levels (§12): well past any thread seen, enough to fail a recursive decoder. */
+    @Test
+    fun aDeepThreadDecodesWithoutRecursion() {
+        val depth = 3_000
+        val node = NodeDetail.parse(chain(depth))
+        var count = 0
+        var level = node.children.firstOrNull()
+        var last: TreeNode? = null
+        while (level != null) {
+            count += 1
+            assertEquals(count + 1, level.id)
+            last = level
+            level = level.children.firstOrNull()
+        }
+        assertEquals(depth, count)
+        assertEquals("""level $depth {"children": [ ] } \""", last?.content)
+        assertEquals(NodeType.LLM, last?.nodeType)
+        val rows = ChildRow.flatten(node.children)
+        assertEquals(depth, rows.size)
+        assertTrue("a single chain is never indented", rows.all { row -> row.guides.none { it } })
+    }
+
+    @Test
+    fun rowsAreDepthFirstWithSeparatorsBetweenSiblings() {
+        val node = NodeDetail.parse(fixture("node_detail.json"))
+        val rows = ChildRow.flatten(node.children, node.privacyLevel)
+        assertEquals(listOf("n201086", "n201087", "n201088", "s201086", "n201085"), rows.map { it.key })
+        // Two siblings at the top: that level is indented; the chain below them is not indented again.
+        assertEquals(listOf(true), rows[0].guides)
+        assertEquals(listOf(true, false), rows[1].guides)
+        assertTrue(rows[3].isSeparator)
+        assertEquals(ChildRow.MARGIN, ChildRow.indent(rows[3]))
+        assertEquals(ChildRow.MARGIN + ChildRow.RULE + ChildRow.PADDING, ChildRow.indent(rows[0]))
+        assertEquals(PrivacyLevel.PRIVATE, rows[0].parentPrivacy)
+    }
+}

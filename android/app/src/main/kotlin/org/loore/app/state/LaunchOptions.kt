@@ -18,12 +18,14 @@ data class LaunchOptions(
     val sessionCookie: String? = null,
     val route: String? = null,
     val theme: String? = null,
+    val skipUpdates: Boolean = false,
 ) {
     companion object {
         const val EXTRA_ENVIRONMENT = "loore.environment"
         const val EXTRA_SESSION_COOKIE = "loore.sessionCookie"
         const val EXTRA_ROUTE = "loore.route"
         const val EXTRA_THEME = "loore.theme"
+        const val EXTRA_SKIP_UPDATES = "loore.skipUpdates"
 
         fun from(intent: Intent?): LaunchOptions {
             if (!BuildConfig.DEBUG || intent == null) return LaunchOptions()
@@ -32,6 +34,7 @@ data class LaunchOptions(
                 sessionCookie = intent.getStringExtra(EXTRA_SESSION_COOKIE)?.takeIf { it.isNotEmpty() },
                 route = intent.getStringExtra(EXTRA_ROUTE)?.takeIf { it.isNotEmpty() },
                 theme = intent.getStringExtra(EXTRA_THEME)?.takeIf { it == "light" || it == "dark" },
+                skipUpdates = intent.getStringExtra(EXTRA_SKIP_UPDATES)?.lowercase() in setOf("1", "yes", "true"),
             )
         }
 

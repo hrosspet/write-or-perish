@@ -75,9 +75,21 @@ fun JsonObject.array(key: String): JsonArray? = this[key] as? JsonArray
 /** The objects of an array field; other elements are skipped. */
 fun JsonObject.objects(key: String): List<JsonObject> = array(key)?.mapNotNull { it as? JsonObject } ?: emptyList()
 
-/** A list read element by element; an element that does not read is skipped. */
-inline fun <T> JsonObject.list(key: String, read: (JsonObject) -> T?): List<T> =
-    objects(key).mapNotNull { runCatching { read(it) }.getOrNull() }
+/**
+ * A list of objects, read as the iPhone's `tolerant(.key, default: [])` reads
+ * it: all or nothing. An element that is not an object or does not read (a
+ * missing id) leaves the whole list empty, as a failed array decode does there.
+ */
+inline fun <T> JsonObject.list(key: String, read: (JsonObject) -> T?): List<T> {
+    val elements = array(key) ?: return emptyList()
+    val out = ArrayList<T>(elements.size)
+    for (element in elements) {
+        val o = element as? JsonObject ?: return emptyList()
+        val value = runCatching { read(o) }.getOrNull() ?: return emptyList()
+        out += value
+    }
+    return out
+}
 
 private fun integral(p: JsonPrimitive): Long? {
     if (p.isString || p.booleanOrNull != null) return null

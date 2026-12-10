@@ -1,0 +1,257 @@
+package org.loore.app.markdown
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import org.loore.app.designsystem.Loore
+import org.loore.app.designsystem.LooreColors
+import org.loore.app.designsystem.LooreFonts
+import org.loore.app.designsystem.LooreRadius
+import org.loore.app.designsystem.LooreType
+import org.loore.core.markdown.MarkdownModel
+import org.loore.core.markdown.MdBlock
+import org.loore.core.markdown.MdInline
+
+/**
+ * How a markdown body looks where it is used (`MarkdownStyle`): the focal
+ * card inherits the page body (Outfit 400, 1rem); expanded bubbles .95rem,
+ * 300, secondary; the changelog flows its single newlines.
+ */
+data class MarkdownStyle(
+    val fontSize: Float = 16f,
+    val weight: FontWeight = FontWeight.Normal,
+    val secondary: Boolean = false,
+    val lineHeight: Float = 1.3f,
+    /** Paragraph margin in em (the web's `0.5em 0`). */
+    val paragraphMargin: Float = 0.5f,
+    /** Single newlines flow (authored docs) instead of breaking the line (node content). */
+    val flowText: Boolean = false,
+) {
+    companion object {
+        val focal = MarkdownStyle()
+        val bubble = MarkdownStyle(fontSize = 15.2f, weight = FontWeight.Light, secondary = true, lineHeight = 1.7f)
+        val changelog = MarkdownStyle(fontSize = 14.7f, weight = FontWeight.Light, secondary = true, lineHeight = 1.6f, flowText = true)
+        val terms = MarkdownStyle(fontSize = 14.4f, weight = FontWeight.Light, secondary = true, lineHeight = 1.6f, paragraphMargin = 0.4f, flowText = true)
+    }
+}
+
+/** Heading sizes and spacing in em (`HeadingMetrics`). */
+private object HeadingMetrics {
+    fun size(level: Int) = listOf(2.2f, 1.8f, 1.5f, 1.25f, 1.1f, 0.95f)[level.coerceIn(1, 6) - 1]
+    fun top(level: Int) = listOf(1.2f, 1.1f, 1f, 1f, 0.9f, 0.9f)[level.coerceIn(1, 6) - 1]
+    fun bottom(level: Int) = listOf(0.4f, 0.4f, 0.35f, 0.35f, 0.3f, 0.3f)[level.coerceIn(1, 6) - 1]
+    fun weight(level: Int) = if (level <= 2) FontWeight.Bold else FontWeight.SemiBold
+}
+
+/**
+ * Markdown basics in Compose (§3.24): paragraphs and line breaks, headings,
+ * emphasis, strikethrough, inline code, links (through [onLink]), lists and
+ * task lists, block quotes, code blocks, rules and tables. The text can be
+ * selected and copied.
+ */
+@Composable
+fun MarkdownView(markdown: String, style: MarkdownStyle, onLink: (String) -> Unit, modifier: Modifier = Modifier) {
+    val blocks = remember(markdown) { MarkdownModel.parse(markdown) }
+    SelectionContainer(modifier) {
+        Column(Modifier.fillMaxWidth()) {
+            Blocks(blocks, style, onLink, tightListItem = false)
+        }
+    }
+}
+
+@Composable
+private fun Blocks(blocks: List<MdBlock>, style: MarkdownStyle, onLink: (String) -> Unit, tightListItem: Boolean) {
+    blocks.forEachIndexed { index, block ->
+        val first = index == 0
+        val last = index == blocks.size - 1
+        Block(block, style, onLink, tightListItem, first, last)
+    }
+}
+
+@Composable
+private fun Block(block: MdBlock, style: MarkdownStyle, onLink: (String) -> Unit, tightListItem: Boolean, first: Boolean, last: Boolean) {
+    val c = Loore.colors
+    val em = style.fontSize
+    val margin = if (tightListItem) 0f else style.paragraphMargin * em
+    when (block) {
+        is MdBlock.Paragraph -> InlineText(
+            block.inlines, style, onLink, softBreakAsSpace = tightListItem || style.flowText,
+            modifier = Modifier.padding(top = if (first) 0.dp else margin.dp, bottom = if (last) 0.dp else margin.dp),
+        )
+        is MdBlock.Heading -> {
+            val size = HeadingMetrics.size(block.level) * em
+            InlineText(
+                block.inlines, style, onLink, softBreakAsSpace = true,
+                base = TextStyle(fontFamily = LooreFonts.serif, fontSize = size.sp, fontWeight = HeadingMetrics.weight(block.level), color = c.textPrimary),
+                modifier = Modifier.padding(
+                    top = if (first) 0.dp else (HeadingMetrics.top(block.level) * size).dp,
+                    bottom = (HeadingMetrics.bottom(block.level) * size).dp,
+                ),
+            )
+        }
+        is MdBlock.Quote -> Row(Modifier.padding(vertical = (0.75f * em).dp).height(IntrinsicSize.Min)) {
+            Box(Modifier.width(3.dp).fillMaxHeight().background(c.accent.copy(alpha = 0.5f)))
+            Column(Modifier.padding(start = em.dp)) {
+                Blocks(block.blocks, style, onLink, tightListItem = false)
+            }
+        }
+        is MdBlock.ListBlock -> Column(
+            Modifier.padding(vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(if (block.tight) 2.dp else maxOf(2f, style.paragraphMargin * em).dp),
+        ) {
+            block.items.forEachIndexed { i, item ->
+                Row {
+                    val marker = when {
+                        item.checked == true -> "☑"
+                        item.checked == false -> "☐"
+                        block.ordered -> "${block.start + i}."
+                        else -> "•"
+                    }
+                    Text(
+                        marker,
+                        style = baseStyle(style, c),
+                        modifier = Modifier.widthIn(min = 18.dp).padding(end = 6.dp),
+                    )
+                    Column(Modifier.weight(1f)) { Blocks(item.blocks, style, onLink, tightListItem = block.tight) }
+                }
+            }
+        }
+        is MdBlock.CodeBlock -> Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = (0.75f * em).dp)
+                .background(c.bgDeep, RoundedCornerShape(LooreRadius.small))
+                .border(1.dp, c.border, RoundedCornerShape(LooreRadius.small))
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = (0.9f * em).dp, vertical = (0.675f * em).dp),
+        ) {
+            Text(block.code, style = TextStyle(fontFamily = LooreFonts.mono, fontSize = (0.9f * em).sp, color = c.textPrimary))
+        }
+        MdBlock.Rule -> Box(Modifier.padding(vertical = 20.dp).fillMaxWidth().height(1.dp).background(c.border))
+        is MdBlock.Table -> Box(Modifier.padding(vertical = 8.dp).horizontalScroll(rememberScrollState())) {
+            Column(Modifier.border(1.dp, c.border)) {
+                val cellStyle = style.copy(fontSize = style.fontSize * 0.9f)
+                Row {
+                    block.header.forEach { cell ->
+                        Box(Modifier.widthIn(min = 80.dp, max = 260.dp).border(0.5.dp, c.border).padding(8.dp)) {
+                            InlineText(cell, cellStyle, onLink, softBreakAsSpace = true, bold = true)
+                        }
+                    }
+                }
+                block.rows.forEach { row ->
+                    Row {
+                        row.forEach { cell ->
+                            Box(Modifier.widthIn(min = 80.dp, max = 260.dp).border(0.5.dp, c.border).padding(8.dp)) {
+                                InlineText(cell, cellStyle, onLink, softBreakAsSpace = true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun baseStyle(style: MarkdownStyle, c: LooreColors) = TextStyle(
+    fontFamily = LooreFonts.sans,
+    fontSize = style.fontSize.sp,
+    fontWeight = style.weight,
+    color = if (style.secondary) c.textSecondary else c.textPrimary,
+    lineHeight = (style.fontSize * style.lineHeight).sp,
+)
+
+@Composable
+private fun InlineText(
+    inlines: List<MdInline>,
+    style: MarkdownStyle,
+    onLink: (String) -> Unit,
+    softBreakAsSpace: Boolean,
+    modifier: Modifier = Modifier,
+    base: TextStyle? = null,
+    bold: Boolean = false,
+) {
+    val c = Loore.colors
+    val text = remember(inlines, softBreakAsSpace, c) { annotate(inlines, softBreakAsSpace, c, onLink) }
+    val textStyle = (base ?: baseStyle(style, c)).let { if (bold) it.copy(fontWeight = FontWeight.SemiBold) else it }
+    Text(text, style = textStyle, modifier = modifier.fillMaxWidth())
+}
+
+/** The inlines as one annotated string; links go through [onLink] (the app's router). */
+fun annotate(
+    inlines: List<MdInline>,
+    softBreakAsSpace: Boolean,
+    c: LooreColors,
+    onLink: (String) -> Unit,
+    strong: SpanStyle = SpanStyle(fontWeight = FontWeight.SemiBold),
+): AnnotatedString =
+    buildAnnotatedString {
+        val linkStyles = TextLinkStyles(SpanStyle(color = c.accent, textDecoration = TextDecoration.Underline))
+        fun walk(list: List<MdInline>) {
+            for (i in list) when (i) {
+                is MdInline.Text -> append(i.text)
+                is MdInline.Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { walk(i.children) }
+                is MdInline.Strong -> withStyle(strong) { walk(i.children) }
+                is MdInline.Strike -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { walk(i.children) }
+                is MdInline.Code -> withStyle(SpanStyle(fontFamily = LooreFonts.mono, fontSize = 0.9.em, background = c.bgDeep)) { append(i.text) }
+                is MdInline.Link -> withLink(LinkAnnotation.Clickable(i.destination, linkStyles) { onLink(i.destination) }) { walk(i.children) }
+                // Images other than Loore's own come with the full renderer; the alt text stands in.
+                is MdInline.Image -> withStyle(SpanStyle(color = c.textMuted)) { append(i.alt.ifEmpty { "Image" }) }
+                MdInline.SoftBreak -> append(if (softBreakAsSpace) " " else "\n")
+                MdInline.HardBreak -> append("\n")
+            }
+        }
+        walk(inlines)
+    }
+
+/** Inline markdown of one line (the Terms): emphasis, strong and links. */
+@Composable
+fun InlineMarkdown(
+    text: String,
+    style: TextStyle,
+    onLink: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    color: Color = Color.Unspecified,
+    strong: SpanStyle = SpanStyle(fontWeight = FontWeight.SemiBold),
+) {
+    val c = Loore.colors
+    val annotated = remember(text, c) {
+        val inlines = (MarkdownModel.parse(text).firstOrNull() as? MdBlock.Paragraph)?.inlines ?: listOf(MdInline.Text(text))
+        annotate(inlines, softBreakAsSpace = true, c = c, onLink = onLink, strong = strong)
+    }
+    Text(annotated, style = style, color = color, modifier = modifier)
+}

@@ -1,0 +1,219 @@
+package org.loore.app.feature.account
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonPrimitive
+import org.loore.app.BuildConfig
+import org.loore.app.designsystem.ButtonKind
+import org.loore.app.designsystem.Loore
+import org.loore.app.designsystem.LooreButton
+import org.loore.app.designsystem.LooreRadius
+import org.loore.app.designsystem.LooreSpacing
+import org.loore.app.designsystem.LooreTextField
+import org.loore.app.designsystem.LooreType
+import org.loore.app.designsystem.readableWidth
+import org.loore.app.feature.more.CraftModeDialog
+import org.loore.app.feature.more.PillSwitch
+import org.loore.app.feature.more.versionLine
+import org.loore.core.feature.AccountModel
+import org.loore.core.nav.AppRoute
+import org.loore.core.state.AppState
+
+/**
+ * Account, the basic rows (`AccountView.swift`): username, email, X, the
+ * subscription or plan, default privacy, default AI usage, craft mode, AI
+ * Preferences, and the version line (in debug builds a long press opens the
+ * environment switcher). The rest of the page follows with its features.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
+    val c = Loore.colors
+    val scope = rememberCoroutineScope()
+    val model = remember(app) { AccountModel(app) }
+    val state by model.state.collectAsState()
+    val user by app.user.collectAsState()
+    var craftDialog by remember { mutableStateOf(false) }
+    val u = user ?: return
+    Column(
+        Modifier.fillMaxSize().background(c.bgDeep).verticalScroll(rememberScrollState()).testTag("account"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(Modifier.readableWidth(600.dp).padding(start = LooreSpacing.gutter, end = LooreSpacing.gutter, top = 24.dp, bottom = 48.dp)) {
+            Text("Account", style = LooreType.serif(22.4f), color = c.textPrimary, modifier = Modifier.padding(bottom = 24.dp).semantics { heading() })
+
+            AccountRow("Username", helper = "Letters, numbers, and underscores only.", message = state.usernameMessage) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LooreTextField(
+                        value = state.username,
+                        onValueChange = model::setUsername,
+                        placeholder = "Username",
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { scope.launch { model.saveUsername() } }),
+                        modifier = Modifier.weight(1f).testTag("account.username"),
+                    )
+                    LooreButton(
+                        if (state.usernameSaving) "Saving..." else "Save",
+                        kind = ButtonKind.PRIMARY,
+                        enabled = !state.usernameSaving && !model.usernameUnchanged,
+                        onClick = { scope.launch { model.saveUsername() } },
+                    )
+                }
+            }
+            AccountRow("Email", helper = model.emailHelper) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    PlainField(model.emailText)
+                    model.pendingNotice?.let { Text(it, style = helperStyle(), color = c.textMuted) }
+                }
+            }
+            AccountRow("X", helper = model.xHelper) {
+                PlainField(model.xConnectedText ?: "Not connected")
+            }
+            AccountRow(model.planLabel) { PlainField(model.planText) }
+
+            Text("Settings", style = LooreType.serif(18.4f), color = c.textPrimary, modifier = Modifier.padding(top = 12.dp, bottom = 20.dp).semantics { heading() })
+
+            AccountRow("Default privacy", helper = "Default visibility for new entries.") {
+                Choices(
+                    options = listOf("private" to "Private", "public" to "Public"),
+                    selected = u.defaultPrivacyLevel.raw,
+                    enabled = "default_privacy_level" !in state.savingFields,
+                ) { scope.launch { model.saveField("default_privacy_level", JsonPrimitive(it)) } }
+            }
+            AccountRow("Default AI usage", helper = "Controls how AI can use your new entries by default.") {
+                Choices(
+                    options = listOf("none" to "None", "chat" to "Chat", "train" to "Train"),
+                    selected = u.defaultAIUsage.raw,
+                    enabled = "default_ai_usage" !in state.savingFields,
+                ) { scope.launch { model.saveField("default_ai_usage", JsonPrimitive(it)) } }
+            }
+            val craft = app.capabilities.craftMode
+            AccountRow("Craft mode", helper = AccountModel.CRAFT_HELPER) {
+                Row(
+                    Modifier.fillMaxWidth().combinedClickable(role = Role.Switch, onClick = {
+                        if (craft) {
+                            scope.launch { app.setCraftMode(false) }
+                            app.toasts.show("Craft mode off.")
+                        } else {
+                            craftDialog = true
+                        }
+                    }).padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(if (craft) "On" else "Off", style = LooreType.sans(15f), color = c.textPrimary, modifier = Modifier.weight(1f))
+                    PillSwitch(craft)
+                }
+            }
+            state.fieldError?.let { Text(it.text, style = helperStyle(), color = c.error, modifier = Modifier.padding(bottom = 12.dp)) }
+            AccountRow("AI Preferences", helper = "Tone, style, boundaries. Updated automatically during Voice sessions.") {
+                Row(
+                    Modifier.fillMaxWidth().combinedClickable(role = Role.Button) { app.open(AppRoute.Artifacts("ai_preferences")) }.padding(vertical = 10.dp),
+                ) {
+                    Text("How AI interacts with you", style = LooreType.sans(15f), color = c.textPrimary, modifier = Modifier.weight(1f))
+                    Text("View", style = LooreType.sans(15f), color = c.accent)
+                }
+            }
+            Text(
+                versionLine(app),
+                style = LooreType.meta,
+                color = c.textMuted,
+                modifier = Modifier
+                    .padding(top = 32.dp)
+                    .then(
+                        if (BuildConfig.DEBUG && onSwitchEnvironment != null) {
+                            // Debug builds: touch and hold to switch the backend (signs out).
+                            Modifier.combinedClickable(onLongClickLabel = "Switch environment", onLongClick = onSwitchEnvironment, onClick = {})
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .testTag("account.version"),
+            )
+        }
+    }
+    if (craftDialog) {
+        CraftModeDialog(
+            onConfirm = {
+                craftDialog = false
+                scope.launch { app.setCraftMode(true) }
+                app.toasts.show("Craft mode on. Its controls carry the sliders icon.", 5.0)
+            },
+            onCancel = { craftDialog = false },
+        )
+    }
+}
+
+private fun helperStyle() = LooreType.sans(12.8f).copy(lineHeight = 18.sp)
+
+@Composable
+private fun AccountRow(label: String, helper: String? = null, message: AccountModel.Message? = null, content: @Composable () -> Unit) {
+    val c = Loore.colors
+    Column(Modifier.fillMaxWidth().padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(label, style = LooreType.sans(13.6f), color = c.textSecondary)
+        content()
+        message?.let { Text(it.text, style = helperStyle(), color = if (it.kind == AccountModel.Kind.ERROR) c.error else c.success) }
+        helper?.let { Text(it, style = helperStyle(), color = c.textMuted) }
+    }
+}
+
+@Composable
+private fun PlainField(text: String) {
+    Text(text, style = LooreType.sans(15f), color = Loore.colors.textPrimary, modifier = Modifier.padding(vertical = 4.dp))
+}
+
+/** A row of choices, one selected (the iPhone's select field). */
+@Composable
+private fun Choices(options: List<Pair<String, String>>, selected: String, enabled: Boolean, onSelect: (String) -> Unit) {
+    val c = Loore.colors
+    val shape = RoundedCornerShape(LooreRadius.control)
+    Row(Modifier.alpha(if (enabled) 1f else 0.5f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach { (value, title) ->
+            val isSelected = value == selected
+            Text(
+                title,
+                style = LooreType.sans(14.4f),
+                color = if (isSelected) c.accent else c.textSecondary,
+                modifier = Modifier
+                    .background(if (isSelected) c.accentSubtle else c.bgInput, shape)
+                    .border(1.dp, if (isSelected) c.accent else c.border, shape)
+                    .combinedClickable(enabled = enabled && !isSelected, role = Role.RadioButton) { onSelect(value) }
+                    .semantics { this.selected = isSelected }
+                    .padding(vertical = 10.dp, horizontal = 16.dp),
+            )
+        }
+    }
+}
