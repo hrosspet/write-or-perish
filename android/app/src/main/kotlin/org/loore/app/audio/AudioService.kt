@@ -85,11 +85,26 @@ class AudioService : Service() {
         return START_NOT_STICKY
     }
 
+    /**
+     * Found on the emulator: Android refuses the microphone type, with a
+     * SecurityException that ended the app, unless `RECORD_AUDIO` is granted
+     * (a debug build recording a file never asks for it). The type now follows
+     * the permission, and a refusal never ends the app.
+     */
     private fun enterForeground(notice: VoiceNotice) {
-        ServiceCompat.startForeground(
-            this, NOTIFICATION_ID, build(this, notice),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-        )
+        val mic = ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val notification = build(this, notice)
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, foregroundTypes(mic))
+        } catch (e: RuntimeException) {
+            try {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, foregroundTypes(microphoneGranted = false))
+            } catch (e2: RuntimeException) {
+                running = false
+                stopSelf()
+            }
+        }
     }
 
     /** The app was swiped away from Recents during a conversation: it ends as leaving the Voice screen does. */
@@ -121,6 +136,11 @@ class AudioService : Service() {
 
         /** The iPhone's thinking cue limit: at most 10 minutes per wait. */
         private const val WAIT_LOCK_MS = 10L * 60 * 1000
+
+        /** The service's types: the microphone only with `RECORD_AUDIO` granted, media playback always. */
+        fun foregroundTypes(microphoneGranted: Boolean): Int =
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
+                (if (microphoneGranted) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
 
         @Volatile
         var running: Boolean = false
