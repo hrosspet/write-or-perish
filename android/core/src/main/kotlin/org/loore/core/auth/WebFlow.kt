@@ -54,9 +54,12 @@ data class WebFlow(val kind: Kind, val startUrl: String, val title: String) {
     /**
      * What to do with a navigation to [url]. [isMainFrame] is false for a
      * frame inside the page, which is left alone. A flow ends on its first
-     * frontend page ([WebLoginRouting.isFrontendLanding]); a signed-in page
-     * stays on the environment's hosts and the sites a flow it starts goes
-     * through ([SessionWebView.leaves]).
+     * frontend page ([WebLoginRouting.isFrontendLanding]) and otherwise stays
+     * on the environment's hosts and X's OAuth hosts
+     * ([SessionWebFlowHosts.X_OAUTH]); a signed-in page stays on the
+     * environment's hosts and the sites a flow it starts goes through
+     * ([SessionWebFlowHosts.ALL]). Any other site opens in the browser: the
+     * web view shows no address, so it never shows a page of another site.
      */
     fun decide(url: String, isMainFrame: Boolean, environment: AppEnvironment): Navigation {
         val scheme = SessionWebView.scheme(url)
@@ -66,14 +69,12 @@ data class WebFlow(val kind: Kind, val startUrl: String, val title: String) {
             return if (scheme in PAGE_SCHEMES) Navigation.Allow else Navigation.Block
         }
         if (!isMainFrame) return Navigation.Allow
-        return when (kind) {
-            Kind.SESSION_PAGE ->
-                if (SessionWebView.leaves(url, inFrame = false, hosts = environment.sessionHosts, flowHosts = SessionWebFlowHosts.ALL)) {
-                    Navigation.Leave(url)
-                } else {
-                    Navigation.Allow
-                }
-            else -> if (WebLoginRouting.isFrontendLanding(url, environment)) Navigation.Finish(url) else Navigation.Allow
+        if (endsOnLanding && WebLoginRouting.isFrontendLanding(url, environment)) return Navigation.Finish(url)
+        val flowHosts = if (kind == Kind.SESSION_PAGE) SessionWebFlowHosts.ALL else SessionWebFlowHosts.X_OAUTH
+        return if (SessionWebView.leaves(url, inFrame = false, hosts = environment.sessionHosts, flowHosts = flowHosts)) {
+            Navigation.Leave(url)
+        } else {
+            Navigation.Allow
         }
     }
 
@@ -153,14 +154,16 @@ object WebLoginRouting {
 
     /**
      * The app's cookies as `Set-Cookie` values for the web view's store,
-     * set for the backend URL. No expiry: the web view keeps them in memory
-     * only, and the flow removes them when it ends.
+     * set for the backend URL. Without a `Domain` they are host-only: the
+     * web view sends them to the backend's host and no other (a cookie the
+     * server set for a domain is narrowed to the backend's host). No expiry:
+     * the web view keeps them in memory only, and the flow removes them when
+     * it ends.
      */
     fun cookieStrings(cookies: List<Cookie>): List<String> = cookies.map { c ->
         buildString {
             append(c.name).append('=').append(c.value)
             append("; Path=").append(c.path)
-            if (!c.hostOnly) append("; Domain=").append(c.domain)
             if (c.secure) append("; Secure")
             if (c.httpOnly) append("; HttpOnly")
             append("; SameSite=Lax")
@@ -218,4 +221,22 @@ object SessionWebFlowHosts {
     const val X_AUTHORIZE_CONTINUED = "x.com"
 
     val ALL: Set<String> = setOf(STRIPE_CHECKOUT, STRIPE_BILLING_PORTAL, X_AUTHORIZE, X_AUTHORIZE_CONTINUED)
+
+    /**
+     * Sign in with X and Connect X: flask-dance's authorization page
+     * (`https://api.twitter.com/oauth/authorize`, `make_twitter_blueprint`).
+     */
+    const val X_OAUTH1_AUTHORIZE = "api.twitter.com"
+
+    /** The same page on X's own domain, where api.twitter.com may send it. */
+    const val X_OAUTH1_AUTHORIZE_CONTINUED = "api.x.com"
+
+    /**
+     * The sites the X flows (Sign in with X, Connect X, the bookmarks connect)
+     * go through besides Loore: X's OAuth 1 page for the first two
+     * (`backend/oauth.py`), `X_AUTHORIZE_URL` for the bookmarks
+     * (`backend/routes/external.py`), and x.com, where X signs the person in
+     * and continues. Exact hosts over https; no subdomain is needed.
+     */
+    val X_OAUTH: Set<String> = setOf(X_OAUTH1_AUTHORIZE, X_OAUTH1_AUTHORIZE_CONTINUED, X_AUTHORIZE, X_AUTHORIZE_CONTINUED)
 }

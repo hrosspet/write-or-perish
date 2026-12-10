@@ -8,6 +8,8 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -99,6 +101,34 @@ object WebViewData {
 }
 
 /**
+ * A page's dialogs as on the iPhone, whose web views have no UI delegate:
+ * `alert` and `prompt` show nothing, `confirm()` answers false (so Admin's
+ * actions that ask first do nothing in the app), and leaving a page that
+ * asks `beforeunload` goes ahead.
+ */
+class SilentDialogs : WebChromeClient() {
+    override fun onJsAlert(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+        result.cancel()
+        return true
+    }
+
+    override fun onJsConfirm(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+        result.cancel()
+        return true
+    }
+
+    override fun onJsPrompt(view: WebView, url: String?, message: String?, defaultValue: String?, result: JsPromptResult): Boolean {
+        result.cancel()
+        return true
+    }
+
+    override fun onJsBeforeUnload(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+        result.confirm()
+        return true
+    }
+}
+
+/**
  * One web flow's web view, kept for the sign-in session under its key
  * (`SessionModels.keep`): a rotation re-attaches the same page to the new
  * Activity ([MutableContextWrapper]) instead of starting the flow again. It
@@ -166,8 +196,7 @@ class WebFlowSession(
             javaScriptCanOpenWindowsAutomatically = false
         }
         view.webViewClient = Client()
-        // The default chrome client shows a page's alert and confirm dialogs (Admin asks before some actions).
-        view.webChromeClient = WebChromeClient()
+        view.webChromeClient = SilentDialogs()
         webView = view
         val seed = if (flow.carriesSignIn) WebLoginRouting.cookieStrings(appCookies()) else emptyList()
         WebViewData.prepare(cookies(), environment.backendOrigin, seed) {

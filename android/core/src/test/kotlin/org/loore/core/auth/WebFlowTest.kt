@@ -105,7 +105,8 @@ class WebLoginRoutingTest {
             listOf(
                 "session=s1; Path=/; Secure; HttpOnly; SameSite=Lax",
                 "remember_token=5|abc; Path=/; Secure; HttpOnly; SameSite=Lax",
-                "session=s2; Path=/; Domain=10.0.2.2; HttpOnly; SameSite=Lax",
+                // Host-only for the backend's host, even when the server named a domain.
+                "session=s2; Path=/; HttpOnly; SameSite=Lax",
             ),
             WebLoginRouting.cookieStrings(jar),
         )
@@ -146,6 +147,7 @@ class SessionWebViewTest {
     @Test
     fun theFlowHostsAreTheFourNamedOnes() {
         assertEquals(setOf("checkout.stripe.com", "billing.stripe.com", "twitter.com", "x.com"), SessionWebFlowHosts.ALL)
+        assertEquals(setOf("api.twitter.com", "api.x.com", "twitter.com", "x.com"), SessionWebFlowHosts.X_OAUTH)
     }
 
     @Test
@@ -197,7 +199,8 @@ class WebFlowTest {
     private val bookmarks = WebFlow.xBookmarksConnect(prod)
     private val admin = WebFlow.sessionPage("https://loore.org/admin", "Admin")
 
-    private fun WebFlow.next(url: String, isMainFrame: Boolean = true) = decide(url, isMainFrame, prod)
+    private fun WebFlow.next(url: String, isMainFrame: Boolean = true, environment: AppEnvironment = prod) =
+        decide(url, isMainFrame, environment)
 
     @Test
     fun theFlowsStartWhereTheDesignSays() {
@@ -229,6 +232,52 @@ class WebFlowTest {
             connect.next("https://loore.org/account?x_login=linked#x"),
         )
         assertEquals(WebFlow.Navigation.Finish("https://loore.org/import?x_connect=ok"), bookmarks.next("https://loore.org/import?x_connect=ok"))
+    }
+
+    /** Review of e87bbb2b: the web view shows no address, so a flow never shows another site's page. */
+    @Test
+    fun theXFlowsStayOnLooreAndXsOAuthHostsAndSendEverythingElseToTheBrowser() {
+        for (flow in listOf(signIn, connect, bookmarks)) {
+            for (url in listOf(
+                "https://api.twitter.com/oauth/authorize?oauth_token=t",
+                "https://api.x.com/oauth/authorize?oauth_token=t",
+                "https://twitter.com/i/oauth2/authorize?client_id=a&state=b",
+                "https://x.com/i/oauth2/authorize?client_id=a&state=b",
+                "https://X.com/i/flow/login",
+                "https://loore.org/auth/twitter",
+            )) {
+                assertEquals(url, WebFlow.Navigation.Allow, flow.next(url))
+            }
+            for (url in listOf(
+                "https://example.com/",
+                "https://help.x.com/en/rules-and-policies",
+                "https://mobile.twitter.com/login",
+                "https://www.x.com/",
+                "https://x.com.example.com/i/flow/login",
+                "https://notx.com/",
+                "https://appleid.apple.com/auth/authorize",
+                "https://accounts.google.com/o/oauth2/v2/auth",
+                "http://x.com/i/flow/login",
+                "http://api.twitter.com/oauth/authorize",
+                "https://loore.org@example.com/profile",
+                "https://example.com/?next=https://loore.org/profile",
+                "https://staging.loore.org/profile",
+                "https://checkout.stripe.com/c/pay/cs_test_a1",
+            )) {
+                assertEquals(url, WebFlow.Navigation.Leave(url), flow.next(url))
+            }
+        }
+        // Locally the backend and the frontend are the emulator's way to the Mac.
+        val local = AppEnvironment.LOCAL
+        val localSignIn = WebFlow.xSignIn(local)
+        assertEquals(WebFlow.Navigation.Allow, localSignIn.next("http://10.0.2.2:5010/auth/twitter", environment = local))
+        assertEquals(WebFlow.Navigation.Allow, localSignIn.next("http://10.0.2.2:3001/auth/twitter/authorized?oauth_token=t", environment = local))
+        assertEquals(WebFlow.Navigation.Finish("http://10.0.2.2:3001/profile"), localSignIn.next("http://10.0.2.2:3001/profile", environment = local))
+        assertEquals(
+            "the backend's FRONTEND_URL when it is not the app's",
+            WebFlow.Navigation.Leave("http://localhost:3001/profile"),
+            localSignIn.next("http://localhost:3001/profile", environment = local),
+        )
     }
 
     @Test

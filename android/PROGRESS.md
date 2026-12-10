@@ -292,6 +292,15 @@ Design §3.5 and §3.6; nothing of it was tried on an emulator or a phone yet.
   in the web view with "Done", no longer in Custom Tabs. It stays on the
   environment's hosts and the four flow hosts (Stripe checkout and billing,
   twitter.com, x.com, https only); any other site opens in Custom Tabs.
+- **Where the X flows may go** (review of e87bbb2b): the environment's
+  backend and frontend hosts, and X's OAuth hosts over https, exact hosts
+  only (`SessionWebFlowHosts.X_OAUTH`): `api.twitter.com` (flask-dance's
+  `oauth/authorize`, Sign in with X and Connect X), `api.x.com` (the same
+  page on X's domain), `twitter.com` (`X_AUTHORIZE_URL`, the bookmarks
+  connect) and `x.com` (X's own sign-in and where twitter.com continues). Any
+  other site opens in Custom Tabs and the flow stays open; the web view shows
+  no address, so it never shows another site's page. Frames inside X's pages
+  (a captcha) are not checked.
 - **Where it lives:** the rules in `:core` (`core/auth/WebFlow.kt`:
   `WebFlow.decide`, `WebLoginRouting`, `SessionWebView.leaves`,
   `SessionWebFlowHosts`; `AuthService.adoptWebLoginCookieHeader`;
@@ -301,20 +310,23 @@ Design §3.5 and §3.6; nothing of it was tried on an emulator or a phone yet.
   JavaScript interface, no file or content access, no geolocation, no
   second windows. Before a flow the cookie store is emptied; Connect X, the
   bookmarks connect and Admin then get the app's `session` and
-  `remember_token` for the backend URL, without an expiry (kept in memory
-  only). The end is detected in `shouldOverrideUrlLoading` (main frame,
+  `remember_token` for the backend URL, host-only (no `Domain`, so the web
+  view sends them to the backend's host and to no other) and without an
+  expiry (kept in memory only). The end is detected in `shouldOverrideUrlLoading` (main frame,
   server redirects included). Afterwards all cookies are removed (`flush()`
   once the removal is done), web storage is deleted, the cache and history
   cleared, and the web view destroyed. No URL is logged. Logout already
   cleared cookies and web storage (§3.6); it now flushes after the removal
   has finished instead of before.
-- **Tests:** 38 JVM tests (`WebFlowTest.kt`: routing, the session page's
-  hosts ported from `SessionWebViewTests`, the navigations, the cookie
-  header; `XAccountTest.kt`: the X row, Disconnect X and Connect X outcomes
-  ported from `FeaturePagesTests`, and Sign in with X's outcomes) and 6
-  Robolectric tests (`WebFlowShellTest.kt`: the cookie store before, during
-  and after each kind of flow, the re-attached web view, the sign-in
-  screen's button and sheet, the Account row and the Disconnect X question).
+- **Tests:** 39 JVM tests (`WebFlowTest.kt`: routing, the session page's
+  hosts ported from `SessionWebViewTests`, the navigations and the X flows'
+  hosts, the cookie header; `XAccountTest.kt`: the X row, Disconnect X and
+  Connect X outcomes ported from `FeaturePagesTests`, and Sign in with X's
+  outcomes) and 8 Robolectric tests (`WebFlowShellTest.kt`: the cookie store
+  before, during and after each kind of flow, the sign-in sent to the
+  backend's host only, the page's dialogs, the re-attached web view, the
+  sign-in screen's button and sheet, the Account row and the Disconnect X
+  question).
 
 **Decided while building (differences from the iPhone):**
 - A rotation keeps the page: the web view is kept for the sign-in session
@@ -326,14 +338,18 @@ Design §3.5 and §3.6; nothing of it was tried on an emulator or a phone yet.
   Done (the iPhone has the swipe back in Admin only).
 - Links with an app's scheme (`intent:`, `twitter:`, `mailto:`) are not
   loaded: a web view cannot open them.
-- A page's `alert` and `confirm` show Android's default dialogs (Admin asks
-  with `confirm()` before some actions). The iPhone's web view has no UI
-  delegate, so there `confirm()` answers false without asking.
+- A page's `alert`, `confirm` and `prompt` show nothing and `confirm()`
+  answers false, as on the iPhone, whose web views have no UI delegate
+  (decided in the review of e87bbb2b). So Admin's actions that ask
+  with `confirm()` first do nothing in the app, on both phones.
 - When the web view's page process ends (memory, a crash), the flow closes
   as Cancel would instead of the app ending with it.
 - A flow cut off by Android ending the process leaves X's cookies in the web
   view's store (on disk) until the next flow or sign-out empties it; the
-  iPhone's store lives in memory only.
+  iPhone's store lives in memory only. Decided in the review: no clearing at
+  launch (it would load the web view at every start).
+- The X flows stay on Loore's and X's OAuth hosts (above); the iPhone's
+  load any site.
 
 **Trying it against the local Docker stack:** the backend gives X
 `FRONTEND_URL` + `/auth/twitter/authorized` as the callback
@@ -388,6 +404,11 @@ Behaviours the iPhone app has too, kept the same on Android for now:
   `base_content` and becomes its newest version, and "Create Todo" after a
   failed first load saves without `base_revision` (finding 6). The history
   keeps the earlier version in each case.
+- The iPhone's X web views (Sign in with X in `WebLoginView`, Connect X and
+  the bookmarks connect in `CookieWebFlowSheet`) load any site: only the
+  frontend landing is stopped. Android keeps them on the environment's hosts
+  and X's OAuth hosts, any other site in the browser (review of e87bbb2b);
+  the iPhone is left as it is.
 
 ## Input kept across a tab switch and a configuration change (review 3, finding 1)
 

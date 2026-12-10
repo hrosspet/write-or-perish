@@ -46,6 +46,8 @@ import org.loore.core.state.AppEnvironment
 import org.loore.core.state.AppState
 import org.loore.core.state.InMemoryPrefs
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowJsResult
 
 /**
  * The web view shell of §3.5 under Robolectric: what goes into the web
@@ -126,6 +128,10 @@ class WebFlowShellTest {
 
         assertFalse(view.navigate("https://x.com/i/flow/login"))
         assertFalse("a frame is left alone", view.navigate("https://loore.org/account", mainFrame = false))
+        // Another site opens in the browser; the flow goes on.
+        assertTrue(view.navigate("https://example.com/terms"))
+        assertEquals(listOf("https://example.com/terms"), left)
+        assertFalse(session.ended)
         assertTrue(view.navigate("https://loore.org/account?x_login=linked#x"))
         assertEquals(listOf("https://loore.org/account?x_login=linked#x" to null), landings)
         assertTrue(session.ended)
@@ -145,6 +151,49 @@ class WebFlowShellTest {
         session.close()
         assertTrue(session.ended)
         assertNull(cookies.getCookie("https://loore.org"))
+    }
+
+    /** Only the backend's host gets the app's sign-in, even for a cookie the server set for a domain. */
+    @Test
+    fun theAppsSignInGoesToTheBackendsHostOnly() {
+        val domainCookie = StoredCookie("session", "app-session", "loore.org", isSecure = true, hostOnly = false).toCookie(sessionOnly = true)
+        val (session, _) = start(WebFlow.xConnect(prod), listOf(domainCookie))
+        assertEquals("session=app-session", cookies.getCookie("https://loore.org"))
+        assertNull(cookies.getCookie("https://staging.loore.org"))
+        assertNull(cookies.getCookie("https://x.com"))
+        assertNull(cookies.getCookie("https://api.twitter.com"))
+        session.close()
+    }
+
+    /** As on the iPhone: a page's dialogs show nothing and confirm() answers false; leaving a page goes ahead. */
+    @Test
+    fun aPagesDialogsShowNothingAndConfirmAnswersFalse() {
+        val (session, view) = start(WebFlow.sessionPage("https://loore.org/admin", "Admin"), appSignIn)
+        val chrome = view.webChromeClient!!
+        // Handled (true): the web view shows no dialog of its own. Cancelled: confirm() answers false.
+        val confirm = jsResult()
+        assertTrue(chrome.onJsConfirm(view, "https://loore.org/admin", "Delete?", confirm.first))
+        assertTrue(Shadow.extract<ShadowJsResult>(confirm.first).wasCancelled())
+        val alert = jsResult()
+        assertTrue(chrome.onJsAlert(view, "https://loore.org/admin", "Done", alert.first))
+        assertTrue(Shadow.extract<ShadowJsResult>(alert.first).wasCancelled())
+        val unload = jsResult()
+        assertTrue(chrome.onJsBeforeUnload(view, "https://loore.org/admin", "Leave?", unload.first))
+        assertFalse(Shadow.extract<ShadowJsResult>(unload.first).wasCancelled())
+        assertEquals("leaving the page goes ahead", true, unload.second())
+        session.close()
+    }
+
+    /** A `JsResult` (its constructor is the system's) and what the page was answered. */
+    private fun jsResult(): Pair<android.webkit.JsResult, () -> Boolean?> {
+        val receiverType = Class.forName("android.webkit.JsResult\$ResultReceiver")
+        var answer: Boolean? = null
+        val receiver = java.lang.reflect.Proxy.newProxyInstance(receiverType.classLoader, arrayOf(receiverType)) { _, method, args ->
+            if (method.name == "onJsResultComplete") answer = args[0].javaClass.getMethod("getResult").invoke(args[0]) as Boolean
+            null
+        }
+        val result = android.webkit.JsResult::class.java.getConstructor(receiverType).newInstance(receiver)
+        return result to { answer }
     }
 
     @Test
