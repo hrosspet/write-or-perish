@@ -3,10 +3,11 @@ two implementations.
 
 - ``GCSStorage``: a Google Cloud Storage bucket, optionally under a
   prefix. The lab writes to it and production reads from it, each with
-  its own credentials (docs/PREFILL-BUNDLES.md).
+  its own credentials; staging reads it with a read-only key of its own
+  (PREFILL_BUNDLE_KEY_B64; docs/PREFILL-BUNDLES.md).
 - ``LocalDirStorage``: a directory, for tests and local development.
 
-``storage_for(location)`` picks one from a location string:
+``storage_for(location, key_b64)`` picks one from a location string:
 ``gs://<bucket>[/<prefix>]`` or a directory path (``file://`` optional).
 An empty location gives None: nothing is read or written.
 
@@ -21,6 +22,8 @@ StorageError, raised within seconds: each call has a short timeout and no
 retries of the library's own (its default retry waits up to two
 minutes). The callers retry where it makes sense: a load's next run.
 """
+import base64
+import json
 import os
 import shutil
 import tempfile
@@ -30,6 +33,11 @@ import tempfile
 # from the lab.
 CALL_TIMEOUT_SECONDS = 10
 UPLOAD_TIMEOUT_SECONDS = 600
+
+# The setting that holds a key of the server's own for the bucket: the
+# base64 of a service-account key file (config.py). Error messages name
+# it, never its value.
+KEY_SETTING = "PREFILL_BUNDLE_KEY_B64"
 
 
 class StorageError(Exception):
@@ -146,17 +154,35 @@ class _Missing(Exception):
     """An object that does not exist (inside GCSStorage only)."""
 
 
+def _client_from_key(storage, key_b64):
+    """A client that signs in with the service-account key ``key_b64``
+    (the base64 of the key file; whitespace ignored), its project the
+    key's; None when the value is not such a key. It never raises: a
+    traceback would carry this frame, and the frame holds the key."""
+    try:
+        info = json.loads(base64.b64decode("".join(key_b64.split()),
+                                           validate=True))
+        if not isinstance(info, dict):
+            return None
+        return storage.Client.from_service_account_info(info)
+    except Exception:  # noqa: BLE001 - the caller names the setting
+        return None
+
+
 class GCSStorage(BundleStorage):
     """A bucket, optionally under a prefix. The client comes from the
-    environment's default credentials (the VM's service account), made on
-    first use inside the error handling, so importing this module needs no
-    network and no google-cloud-storage package, and missing credentials
-    are a StorageError like any other failure."""
+    environment's default credentials (the VM's service account), or,
+    when ``key_b64`` is given (PREFILL_BUNDLE_KEY_B64), from that
+    service-account key. It is made on first use inside the error
+    handling, so importing this module needs no network and no
+    google-cloud-storage package, and missing credentials or a key that
+    is not one are a StorageError like any other failure."""
 
-    def __init__(self, bucket, prefix="", client=None):
+    def __init__(self, bucket, prefix="", client=None, key_b64=None):
         self.bucket_name = bucket
         self.prefix = (prefix or "").strip("/")
         self._client = client
+        self._key_b64 = (key_b64 or "").strip() or None
 
     def _key(self, name):
         name = _clean(name)
@@ -172,14 +198,28 @@ class GCSStorage(BundleStorage):
         StorageError."""
         try:
             if self._client is None:
-                from google.cloud import storage
-                self._client = storage.Client()
+                self._client = self._make_client()
             return fn(self._client)
+        except StorageError:
+            raise
         except Exception as e:  # noqa: BLE001 - one error type for callers
             if self._not_found(e):
                 raise _Missing() from e
             raise StorageError(
                 f"storage call failed ({type(e).__name__})") from e
+
+    def _make_client(self):
+        """The machine's default credentials, or the key of its own the
+        server was given."""
+        from google.cloud import storage
+        if self._key_b64 is None:
+            return storage.Client()
+        client = _client_from_key(storage, self._key_b64)
+        if client is None:
+            raise StorageError(
+                f"{KEY_SETTING} is set but is not the base64 of a "
+                "service-account key file")
+        return client
 
     def _blob(self, client, name):
         return client.bucket(self.bucket_name).blob(self._key(name))
@@ -239,8 +279,11 @@ class GCSStorage(BundleStorage):
             yield name[cut:]
 
 
-def storage_for(location):
-    """The storage a location names, or None when it is empty."""
+def storage_for(location, key_b64=None):
+    """The storage a location names, or None when it is empty. A bucket
+    is read with ``key_b64`` (PREFILL_BUNDLE_KEY_B64) when it is set,
+    else with the machine's default credentials; a directory ignores
+    it."""
     location = (location or "").strip()
     if not location:
         return None
@@ -249,7 +292,7 @@ def storage_for(location):
         bucket, _, prefix = rest.partition("/")
         if not bucket:
             raise ValueError("a gs:// location needs a bucket name")
-        return GCSStorage(bucket, prefix)
+        return GCSStorage(bucket, prefix, key_b64=key_b64)
     if location.startswith("file://"):
         location = location[len("file://"):]
     return LocalDirStorage(location)
