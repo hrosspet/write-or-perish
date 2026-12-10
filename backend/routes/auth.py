@@ -535,6 +535,13 @@ def _finish_x_sign_in(user, new_account, invite, username):
     # someone else, an account not let in yet waits for the founder.
     from backend.utils.cohort import LINK_SESSION_KEY, note_link_sign_in
     note_link_sign_in(user, session.pop(LINK_SESSION_KEY, None))
+    # The first sign-in to an account prepared ahead of its owner while
+    # payments were off, with payments on now: it leaves "alpha" before
+    # its access is computed (#849, A.180; before the sign-in is recorded,
+    # which ends "nobody has signed in").
+    from backend.utils.prepared_accounts import leave_alpha
+    if leave_alpha(user):
+        db.session.commit()
     login_user(user, remember=True)
     # Record the sign-in itself, not only the app requests that follow:
     # "has anyone ever signed into this account" (a placeholder has not)

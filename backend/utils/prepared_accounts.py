@@ -105,6 +105,29 @@ def is_prepared(user):
                 and not is_blocked(user))
 
 
+def leave_alpha(user, config=None):
+    """With payments on, an approved account prepared ahead of its owner
+    that nobody has signed in to (is_prepared) and that is still on the
+    "alpha" plan it was made with while payments were off, with no alpha
+    testers' month and not an admin, moves to "free": an "alpha" plan is
+    access of its own, which such an account never had a person for
+    (#849, A.180). Asked when the founder adds an invitation for it, by
+    the alpha-month command, when an account is let in on "alpha" later
+    (subscriptions.convert_if_alpha), and at the first sign-in to it.
+    Does not commit. Returns True when it moved."""
+    from backend.utils.subscriptions import payments_enabled
+    if user is None or not payments_enabled(config):
+        return False
+    if (not user.approved or user.is_admin or user.plan != "alpha"
+            or user.alpha_free_granted_at is not None
+            or user.deleted_at is not None):
+        return False
+    if not is_prepared(user):
+        return False
+    user.plan = "free"
+    return True
+
+
 def holds_writing(user_id):
     """Whether the account holds anything the person wrote or kept:
     entries (an AI reply under them included), drafts, share drafts,

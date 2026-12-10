@@ -487,16 +487,19 @@ def prepare_invited_account(handle, x_lookup=False, payer_id=None):
         raise CohortError(f"@{user.username}'s account is blocked. Unblock "
                           "it in Users first.", 409,
                           code="cohort_account_blocked")
-    from backend.utils.prepared_accounts import is_prepared
+    from backend.utils.prepared_accounts import is_prepared, leave_alpha
     prepared = is_prepared(user)
     if not counts_as_approved(user):
         user.approved = True
         user.approved_at = datetime.utcnow()
         approved_by_hand(user)
-        if not prepared:
-            from backend.utils.subscriptions import convert_if_alpha
-            convert_if_alpha(user)
-        db.session.commit()
+        # Not the alpha testers' month for an account nobody used
+        # (convert_if_alpha asks leave_alpha itself).
+        from backend.utils.subscriptions import convert_if_alpha
+        convert_if_alpha(user)
+    # With payments on, an account nobody used leaves "alpha" now.
+    leave_alpha(user)
+    db.session.commit()
     return user, user.twitter_id, prepared
 
 
