@@ -162,7 +162,8 @@ def test_dead_refresh_grant_marks_revoked(app, monkeypatch):
 
 def test_revocation_notifies_user_with_reconnect_link(app, monkeypatch):
     """A parked account must not fail silently: the user gets one targeted
-    notification (deduped per unread) pointing at the Import page's X card."""
+    notification (deduped per unread) pointing at the X card under
+    References (on the Import page until 2026-12-10)."""
     uid = User.query.first().id
     _mk_account(uid)
 
@@ -175,7 +176,8 @@ def test_revocation_notifies_user_with_reconnect_link(app, monkeypatch):
         user_id=uid, type="x_disconnected").all()
     assert len(notices) == 1
     assert notices[0].status == "unread"
-    assert notices[0].link == "/import#x-bookmarks"
+    assert notices[0].link == "/references#x-bookmarks"
+    assert "reconnect on the References page" in notices[0].body
     assert "@tester" in notices[0].body
 
     # A second failing run (revoked accounts are skipped, but a stale

@@ -22,7 +22,7 @@ final class AppSignals {
         /// Saved references were added, edited or deleted: the References list refetches.
         case referencesChanged
         /// Disconnect X may have ended the X bookmarks connection (#815): the
-        /// Import page's X Bookmarks card reads its status again.
+        /// References page's X Bookmarks card reads its status again.
         case xBookmarksChanged
     }
 
@@ -328,7 +328,7 @@ final class AppState {
     /// After `DELETE /api/dashboard/x` (the web's `setUser({twitter_login:false, twitter_handle:null})`
     /// and its `reloadUser`, for the fields the Account page reads): the account no longer signs
     /// in with X, and it has an X bookmarks connection only when that was kept (#494). The
-    /// Import page's X Bookmarks card reads its status again (#815).
+    /// References page's X Bookmarks card reads its status again (#815).
     func markXDisconnected(bookmarkSync: DisconnectXAnswer.BookmarkSync?) {
         user?.twitterLogin = false
         user?.twitterHandle = nil

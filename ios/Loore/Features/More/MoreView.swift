@@ -24,9 +24,9 @@ struct MoreView: View {
                     .padding(.bottom, 20)
 
                 MenuGroup {
-                    MenuRow(title: "References") { app.open(.references) }
+                    MenuRow(title: "References") { app.open(.references(anchor: nil)) }
                         .accessibilityIdentifier("more.references")
-                    MenuRow(title: "Import data") { app.open(.importData(anchor: nil)) }
+                    MenuRow(title: "Import data") { app.open(.importData) }
                         .accessibilityIdentifier("more.import")
                 }
 

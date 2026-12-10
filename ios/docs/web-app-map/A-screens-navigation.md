@@ -49,7 +49,7 @@ Sentry initialises only when `REACT_APP_SENTRY_DSN` is set at build time (`sendD
 - **Sign in with X:** full-page navigation to `{BACKEND}/auth/login?next={returnUrl}` → X OAuth → backend redirects to `{FRONTEND_URL}{next}` (default `/dashboard`). Errors come back as `/login?error=x_try_again`.
 - **Magic link:** `POST {BACKEND}/auth/magic-link/send` JSON `{email, next_url}` (plain `fetch`, not axios) → email → `GET /auth/magic-link/verify?token=…` (backend) → redirect `{FRONTEND_URL}{next}` or `/login?error=invalid_or_expired|link_already_used|confirm_needs_account`. Link expires in 15 min.
 - **Connect X to an email account:** full-page link `{BACKEND}/auth/x/connect` → back to `/account?x_login={linked|cancelled|failed|other_x|taken|taken_placeholder}#x`.
-- **X bookmarks OAuth:** link `{BACKEND}/api/external/twitter/connect` → back to `/import?x_connect=ok|failed` (the frontend ignores the param).
+- **X bookmarks OAuth:** link `{BACKEND}/api/external/twitter/connect` → back to `/references?x_connect=ok|failed` (since 2026-12-10; the page opens "Add from other sources" at the X card and otherwise ignores the value).
 - **Logout:** plain `<a href="{BACKEND}/auth/logout">` (optional `?next=`), full page load.
 - Every axios request carries header `X-Timezone: <IANA tz>`.
 - Every `402 {"error":"monthly_spend_limit_reached","message"}` response dispatches `window` event `loore:spend-capped` → SpendCapBanner. The call site still sees the rejection.
@@ -83,7 +83,7 @@ Guards: **Public** = no session needed. **Session** = any logged-in user, approv
 | 17 | `/dashboard/:username` | `DashboardRedirect → /@:username` | — | redirect | legacy public dashboard |
 | 18 | `/prompts` | `PromptsPage` | Approved | SECONDARY (craft) | List of the user's system prompts |
 | 19 | `/prompts/:promptKey` | `PromptDetailPage` | Approved | SECONDARY (craft) | View/edit/version one prompt |
-| 20 | `/import` | `ImportPage` | Approved | SECONDARY | Import archives (zip) + external references (CA, X bookmarks, clipper tokens) |
+| 20 | `/import` | `ImportPage` | Approved | SECONDARY | Import the person's own writing (archives, documents); external references moved to `/references` on 2026-12-10 |
 | 21 | `/references` | `ReferencesPage` | Approved | SECONDARY | Saved external references (tweets, bookmarks, clips) |
 | 22 | `/references/:id` | `ReferenceDetailPage` | Approved | SECONDARY | One reference, full text, embeds |
 | 23 | `/ai-preferences` | `Navigate → /artifacts/ai_preferences` | — | redirect | legacy |
@@ -112,7 +112,8 @@ Server-side rendering note: the backend (`public_pages.py`) also serves `/`, `/l
 | `/voice` | `resume={llmNodeId}`, `parent={nodeId}` (`fresh=1` is sent by NodeDetail but unused) | resume = open in `processing` phase for that LLM node; parent = continue under a node |
 | `/artifacts` | `create=1` | opens the create form; param stripped |
 | `/account` | `x_login={outcome}`, hash `#email` `#x` `#model` `#craft` `#references` | outcome message then param stripped; hash scrolls to row |
-| `/import` | hash `#x-bookmarks`, `x_connect` (ignored) | scroll to X card |
+| `/import` | hash `#x-bookmarks`, `x_connect` | redirect to `/references#x-bookmarks` (old links, since 2026-12-10) |
+| `/references` | hash `#sources` `#x-bookmarks` `#pdf` `#clipper`, `x_connect` | open "Add from other sources" and scroll to the card |
 | `/confirm-email` | `token` | POSTed once |
 | `/landing` | `alpha=1` (set by backend redirect for unapproved HTML requests; unused by the client) | — |
 
@@ -186,7 +187,7 @@ Craft mode persistence: `PUT /dashboard/user {craft_mode}` → `setUser(res.data
 | Todo / Artifacts | `ArtifactsNav` bubble row (on Profile, Todo, Artifacts); "Actions taken" links in threads; Account "AI Preferences → View" |
 | Prompts | ⋮ (craft) Prompts; NodeDetail prompt-edit confirm dialog link |
 | Import | ⋮ Import data; Account "External references" helper link; WelcomePage import card (opens the picker in place) |
-| References | ⋮ References (first item, since 2026-12-09); "References" in the Log header; Import page "View references" button (only when something is imported), ReferenceDetail "All references", external search results |
+| References | ⋮ References (first item, since 2026-12-09); "References" in the Log header; the Import page's intro ("For things written by someone else, use References"), ReferenceDetail "All references", external search results |
 | Share | Home "Share" card (`share_v1_enabled`); Commons "Share →"; "Share page" link in thread actions |
 | Commons | NavBar Commons; Share "Commons →"; NodeDetail after deleting a public thread |
 | Account | ⋮ Account; ConfirmEmail "Back to your account"; X connect round trip |
@@ -295,15 +296,15 @@ Common page chrome for app pages: centered column, `max-width` 720px (Log, Refer
 - List: `GET /prompts/` → cards (title, dot if `default_updated`, "v{n} · {default|edited manually|reverted} · {date or 'default'}", preview). Subtitle "System prompts that power Loore's AI features".
 - Detail: "← All prompts", title, "● v{n} · {date}", history, banner "The default prompt has been updated." with **View new default** (`GET /prompts/{key}/default`), **Accept new default** (`POST /prompts/{key}/revert-to-default`), **Dismiss** (`POST /prompts/{key}/acknowledge-default`). Edit `PUT /prompts/{key} {content}` (error toast 10s). Versions `GET /prompts/{key}/versions[/{id}]`, revert `POST /prompts/{key}/revert/{id}`. "Prompt not found."
 
-#### Import `/import` — `pages/ImportPage.js` = `ImportData inline` + `ExternalImport`
-- "Import Data" (serif 1.4rem). Four file pickers (`.zip`): **Import Claude**, **Import ChatGPT** (both unzip client-side with JSZip and upload only `conversations.json`), **Import Markdown (e.g. Obsidian)**, **Import Tweets** (upload the whole zip). Flow per source: `POST /import/{…/}analyze` (multipart) → confirm modal (counts, tokens, import type, privacy/AI selectors) → `POST /import/{…/}confirm` → poll `GET /import/status/{taskId}` → "Import Finished" modal; "Previously Deleted Content" prompt. Stage labels "Extracting…", "Analyzing…", "Importing…".
-- "Import References": counts line; **View references** → `/references`; cards:
+#### Import `/import` — `pages/ImportPage.js` = intro + `ImportData inline` (own writing only since 2026-12-10)
+- "Import Data" (serif 1.4rem), then the intro "Bring in what you wrote elsewhere: notes, journals, documents you wrote, your tweets and your conversations with ChatGPT or Claude. Everything imported here becomes your entries, and Loore treats it as written by you (in imported conversations, the AI's replies stay AI replies). For things written by someone else, use [References]." A PDF goes in as the person's own (`whose_writing: mine`), with a line in the confirm step naming References for a PDF by someone else. Four file pickers (`.zip`): **Import Claude**, **Import ChatGPT** (both unzip client-side with JSZip and upload only `conversations.json`), **Import Markdown (e.g. Obsidian)**, **Import Tweets** (upload the whole zip). Flow per source: `POST /import/{…/}analyze` (multipart) → confirm modal (counts, tokens, import type, privacy/AI selectors) → `POST /import/{…/}confirm` → poll `GET /import/status/{taskId}` → "Import Finished" modal; "Previously Deleted Content" prompt. Stage labels "Extracting…", "Analyzing…", "Importing…".
+- Moved to References on 2026-12-10 ("Add from other sources", `ExternalImport` without its title, counts line and View references; plus the card "A PDF by someone else", `PdfReferenceUpload`). Cards:
   - Community Archive: "@username" + **Fetch tweets** → `POST /external/community-archive/fetch {username}`, then polls counts every 5s ×12.
   - X Bookmarks: states revoked / connected / configured / unconfigured; **Connect X** / **Reconnect X** (full-page `{BACKEND}/api/external/twitter/connect`), **Sync bookmarks** (`POST /external/twitter/sync`, polls `GET /external/twitter/status` + `GET /external/items?per_page=1` every 3s ×20). JSON import (`POST /external/bookmarks/import`) when unconfigured or craft.
   - Chrome clipper (only `external_content_enabled`): tokens list (`GET /external/tokens`), **Create token** (`POST /external/tokens {name:'Chrome clipper'}` → `NewTokenDialog`), Revoke (`DELETE /external/tokens/{id}`).
 
 #### References `/references`, `/references/:id` — `pages/ReferencesPage.js`, `ReferenceDetailPage.js`
-- List: header = the Log's `RecordsHeader` with "References" current and "Log" the link (magnifier aria "Search your references" → external search); `GET /external/items?sort=saved&page=&per_page=20` → `{items, has_more}`; cards reuse `Bubble` with `ReferenceFooter` and tag "{Read · }{source}"; kebab Open source / Delete (`DELETE /external/items/{id}`, toast "Reference deleted"). Empty "References are what you save from elsewhere: you can read and search them next to your own writing, and they stay out of your profile. On the [Import page] you can add tweets from the Community Archive, your X bookmarks and PDFs written by someone else[, and set up the Chrome clipper for web pages — only with `external_content_enabled`]."
+- List: header = the Log's `RecordsHeader` with "References" current and "Log" the link (magnifier aria "Search your references" → external search); `GET /external/items?sort=saved&page=&per_page=20` → `{items, has_more}`; cards reuse `Bubble` with `ReferenceFooter` and tag "{Read · }{source}"; kebab Open source / Delete (`DELETE /external/items/{id}`, toast "Reference deleted"). Under the header (since 2026-12-10) the intro "A reference is something written by someone else that you save here, such as a web page, a tweet or a PDF. You can read and search it next to your own writing (⌘K | Ctrl+K | the search icon above), and it stays out of your profile. For your own writing, use the [Import page].", then "Paste a link", then the collapsible "Add from other sources" (open when the list is empty or the address names one of its cards).
 - Detail: H2 "Reference" + "All references"; card with kebab (Open source, Edit → `NodeFormModal "Edit Reference"` + `ReferenceEditForm` → `PUT /external/items/{id} {title, content, regenerate_tts?}`, Delete); in the card (hairline border, no accent rail, since 2026-10-13): source line ("Tweet from the Community Archive"), byline, a page's title (serif), `MarkdownBody` in Newsreader (no tweet embed; a video's `YouTubeEmbed` with its description under "Show stored text"/"Hide stored text"), then `SpeakerIcon`, the link out ("Twitter ↗" / "Open page ↗" / "YouTube ↗"), ⊕/⊖ `ReferenceFeedback` (`POST /external/items/{id}/feedback`) and **Mark as read / Mark as unread** (`POST|DELETE /external/items/{id}/read`); under the card the stats line "Shown by Loore n× · last {date} · you read it {date} · edited {date}" or "Not yet shown by Loore in a conversation". Errors "This reference does not exist or was deleted." / "Error loading reference."
 
 #### Share `/share` — `pages/SharePage.js` (only `share_v1_enabled`)
@@ -534,7 +535,7 @@ Screens with no tests: Home, NodeDetail, Voice, Write, Profile, Todo, Artifacts,
 6. Search snippets are server-generated **HTML with `<mark>`**, injected raw.
 7. The page glow `rgba(196,149,106,0.06)` is the dark accent hard-coded in light mode too.
 8. Unapproved users get a ⋮ menu with only About + Logout, and cannot switch theme.
-9. Vestigial bits: `loore_profile_started` has listeners but no dispatcher; `?fresh=1` on `/voice` and `?x_connect=` on `/import` are ignored; the PermalinkRoute comment still says `/u/:username/:slug`.
+9. Vestigial bits: `loore_profile_started` has listeners but no dispatcher; `?fresh=1` on `/voice` is ignored, and `?x_connect=` on `/references` only opens the X card; the PermalinkRoute comment still says `/u/:username/:slug`.
 10. The Commons nav link and Share card are gated on `share_v1_enabled` (env flag AND user opt-in); Share and Commons render "Not available." for users without it.
 11. Read / "Relevant tweets" / SemanticNeighbors / keyword search are admin-only surfaces inside core screens.
 

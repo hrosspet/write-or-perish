@@ -96,7 +96,7 @@ test('the dialog tells a user with X connected that Loore removes its access the
   const note = screen.getByText(/removes\s+its access on X/);
   expect(note.textContent).toMatch(/If X still lists Loore afterwards, remove it\s+yourself: on X/);
   expect(note.textContent).toMatch(/on X, at once\. A restore brings back your saved bookmarks, not the connection/);
-  expect(note.textContent).toMatch(/connect X again on the Import page/);
+  expect(note.textContent).toMatch(/connect X again on the References page/);
   expect(note.textContent).toMatch(/Connected apps, choose Loore/);
 });
 

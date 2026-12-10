@@ -56,12 +56,31 @@ test('each page keeps its own search button', () => {
 });
 
 test('the References search button searches references', () => {
+  const platform = jest.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
   const onSearch = jest.fn();
   renderHeader('references', onSearch);
   const button = screen.getByRole('button', { name: 'Search your references' });
   expect(button).toHaveAttribute('title', 'Search your references (⌘K)');
   fireEvent.click(button);
   expect(onSearch).toHaveBeenCalledTimes(1);
+  platform.mockRestore();
+});
+
+test('the search button names the viewer\'s own shortcut, or none on touch', () => {
+  const platform = jest.spyOn(window.navigator, 'platform', 'get').mockReturnValue('Win32');
+  const { unmount } = render(
+    <MemoryRouter><RecordsHeader current="log" onSearchClick={jest.fn()} /></MemoryRouter>,
+  );
+  expect(screen.getByRole('button', { name: 'Search your entries' }))
+    .toHaveAttribute('title', 'Search your entries (Ctrl+K)');
+  unmount();
+  const before = window.matchMedia;
+  window.matchMedia = jest.fn().mockReturnValue({ matches: true });
+  render(<MemoryRouter><RecordsHeader current="log" onSearchClick={jest.fn()} /></MemoryRouter>);
+  expect(screen.getByRole('button', { name: 'Search your entries' }))
+    .toHaveAttribute('title', 'Search your entries');
+  window.matchMedia = before;
+  platform.mockRestore();
 });
 
 test('no search button without a handler', () => {

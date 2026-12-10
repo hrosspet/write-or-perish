@@ -850,7 +850,7 @@ def twitter_connect():
     # and the bookmarks it is for are not synced without the paid set.
     from backend.utils.subscriptions import ai_replies_allowed
     if not ai_replies_allowed(current_user):
-        return redirect(_frontend_url("/import?x_connect=failed"))
+        return redirect(_frontend_url("/references?x_connect=failed"))
 
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(
@@ -878,7 +878,7 @@ def twitter_callback():
     stash = session.pop("x_oauth", None)
     if (not stash or request.args.get("state") != stash["state"]
             or not request.args.get("code")):
-        return redirect(_frontend_url("/import?x_connect=failed"))
+        return redirect(_frontend_url("/references?x_connect=failed"))
 
     try:
         tokens = x_exchange_code(
@@ -903,7 +903,7 @@ def twitter_callback():
         status = getattr(getattr(exc, "response", None), "status_code", None)
         current_app.logger.exception(
             "X OAuth callback failed (status %s)", status)
-        return redirect(_frontend_url("/import?x_connect=failed"))
+        return redirect(_frontend_url("/references?x_connect=failed"))
 
     account = ExternalAccount.query.filter_by(
         user_id=current_user.id, provider="twitter").first()
@@ -937,7 +937,7 @@ def twitter_callback():
         cost_microdollars=X_USER_READ_COST_MICRODOLLARS,
     ))
     db.session.commit()
-    return redirect(_frontend_url("/import?x_connect=ok"))
+    return redirect(_frontend_url("/references?x_connect=ok"))
 
 
 @external_bp.route("/twitter/sync", methods=["POST"])

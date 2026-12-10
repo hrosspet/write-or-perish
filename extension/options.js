@@ -7,15 +7,17 @@ function show(text, cls) {
   el.className = cls || '';
 }
 
-function syncImportLink() {
-  $('importLink').href = `${$('baseUrl').value}/import`;
+// The token card is on the References page, under "Add from other
+// sources" (the Import page until 2026-12-10); #clipper opens it there.
+function syncReferencesLink() {
+  $('referencesLink').href = `${$('baseUrl').value}/references#clipper`;
 }
 
 async function load() {
   const s = await chrome.storage.local.get(DEFAULTS);
   $('baseUrl').value = s.baseUrl;
   $('token').value = s.token;
-  syncImportLink();
+  syncReferencesLink();
 }
 
 async function save() {
@@ -34,7 +36,7 @@ async function test() {
     const res = await fetch(`${baseUrl}/api/external/clip/status`, {
       headers: { Authorization: `Bearer ${token}` },
     });
-    if (res.status === 401) { show('Token rejected. Create a new one on the Import page.', 'err'); return; }
+    if (res.status === 401) { show('Token rejected. Create a new one on the References page.', 'err'); return; }
     if (!res.ok) { show(`Loore answered ${res.status}.`, 'err'); return; }
     const d = await res.json();
     const clips = (d.counts && d.counts.web_clip) || 0;
@@ -46,5 +48,5 @@ async function test() {
 
 $('save').addEventListener('click', save);
 $('test').addEventListener('click', test);
-$('baseUrl').addEventListener('change', syncImportLink);
+$('baseUrl').addEventListener('change', syncReferencesLink);
 load();

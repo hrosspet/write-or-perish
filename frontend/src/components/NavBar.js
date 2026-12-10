@@ -380,10 +380,10 @@ function NavBar({ onNewEntryClick }) {
               <div style={dropdownStyle}>
                 {user.approved && (
                   <>
-                    {/* References first: what the person saved from
-                        elsewhere, otherwise reachable only from the
-                        Import page (Peter, 2026-12-09: "make references
-                        more accessible for beta"; the bar has no room). */}
+                    {/* References first: what the person saved that
+                        someone else wrote (Peter, 2026-12-09: "make
+                        references more accessible for beta"; the bar has
+                        no room). Import data takes their own writing. */}
                     <Link
                       to="/references"
                       onClick={() => setOverflowOpen(false)}
