@@ -99,7 +99,11 @@ jobs:
 
       - name: Run backend tests (shard ${{ matrix.shard }} of 5)
         run: |
-          pytest $(python backend/scripts/ci_test_shard.py ${{ matrix.shard }} 5)
+          # The list on its own line: a failing script must fail the step,
+          # and an empty list must not let pytest run with no paths.
+          files=$(python backend/scripts/ci_test_shard.py ${{ matrix.shard }} 5)
+          test -n "$files"
+          pytest $files
 
   test-frontend:
     needs: changes

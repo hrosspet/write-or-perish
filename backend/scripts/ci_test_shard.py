@@ -2,7 +2,8 @@
 
     python backend/scripts/ci_test_shard.py N TOTAL
 
-lists, one path per line, the test files (backend/tests/**/test_*.py) of
+lists, one path per line in path order, the test files
+(backend/tests/**/test_*.py and *_test.py, as pytest collects them) of
 shard N of TOTAL (N from 1). The CI job runs
 `pytest $(python backend/scripts/ci_test_shard.py N TOTAL)`.
 
@@ -26,8 +27,13 @@ REPO_ROOT = TESTS_DIR.parent.parent
 _TEST_DEF = re.compile(r"^\s*(?:async\s+)?def\s+test_", re.MULTILINE)
 
 
+# pytest's default python_files (no pytest.ini or setup.cfg overrides it).
+PATTERNS = ("test_*.py", "*_test.py")
+
+
 def test_files(tests_dir=TESTS_DIR):
-    return sorted(tests_dir.rglob("test_*.py"))
+    found = {f for pattern in PATTERNS for f in tests_dir.rglob(pattern)}
+    return sorted(found)
 
 
 def weight(path):
