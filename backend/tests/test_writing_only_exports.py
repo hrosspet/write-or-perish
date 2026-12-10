@@ -359,7 +359,7 @@ def test_intentions_read_only_the_writing(app):
     alice, _base = _corpus()
     template, budget, chronological = it._template_and_params()
 
-    messages, export, _tokens = it._build_messages(
+    messages, export, _tokens, _read = it._build_messages(
         alice, template, budget or 100_000, chronological)
 
     _assert_writing_only(export)

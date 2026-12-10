@@ -1272,3 +1272,30 @@ def test_payments_on_the_sweep_needs_both_use_and_the_paid_set(
     assert _digest.sweep_external_digests() == {"status": "ok",
                                                 "submitted": 1}
     assert _sent_users(submitted) == [users['tester'].id]
+
+
+def test_an_item_of_a_batch_loore_cancelled_logs_no_failure(
+        app, monkeypatch):
+    """A batch Loore asked to cancel (its items carry the cancel mark,
+    user_purge.cancel_job_once, after "Delete all my content"): its end is
+    not logged as an error, and an item that never ran is no failure."""
+    from backend.utils.user_purge import CANCEL_MARK
+    user = User.query.first()
+    job = _pending_job(user, datetime.utcnow())
+    job.items = [dict(i, **{CANCEL_MARK: datetime.utcnow().isoformat()})
+                 for i in job.items]
+    _db.session.commit()
+    asked = []
+
+    def fake_collect(batch_ids, api_keys, **kw):
+        asked.append(kw)
+        return {}, {}, {}
+    monkeypatch.setattr(_digest, "batch_check_and_collect", fake_collect)
+    log = MagicMock()
+    monkeypatch.setattr(_digest, "logger", log)
+
+    assert _digest._collect_digest_batches() == {"collected": 1,
+                                                 "abandoned": 0}
+    assert asked == [{"cancelled": {"batch_x"}}]
+    assert not log.warning.called and not log.error.called
+    assert UserArtifact.latest_for(user.id, _digest.DIGEST_KIND) is None

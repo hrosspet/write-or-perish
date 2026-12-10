@@ -48,8 +48,12 @@ def wired(app, monkeypatch, tmp_path):  # noqa: F811
     import backend.routes.export_data as ed
     import backend.utils.llm_batch as lb
     import backend.tasks.recent_context as rc
-    monkeypatch.setattr(ed, "build_user_export_content",
-                        lambda user, **kw: f"EXPORT[{kw.get('max_tokens')}]")
+
+    def export(user, **kw):
+        text = f"EXPORT[{kw.get('max_tokens')}]"
+        return ({"content": text, "node_ids": set()}
+                if kw.get("return_metadata") else text)
+    monkeypatch.setattr(ed, "build_user_export_content", export)
     submitted = []
     # Keyed as llm_batch.batch_submit keys its batches: "anthropic", or
     # "openai:<api_model>".
@@ -847,3 +851,220 @@ def test_intentions_read_before_a_content_deletion_are_not_saved(
     assert UserArtifact.query.filter_by(user_id=uid,
                                         kind="intentions").count() == 0
     assert APICostLog.query.filter_by(user_id=uid).count() == 1
+
+
+# ── The account read again before the archive goes out ──────────────────
+# A sizing renders the whole archive and counts it at the provider, up to
+# MAX_SIZING_ROUNDS times, and a resubmit comes when the first batch ended:
+# the account is read again before each count, each submit and each sync
+# call. Each change is written as another request would write it (a Core
+# statement, so the run's loaded User object keeps the value it began
+# with).
+
+def _set_ai_none(user):
+    from backend.models import User
+    _db.session.execute(User.__table__.update()
+                        .where(User.__table__.c.id == user.id)
+                        .values(default_ai_usage="none"))
+
+
+def _switch_to_openai(user):
+    from backend.models import User
+    _db.session.execute(User.__table__.update()
+                        .where(User.__table__.c.id == user.id)
+                        .values(preferred_model="gpt-6.2-astra"))
+
+
+def _after_first_export(monkeypatch, action):
+    import backend.routes.export_data as ed
+    real = ed.build_user_export_content
+    done = []
+
+    def export(user, **kw):
+        out = real(user, **kw)
+        if not done:
+            done.append(1)
+            action()
+        return out
+    monkeypatch.setattr(ed, "build_user_export_content", export)
+
+
+@pytest.mark.parametrize("change", ["AI usage None", "provider"])
+@pytest.mark.parametrize("mode", ["batch", "sync"])
+def test_a_change_while_the_archive_is_read_sends_nothing(
+        app, wired, monkeypatch, change, mode):  # noqa: F811
+    """The change lands while the archive is read for the first count:
+    no count, no batch, no call."""
+    import backend.llm_providers as lp
+    u = _make_user(f"changing-{mode}")
+    _db.session.commit()
+    counted = []
+    monkeypatch.setattr(lp.LLMProvider, "count_tokens", staticmethod(
+        lambda model_id, messages, keys: counted.append(model_id) or 500_000))
+    _after_first_export(monkeypatch, lambda: (
+        _set_ai_none if change == "AI usage None" else _switch_to_openai)(u))
+
+    with pytest.raises(RuntimeError):
+        if mode == "batch":
+            it.start_infer_intentions_impl(u.id)
+        else:
+            it.run_infer_intentions_sync_impl(u.id)
+    assert counted == [] and wired == []
+
+
+def test_a_failed_item_is_not_resubmitted_once_the_account_is_off(
+        app, wired, monkeypatch):  # noqa: F811
+    """The first batch failed; the account was set to AI usage None while
+    it was out: no resubmit, the item gives up."""
+    u = _make_user("off-meanwhile")
+    _db.session.commit()
+    item = {"custom_id": f"int-u{u.id}", "user_id": u.id, "kind": "intentions",
+            "budget": 1_000_000, "resubmitted": False}
+    job = _job_for(item)
+    monkeypatch.setattr(it, "_failed_item_tokens",
+                        lambda pk, bid, cid, keys: (None, None))
+    _set_ai_none(u)
+
+    it.handle_failed_intentions_item(u, item, job, {})
+
+    assert wired == []
+    assert ProfileBatchJob.query.count() == 1
+    assert ProfileBatchJob.query.get(job.id).items[0]["gave_up"] is True
+
+
+@pytest.mark.parametrize("mode", ["batch", "sync"])
+def test_an_ordinary_run_makes_the_same_requests_as_before(
+        app, wired, monkeypatch, mode):  # noqa: F811
+    """No account change: the same token counts and the same request or
+    call as with the account not read again (the run before)."""
+    import backend.llm_providers as lp
+    sent = []
+    monkeypatch.setattr(lp.LLMProvider, "count_tokens", staticmethod(
+        lambda model_id, messages, keys: sent.append(
+            ("count", model_id, repr(messages))) or 500_000))
+    monkeypatch.setattr(lp.LLMProvider, "get_completion", staticmethod(
+        lambda model_id, messages, keys, **kw: sent.append(
+            ("call", model_id, repr(messages), repr(sorted(
+                (k, v) for k, v in kw.items() if k != "user_id"))))
+        or {"content": "INTENTIONS", "input_tokens": 10,
+            "output_tokens": 5, "total_tokens": 15}))
+
+    def run(name):
+        u = _make_user(name)
+        _db.session.commit()
+        del sent[:], wired[:]
+        if mode == "batch":
+            it.start_infer_intentions_impl(u.id)
+        else:
+            it.run_infer_intentions_sync_impl(u.id)
+        reqs = [dict(r, custom_id=None, user_id=None)
+                for batch in wired for rs in batch.values() for r in rs]
+        return list(sent), repr(reqs)
+
+    now = run("ordinary-now")
+    monkeypatch.setattr(it, "_stop_if_refused", lambda *a, **k: None)
+    before = run("ordinary-before")
+    assert now[0] and now == before
+
+
+# ── An entry changed after the archive was rendered ─────────────────────
+
+def _secret_entry(user):
+    from backend.models import Node
+    node = Node(user_id=user.id, human_owner_id=user.id, node_type="user",
+                privacy_level="private", ai_usage="chat", token_count=10)
+    node.set_content("SECRET ENTRY")
+    _db.session.add(node)
+    _db.session.commit()
+    return node
+
+
+def _entry_export(monkeypatch, node, after_render):
+    """The archive holds the entry while it may be read; ``after_render(n)``
+    runs after the n-th render (from 1)."""
+    import backend.routes.export_data as ed
+    from backend.models import Node
+    renders = []
+
+    def export(user, **kw):
+        readable = (_db.session.query(Node.ai_usage).filter(
+            Node.id == node.id, Node.deleted_at.is_(None)).scalar()
+            == "chat")
+        renders.append(readable)
+        text = "EXPORT" + (" SECRET ENTRY" if readable else "")
+        after_render(len(renders))
+        return {"content": text,
+                "node_ids": {node.id} if readable else set()}
+    monkeypatch.setattr(ed, "build_user_export_content", export)
+    return renders
+
+
+def _sends(monkeypatch, wired):
+    import backend.llm_providers as lp
+    sent = []
+    monkeypatch.setattr(lp.LLMProvider, "count_tokens", staticmethod(
+        lambda model_id, messages, keys: sent.append(repr(messages))
+        or 500_000))
+    monkeypatch.setattr(lp.LLMProvider, "get_completion", staticmethod(
+        lambda model_id, messages, keys, **kw: sent.append(repr(messages))
+        or {"content": "INTENTIONS", "input_tokens": 10,
+            "output_tokens": 5, "total_tokens": 15}))
+    return lambda: sent + [repr(r) for b in wired for rs in b.values()
+                           for r in rs]
+
+
+@pytest.mark.parametrize("how", ["AI usage None", "deleted"])
+@pytest.mark.parametrize("mode", ["batch", "sync"])
+def test_an_entry_changed_after_the_render_is_not_sent(
+        app, wired, monkeypatch, mode, how):  # noqa: F811
+    """An entry is marked None (or deleted) right after the archive was
+    rendered: the archive is rendered again without it, and neither the
+    count nor the batch request or the call carries its text."""
+    from datetime import datetime
+    from backend.models import Node
+    u = _make_user(f"entry-{mode}-{how[:3]}")
+    _db.session.commit()
+    node = _secret_entry(u)
+
+    def change(n):
+        if n == 1:
+            values = ({"ai_usage": "none"} if how == "AI usage None"
+                      else {"deleted_at": datetime.utcnow()})
+            _db.session.execute(Node.__table__.update()
+                                .where(Node.__table__.c.id == node.id)
+                                .values(**values))
+    renders = _entry_export(monkeypatch, node, change)
+    sent = _sends(monkeypatch, wired)
+
+    if mode == "batch":
+        it.start_infer_intentions_impl(u.id)
+    else:
+        it.run_infer_intentions_sync_impl(u.id)
+
+    assert renders[:2] == [True, False]
+    assert sent() and not any("SECRET" in s for s in sent())
+
+
+def test_entries_that_keep_changing_stop_the_run_unsent(
+        app, wired, monkeypatch):  # noqa: F811
+    """After ENTRY_RERENDERS renders again the run stops: nothing sent."""
+    from datetime import datetime, timedelta
+    from backend.models import Node
+    u = _make_user("entry-churn")
+    _db.session.commit()
+    node = _secret_entry(u)
+    import backend.routes.export_data as ed
+
+    def export(user, **kw):
+        # Reported as read, then deleted "later" each time.
+        _db.session.execute(Node.__table__.update()
+                            .where(Node.__table__.c.id == node.id)
+                            .values(deleted_at=datetime.utcnow()
+                                    + timedelta(minutes=1)))
+        return {"content": "EXPORT SECRET ENTRY", "node_ids": {node.id}}
+    monkeypatch.setattr(ed, "build_user_export_content", export)
+    sent = _sends(monkeypatch, wired)
+
+    with pytest.raises(RuntimeError, match="kept changing"):
+        it.start_infer_intentions_impl(u.id)
+    assert sent() == []

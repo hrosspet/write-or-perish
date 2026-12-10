@@ -883,11 +883,13 @@ def test_an_import_inside_the_chain_re_tips_under_an_edited_integration(app):
     assert user.profile_pending_merge_id == edit.id
 
 
-def test_a_merge_saved_as_none_keeps_the_pending_merge(app, monkeypatch):
+def test_a_merge_under_none_keeps_the_pending_merge(app, monkeypatch):
     """Review finding 4: the account is set to 'none' while the merge call
-    runs. The merge is saved 'none' (never a base), the pending merge is
-    kept and the run ends; once the account allows AI again, the next run
-    merges the user's version."""
+    runs. Nothing of the merge is saved (its cost is recorded, as the
+    window build's collector drops such a result; before, it was saved as
+    a 'none' version, never a base), the pending merge is kept and the run
+    ends; once the account allows AI again, the next run merges the
+    user's version."""
     import backend.tasks.exports as exports
     user = _user("noneswitch")
     _tip, integration = _finished_chain(user)
@@ -907,11 +909,13 @@ def test_a_merge_saved_as_none_keeps_the_pending_merge(app, monkeypatch):
         _db.session.commit()
         return "MERGED UNDER NONE"
     _stand_in(monkeypatch, exports, [], [0], [], merge_output=switch_to_none)
-    with pytest.raises(exports.ProfileBaseMoved):
+    from backend.models import APICostLog
+    costs = APICostLog.query.filter_by(user_id=user.id).count()
+    with pytest.raises(exports.ProfileRunStopped):
         exports._do_incremental_update(
             MagicMock(), user, "gpt-5.5", rebuilt.id, 200_000, 32_000, {})
-    hidden = UserProfile.query.filter_by(merged_profile_id=edit.id).one()
-    assert hidden.ai_usage == "none"
+    assert UserProfile.query.filter_by(merged_profile_id=edit.id).count() == 0
+    assert APICostLog.query.filter_by(user_id=user.id).count() == costs + 1
     assert User.query.get(user.id).profile_pending_merge_id == edit.id
 
     user.default_ai_usage = "chat"
