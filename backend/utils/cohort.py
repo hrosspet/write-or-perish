@@ -894,6 +894,10 @@ ACCOUNT_COLUMNS = {
     "billing_request.user_id": RECORD,
     "changelog_read_state.user_id": RECORD,
     "cohort_invitation.user_id": RECORD,
+    # An intentions run an admin or the letter screen started (A.167):
+    # ids, dates, counts, model ids and sentences; its list is a version
+    # of the intentions artifact (user_artifact above).
+    "intentions_run.user_id": RECORD,
     "referral.friend_id": RECORD,
     "user_notification.user_id": RECORD,
     "username_history.user_id": RECORD,
