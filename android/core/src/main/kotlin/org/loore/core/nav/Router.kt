@@ -74,6 +74,18 @@ class Router {
     /** Pushes [route] on the current tab, whatever tab it would open in by itself. */
     fun push(route: AppRoute) = setPath(_selectedTab.value, path(_selectedTab.value) + route)
 
+    /** The screen under the top of the current tab's stack, when it is a pushed one. */
+    val previousRoute: AppRoute?
+        get() = path(_selectedTab.value).let { if (it.size >= 2) it[it.size - 2] else null }
+
+    /** Replaces the last [old] in the current tab's stack with [new] (a page dropping its `awaitLLM`). */
+    fun replaceLast(old: AppRoute, new: AppRoute) {
+        val tab = _selectedTab.value
+        val path = path(tab)
+        val i = path.lastIndexOf(old)
+        if (i >= 0) setPath(tab, path.toMutableList().also { it[i] = new })
+    }
+
     /** Replaces the top of the current tab's stack; on a tab root, pushes. */
     fun replaceTop(route: AppRoute) {
         val tab = _selectedTab.value

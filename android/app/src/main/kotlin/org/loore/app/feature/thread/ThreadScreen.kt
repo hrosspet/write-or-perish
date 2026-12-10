@@ -82,7 +82,7 @@ fun ThreadScreen(model: ThreadModel, openNode: (Int) -> Unit, onLink: (String) -
     val c = Loore.colors
     var appearedBefore by rememberSaveable { mutableStateOf(false) }
     DisposableEffect(model) {
-        if (appearedBefore) model.reload() else model.start()
+        model.appeared(again = appearedBefore)
         appearedBefore = true
         onDispose { model.stop() }
     }

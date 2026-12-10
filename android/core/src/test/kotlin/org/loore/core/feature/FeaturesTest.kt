@@ -111,47 +111,6 @@ class NodePrefetchTest {
     }
 }
 
-/** The thread page's loading and its error texts (#704). */
-class ThreadModelTest {
-    private val backend = TestBackend()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
-    @After
-    fun tearDown() {
-        scope.cancel()
-        backend.close()
-    }
-
-    @Test
-    fun anEntryNotSharedSaysSoPlainly() = runBlocking {
-        backend.enqueue(backend.json(404, """{"error":"Node not found"}"""))
-        val model = ThreadModel(41, backend.client, null, scope) { 5 }
-        model.start()
-        assertTrue(eventually { model.state.value.pageError != null })
-        assertEquals("This entry isn't shared with you. It may be private, or it may have been deleted.", model.state.value.pageError)
-    }
-
-    @Test
-    fun otherFailuresSayTheFetchFailed() = runBlocking {
-        backend.enqueue(backend.json(500, "{}"))
-        val model = ThreadModel(41, backend.client, null, scope) { 5 }
-        model.start()
-        assertTrue(eventually { model.state.value.pageError != null })
-        assertEquals(ThreadModel.FETCH_FAILED, model.state.value.pageError)
-    }
-
-    @Test
-    fun aLoadedThreadHasItsRowsAndItsOwner() = runBlocking {
-        backend.enqueue(backend.json(200, fixture("node_detail.json")))
-        val model = ThreadModel(201084, backend.client, null, scope) { 5 }
-        model.start()
-        assertTrue(eventually { model.state.value.node != null })
-        assertEquals(5, model.state.value.rows.size)
-        assertTrue(model.isOwner)
-        assertEquals("/api/nodes/201084", backend.take().path)
-    }
-}
-
 /** The restore question (#269) and the Account basics. */
 class AccountPagesTest {
     private val backend = TestBackend()

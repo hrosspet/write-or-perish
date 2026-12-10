@@ -13,6 +13,7 @@ import org.loore.core.feature.SignInModel
 import org.loore.core.feature.ThreadModel
 import org.loore.core.nav.AppRoute
 import org.loore.core.nav.AppTab
+import org.loore.core.net.SseClient
 import org.loore.core.state.AppState
 
 /**
@@ -43,9 +44,12 @@ class SessionModels(val app: AppState) {
 
     private val threads = mutableMapOf<String, ThreadModel>()
 
+    /** Server-sent events (a reply being written). */
+    val sse = SseClient(app.api)
+
     /** The model of the thread page at [index] of [tab]'s stack: one per page, kept while the page is on the stack. */
-    fun thread(tab: AppTab, index: Int, id: Int): ThreadModel = threads.getOrPut("${tab.name}/$index/$id") {
-        ThreadModel(id, app.api, prefetch, scope, viewerId = { app.user.value?.id })
+    fun thread(tab: AppTab, index: Int, route: AppRoute.Thread): ThreadModel = threads.getOrPut("${tab.name}/$index/${route.id}") {
+        ThreadModel(route.id, route.awaitLLM, app, prefetch, scope, sse)
     }
 
     /** Drops the models of pages no longer on any stack. */

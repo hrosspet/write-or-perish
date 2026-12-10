@@ -1,106 +1,848 @@
 package org.loore.core.feature
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.loore.core.json.instant
+import org.loore.core.markdown.MarkdownEdits
+import org.loore.core.model.AIUsage
+import org.loore.core.model.AncestorNode
 import org.loore.core.model.ChildRow
+import org.loore.core.model.DeleteImpactResponse
+import org.loore.core.model.LLMRequestError
+import org.loore.core.model.LLMRequestResponse
+import org.loore.core.model.LLMStatus
+import org.loore.core.model.NodeDeleteResponse
 import org.loore.core.model.NodeDetail
+import org.loore.core.model.NodeType
+import org.loore.core.model.NodeUpdateResponse
 import org.loore.core.model.PrivacyLevel
+import org.loore.core.model.SharedThread
+import org.loore.core.model.TaskStatus
+import org.loore.core.model.ThreadLength
+import org.loore.core.model.TreeNode
+import org.loore.core.model.isAutoGenerateOff
+import org.loore.core.model.isSharedWithOthers
+import org.loore.core.model.isThreadTooLong
+import org.loore.core.nav.AppRoute
 import org.loore.core.net.ApiClient
 import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
 import org.loore.core.net.ApiRequest
+import org.loore.core.net.LLMStreamEvent
+import org.loore.core.net.Poller
+import org.loore.core.net.SseClient
+import org.loore.core.net.SseMessage
+import org.loore.core.state.AppState
+import org.loore.core.state.PrefKey
+import org.loore.core.text.JsText
+import java.time.Instant
+
+/** A node the kebab actions act on (focal, ancestor or reply). */
+data class NodeTarget(
+    val id: Int,
+    val content: String,
+    val privacy: PrivacyLevel?,
+    val aiUsage: AIUsage?,
+    val childCount: Int,
+    val hasChildren: Boolean,
+    val hasTTS: Boolean,
+    val hasPromptArtifact: Boolean,
+    /** Fetched through the X API: the editor offers no Train (#689). */
+    val trainRefused: Boolean = false,
+)
 
 /**
- * A thread page, read-only (the loading part of `ThreadModel.swift`): the
- * prefetched node or `GET /api/nodes/<id>`, its rows, and the page's error
- * texts. Writing, replies, pins, checklists and the AI parts come with the
- * full thread.
+ * One thread page (port of `ThreadModel.swift`, the web's `NodeDetail`):
+ * loading (the NodePrefetch hand-off, else `GET /api/nodes/<id>`), the
+ * owner's actions (reply, edit, delete, pin, checklists), AI replies
+ * (LLM Response, the automatic reply after an entry, watching a pending
+ * reply by polling `llm-status` and its stream) and long and shared threads.
+ * Each page on a stack has its own model, as the web remounts per node.
+ * Glean, Voice mode, quotes and tool approvals come in later pieces.
  */
 class ThreadModel(
     val nodeId: Int,
-    private val api: ApiClient,
+    private val initialAwaitLLM: Int?,
+    private val app: AppState,
     private val prefetch: NodePrefetch?,
     private val scope: CoroutineScope,
-    private val viewerId: () -> Int?,
+    private val sse: SseClient = SseClient(app.api),
 ) {
+    data class PromptDelete(val targetId: Int, val withDescendants: Boolean)
+
     data class State(
         val loading: Boolean = true,
         val node: NodeDetail? = null,
         val rows: List<ChildRow> = emptyList(),
+        /** Replaces the page, as on the web. */
         val pageError: String? = null,
+        val llmTaskNodeId: Int? = null,
+        val llmRequesting: Boolean = false,
+        val llmPollStatus: TaskStatus? = null,
+        val streamText: String = "",
+        /** The model the LLM Response picker shows. */
+        val selectedModel: String? = null,
+        /** The model the person picked in that picker on this page. */
+        val pickedModel: String? = null,
+        val pinLoading: Boolean = false,
+        /** The server's text from a refused reply request, shown in the form's limit state. */
+        val threadLimitMessage: String? = null,
+        val replyTarget: NodeTarget? = null,
+        val editTarget: NodeTarget? = null,
+        val deleteTarget: NodeTarget? = null,
+        val showPromptEditConfirm: Boolean = false,
+        val showEditForm: Boolean = false,
+        val pendingPromptDelete: PromptDelete? = null,
+        val deleteChecking: Boolean = false,
     )
 
-    private val _state = MutableStateFlow(State())
+    private val _state = MutableStateFlow(State(selectedModel = app.user.value?.preferredModel))
     val state: StateFlow<State> = _state.asStateFlow()
-    private var job: Job? = null
 
-    /** The first load; a node fetched before the page opened shows at once. */
-    fun start() {
-        if (_state.value.node != null || job?.isActive == true) return
-        val handoff = prefetch?.take(nodeId)
-        job = scope.launch {
-            val node = when (handoff) {
+    /** `loore_auto_generate` (default on); shared threads force it off without changing it. */
+    private val _autoGenerate = MutableStateFlow(app.prefs.bool(PrefKey.AUTO_GENERATE) ?: true)
+    val autoGenerate: StateFlow<Boolean> = _autoGenerate.asStateFlow()
+
+    fun setAutoGenerate(on: Boolean) {
+        _autoGenerate.value = on
+        app.prefs.setBool(PrefKey.AUTO_GENERATE, on)
+    }
+
+    private var started = false
+    private var awaitHandled = false
+    private var loadJob: Job? = null
+    private var pollJob: Job? = null
+    private var streamJob: Job? = null
+    private val checklistEdits = ContentEditQueue(scope)
+
+    val node: NodeDetail? get() = _state.value.node
+
+    private fun setNode(node: NodeDetail) {
+        _state.update { it.copy(node = node, rows = ChildRow.flatten(node.children, node.privacyLevel)) }
+    }
+
+    private fun patchNode(change: (NodeDetail) -> NodeDetail) {
+        val current = _state.value.node ?: return
+        setNode(change(current))
+    }
+
+    // Derived
+
+    private val me: Int? get() = app.user.value?.id
+
+    val isOwner: Boolean
+        get() {
+            val node = node ?: return false
+            val me = me ?: return false
+            return node.user?.id == me || (node.nodeType == NodeType.LLM && node.parentUserId == me)
+        }
+
+    fun ownedByMe(userId: Int?, parentUserId: Int?, nodeType: NodeType): Boolean {
+        val me = me ?: return false
+        return userId == me || (nodeType == NodeType.LLM && parentUserId == me)
+    }
+
+    val isLLMNode: Boolean get() = node?.let { it.isLLM || it.llmModel != null } ?: false
+
+    val isLLMPending: Boolean get() = isLLMNode && node?.llmTaskStatus?.isInFlight == true
+
+    /** A read waiting in a provider batch (`_batch` submitted/cancelling). */
+    val isBatchWait: Boolean
+        get() = node?.toolCallsMeta?.any { it.name == "_batch" && it.status in setOf("submitted", "cancelling") } ?: false
+
+    val isPublicThread: Boolean get() = node?.privacyLevel == PrivacyLevel.PUBLIC
+
+    /** Others can read the node a reply here answers: Loore never replies by itself (2026-11-12). */
+    val isSharedThread: Boolean get() = node?.privacyLevel.isSharedWithOthers
+
+    /** Shared threads force auto-generate off without touching the stored preference. */
+    fun autoGenerateActive(preference: Boolean): Boolean = if (isSharedThread) false else preference
+
+    val parentAncestor: AncestorNode? get() = node?.ancestors?.lastOrNull()
+
+    /** A gleaning: a render or picks, a batch, or a read prompt right above it. */
+    val isReadReply: Boolean
+        get() {
+            val node = node ?: return false
+            if (!isLLMNode) return false
+            return node.readReply ||
+                node.toolCallsMeta?.any { it.name in setOf("_batch", "_read", "_live") } == true ||
+                parentAncestor?.systemPrompt?.promptKey in setOf("read", "read_thread")
+        }
+
+    val threadRootIsSystemPrompt: Boolean
+        get() {
+            val node = node ?: return false
+            return node.ancestors.firstOrNull()?.systemPrompt?.isSystemPrompt ?: node.systemPrompt.isSystemPrompt
+        }
+    val threadRootId: Int? get() = node?.ancestors?.firstOrNull()?.id ?: node?.id
+    val threadRootIsPublic: Boolean
+        get() {
+            val node = node ?: return false
+            return (node.ancestors.firstOrNull()?.privacyLevel ?: node.privacyLevel) == PrivacyLevel.PUBLIC
+        }
+
+    /** "Only you see this reply": a private AI reply of the viewer's under a node others can read. */
+    fun showsPrivateReplyNote(n: TreeNode, parentPrivacy: PrivacyLevel?): Boolean = SharedThread.showsPrivateReplyNote(
+        isAIReply = n.nodeType == NodeType.LLM || n.llmModel != null,
+        owned = ownedByMe(n.userId, n.parentUserId, n.nodeType),
+        deleted = n.deleted || n.inaccessible, privacy = n.privacyLevel, parentPrivacy = parentPrivacy,
+    )
+
+    fun showsPrivateReplyNote(ancestorAt: Int): Boolean {
+        val ancestors = node?.ancestors ?: return false
+        if (ancestorAt !in ancestors.indices || ancestorAt == 0) return false
+        val n = ancestors[ancestorAt]
+        return SharedThread.showsPrivateReplyNote(
+            isAIReply = n.nodeType == NodeType.LLM || n.llmModel != null,
+            owned = ownedByMe(n.userId, n.parentUserId, n.nodeType),
+            deleted = n.deleted, privacy = n.privacyLevel, parentPrivacy = ancestors[ancestorAt - 1].privacyLevel,
+        )
+    }
+
+    val focalShowsPrivateReplyNote: Boolean
+        get() {
+            val node = node ?: return false
+            return isOwner && SharedThread.showsPrivateReplyNote(
+                isAIReply = isLLMNode, owned = true, privacy = node.privacyLevel, parentPrivacy = parentAncestor?.privacyLevel,
+            )
+        }
+
+    /**
+     * LLM Response: in craft mode, and in every shared thread, where it is the
+     * only way to a reply. Not where the thread is too long for another reply (#648).
+     */
+    fun showCraftBar(craftMode: Boolean, autoGenerate: Boolean): Boolean {
+        val node = node ?: return false
+        return isOwner && (craftMode || isSharedThread) && !autoGenerateActive(autoGenerate) &&
+            node.aiUsage != AIUsage.OFF && !isLLMPending && !atThreadLimit
+    }
+
+    // Long threads (#648)
+
+    /** How close the next AI reply here is to the thread's limit, for the owner. */
+    val threadLength: ThreadLength?
+        get() = if (!isOwner || isLLMPending) null else node?.threadLength
+
+    /** No AI reply here: LLM Response, Glean and the automatic reply are not offered; writing still works. */
+    val atThreadLimit: Boolean get() = isOwner && node?.threadLength == ThreadLength.LIMIT
+
+    val threadLimitText: String
+        get() = _state.value.threadLimitMessage ?: node?.threadLengthMessage ?: ThreadLength.LIMIT_TEXT
+
+    /** A reply request came back `thread_too_long`: the form switches to its limit state. */
+    fun threadReachedLimit(message: String?) {
+        _state.update { it.copy(threadLimitMessage = ThreadLength.message(message)) }
+        patchNode { it.copy(threadLength = ThreadLength.LIMIT) }
+    }
+
+    /** "Start a new thread": Text mode, the app's way to start one. */
+    fun startNewThread() = app.open(AppRoute.TextMode())
+
+    val tabTitle: String
+        get() {
+            val node = node ?: return "Loore"
+            if (isLLMPending) return if (isBatchWait) "Processing…" else if (isReadReply) "Gleaning…" else "Thinking…"
+            val first = JsText.trim(node.content).split("\n").first()
+            val line = JsText.prefix(TITLE_PREFIX.replaceFirst(first, ""), 120)
+            return line.ifEmpty { "Loore" }
+        }
+
+    // Model picker (#791)
+
+    /** The picker's row was chosen (not the default it fills in by itself). */
+    fun modelPicked(id: String) = _state.update { it.copy(selectedModel = id, pickedModel = id) }
+
+    /** The picker filled in the thread's model by itself. */
+    fun modelSuggested(id: String) = _state.update { it.copy(selectedModel = id) }
+
+    /** The model a reply asked for on this page names: the one picked here, while the picker still shows it. */
+    val requestModel: String?
+        get() {
+            val s = _state.value
+            return s.pickedModel?.takeIf { it == s.selectedModel }
+        }
+
+    // Loading
+
+    /** The first load (once), then the awaited reply. */
+    suspend fun start() {
+        if (started) return
+        started = true
+        load()
+        handleAwaitLLM()
+    }
+
+    /** The page appeared for the first time ([again] false) or again (back from another page). */
+    fun appeared(again: Boolean) {
+        if (loadJob?.isActive == true) return
+        loadJob = scope.launch { if (again && started) reload() else start() }
+    }
+
+    suspend fun load() {
+        _state.update { it.copy(loading = it.node == null) }
+        try {
+            val handoff = if (_state.value.node == null) prefetch?.take(nodeId) else null
+            val fetched = when (handoff) {
                 is NodePrefetch.Handoff.Arrived -> handoff.node
                 is NodePrefetch.Handoff.InFlight -> try {
                     handoff.request.await()
                 } catch (e: ApiError) {
-                    fail(e)
-                    return@launch
-                } catch (e: IllegalStateException) {
-                    null
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    null
+                    throw e
+                } catch (e: Exception) {
+                    if (e is CancellationException && !handoff.request.isCancelled) throw e
+                    fetch(app.api, nodeId)
                 }
-                null -> null
+                null -> fetch(app.api, nodeId)
             }
-            if (node != null) show(node) else load()
-        }
-    }
-
-    /** The page appears again (back from another page): read the node again. */
-    fun reload() {
-        if (job?.isActive == true) return
-        job = scope.launch { load() }
-    }
-
-    fun stop() {
-        job?.cancel()
-    }
-
-    private suspend fun load() {
-        try {
-            show(fetch(api, nodeId))
+            setNode(fetched)
+            _state.update { it.copy(pageError = null, loading = false) }
+            resumePendingIfNeeded()
         } catch (e: ApiError) {
-            if (!e.isCancelled) fail(e)
+            if (e.isCancelled) return
+            // A page already shown stays (a failed reload); a first load says why.
+            val shown = _state.value.node != null
+            _state.update { it.copy(loading = false, pageError = if (shown) it.pageError else pageError(e)) }
         }
     }
 
-    private fun show(node: NodeDetail) {
-        _state.value = State(loading = false, node = node, rows = ChildRow.flatten(node.children, node.privacyLevel))
+    suspend fun reload() = load()
+
+    // Moving to another node
+
+    /** Another node's page from this one: it opens once the node is in (NodePrefetch). */
+    fun openThread(id: Int, awaitLLM: Int?) {
+        val prefetch = prefetch
+        if (prefetch == null) app.open(AppRoute.Thread(id, awaitLLM)) else prefetch.openThread(id, app.router, app::open, awaitLLM)
     }
 
-    private fun fail(e: ApiError) {
-        // Keep a page already shown (a failed reload); a first load says why.
-        if (_state.value.node != null) return
-        _state.update { it.copy(loading = false, pageError = pageError(e)) }
+    /** The same, in place of this page (a failed reply, a deleted node). */
+    private fun replaceWithThread(id: Int) {
+        val prefetch = prefetch
+        if (prefetch == null) {
+            app.router.replaceTop(AppRoute.Thread(id))
+        } else {
+            prefetch.open(id, app.router) { app.router.replaceTop(AppRoute.Thread(id)) }
+        }
     }
 
-    /** The owner of the focal node, as the iPhone tells it (an AI reply's owner asked for it). */
-    val isOwner: Boolean
+    // Awaited replies (`?awaitLlm=`)
+
+    /** An entry that arrives with its reply pending goes on to the reply at once (#367). */
+    private fun handleAwaitLLM() {
+        if (awaitHandled) return
+        val awaitLLM = initialAwaitLLM ?: return
+        awaitHandled = true
+        if (awaitLLM == nodeId) {
+            track(awaitLLM)
+        } else {
+            app.router.replaceLast(AppRoute.Thread(nodeId, awaitLLM), AppRoute.Thread(nodeId, null))
+            openThread(awaitLLM, awaitLLM)
+        }
+    }
+
+    /** Opening a pending reply directly resumes watching it. */
+    private fun resumePendingIfNeeded() {
+        if (_state.value.llmTaskNodeId != null || !isLLMPending || node?.id != nodeId) {
+            startStreamIfNeeded()
+            return
+        }
+        track(nodeId)
+    }
+
+    private fun track(id: Int) {
+        _state.update { it.copy(llmTaskNodeId = id, llmPollStatus = null) }
+        startPolling(id)
+        startStreamIfNeeded()
+    }
+
+    // Polling and streaming
+
+    private fun startPolling(id: Int) {
+        pollJob?.cancel()
+        pollJob = scope.launch {
+            var batch = isBatchWait
+            while (isActive) {
+                var switchedToBatch = false
+                val options = if (batch) {
+                    Poller.Options(intervalMs = 15_000, maxDurationMs = 25L * 3600 * 1000)
+                } else {
+                    Poller.Options(intervalMs = 2_000, maxDurationMs = 30L * 60 * 1000)
+                }
+                val outcome = Poller.run(
+                    options,
+                    fetch = { app.api.get(ApiPath.llmStatus(id), poll = true, read = LLMStatus::from) },
+                    isTerminal = { status ->
+                        when {
+                            status.status?.isTerminal == true -> true
+                            status.stage == "batch" && !batch -> {
+                                switchedToBatch = true
+                                true
+                            }
+                            else -> false
+                        }
+                    },
+                    onUpdate = { status -> _state.update { it.copy(llmPollStatus = status.status) } },
+                )
+                if (outcome is Poller.Outcome.Finished) {
+                    val status = outcome.value
+                    if (switchedToBatch && status.status?.isTerminal != true) {
+                        if (id != nodeId) {
+                            // Hand the batch wait to the pending node itself.
+                            _state.update { it.copy(llmTaskNodeId = null) }
+                            openThread(id, null)
+                            return@launch
+                        }
+                        batch = true
+                        continue
+                    }
+                    finish(status, id)
+                }
+                return@launch
+            }
+        }
+    }
+
+    private fun startStreamIfNeeded() {
+        val node = node ?: return
+        if (streamJob != null) return
+        val streaming = (node.isLLM || node.llmModel != null) && node.llmTaskStatus?.isInFlight == true && !isBatchWait
+        if (!streaming) return
+        _state.update { it.copy(streamText = node.streamingContent ?: "") }
+        streamJob = scope.launch {
+            try {
+                sse.subscribe(ApiPath.sseLLMStream(node.id)).collect { message ->
+                    val event = (message as? SseMessage.Event)?.event ?: return@collect
+                    when (val e = LLMStreamEvent.from(event)) {
+                        is LLMStreamEvent.Snapshot -> _state.update { it.copy(streamText = e.text) }
+                        is LLMStreamEvent.Delta -> _state.update { it.copy(streamText = it.streamText + e.text) }
+                        else -> {}
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Polling stays the source of truth.
+            }
+        }
+    }
+
+    /** The page went away (another page pushed over it, or popped). A pending reply is picked up by the reload on return. */
+    fun stop() {
+        pollJob?.cancel()
+        pollJob = null
+        streamJob?.cancel()
+        streamJob = null
+        _state.update { it.copy(llmTaskNodeId = null) }
+    }
+
+    /** Completion, failure or cancellation of the tracked reply. */
+    private fun finish(data: LLMStatus, trackedId: Int) {
+        when (data.status) {
+            TaskStatus.COMPLETED -> {
+                val completedId = data.completedNodeId ?: trackedId
+                data.continuationNodeId?.let { next ->
+                    _state.update { it.copy(llmTaskNodeId = null) }
+                    openThread(next, next)
+                    return
+                }
+                if (completedId == nodeId) {
+                    patchNode {
+                        it.copy(
+                            content = data.content ?: it.content,
+                            toolCallsMeta = data.toolCallsMeta ?: it.toolCallsMeta,
+                            feedPicksCount = data.feedPicksCount ?: it.feedPicksCount,
+                            llmTaskStatus = TaskStatus.COMPLETED,
+                            // How long the thread is now (#648): shown on the turn it is reached.
+                            threadLength = data.threadLength,
+                            threadLengthMessage = data.threadLengthMessage,
+                        )
+                    }
+                    streamJob?.cancel()
+                    streamJob = null
+                } else {
+                    openThread(completedId, null)
+                }
+                _state.update { it.copy(llmTaskNodeId = null) }
+            }
+            TaskStatus.CANCELLED -> {
+                app.toasts.show(data.error ?: "Read cancelled", 8.0)
+                if (trackedId == nodeId) {
+                    patchNode {
+                        it.copy(
+                            content = data.content ?: it.content,
+                            toolCallsMeta = data.toolCallsMeta ?: it.toolCallsMeta,
+                            llmTaskError = data.error ?: it.llmTaskError,
+                            llmTaskStatus = TaskStatus.CANCELLED,
+                        )
+                    }
+                }
+                _state.update { it.copy(llmTaskNodeId = null) }
+            }
+            TaskStatus.FAILED -> {
+                // A reply refused for the thread's length (#648) is not a failure to toast.
+                if (!ThreadLength.isRefusal(data.errorCode)) {
+                    app.toasts.show(data.error ?: "Task failed", 8.0)
+                } else if (trackedId == nodeId && isReadReply) {
+                    // A Glean's refusal never counts as the thread's length (#717): the toast says why (#746).
+                    app.toasts.show(ThreadLength.message(data.error) ?: ThreadLength.LIMIT_TEXT, 8.0)
+                }
+                val parent = parentAncestor
+                if (trackedId == nodeId && parent != null && !parent.deleted) {
+                    // Back to the entry: pop when we came from it, else replace this dead node.
+                    if ((app.router.previousRoute as? AppRoute.Thread)?.id == parent.id) {
+                        app.router.pop()
+                    } else {
+                        replaceWithThread(parent.id)
+                    }
+                }
+                _state.update { it.copy(llmTaskNodeId = null) }
+            }
+            else -> _state.update { it.copy(llmTaskNodeId = null) }
+        }
+    }
+
+    // Requesting replies
+
+    /**
+     * `POST /api/nodes/<id>/llm`. [automatic]: the request auto-generate makes
+     * after an entry, which the server refuses under a node others can read.
+     */
+    suspend fun requestLLM(parentId: Int, automatic: Boolean = false): Int {
+        val body = buildJsonObject {
+            put("source_mode", "textmode")
+            requestModel?.let { put("model", it) }
+            if (automatic) put("auto_generate", true)
+        }
+        return app.api.post(ApiPath.nodeLLM(parentId), body, LLMRequestResponse::from).nodeId
+    }
+
+    fun handleLLMRequestError(error: Throwable) {
+        // The thread is too long for another reply (#648): the form says so instead of a toast.
+        if (error is ApiError && error.isThreadTooLong) {
+            threadReachedLimit(error.body?.error)
+            return
+        }
+        LLMRequestError.toastMessage(error)?.let { app.toasts.show(it, 8.0) }
+    }
+
+    /** LLM Response: the reply is watched on its own page (#367). */
+    fun llmResponsePressed() {
+        if (_state.value.llmRequesting || prefetch?.isPending?.value == true) return
+        _state.update { it.copy(llmRequesting = true) }
+        scope.launch {
+            try {
+                val newId = requestLLM(nodeId)
+                openThread(newId, newId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleLLMRequestError(e)
+            } finally {
+                _state.update { it.copy(llmRequesting = false) }
+            }
+        }
+    }
+
+    val chainAIUsages: List<AIUsage?>
         get() {
-            val node = _state.value.node ?: return false
-            val me = viewerId() ?: return false
-            return if (node.isLLM) node.parentUserId == me else node.user?.id == me
+            val node = node ?: return emptyList()
+            return listOf<AIUsage?>(node.aiUsage) + node.ancestors.map { it.aiUsage }
         }
+
+    /**
+     * Asks for a reply when auto-generate is on and the whole chain allows AI;
+     * otherwise turns auto-generate off with the web's toast. A public or
+     * circles entry gets no automatic reply, nor does one the server refuses
+     * as shared (null). Any other refusal is thrown, the thread's length included.
+     */
+    suspend fun tryAutoGenerate(parentId: Int, chainAIUsages: List<AIUsage?>, entryPrivacy: PrivacyLevel? = null): Int? {
+        if (!autoGenerateActive(_autoGenerate.value)) return null
+        if (entryPrivacy.isSharedWithOthers) return null
+        if (atThreadLimit) return null
+        if (!chainAIUsages.all { it?.allowsAI == true }) {
+            setAutoGenerate(false)
+            app.toasts.show(AUTO_GENERATE_TURNED_OFF, 8.0)
+            return null
+        }
+        return try {
+            requestLLM(parentId, automatic = true)
+        } catch (e: ApiError) {
+            if (e.isAutoGenerateOff) null else throw e
+        }
+    }
+
+    /**
+     * After the inline form's send. A long entry is saved as a chain of parts:
+     * the reply is asked under the last one (`tipId`), and the thread opens there.
+     */
+    suspend fun inlineReplySent(result: NodeFormResult) {
+        val newId = result.tipId ?: result.id ?: return
+        try {
+            val llmId = tryAutoGenerate(newId, chainAIUsages, result.privacy)
+            openThread(newId, llmId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            openThread(newId, null)
+            // This entry took the thread past the limit (#648): its page, opening now, shows it.
+            if (e is ApiError && e.isThreadTooLong) return
+            handleLLMRequestError(e)
+        }
+    }
+
+    // Pin
+
+    val canPin: Boolean get() = isOwner && node?.privacyLevel != PrivacyLevel.PRIVATE
+
+    val pinTitle: String
+        get() = when {
+            !isOwner -> "Only the owner can pin"
+            node?.privacyLevel == PrivacyLevel.PRIVATE -> "Cannot pin a private node"
+            node?.pinnedAt != null -> "Unpin from your public page"
+            else -> "Pin to the top of your public page"
+        }
+
+    fun togglePin() {
+        val node = node ?: return
+        if (_state.value.pinLoading || !canPin) return
+        _state.update { it.copy(pinLoading = true) }
+        scope.launch {
+            try {
+                if (node.pinnedAt != null) {
+                    app.api.send(ApiRequest("DELETE", ApiPath.pin(nodeId)))
+                    patchNode { it.copy(pinnedAt = null) }
+                } else {
+                    val at = app.api.post(ApiPath.pin(nodeId), null) { it.instant("pinned_at") }
+                    patchNode { it.copy(pinnedAt = at ?: Instant.now()) }
+                }
+            } catch (e: ApiError) {
+                // The web replaces the page with the error (a quirk kept for parity).
+                _state.update { it.copy(pageError = e.userMessage("Error toggling pin.")) }
+            } finally {
+                _state.update { it.copy(pinLoading = false) }
+            }
+        }
+    }
+
+    /** The speaker generated audio for the focal node: a later edit of its text asks about regenerating it. */
+    fun ttsGenerated() = patchNode { it.copy(hasTTS = true) }
+
+    // Checklists on the focal node (#795)
+
+    fun applyContentEdit(edit: (String) -> String, failure: (String) -> String) {
+        val id = nodeId
+        checklistEdits.apply(
+            edit,
+            ContentEditQueue.Target(
+                onScreen = { node?.content },
+                show = { text -> patchNode { it.copy(content = text) } },
+                save = { content, base ->
+                    app.api.put(ApiPath.node(id), buildJsonObject {
+                        put("content", content)
+                        put("base_content", base)
+                    }, NodeUpdateResponse::from)
+                },
+                notify = { app.toasts.show(it, 8.0) },
+                newerMessage = NEWER_ENTRY_MESSAGE,
+            ),
+            failure,
+        )
+    }
+
+    fun toggleCheckbox(itemText: String, checked: Boolean) {
+        if (node?.content.isNullOrEmpty()) return
+        applyContentEdit({ MarkdownEdits.toggleCheckbox(it, itemText, checked) }) { "Couldn't save change — reverted ($it)" }
+    }
+
+    fun insertTask(afterItemText: String, newText: String) {
+        if (node == null) return
+        applyContentEdit({ MarkdownEdits.insertItemAfter(it, afterItemText, newText) }) { "Couldn't add task — reverted ($it)" }
+    }
+
+    /** Resolves once the checklist saves have finished (tests). */
+    suspend fun checklistsSettled() = checklistEdits.settled()
+
+    /** The proposal card changed the content, already saved or reverted by it. */
+    fun setContent(content: String) = patchNode { it.copy(content = content) }
+
+    // Kebab targets
+
+    fun target(focal: NodeDetail) = NodeTarget(
+        focal.id, focal.content, focal.privacyLevel, focal.aiUsage, focal.childCount,
+        focal.childCount > 0 || focal.children.isNotEmpty(), focal.hasTTS, focal.systemPrompt.hasPromptArtifact,
+        focal.trainRefused,
+    )
+
+    fun target(n: AncestorNode) = NodeTarget(
+        n.id, n.content ?: "", n.privacyLevel, n.aiUsage, n.childCount, n.childCount > 0, false,
+        n.systemPrompt.hasPromptArtifact, n.trainRefused,
+    )
+
+    fun target(n: TreeNode) = NodeTarget(
+        n.id, n.content ?: "", n.privacyLevel, n.aiUsage, n.childCount, n.childCount > 0 || n.children.isNotEmpty(),
+        n.hasTTS, n.systemPrompt.hasPromptArtifact, n.trainRefused,
+    )
+
+    fun beginEdit(target: NodeTarget) = _state.update {
+        it.copy(
+            editTarget = target, replyTarget = null, deleteTarget = null,
+            showPromptEditConfirm = target.hasPromptArtifact, showEditForm = !target.hasPromptArtifact,
+        )
+    }
+
+    /** "Edit Text" in "Edit prompt for this thread only?". */
+    fun confirmPromptEdit() = _state.update { it.copy(showPromptEditConfirm = false, showEditForm = true) }
+
+    fun cancelEdit() = _state.update { it.copy(showPromptEditConfirm = false, showEditForm = false, editTarget = null) }
+
+    fun beginReply(target: NodeTarget) = _state.update { it.copy(replyTarget = target, editTarget = null, deleteTarget = null) }
+
+    fun cancelReply() = _state.update { it.copy(replyTarget = null) }
+
+    fun beginDelete(target: NodeTarget) = _state.update { it.copy(deleteTarget = target, replyTarget = null, editTarget = null) }
+
+    fun cancelDelete() = _state.update { it.copy(deleteTarget = null, pendingPromptDelete = null) }
+
+    /** A reply sent from the Reply sheet: its page opens. */
+    fun replySent(result: NodeFormResult) {
+        _state.update { it.copy(replyTarget = null) }
+        result.id?.let { openThread(it, null) }
+    }
+
+    // Edit
+
+    suspend fun editSaved(result: NodeFormResult) {
+        val node = node ?: return
+        val wasFocal = _state.value.editTarget?.id == node.id
+        _state.update { it.copy(showEditForm = false, editTarget = null) }
+        if (result.descendantsUpdated > 0) {
+            val n = result.descendantsUpdated
+            app.toasts.show("Applied to $n repl${if (n == 1) "y" else "ies"} too")
+        }
+        keptFromTrainRepliesNote(result.keptFromTrain)?.let { app.toasts.show(it) }
+        if (!wasFocal) {
+            reload()
+            return
+        }
+        val edited = result.editedNode
+        if (result.descendantsUpdated > 0) {
+            load()
+        } else if (edited != null) {
+            patchNode {
+                it.copy(
+                    content = edited.content, privacyLevel = edited.privacyLevel, aiUsage = edited.aiUsage,
+                    updatedAt = edited.updatedAt, pinnedAt = edited.pinnedAt, hasTTS = edited.hasTTS,
+                    permalink = edited.permalink, systemPrompt = edited.systemPrompt,
+                )
+            }
+        }
+        val updated = this.node ?: return
+        if (updated.isLLM || updated.llmModel != null) return
+        try {
+            tryAutoGenerate(updated.id, chainAIUsages, updated.privacyLevel)?.let { openThread(it, it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The edit is saved. An edit that made the thread too long switches this page's form to the limit (#747).
+            handleLLMRequestError(e)
+        }
+    }
+
+    // Delete
+
+    /** The dialog stays up while the orphaned-prompt check runs, so the follow-up replaces it in place. */
+    fun confirmDelete(withDescendants: Boolean) {
+        val target = _state.value.deleteTarget ?: return
+        if (_state.value.deleteChecking) return
+        if (!threadRootIsSystemPrompt || target.id == threadRootId) {
+            _state.update { it.copy(deleteTarget = null) }
+            performDelete(target.id, withDescendants, includePrompt = false)
+            return
+        }
+        _state.update { it.copy(deleteChecking = true) }
+        scope.launch {
+            val impact = try {
+                app.api.get(ApiPath.deleteImpact(target.id), listOf("delete_descendants" to "$withDescendants"),
+                    read = DeleteImpactResponse::from)
+            } catch (e: ApiError) {
+                null
+            }
+            _state.update { it.copy(deleteChecking = false, deleteTarget = null) }
+            if (impact?.orphanedSystemPromptId != null) {
+                _state.update { it.copy(pendingPromptDelete = PromptDelete(target.id, withDescendants)) }
+            } else {
+                performDelete(target.id, withDescendants, includePrompt = false)
+            }
+        }
+    }
+
+    fun confirmPromptDelete(includePrompt: Boolean) {
+        val pending = _state.value.pendingPromptDelete ?: return
+        _state.update { it.copy(pendingPromptDelete = null) }
+        performDelete(pending.targetId, pending.withDescendants, includePrompt)
+    }
+
+    private fun performDelete(targetId: Int, withDescendants: Boolean, includePrompt: Boolean) {
+        val node = node ?: return
+        val wasFocal = targetId == node.id
+        scope.launch {
+            val answer = try {
+                app.api.delete(
+                    ApiPath.node(targetId),
+                    listOf("delete_descendants" to "$withDescendants", "delete_orphaned_prompt" to "$includePrompt"),
+                    NodeDeleteResponse::from,
+                )
+            } catch (e: ApiError) {
+                _state.update { it.copy(pageError = "Error deleting node.") }
+                return@launch
+            }
+            val n = answer.scheduled ?: 1
+            app.toasts.show("Deleted $n node${if (n == 1) "" else "s"}")
+            app.signals.postLogChanged()
+            fun leaveThread(isPublic: Boolean) {
+                app.router.popToRoot()
+                app.open(if (isPublic && app.user.value?.shareV1Enabled == true) AppRoute.Commons else AppRoute.Log)
+            }
+            if ((answer.orphanedPromptDeleted ?: 0) != 0) {
+                leaveThread(threadRootIsPublic)
+                return@launch
+            }
+            val ancestorIdx = if (!wasFocal && withDescendants) node.ancestors.indexOfFirst { it.id == targetId }.takeIf { it >= 0 } else null
+            if (!wasFocal && ancestorIdx == null) {
+                reload()
+                return@launch
+            }
+            val upper = ancestorIdx ?: node.ancestors.size
+            val alive = node.ancestors.take(upper).lastOrNull { !it.deleted }
+            if (alive != null) {
+                replaceWithThread(alive.id)
+                return@launch
+            }
+            leaveThread(node.privacyLevel == PrivacyLevel.PUBLIC)
+        }
+    }
 
     companion object {
         const val NOT_SHARED = "This entry isn't shared with you. It may be private, or it may have been deleted."
         const val FETCH_FAILED = "Error fetching node details."
+        const val AUTO_GENERATE_TURNED_OFF = "Turning off auto-generate. AI usage on some nodes is turned off."
+
+        /** A tick or "+" refused because the entry changed elsewhere (#795). */
+        const val NEWER_ENTRY_MESSAGE =
+            "There's a newer version of this entry, so your change wasn't saved. Go back and open it again before continuing."
+
+        private val TITLE_PREFIX = Regex("^(?:[#>]|${JsText.WS})+")
 
         /** 404 or 403: not shared (#704); anything else: the fetch failed. */
         fun pageError(e: ApiError): String = if (e.status == 404 || e.status == 403) NOT_SHARED else FETCH_FAILED
@@ -117,6 +859,13 @@ class ThreadModel(
         }
 
         /** Whether the thread is shared (its privacy is not private). */
-        fun isShared(privacy: PrivacyLevel): Boolean = privacy != PrivacyLevel.PRIVATE
+        fun isShared(privacy: PrivacyLevel): Boolean = privacy.isSharedWithOthers
+
+        /** The toast after "apply to my replies" left replies off Train (web `keptFromTrainRepliesNote`, #689). */
+        fun keptFromTrainRepliesNote(count: Int): String? =
+            if (count <= 0) null else "$count ${if (count == 1) "reply stays" else "replies stay"} at Chat. $TRAIN_REFUSED_MESSAGE"
+
+        /** The server's words when it refuses Train (backend `TRAIN_REFUSED_MESSAGE`). */
+        const val TRAIN_REFUSED_MESSAGE = "Posts fetched from X can't be used for training, under X's rules for developers."
     }
 }

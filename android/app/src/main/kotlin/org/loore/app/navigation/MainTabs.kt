@@ -199,7 +199,7 @@ private fun RouteScreen(route: AppRoute, tab: AppTab, index: Int, container: App
         is AppRoute.Account -> AccountRoute(container)
         AppRoute.Log -> LogScreen(app, models.log, onOpenNode = models::openThread)
         is AppRoute.Thread -> ThreadScreen(
-            models.thread(tab, index, route.id),
+            models.thread(tab, index, route),
             openNode = models::openThread,
             onLink = { openLink(app, models, it) },
             severalGleanSources = app.capabilities.choosesGleanSource,
