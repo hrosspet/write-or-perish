@@ -1,6 +1,7 @@
-"""The daily check of the locked Python packages against published
-advisories (backend/utils/dependency_check.py): it reports by email and
-in the terminal, never on GitHub.
+"""The daily check of the locked Python packages and the web app's locked
+packages against published advisories (backend/utils/dependency_check.py,
+backend/utils/npm_lock.py): it reports by email and in the terminal,
+never on GitHub.
 
 OSV is a stand-in (FakeOSV): no test connects outside this machine
 (network_guard). The packages and advisory ids are made up. Time is
@@ -8,6 +9,7 @@ passed in; the state of the last email is kept in this process (the
 config has TESTING) or in a FakeRedis.
 """
 import ast
+import json
 import os
 import pathlib
 import subprocess
@@ -21,6 +23,7 @@ from flask import Flask
 
 from backend.tests.fake_redis import FakeRedis
 from backend.utils import dependency_check as dc
+from backend.utils import npm_lock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DAY = 24 * 3600
@@ -57,6 +60,70 @@ alpha-pkg>=1.0,<1.1
 beta-pkg
 """
 
+# The web app: its own dependencies, the build tool, and a dev tool.
+PACKAGE_JSON = {
+    "name": "frontend", "version": "0.1.0", "private": True,
+    "dependencies": {"app-lib": "^1.0.0", "react-scripts": "5.0.1",
+                     "shared-dep": "^2.0.0"},
+    "devDependencies": {"dev-tool": "^1.0.0"},
+}
+
+
+def _pkg(version, **kw):
+    entry = {"version": version,
+             "resolved": f"https://registry.npmjs.org/x/-/x-{version}.tgz"}
+    entry.update(kw)
+    return entry
+
+
+WEB_LOCK = {
+    "name": "frontend", "version": "0.1.0", "lockfileVersion": 3,
+    "requires": True,
+    "packages": {
+        "": {"name": "frontend", "version": "0.1.0",
+             "dependencies": PACKAGE_JSON["dependencies"],
+             "devDependencies": PACKAGE_JSON["devDependencies"]},
+        # An app dependency; it needs util-x 1.x (its own nested copy), a
+        # scoped package, an alias, and names the build tool as a peer.
+        "node_modules/app-lib": _pkg("1.0.0", dependencies={
+            "util-x": "^1.0.0", "string-width-cjs": "npm:string-width@^4",
+            "not-installed": "^1.0.0"},
+            peerDependencies={"react-scripts": "*"}),
+        "node_modules/app-lib/node_modules/util-x": _pkg(
+            "1.5.0", dependencies={"@scope/helper": "^3.0.0"}),
+        # Found from the nested util-x by walking up to the top folder.
+        "node_modules/@scope/helper": _pkg("3.1.0"),
+        "node_modules/string-width-cjs": _pkg("4.2.3", name="string-width"),
+        # The build tool and what only it brings in.
+        "node_modules/react-scripts": _pkg("5.0.1", dependencies={
+            "util-x": "^0.9.0", "shared-dep": "^2.0.0",
+            "build-only": "^1.0.0"},
+            optionalDependencies={"fsevents": "^2.3.2"}),
+        "node_modules/util-x": _pkg("0.9.0"),
+        "node_modules/build-only": _pkg("1.0.0", dependencies={
+            "deep-build": "^1.0.0"}),
+        "node_modules/build-only/node_modules/deep-build": _pkg("1.0.0"),
+        "node_modules/fsevents": _pkg("2.3.3", optional=True,
+                                      os=["darwin"]),
+        # Both the app and the build tool use it: it ships.
+        "node_modules/shared-dep": _pkg("2.0.0"),
+        "node_modules/dev-tool": _pkg("1.0.0", dev=True),
+        # Not registry packages: left out.
+        "node_modules/linked": {"resolved": "../somewhere", "link": True},
+        "node_modules/from-git": {
+            "version": "1.0.0",
+            "resolved": "git+ssh://git@example.com/x/from-git.git#abc"},
+        "node_modules/build-only/node_modules/bundled": {"inBundle": True},
+    },
+}
+
+SHIPPED = [("@scope/helper", "3.1.0"), ("app-lib", "1.0.0"),
+           ("shared-dep", "2.0.0"), ("string-width", "4.2.3"),
+           ("util-x", "1.5.0")]
+BUILD = [("build-only", "1.0.0"), ("deep-build", "1.0.0"),
+         ("dev-tool", "1.0.0"), ("fsevents", "2.3.3"),
+         ("react-scripts", "5.0.1"), ("util-x", "0.9.0")]
+
 
 def cfg(**kw):
     c = {"TESTING": True, "DEPENDENCY_CHECK_ENABLED": True,
@@ -79,30 +146,46 @@ class FakeResponse:
 
 class FakeOSV:
     """OSV's querybatch and vulns endpoints. *vulns*: {(name, version):
-    [id, ...]}; *records*: {id: record} (a default record otherwise);
-    *fail*: an exception every request raises."""
+    [id, ...]} of PyPI, *npm* the same of npm; *records*: {id: record} (a
+    default record otherwise); *fail*: an exception every request raises;
+    *fail_ecosystem*: the ecosystem whose querybatch requests fail."""
 
     def __init__(self, vulns=None, records=None, fail=None, status=200,
-                 detail_fail=None):
+                 detail_fail=None, npm=None, fail_ecosystem=None):
         self.vulns = dict(vulns or {})
+        self.npm = dict(npm or {})
         self.records = dict(records or {})
         self.fail = fail
         self.status = status
         self.detail_fail = detail_fail
+        self.fail_ecosystem = fail_ecosystem
         self.posts = []
         self.gets = []
+
+    def posts_for(self, ecosystem):
+        return [p for p in self.posts
+                if p[1]["queries"][0]["package"]["ecosystem"] == ecosystem]
 
     def post(self, url, json=None, timeout=None):
         self.posts.append((url, json, timeout))
         assert timeout, "every request has a timeout"
+        ecosystems = {q["package"]["ecosystem"] for q in json["queries"]}
+        assert ecosystems in ({"PyPI"}, {"npm"}), ecosystems
         if self.fail:
             raise self.fail
+        if self.fail_ecosystem in ecosystems:
+            import requests
+            raise requests.ConnectionError("no route")
         if self.status != 200:
             return FakeResponse(self.status, {})
         results = []
         for q in json["queries"]:
-            assert q["package"]["ecosystem"] == "PyPI"
-            ids = self.vulns.get((q["package"]["name"], q["version"]), [])
+            # Nothing but a public name and version is sent.
+            assert set(q) <= {"package", "version", "page_token"}
+            assert set(q["package"]) == {"name", "ecosystem"}
+            table = self.vulns if q["package"]["ecosystem"] == "PyPI" \
+                else self.npm
+            ids = table.get((q["package"]["name"], q["version"]), [])
             results.append({"vulns": [{"id": i, "modified": "2026-11-01"}
                                       for i in ids]} if ids else {})
         return FakeResponse(200, {"results": results})
@@ -130,12 +213,20 @@ def clean_state():
 
 
 @pytest.fixture
-def lock(tmp_path):
+def lock(tmp_path, monkeypatch):
     path = tmp_path / "requirements.lock.txt"
     path.write_text(LOCK)
     req = tmp_path / "requirements.txt"
     req.write_text(REQUIREMENTS)
-    return {"lock_path": path, "requirements_path": req}
+    package = tmp_path / "package.json"
+    package.write_text(json.dumps(PACKAGE_JSON))
+    web_lock = tmp_path / "package-lock.json"
+    web_lock.write_text(json.dumps(WEB_LOCK))
+    # The CLI reads the web app's files from their default places.
+    monkeypatch.setattr(npm_lock, "WEB_PACKAGE", package)
+    monkeypatch.setattr(npm_lock, "WEB_LOCK", web_lock)
+    return {"lock_path": path, "requirements_path": req,
+            "web_package_path": package, "web_lock_path": web_lock}
 
 
 def run(lock, osv, send, now, config=None):
@@ -225,9 +316,16 @@ def test_the_switch_defaults_to_on():
 def test_nothing_found_sends_nothing(lock):
     osv, send = FakeOSV(), MagicMock()
     result = run(lock, osv, send, 0)
-    assert result == {"status": "ok", "checked": 5, "skipped": 1,
-                      "findings": 0, "emailed": None}
-    assert len(osv.posts) == 1 and not osv.gets
+    assert result == {
+        "status": "ok", "emailed": None,
+        "python": {"status": "ok", "checked": 5, "skipped": 1,
+                   "findings": 0},
+        "web": {"status": "ok", "checked": 5, "build_checked": 6,
+                "findings": 0, "build_advisories": 0, "build_packages": 0}}
+    # One request per part, no details.
+    assert len(osv.posts_for("PyPI")) == 1
+    assert len(osv.posts_for("npm")) == 1
+    assert not osv.gets
     send.assert_not_called()
 
 
@@ -235,7 +333,8 @@ def test_a_new_finding_is_emailed_with_what_to_do(lock):
     osv = FakeOSV({("alpha-pkg", "1.0.0"): ["GHSA-test-0001"]})
     send = MagicMock()
     result = run(lock, osv, send, 1000)
-    assert result["emailed"] == "findings" and result["findings"] == 1
+    assert result["emailed"] == "findings"
+    assert result["python"]["findings"] == 1
     send.assert_called_once()
     kw = send.call_args.kwargs
     assert kw["to_email"] == "ops@example.com"
@@ -438,13 +537,21 @@ def test_an_unreadable_lock_counts_as_a_failed_run(lock):
     lock["lock_path"].unlink()
     for day in (1, 2, 3):
         result = run(lock, osv, send, 1000 + day * DAY)
-        assert result == {"status": "lock_unreadable", "emailed": None}
+        assert result["status"] == "lookup_failed"
+        assert result["python"] == {"status": "lock_unreadable"}
+        assert result["web"]["status"] == "ok"
+        assert result["emailed"] is None
     result = run(lock, osv, send, 1000 + 4 * DAY)
-    assert result == {"status": "lock_unreadable", "emailed": "not_running"}
-    body = "\n\n".join(send.call_args.kwargs["paragraphs"])
+    assert result["python"] == {"status": "lock_unreadable"}
+    assert result["emailed"] == "not_running"
+    kw = send.call_args.kwargs
+    assert kw["subject"] == ("The dependency check of the Python packages "
+                             "has not been able to run since 1970-01-01")
+    body = "\n\n".join(kw["paragraphs"])
     assert "The last attempt failed: the lock file could not be read " \
            "(FileNotFoundError)." in body
-    assert len(osv.posts) == 1
+    assert "web app" not in body
+    assert len(osv.posts_for("PyPI")) == 1
 
 
 def test_a_check_that_never_worked_counts_from_its_first_run(lock):
@@ -576,7 +683,9 @@ def test_the_state_is_kept_in_redis_when_it_answers(lock, monkeypatch):
     assert dc.load_state(cfg()) == {
         "findings": ["alpha-pkg==1.0.0 GHSA-test-0001"], "emailed_at": 1000,
         "first_run_at": 1000, "last_success_at": 1000 + DAY,
-        "failure_emailed_at": 0}
+        "failure_emailed_at": 0, "web_findings": [],
+        "web_first_run_at": 1000, "web_last_success_at": 1000 + DAY,
+        "web_failure_emailed_at": 0}
 
 
 def test_more_pages_of_advisories_are_read():
@@ -617,6 +726,493 @@ def test_the_email_text_names_packages_not_users(lock, monkeypatch):
                                "packages has published advisories")
     assert "Line one\nLine <two>" in sent["text"]
     assert "Line one<br>Line &lt;two&gt;" in sent["html"]
+
+
+# --- the web app's lock: what ships and what builds ----------------------------
+
+def test_web_lock_groups_through_the_lock_graph():
+    web = npm_lock.parse(PACKAGE_JSON, WEB_LOCK)
+    assert web.shipped == SHIPPED
+    assert web.build == BUILD
+    # The app's own dependencies; the build tool is not one of them.
+    assert web.direct == {"app-lib", "shared-dep"}
+    assert web.via[("app-lib", "1.0.0")] == "app-lib"
+    assert web.via[("util-x", "1.5.0")] == "app-lib"
+    # Reached from the nested util-x by walking up to the top folder.
+    assert web.via[("@scope/helper", "3.1.0")] == "app-lib"
+    # An alias is looked up by the name the registry knows.
+    assert web.via[("string-width", "4.2.3")] == "app-lib"
+
+
+def test_a_package_the_app_and_the_build_tool_share_ships():
+    web = npm_lock.parse(PACKAGE_JSON, WEB_LOCK)
+    assert ("shared-dep", "2.0.0") in web.shipped
+    assert ("shared-dep", "2.0.0") not in web.build
+    # One name, two installed versions: the app's copy ships, the build
+    # tool's copy does not.
+    assert ("util-x", "1.5.0") in web.shipped
+    assert ("util-x", "0.9.0") in web.build
+
+
+def test_nested_copies_resolve_from_the_innermost_folder():
+    lock = {"lockfileVersion": 3, "packages": {
+        "": {"name": "frontend"},
+        "node_modules/a": _pkg("1.0.0", dependencies={"b": "^2"}),
+        "node_modules/a/node_modules/b": _pkg("2.0.0",
+                                              dependencies={"c": "^1.1"}),
+        "node_modules/a/node_modules/b/node_modules/c": _pkg("1.1.0"),
+        "node_modules/b": _pkg("1.0.0"),
+        "node_modules/c": _pkg("1.0.0"),
+        "node_modules/react-scripts": _pkg("5.0.1", dependencies={
+            "b": "^1", "c": "^1"}),
+    }}
+    web = npm_lock.parse({"dependencies": {"a": "^1",
+                                           "react-scripts": "5.0.1"}}, lock)
+    assert web.shipped == [("a", "1.0.0"), ("b", "2.0.0"), ("c", "1.1.0")]
+    assert web.build == [("b", "1.0.0"), ("c", "1.0.0"),
+                         ("react-scripts", "5.0.1")]
+
+
+def test_the_build_tool_is_not_followed_even_from_an_app_dependency():
+    # app-lib names react-scripts as a peer: neither it nor what only it
+    # brings in ships.
+    web = npm_lock.parse(PACKAGE_JSON, WEB_LOCK)
+    assert ("react-scripts", "5.0.1") in web.build
+    assert ("build-only", "1.0.0") in web.build
+    assert ("deep-build", "1.0.0") in web.build
+
+
+def test_entries_that_are_not_registry_packages_are_left_out():
+    web = npm_lock.parse(PACKAGE_JSON, WEB_LOCK)
+    names = {name for name, _ in web.shipped + web.build}
+    assert not names & {"linked", "from-git", "bundled", "frontend",
+                        "not-installed"}
+    # An optional platform package is still checked (build tooling here).
+    assert ("fsevents", "2.3.3") in web.build
+
+
+def test_optional_app_dependencies_ship():
+    lock = {"lockfileVersion": 2, "packages": {
+        "": {}, "node_modules/opt": _pkg("1.0.0", optional=True)}}
+    web = npm_lock.parse({"optionalDependencies": {"opt": "^1"}}, lock)
+    assert web.shipped == [("opt", "1.0.0")] and web.build == []
+
+
+def test_the_real_web_lock_is_read():
+    data = json.loads((ROOT.parent / "frontend" / "package-lock.json")
+                      .read_text())
+    web = npm_lock.read()
+    registry = {(entry.get("name") or path.rsplit("node_modules/", 1)[1],
+                 entry["version"])
+                for path, entry in data["packages"].items()
+                if path and not entry.get("link") and entry.get("version")}
+    assert set(web.shipped) | set(web.build) == registry
+    assert not set(web.shipped) & set(web.build)
+    shipped = {name for name, _ in web.shipped}
+    build = {name for name, _ in web.build}
+    assert {"react", "react-dom"} <= shipped
+    # The build tool is recognised by its name (BUILD_TOOL_ROOTS): if the
+    # app moves to another build tool, this fails and the name must be
+    # revisited.
+    assert "react-scripts" in build and "react-scripts" not in shipped
+    assert len(build) > len(shipped) > 20
+
+
+@pytest.mark.parametrize("change,message", [
+    ("no_lock", "frontend/package-lock.json could not be read "
+                "(FileNotFoundError)"),
+    ("no_package", "frontend/package.json could not be read "
+                   "(FileNotFoundError)"),
+    ("not_json", "frontend/package-lock.json is not valid JSON"),
+    ("version_1", "frontend/package-lock.json has no packages map"),
+])
+def test_an_unreadable_web_lock(lock, change, message):
+    if change == "no_lock":
+        lock["web_lock_path"].unlink()
+    elif change == "no_package":
+        lock["web_package_path"].unlink()
+    elif change == "not_json":
+        lock["web_lock_path"].write_text("{")
+    else:
+        lock["web_lock_path"].write_text(json.dumps(
+            {"lockfileVersion": 1, "dependencies": {}}))
+    with pytest.raises(npm_lock.UnreadableLock) as exc:
+        npm_lock.read(lock["web_package_path"], lock["web_lock_path"])
+    assert message in str(exc.value)
+
+
+# --- more than one request ---------------------------------------------------
+
+def test_more_than_a_thousand_packages_take_more_than_one_request():
+    import requests
+    entries = [(f"pkg-{i:04d}", "1.0.0") for i in range(1372)]
+    osv = FakeOSV(npm={("pkg-0003", "1.0.0"): ["GHSA-test-0101"],
+                       ("pkg-1300", "1.0.0"): ["GHSA-test-0102"]})
+    hits = dc.query_osv(entries, osv, dc.NPM_ECOSYSTEM)
+    assert [len(p[1]["queries"]) for p in osv.posts] == [1000, 372]
+    assert hits == {("pkg-0003", "1.0.0"): ["GHSA-test-0101"],
+                    ("pkg-1300", "1.0.0"): ["GHSA-test-0102"]}
+
+    # A later request that fails fails the lookup: no partial answer.
+    class SecondFails(FakeOSV):
+        def post(self, url, json=None, timeout=None):
+            if self.posts:
+                raise requests.Timeout("slow")
+            return super().post(url, json=json, timeout=timeout)
+
+    with pytest.raises(dc.LookupFailed):
+        dc.query_osv(entries, SecondFails(), dc.NPM_ECOSYSTEM)
+
+
+def test_the_daily_run_sends_a_large_web_lock_in_batches(lock):
+    names = [f"lib-{i:04d}" for i in range(1100)]
+    lock["web_package_path"].write_text(json.dumps(
+        {"dependencies": {n: "^1" for n in names}}))
+    packages = {f"node_modules/{n}": _pkg("1.0.0") for n in names}
+    packages[""] = {}
+    lock["web_lock_path"].write_text(json.dumps(
+        {"lockfileVersion": 3, "packages": packages}))
+    osv, send = FakeOSV(), MagicMock()
+    result = run(lock, osv, send, 1000)
+    assert result["web"]["checked"] == 1100
+    assert [len(p[1]["queries"]) for p in osv.posts_for("npm")] == [1000, 100]
+    assert len(osv.posts_for("PyPI")) == 1
+
+
+# --- web findings in the email ------------------------------------------------
+
+def _npm_record(advisory_id, name, *fixed, summary="A web problem"):
+    events = [{"introduced": "0"}] + [{"fixed": f} for f in fixed]
+    return {"id": advisory_id, "summary": summary,
+            "affected": [{"package": {"ecosystem": "npm", "name": name},
+                          "ranges": [{"type": "SEMVER", "events": events}]}]}
+
+
+WEB_RECORDS = {
+    "GHSA-test-0201": _npm_record("GHSA-test-0201", "app-lib", "1.0.10"),
+    "GHSA-test-0202": _npm_record("GHSA-test-0202", "util-x", "1.5.2",
+                                  summary="A nested problem"),
+}
+
+
+def _paragraph(body, start):
+    return next(p for p in body.split("\n\n") if p.startswith(start))
+
+
+def test_a_web_finding_is_emailed_with_how_to_update_it(lock):
+    osv = FakeOSV(npm={("app-lib", "1.0.0"): ["GHSA-test-0201"],
+                       ("util-x", "1.5.0"): ["GHSA-test-0202"]},
+                  records=WEB_RECORDS)
+    send = MagicMock()
+    result = run(lock, osv, send, 1000)
+    assert result["emailed"] == "findings"
+    assert result["web"]["findings"] == 2
+    assert "app-lib" not in repr(result) and "util-x" not in repr(result)
+    kw = send.call_args.kwargs
+    assert kw["subject"] == ("2 of the web app's packages have published "
+                             "advisories")
+    assert kw["heading"] == "Web app packages with published advisories"
+    body = "\n\n".join(kw["paragraphs"])
+    assert "Python packages (backend/requirements.lock.txt), 5 checked: no " \
+           "published advisories." in body
+    assert "Web app packages that ship to browsers " \
+           "(frontend/package-lock.json), 5 checked: published advisories " \
+           "for 2 packages." in body
+    assert ("app-lib 1.0.0 (new since the last email)\n"
+            "- GHSA-test-0201: A web problem. Fixed in 1.0.10. "
+            "https://osv.dev/vulnerability/GHSA-test-0201\n"
+            "It is one of the app's own dependencies (frontend/package.json)."
+            "\nUpdate it at once: cd frontend && npm install "
+            "--legacy-peer-deps app-lib@1.0.10") in body
+    assert ("util-x 1.5.0 (new since the last email)\n"
+            "- GHSA-test-0202: A nested problem. Fixed in 1.5.2. "
+            "https://osv.dev/vulnerability/GHSA-test-0202\n"
+            "It ships with the app's dependency app-lib.\n"
+            "Update it at once: cd frontend && npm update --legacy-peer-deps "
+            "util-x (if frontend/package-lock.json still has 1.5.0 "
+            "afterwards, add an override: see the runbook)") in body
+    what = _paragraph(body, "What to do")
+    assert "npm ci --ignore-scripts --legacy-peer-deps" in what
+    assert "for the Python packages" not in what
+    assert "refresh_dependency_lock.sh" not in body
+    assert dc.load_state(cfg())["web_findings"] == [
+        "app-lib@1.0.0 GHSA-test-0201", "util-x@1.5.0 GHSA-test-0202"]
+    # Like the Python findings: not again the next day, a reminder after
+    # a week, an email when they are gone.
+    assert run(lock, osv, send, 1000 + DAY)["emailed"] is None
+    assert run(lock, osv, send, 1000 + 7 * DAY)["emailed"] == "reminder"
+    osv.npm = {}
+    assert run(lock, osv, send, 1000 + 8 * DAY)["emailed"] == "cleared"
+    body = "\n\n".join(send.call_args.kwargs["paragraphs"])
+    assert "No longer found since the last email:\n" \
+           "- app-lib@1.0.0 GHSA-test-0201\n" \
+           "- util-x@1.5.0 GHSA-test-0202" in body
+
+
+def test_python_and_web_findings_share_one_email_in_two_sections(lock):
+    osv = FakeOSV({("alpha-pkg", "1.0.0"): ["GHSA-test-0001"]},
+                  npm={("app-lib", "1.0.0"): ["GHSA-test-0201"]},
+                  records=WEB_RECORDS)
+    send = MagicMock()
+    run(lock, osv, send, 1000)
+    send.assert_called_once()
+    kw = send.call_args.kwargs
+    assert kw["subject"] == ("1 of the server's Python packages and 1 of the "
+                             "web app's packages have published advisories")
+    assert kw["heading"] == "Packages with published advisories"
+    paragraphs = kw["paragraphs"]
+    python = next(i for i, p in enumerate(paragraphs)
+                  if p.startswith("Python packages"))
+    web = next(i for i, p in enumerate(paragraphs)
+               if p.startswith("Web app packages"))
+    assert python < web
+    assert paragraphs[python + 1].startswith("alpha-pkg 1.0.0")
+    assert paragraphs[web + 1].startswith("app-lib 1.0.0")
+    what = _paragraph("\n\n".join(paragraphs), "What to do")
+    assert "for the Python packages" in what and "for the web app's" in what
+
+
+def test_a_fix_in_a_new_major_release_says_so(lock):
+    osv = FakeOSV(npm={("app-lib", "1.0.0"): ["GHSA-test-0203"],
+                       ("@scope/helper", "3.1.0"): ["GHSA-test-0204"]},
+                  records={
+        "GHSA-test-0203": _npm_record("GHSA-test-0203", "app-lib", "2.0.1"),
+        "GHSA-test-0204": _npm_record("GHSA-test-0204", "@scope/helper",
+                                      "4.0.0"),
+    })
+    send = MagicMock()
+    run(lock, osv, send, 1000)
+    body = "\n\n".join(send.call_args.kwargs["paragraphs"])
+    assert ("Update it at once: cd frontend && npm install "
+            "--legacy-peer-deps app-lib@2.0.1\n2.0.1 is a new major release: "
+            "read its upgrade notes and try the app with it before "
+            "merging.") in body
+    helper = _paragraph(body, "@scope/helper 3.1.0")
+    assert ("It ships with the app's dependency app-lib.\nThe fix (4.0.0) is "
+            "a new major release, which npm update does not reach: update "
+            "app-lib to a release that uses it (see the runbook).") in helper
+    assert "npm update --legacy-peer-deps" not in helper
+    # The advisory id is quoted in its link.
+    assert "https://osv.dev/vulnerability/GHSA-test-0204" in helper
+    assert any("/vulns/GHSA-test-0204" in url for url, _ in osv.gets)
+
+
+def test_the_first_npm_fix_compares_releases_by_semantic_versioning():
+    record = {"affected": [
+        {"package": {"ecosystem": "npm", "name": "app-lib"},
+         "ranges": [{"type": "SEMVER", "events": [
+             {"introduced": "0"}, {"fixed": "1.10.0"}, {"fixed": "1.9.0"},
+             {"fixed": "2.0.0-beta.2"}, {"fixed": "2.0.0"},
+             {"fixed": "not a version"}]}]},
+        {"package": {"ecosystem": "PyPI", "name": "app-lib"},
+         "ranges": [{"type": "ECOSYSTEM", "events": [{"fixed": "1.0.1"}]}]},
+    ]}
+    assert dc._first_fix(record, "app-lib", "1.0.0", "npm") == "1.9.0"
+    assert dc._first_fix(record, "app-lib", "1.9.5", "npm") == "1.10.0"
+    assert dc._first_fix(record, "app-lib", "2.0.0-alpha.1", "npm") == \
+        "2.0.0-beta.2"
+    assert dc._first_fix(record, "app-lib", "2.0.0-beta.10", "npm") == "2.0.0"
+    assert dc._first_fix(record, "app-lib", "2.0.0", "npm") == ""
+    assert dc._first_fix(record, "app-lib", "0.9.0", "PyPI") == "1.0.1"
+
+
+# --- the build tooling --------------------------------------------------------
+
+def test_build_tooling_advisories_alone_send_no_email(lock):
+    osv = FakeOSV(npm={("build-only", "1.0.0"): ["GHSA-test-0301"],
+                       ("util-x", "0.9.0"): ["GHSA-test-0302",
+                                             "GHSA-test-0303"]})
+    send = MagicMock()
+    result = run(lock, osv, send, 1000)
+    assert result["emailed"] is None
+    assert result["web"] == {"status": "ok", "checked": 5,
+                             "build_checked": 6, "findings": 0,
+                             "build_advisories": 3, "build_packages": 2}
+    # They change, and a week passes: still nothing.
+    osv.npm[("deep-build", "1.0.0")] = ["MAL-test-0304"]
+    assert run(lock, osv, send, 1000 + DAY)["emailed"] is None
+    del osv.npm[("build-only", "1.0.0")]
+    assert run(lock, osv, send, 1000 + 8 * DAY)["emailed"] is None
+    send.assert_not_called()
+    # No advisory's details are read for them.
+    assert not osv.gets
+    assert dc.load_state(cfg())["web_findings"] == []
+
+
+def test_the_build_tooling_line_goes_with_an_email_sent_for_another_reason(
+        lock):
+    osv = FakeOSV({("alpha-pkg", "1.0.0"): ["GHSA-test-0001"]},
+                  npm={("build-only", "1.0.0"): ["GHSA-test-0301"],
+                       ("util-x", "0.9.0"): ["GHSA-test-0301",
+                                             "MAL-test-0304"]})
+    send = MagicMock()
+    run(lock, osv, send, 1000)
+    body = "\n\n".join(send.call_args.kwargs["paragraphs"])
+    assert ("Build tooling of the web app (react-scripts and the packages "
+            "only it brings in; 6 checked): 2 advisories for 2 packages, 1 "
+            "of them a report of a malicious package (see the runbook). They "
+            "matter only while the web app is built, and send no email by "
+            "themselves.") in body
+    # One line: no build tooling package or advisory is named.
+    for name in ("build-only", "util-x", "GHSA-test-0301", "MAL-test-0304"):
+        assert name not in body
+    # Details are read for the Python finding only.
+    assert len(osv.gets) == 1
+
+
+# --- a stored state from before the web part ----------------------------------
+
+OLD_STATE = {"findings": ["alpha-pkg==1.0.0 GHSA-test-0001"],
+             "emailed_at": 1000, "first_run_at": 900,
+             "last_success_at": 1000, "failure_emailed_at": 0}
+
+
+def test_a_state_from_before_the_web_part_sends_no_email_by_itself(lock):
+    dc._local_state[dc.STATE_KEY] = json.dumps(OLD_STATE)
+    osv = FakeOSV({("alpha-pkg", "1.0.0"): ["GHSA-test-0001"]})
+    send = MagicMock()
+    result = run(lock, osv, send, 1000 + DAY)
+    assert result["status"] == "ok" and result["emailed"] is None
+    send.assert_not_called()
+    state = dc.load_state(cfg())
+    assert state["findings"] == OLD_STATE["findings"]
+    assert (state["emailed_at"], state["first_run_at"]) == (1000, 900)
+    assert state["web_findings"] == []
+    assert state["web_last_success_at"] == 1000 + DAY
+    # The weekly reminder still counts from the old email.
+    assert run(lock, osv, send, 1000 + 7 * DAY)["emailed"] == "reminder"
+
+
+def test_after_the_upgrade_only_the_web_findings_are_new(lock):
+    dc._local_state[dc.STATE_KEY] = json.dumps(OLD_STATE)
+    osv = FakeOSV({("alpha-pkg", "1.0.0"): ["GHSA-test-0001"]},
+                  npm={("app-lib", "1.0.0"): ["GHSA-test-0201"]},
+                  records=WEB_RECORDS)
+    send = MagicMock()
+    assert run(lock, osv, send, 1000 + DAY)["emailed"] == "findings"
+    body = "\n\n".join(send.call_args.kwargs["paragraphs"])
+    assert "alpha-pkg 1.0.0\n" in body
+    assert "alpha-pkg 1.0.0 (new since the last email)" not in body
+    assert "app-lib 1.0.0 (new since the last email)" in body
+    assert "No longer found" not in body
+    state = dc.load_state(cfg())
+    assert state["findings"] == ["alpha-pkg==1.0.0 GHSA-test-0001"]
+    assert state["web_findings"] == ["app-lib@1.0.0 GHSA-test-0201"]
+
+
+@pytest.mark.parametrize("raw", ["not json", json.dumps({"findings": 5}),
+                                 json.dumps({"web_findings": 5}),
+                                 json.dumps(["a list"])])
+def test_a_stored_state_that_cannot_be_read_counts_as_none(lock, raw):
+    dc._local_state[dc.STATE_KEY] = raw
+    osv, send = FakeOSV(), MagicMock()
+    assert run(lock, osv, send, 1000)["status"] == "ok"
+    assert dc.load_state(cfg())["last_success_at"] == 1000
+
+
+# --- one part fails, the other is reported -----------------------------------
+
+def test_a_failed_web_lookup_does_not_hide_python_findings(lock):
+    osv = FakeOSV({("alpha-pkg", "1.0.0"): ["GHSA-test-0001"]},
+                  fail_ecosystem="npm")
+    send = MagicMock()
+    result = run(lock, osv, send, 1000)
+    assert result["status"] == "lookup_failed"
+    assert result["emailed"] == "findings"
+    assert result["python"]["findings"] == 1
+    assert result["web"] == {"status": "lookup_failed", "checked": 5,
+                             "build_checked": 6}
+    kw = send.call_args.kwargs
+    assert kw["subject"] == ("1 of the server's Python packages has "
+                             "published advisories")
+    body = "\n\n".join(kw["paragraphs"])
+    assert "alpha-pkg 1.0.0 (new since the last email)" in body
+    assert ("Web app packages that ship to browsers "
+            "(frontend/package-lock.json): today's lookup failed (the OSV "
+            "lookup failed (ConnectionError)); it has not completed a lookup "
+            "yet. The last email listed no finding for them.") in body
+    assert "Build tooling" not in body
+    state = dc.load_state(cfg())
+    assert (state["last_success_at"], state["web_last_success_at"],
+            state["web_first_run_at"]) == (1000, 0, 1000)
+
+
+def test_a_failed_python_lookup_keeps_its_findings(lock):
+    osv = FakeOSV({("alpha-pkg", "1.0.0"): ["GHSA-test-0001"]},
+                  npm={("app-lib", "1.0.0"): ["GHSA-test-0201"]},
+                  records=WEB_RECORDS)
+    send = MagicMock()
+    run(lock, osv, send, 1000)
+    osv.fail_ecosystem, osv.npm = "PyPI", {}
+    result = run(lock, osv, send, 1000 + DAY)
+    # The web finding is gone: an email, in which the Python finding of
+    # the last email stands.
+    assert result["emailed"] == "findings" and send.call_count == 2
+    kw = send.call_args.kwargs
+    assert kw["subject"] == ("1 of the server's Python packages has "
+                             "published advisories")
+    body = "\n\n".join(kw["paragraphs"])
+    assert ("Python packages (backend/requirements.lock.txt): today's lookup "
+            "failed (the OSV lookup failed (ConnectionError)); its last "
+            "successful lookup was on 1970-01-01. The findings of the last "
+            "email stand until it runs again:\n"
+            "- alpha-pkg==1.0.0 GHSA-test-0001 "
+            "https://osv.dev/vulnerability/GHSA-test-0001") in body
+    assert _paragraph(body, "No longer found") == (
+        "No longer found since the last email:\n"
+        "- app-lib@1.0.0 GHSA-test-0201")
+    # Its commands were in the last email; this one lists no steps.
+    assert "What to do" not in body
+    state = dc.load_state(cfg())
+    assert state["findings"] == ["alpha-pkg==1.0.0 GHSA-test-0001"]
+    assert state["web_findings"] == []
+    assert state["last_success_at"] == 1000
+    # The Python lookup works again and finds the same: nothing to send.
+    osv.fail_ecosystem = None
+    assert run(lock, osv, send, 1000 + 2 * DAY)["emailed"] is None
+
+
+def test_a_web_part_that_keeps_failing_is_reported_alone(lock):
+    osv, send = FakeOSV(), MagicMock()
+    run(lock, osv, send, 1000)
+    osv.fail_ecosystem = "npm"
+    for day in (1, 2, 3):
+        assert run(lock, osv, send, 1000 + day * DAY)["emailed"] is None
+    result = run(lock, osv, send, 1000 + 4 * DAY)
+    assert result["emailed"] == "not_running"
+    assert result["python"]["status"] == "ok"
+    kw = send.call_args.kwargs
+    assert kw["subject"] == ("The dependency check of the web app's packages "
+                             "has not been able to run since 1970-01-01")
+    body = "\n\n".join(kw["paragraphs"])
+    assert ("The daily check of the web app's locked packages "
+            "(frontend/package-lock.json) against the OSV advisory database "
+            "has not completed a lookup since 1970-01-01 (4 days). The last "
+            "attempt failed: the OSV lookup failed (ConnectionError).") in body
+    assert "Python" not in body
+    for day in range(5, 11):
+        run(lock, osv, send, 1000 + day * DAY)
+    assert send.call_count == 1
+    assert run(lock, osv, send, 1000 + 11 * DAY)["emailed"] == "not_running"
+
+
+def test_a_missing_web_lock_is_a_failed_web_part(lock):
+    osv = FakeOSV({("alpha-pkg", "1.0.0"): ["GHSA-test-0001"]})
+    send = MagicMock()
+    run(lock, osv, send, 1000)
+    assert send.call_count == 1
+    lock["web_lock_path"].unlink()
+    for day in (1, 2, 3):
+        result = run(lock, osv, send, 1000 + day * DAY)
+        assert result["web"] == {"status": "lock_unreadable"}
+        assert result["python"]["status"] == "ok"
+        assert result["emailed"] is None
+    result = run(lock, osv, send, 1000 + 4 * DAY)
+    assert result["emailed"] == "not_running"
+    body = "\n\n".join(send.call_args.kwargs["paragraphs"])
+    assert "The last attempt failed: frontend/package-lock.json could not " \
+           "be read (FileNotFoundError)." in body
+    assert len(osv.posts_for("npm")) == 1
 
 
 # --- the CLI -----------------------------------------------------------------
@@ -660,7 +1256,8 @@ def test_cli_without_findings_and_on_a_failed_lookup(lock, monkeypatch):
     result = runner.invoke(
         args=["dependency-check", "--lock", str(lock["lock_path"])])
     assert result.exit_code == 0, result.output
-    assert "No published advisories in the OSV database." in result.output
+    assert "Python packages: no published advisories in the OSV database." \
+        in result.output
     assert "Daily check: does not run here" in result.output
     osv.fail = requests.ConnectionError("down")
     result = runner.invoke(
@@ -713,6 +1310,80 @@ def test_cli_prints_the_daily_check_line_when_the_lookup_fails(
     assert "Daily check: on; last successful lookup 1970-01-01 00:16 UTC" \
         in result.output
     assert "The OSV lookup failed (ConnectionError)" in result.output
+
+
+def test_cli_prints_both_parts(lock, monkeypatch):
+    osv = FakeOSV(npm={("util-x", "1.5.0"): ["GHSA-test-0202"],
+                       ("build-only", "1.0.0"): ["GHSA-test-0301"]},
+                  records=WEB_RECORDS)
+    monkeypatch.setattr(dc, "_http_client", lambda http: osv)
+    result = _cli_app(cfg(FRONTEND_URL="http://localhost:3001")) \
+        .test_cli_runner().invoke(
+            args=["dependency-check", "--lock", str(lock["lock_path"])])
+    assert result.exit_code == 0, result.output
+    out = result.output
+    assert "Python packages\nChecked 5 packages of" in out
+    assert "Python packages: no published advisories in the OSV database." \
+        in out
+    assert ("Web app packages\nChecked 5 packages that ship to browsers and "
+            "6 of the build tooling, of frontend/package-lock.json.") in out
+    assert "Packages that ship to browsers: published advisories for 1 " \
+           "package(s):" in out
+    assert "- util-x 1.5.0" in out
+    assert "  It ships with the app's dependency app-lib." in out
+    assert ("Build tooling of the web app (react-scripts and the packages "
+            "only it brings in; 6 checked): 1 advisory for 1 package.") in out
+    assert "build-only" not in out and "GHSA-test-0301" not in out
+    assert "What to do: docs/RUNBOOKS.md" in out
+    assert len(osv.gets) == 1
+    # On request, the build tooling's findings too, without details.
+    result = _cli_app(cfg()).test_cli_runner().invoke(
+        args=["dependency-check", "--build-tooling"])
+    assert result.exit_code == 0, result.output
+    assert "by themselves.\n  build-only 1.0.0: GHSA-test-0301\n" \
+        in result.output
+    assert len(osv.gets) == 2
+
+
+def test_cli_a_failed_web_part_still_prints_the_python_part(
+        lock, monkeypatch):
+    osv = FakeOSV({("alpha-pkg", "1.0.0"): ["GHSA-test-0001"]},
+                  fail_ecosystem="npm")
+    monkeypatch.setattr(dc, "_http_client", lambda http: osv)
+    result = _cli_app(cfg(FRONTEND_URL="http://localhost:3001")) \
+        .test_cli_runner().invoke(
+            args=["dependency-check", "--lock", str(lock["lock_path"])])
+    assert result.exit_code != 0
+    out = result.output
+    assert "- alpha-pkg 1.0.0" in out
+    assert "Web app packages\nThe OSV lookup failed (ConnectionError)." in out
+    assert "Daily check: does not run here" in out
+    assert "Error: Web app packages: The OSV lookup failed " \
+           "(ConnectionError)." in out
+
+
+def test_cli_daily_check_line_when_the_parts_differ(lock):
+    from backend.dependency_check_cli import daily_check_line
+    osv, send = FakeOSV(), MagicMock()
+    run(lock, osv, send, 1000)
+    osv.fail_ecosystem = "npm"
+    run(lock, osv, send, 1000 + 4 * DAY)
+    assert daily_check_line(cfg(), now=1000 + 4 * DAY) == (
+        "Daily check: on; Python packages: last successful lookup "
+        "1970-01-05 00:16 UTC; web app packages: last successful lookup "
+        "1970-01-01 00:16 UTC, more than 3 days ago: the admin gets an "
+        "email once a week until it runs again; it has found nothing so "
+        "far.")
+
+
+def test_cli_daily_check_line_with_a_state_from_before_the_web_part():
+    from backend.dependency_check_cli import daily_check_line
+    dc._local_state[dc.STATE_KEY] = json.dumps(OLD_STATE)
+    assert daily_check_line(cfg(), now=1000 + DAY) == (
+        "Daily check: on; Python packages: last successful lookup "
+        "1970-01-01 00:16 UTC; web app packages: no successful lookup "
+        "recorded; its last email (1970-01-01 00:16 UTC) listed 1 advisory "
+        "finding(s).")
 
 
 def test_cli_registered_on_the_app():
