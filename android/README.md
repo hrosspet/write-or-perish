@@ -35,6 +35,10 @@ gradle wrapper --gradle-version 9.9.4 \
 
 This rewrites the scripts and properties identically (CI checks that they are
 exactly what Gradle writes) and adds the jar, which can then be committed.
+CI makes the jar the same way, with the pinned distribution it downloads and
+checks against `distributionSha256Sum` before running it. Once a jar is
+committed, CI should validate it (`gradle/actions/wrapper-validation`) instead
+of writing a new one over it.
 
 ## Build and test
 
