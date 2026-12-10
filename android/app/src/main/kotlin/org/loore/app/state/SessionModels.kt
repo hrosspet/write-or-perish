@@ -54,6 +54,9 @@ class SessionModels(val app: AppState) {
     /** LLM Response requests on their way, by node: a page opened again does not send a second one. */
     val llmInFlight = org.loore.core.feature.LLMRequestsInFlight()
 
+    /** The artifact list behind the workspace's bubbles, kept for the session. */
+    val artifacts = org.loore.core.feature.ArtifactsStore(app.api)
+
     /** The models, fetched once per session (the pickers). */
     val modelCatalog = org.loore.core.feature.ModelCatalog(app.api)
 

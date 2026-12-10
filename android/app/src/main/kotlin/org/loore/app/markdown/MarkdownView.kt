@@ -68,6 +68,8 @@ data class MarkdownStyle(
         val bubble = MarkdownStyle(fontSize = 15.2f, weight = FontWeight.Light, secondary = true, lineHeight = 1.7f)
         val changelog = MarkdownStyle(fontSize = 14.7f, weight = FontWeight.Light, secondary = true, lineHeight = 1.6f, flowText = true)
         val terms = MarkdownStyle(fontSize = 14.4f, weight = FontWeight.Light, secondary = true, lineHeight = 1.6f, paragraphMargin = 0.4f, flowText = true)
+        /** Profile, artifacts and prompts (sans .9rem 300, secondary, line-height 1.7). */
+        val profile = MarkdownStyle(fontSize = 14.4f, weight = FontWeight.Light, secondary = true, lineHeight = 1.7f)
     }
 }
 

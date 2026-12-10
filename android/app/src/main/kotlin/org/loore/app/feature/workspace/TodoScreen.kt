@@ -7,18 +7,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -29,10 +24,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.ProcessLifecycleOwner
-import kotlinx.coroutines.CoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -46,24 +37,26 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ProcessLifecycleOwner
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import org.loore.app.designsystem.ButtonKind
-import org.loore.app.designsystem.DialogBodyText
 import org.loore.app.designsystem.ChoiceButton
+import org.loore.app.designsystem.DialogBodyText
 import org.loore.app.designsystem.LoadingLine
 import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreButton
 import org.loore.app.designsystem.LooreDialog
 import org.loore.app.designsystem.LooreRadius
-import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreTextField
 import org.loore.app.designsystem.LooreType
-import org.loore.app.designsystem.PageHeader
+import org.loore.app.markdown.InlineMarkdown
 import org.loore.core.feature.TodoDoc
 import org.loore.core.feature.TodoModel
 import org.loore.core.feature.TodoSections
-import org.loore.app.markdown.InlineMarkdown
 import org.loore.core.state.AppState
 import org.loore.core.text.JsText
 import org.loore.core.text.LooreDateFormat
@@ -73,10 +66,17 @@ import org.loore.core.text.LooreDateFormat
  * their items, ticks saved over the shown list (#795), quick add to Today,
  * and the editor whose Save sends the revision it was opened on (#476): a
  * refusal asks "Save mine anyway" / "Show the newest list" / "Keep editing",
- * and texts set aside stay below. The version history is not built yet.
+ * and texts set aside stay below.
  */
 @Composable
-fun TodoScreen(app: AppState, scope: CoroutineScope, onLink: (String) -> Unit) {
+fun TodoScreen(
+    app: AppState,
+    scope: CoroutineScope,
+    nav: WorkspaceNav,
+    editRequested: Boolean,
+    onEditTaken: () -> Unit,
+    onLink: (String) -> Unit,
+) {
     val c = Loore.colors
     // The session's scope: a save in flight finishes after the page is left (the iPhone's Task does too).
     val model = remember(app) { TodoModel(app, scope) }
@@ -87,87 +87,101 @@ fun TodoScreen(app: AppState, scope: CoroutineScope, onLink: (String) -> Unit) {
     var editing by remember { mutableStateOf<String?>(null) }
     var openedOn by remember { mutableStateOf<TodoDoc?>(null) }
     var conflict by remember { mutableStateOf<TodoDoc?>(null) }
+    var saving by remember { mutableStateOf(false) }
     var quick by remember { mutableStateOf("") }
     var quickOpen by remember { mutableStateOf(false) }
     var addingKey by remember { mutableStateOf<String?>(null) }
+    fun openEditor(on: TodoDoc?) {
+        openedOn = on
+        editing = on?.content ?: ""
+    }
     LaunchedEffect(model) {
         model.fetch()
         // Reloads when the list changes elsewhere in the app (an approved change, an applied proposal).
         app.signals.todoChanged.drop(1).collect { model.fetch() }
     }
+    // Edit chosen in the Todo bubble's menu (#603): the editor, once the list is loaded.
+    LaunchedEffect(editRequested, loading) {
+        if (editRequested && !loading) {
+            onEditTaken()
+            if (editing == null) openEditor(model.todo.value)
+        }
+    }
     fun save(text: String, base: TodoDoc?) {
+        if (saving) return
+        saving = true
         scope.launch {
             when (val result = model.save(text, base)) {
                 TodoModel.SaveResult.Saved -> editing = null
                 is TodoModel.SaveResult.Changed -> conflict = result.newest
                 TodoModel.SaveResult.Failed -> {}
             }
+            saving = false
         }
     }
-    Column(
-        Modifier.fillMaxSize().background(c.bgDeep).verticalScroll(rememberScrollState())
-            .padding(start = LooreSpacing.gutter, end = LooreSpacing.gutter, top = 24.dp, bottom = 48.dp).testTag("todo"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    WorkspaceScroll(nav, tag = "todo") {
         val text = editing
         val doc = todo
-        PageHeader("Todo", Modifier.widthIn(max = 720.dp).fillMaxWidth(), trailing = doc?.let { d ->
-            {
+        DocTitleRow("Todo") {
+            if (doc != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     // The version chip opens the editor (and saves while editing), as on the iPhone.
-                    LooreButton("v${d.versionNumber ?: ""} · ${LooreDateFormat.date(d.createdAt)}", {
-                        if (text != null) save(text, openedOn) else {
-                            openedOn = d
-                            editing = d.content
-                        }
-                    }, kind = ButtonKind.LINK, modifier = Modifier.testTag("todo.version"))
+                    VersionChip("v${doc.versionNumber ?: ""} · ${LooreDateFormat.date(doc.createdAt)}", tag = "todo.version") {
+                        if (text != null) save(text, openedOn) else openEditor(doc)
+                    }
                     if (text == null) {
-                        LooreButton(if (quickOpen) "×" else "+", {
-                            quickOpen = !quickOpen
-                            if (!quickOpen) quick = ""
-                        }, kind = ButtonKind.OUTLINE, modifier = Modifier.semantics {
-                            contentDescription = if (quickOpen) "Close quick-add" else "Quick-add task"
-                        }.testTag("todo.quickAdd"))
+                        Text(
+                            if (quickOpen) "×" else "+",
+                            style = LooreType.sans(16f),
+                            color = if (quickOpen) c.accent else c.textMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.size(36.dp)
+                                .clickable(role = Role.Button) {
+                                    quickOpen = !quickOpen
+                                    if (!quickOpen) quick = ""
+                                }
+                                .semantics { contentDescription = if (quickOpen) "Close quick-add" else "Quick-add task" }
+                                .padding(top = 6.dp)
+                                .testTag("todo.quickAdd"),
+                        )
                     }
                 }
             }
-        })
+        }
         if (doc != null && quickOpen && text == null) {
-            LooreTextField(quick, { quick = it }, placeholder = "Add a task to Today and press Enter",
+            LooreTextField(
+                quick, { quick = it }, placeholder = "Add a task to Today and press Enter",
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = {
                     val task = quick
                     quick = ""
                     scope.launch { if (!model.quickAdd(task)) quick = task }
                 }),
-                modifier = Modifier.testTag("todo.quickAddField"))
+                modifier = Modifier.padding(bottom = 8.dp).testTag("todo.quickAddField"),
+            )
         }
-        if (doc != null) {
-            Text("Last updated by ${TodoSections.updatedByLabel(doc.generatedBy)} · ${LooreDateFormat.date(doc.createdAt)}",
-                style = LooreType.meta, color = c.textMuted)
-        }
+        if (doc != null) DocMetaLine("Last updated by ${TodoSections.updatedByLabel(doc.generatedBy)} · ${LooreDateFormat.date(doc.createdAt)}")
+        DocDivider()
         when {
-            loading && doc == null -> LoadingLine()
+            loading && doc == null && text == null -> LoadingLine()
             text != null -> {
-                LooreTextField(text, { editing = it }, placeholder = "Todo list", singleLine = false, maxLines = 30,
-                    modifier = Modifier.heightIn(min = 240.dp).testTag("todo.editor"))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    LooreButton("Save", { save(text, openedOn) }, kind = ButtonKind.FILLED, enabled = text.isNotBlank())
-                    LooreButton("Cancel", { editing = null })
-                }
+                DocEditor(text, { editing = it }, placeholder = "Todo list", tag = "todo.editor")
+                DocEditButtons(saving, onSave = { save(text, openedOn) }, onCancel = { editing = null }, saveDisabled = JsText.trim(text).isEmpty())
             }
-            doc == null -> Column(Modifier.fillMaxWidth().padding(vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            doc == null -> Column(
+                Modifier.fillMaxWidth().padding(vertical = 40.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
                 Text(
                     "Your todo list is the concrete counterpart to intentions — specific, finishable tasks; as you write and talk, the AI notices completions, new items, and priorities, and proposes updates that apply only when you confirm.",
                     style = LooreType.sans(14.4f), color = c.textSecondary, textAlign = TextAlign.Center,
                 )
-                Text("No todo list yet. Create one to track your tasks.", style = LooreType.sans(14.4f, FontWeight.Normal),
-                    color = c.textMuted, textAlign = TextAlign.Center)
-                LooreButton("Create Todo", {
-                    openedOn = null
-                    editing = ""
-                }, kind = ButtonKind.FILLED, modifier = Modifier.testTag("todo.create"))
+                Text(
+                    "No todo list yet. Create one to track your tasks.", style = LooreType.sans(14.4f, FontWeight.Normal),
+                    color = c.textMuted, textAlign = TextAlign.Center,
+                )
+                LooreButton("Create Todo", { openEditor(null) }, kind = ButtonKind.FILLED, modifier = Modifier.testTag("todo.create"))
             }
             else -> TodoSections.parse(doc.content).forEach { section ->
                 Column(Modifier.padding(bottom = 28.dp)) {
@@ -176,8 +190,10 @@ fun TodoScreen(app: AppState, scope: CoroutineScope, onLink: (String) -> Unit) {
                         Text("${TodoSections.countAll(section.items)}", style = LooreType.sans(10.4f), color = c.textMuted)
                     }
                     section.items.forEach {
-                        TodoRow(it, 0, addingKey, { key -> addingKey = key }, { item -> scope.launch { model.toggle(item) } },
-                            { item, newText -> scope.launch { model.insertAfter(item, newText) } }, onLink)
+                        TodoRow(
+                            it, 0, addingKey, { key -> addingKey = key }, { item -> scope.launch { model.toggle(item) } },
+                            { item, newText -> scope.launch { model.insertAfter(item, newText) } }, onLink,
+                        )
                     }
                     if (section.items.isEmpty()) Text("No items", style = LooreType.sans(12.8f, italic = true), color = c.textMuted)
                 }
@@ -185,9 +201,14 @@ fun TodoScreen(app: AppState, scope: CoroutineScope, onLink: (String) -> Unit) {
         }
         // The user's texts kept by "Show the newest list" (#476): under the editor, and still here after it closes.
         kept.forEachIndexed { index, keptText ->
-            Column(Modifier.fillMaxWidth().border(1.dp, c.border, RoundedCornerShape(LooreRadius.small)).padding(12.dp).testTag("todo.keptText")) {
-                Text(if (kept.size > 1) "Your text, not saved (${index + 1} of ${kept.size})" else "Your text, not saved",
-                    style = LooreType.eyebrow, color = c.accent)
+            Column(
+                Modifier.fillMaxWidth().padding(top = 12.dp).border(1.dp, c.border, RoundedCornerShape(LooreRadius.small)).padding(12.dp)
+                    .testTag("todo.keptText"),
+            ) {
+                Text(
+                    if (kept.size > 1) "Your text, not saved (${index + 1} of ${kept.size})" else "Your text, not saved",
+                    style = LooreType.eyebrow, color = c.accent,
+                )
                 Text(keptText, style = LooreType.sans(13.6f), color = c.textSecondary, maxLines = 12)
                 LooreButton("Discard", { model.discardKept(index) }, kind = ButtonKind.QUIET)
             }
@@ -203,8 +224,7 @@ fun TodoScreen(app: AppState, scope: CoroutineScope, onLink: (String) -> Unit) {
             ChoiceButton("Show the newest list") {
                 conflict = null
                 editing?.let(model::keep)
-                openedOn = newest
-                editing = newest.content
+                openEditor(newest)
             }
             ChoiceButton("Keep editing") { conflict = null }
         }
@@ -295,7 +315,8 @@ private fun TodoRow(
             }
         }
         if (addingKey == item.text) {
-            LooreTextField(addText, { addText = it }, placeholder = "New item…",
+            LooreTextField(
+                addText, { addText = it }, placeholder = "New item…",
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = {
                     val text = JsText.trim(addText)
@@ -303,7 +324,8 @@ private fun TodoRow(
                     addText = ""
                     setAdding(null)
                 }),
-                modifier = Modifier.padding(start = 44.dp, bottom = 6.dp).testTag("todo.newItem"))
+                modifier = Modifier.padding(start = 44.dp, bottom = 6.dp).testTag("todo.newItem"),
+            )
         }
         if (item.children.isNotEmpty() && !collapsed) {
             item.children.forEach { TodoRow(it, depth + 1, addingKey, setAdding, onToggle, onInsertAfter, onLink) }

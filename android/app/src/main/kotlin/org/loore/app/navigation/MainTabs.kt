@@ -184,7 +184,7 @@ private fun TabRoot(tab: AppTab, container: AppContainer, models: SessionModels)
     val app = container.app
     when (tab) {
         AppTab.REFLECT -> org.loore.app.feature.home.HomeScreen(app)
-        AppTab.ARTIFACTS -> PlaceholderScreen(AppRoute.Profile, app.capabilities.showsCommons)
+        AppTab.ARTIFACTS -> org.loore.app.feature.workspace.WorkspaceScreen(app, models, onLink = { openLink(app, models, it) })
         AppTab.LOG -> LogScreen(app, models.log, onOpenNode = models::openThread)
         AppTab.COMMONS -> PlaceholderScreen(AppRoute.Commons, app.capabilities.showsCommons)
         AppTab.MORE -> MoreScreen(app, container.theme, models)
@@ -210,7 +210,8 @@ private fun RouteScreen(route: AppRoute, tab: AppTab, index: Int, container: App
         is AppRoute.TextMode -> org.loore.app.feature.write.TextModeScreen(app, models, route.glean)
         AppRoute.References -> org.loore.app.feature.references.ReferencesScreen(app)
         is AppRoute.Reference -> org.loore.app.feature.references.ReferenceScreen(app, route.id, route.fromNode)
-        AppRoute.Todo -> org.loore.app.feature.workspace.TodoScreen(app, models.scope, onLink = { openLink(app, models, it) })
+        AppRoute.Profile, AppRoute.Todo, is AppRoute.Artifacts, AppRoute.NewArtifact ->
+            org.loore.app.feature.workspace.WorkspaceScreen(app, models, onLink = { openLink(app, models, it) }, pinned = route.workspaceDocument)
         else -> PlaceholderScreen(route, app.capabilities.showsCommons)
     }
 }
