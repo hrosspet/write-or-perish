@@ -129,20 +129,61 @@ def _template_and_params():
 
 
 def _build_messages(user, template, budget, chronological):
+    """(messages, export text, estimated tokens, read) or None, where
+    ``read`` is (the ids of every entry the export put into its text,
+    quoted ones included; when it began rendering), in memory only, for
+    the check before each send (``_unchanged``)."""
+    from datetime import datetime
     from backend.routes.export_data import build_user_export_content
+    from backend.tasks.profile_windows import rows_read
     from backend.utils.placeholders import USER_EXPORT_PATTERN
     from backend.utils.tokens import approximate_token_count
+    rendered_at = datetime.utcnow()
     # The user's writing only: no system prompt, profile or todo list
     # (#550), the same as a profile build reads.
-    export = build_user_export_content(
+    result = build_user_export_content(
         user, max_tokens=budget, filter_ai_usage=True,
         chronological_order=chronological, include_strategy="engaged_threads",
-        omit_artifacts=True)
+        omit_artifacts=True, return_metadata=True)
+    export = result["content"] if result else None
     if not export:
         return None
     prompt = USER_EXPORT_PATTERN.sub(lambda _m: export, template, count=1)
     messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
-    return messages, export, approximate_token_count(export)
+    return (messages, export, approximate_token_count(export),
+            (rows_read(result), rendered_at))
+
+
+# How many times a run renders the archive again because an entry in it
+# changed after the render (``_unchanged``); past it the run stops with
+# nothing sent. Introduced heuristic, as exports.CHUNK_RERENDERS.
+ENTRY_RERENDERS = 2
+
+
+def _unchanged(user, built, rebuild):
+    """``built`` (``_build_messages``) when no entry its export put into
+    its text changed since the render so that it may no longer be read
+    (profile_windows.changed_windows: marked AI usage None, deleted or
+    made private since, quoted entries included); else the archive
+    rendered again by ``rebuild()``, at most ENTRY_RERENDERS times, then
+    RuntimeError (nothing sent). Called before each token count, each
+    submit and each synchronous call."""
+    from backend.extensions import db
+    from backend.tasks.profile_windows import changed_windows
+    rerenders = 0
+    while built is not None and changed_windows(user.id, [built[3]])[0]:
+        if rerenders == ENTRY_RERENDERS:
+            raise RuntimeError(
+                f"user {user.id}: entries of the archive kept changing "
+                f"while it was read. Nothing was sent.")
+        rerenders += 1
+        logger.info("intentions user %s: an entry changed after the "
+                    "archive was rendered; rendering it again", user.id)
+        # The commit expires what the session loaded, so the render reads
+        # the entries as they are now (a quoted entry is loaded by id).
+        db.session.commit()
+        built = rebuild()
+    return built
 
 
 def _add_cost_log(user, model_id, input_tokens, output_tokens, batch,
@@ -233,6 +274,28 @@ def _save(user, model_id, content, input_tokens, output_tokens, total_tokens,
             "llm_tokens": total_tokens, "batch": batch, "model_id": model_id}
 
 
+def _stop_if_refused(user, read_at, model_id):
+    """Raise RuntimeError when the run may no longer read and send the
+    user's archive, read from the database now: a sizing renders the
+    whole archive and counts it at the provider, up to MAX_SIZING_ROUNDS
+    times, and a resubmit comes when the first batch ended. The account's
+    writing must still be readable from ``read_at``
+    (profile_windows.reading_refused: the account not gone, deleted or on
+    hold, no "Delete all my content" requested since, AI usage not None),
+    and its model must still be ``model_id``'s provider (a user's model
+    is theirs). Called before each token count, each submit and each
+    synchronous call."""
+    from backend.tasks import profile_windows
+    row = profile_windows._account_now(user.id)
+    why = profile_windows.reading_refused(user, read_at, row=row)
+    if why is None and (profile_windows.provider_now(user, row=row)
+                        != profile_windows._provider_of(model_id)):
+        why = "the account's model is now another provider's"
+    if why is not None:
+        raise RuntimeError(
+            f"user {user.id}: {why}. Not sending their data to any LLM.")
+
+
 def _submit(user, template, budget, chronological, keys, label, built=None,
             confirmed=None, read_at=None):
     """Build at `budget` (or reuse `built` from the sizing loop), submit a
@@ -253,9 +316,11 @@ def _submit(user, template, budget, chronological, keys, label, built=None,
         read_at = datetime.utcnow()
     if built is None:
         built = _build_messages(user, template, budget, chronological)
+    built = _unchanged(user, built, lambda: _build_messages(
+        user, template, budget, chronological))
     if built is None:
         raise RuntimeError(f"user {user.id}: no AI-readable archive")
-    messages, _, est = built
+    messages, _, est, _read = built
     # The user's model, resolved as _prepare does: the first submit sends
     # the prompt _prepare sized for it, and a resubmit after a failure
     # runs on the user's model as it is now. The item keeps it, so the
@@ -267,6 +332,7 @@ def _submit(user, template, budget, chronological, keys, label, built=None,
            "api_model": cfg["api_model"], "messages": messages,
            "max_tokens": token_limits(model_id)[1], "user_id": user.id,
            "one_shot": True}
+    _stop_if_refused(user, read_at, model_id)
     batch_ids = batch_submit({cfg["provider"]: [req]}, keys, "intentions")
     if not batch_ids:
         raise RuntimeError(f"user {user.id}: batch submit failed (see logs)")
@@ -290,11 +356,13 @@ def _submit(user, template, budget, chronological, keys, label, built=None,
     return {"provider_key": provider_key, "batch_id": batch_id, "item": item}
 
 
-def _prepare(user_id, confirmed=None):
+def _prepare(user_id, confirmed=None, read_at=None):
     """Shared prelude of both run modes: eligibility guard, prompt
     template, the user's model, and count-based sizing against the
     provider's token count (see module docstring). Returns everything a
-    submit or a sync call needs."""
+    submit or a sync call needs. ``read_at``: when the run began reading
+    the archive; the account is read again after each build, before its
+    token count (``_stop_if_refused``)."""
     from flask import current_app
     from backend.models import User
     from backend.utils.api_keys import get_api_keys_for_usage
@@ -327,9 +395,16 @@ def _prepare(user_id, confirmed=None):
     from backend.tasks.recent_context import _count_total_eligible_tokens
     # The input must leave room for the response inside the context window.
     limit, max_output = token_limits(model_id)
+
+    def build(b):
+        def render():
+            return _build_messages(user, template, b, chronological)
+        built = _unchanged(user, render(), render)
+        _stop_if_refused(user, read_at, model_id)
+        return built
+
     built, budget, _real = fit_by_count(
-        model_id, api_keys, limit, cap,
-        lambda b: _build_messages(user, template, b, chronological),
+        model_id, api_keys, limit, cap, build,
         corpus_tokens=_count_total_eligible_tokens(user.id),
         max_rounds=MAX_SIZING_ROUNDS,
         safety=config.get("RETRY_SAFETY_FACTOR", 0.99))
@@ -350,7 +425,7 @@ def start_infer_intentions_impl(user_id, confirmed=None):
     from flask import current_app
     from backend.utils.llm_batch import apply_batch_key_override
     read_at = datetime.utcnow()   # before _prepare reads the export
-    prep = _prepare(user_id, confirmed)
+    prep = _prepare(user_id, confirmed, read_at=read_at)
     batch_keys = apply_batch_key_override(prep["api_keys"], current_app.config)
     label = "full-cap" if prep["budget"] == prep["cap"] else "count-calibrated"
     return "batch", _submit(prep["user"], prep["template"], prep["budget"],
@@ -377,7 +452,7 @@ def run_infer_intentions_sync_impl(user_id, progress=None,
     from backend.utils.tokens import reduce_export_tokens
     from datetime import datetime
     read_at = datetime.utcnow()
-    prep = _prepare(user_id, confirmed)
+    prep = _prepare(user_id, confirmed, read_at=read_at)
     user, template, chronological = prep["user"], prep["template"], prep["chronological"]
     built, budget = prep["built"], prep["budget"]
     model_id = prep["model_id"]
@@ -385,15 +460,18 @@ def run_infer_intentions_sync_impl(user_id, progress=None,
     for attempt in range(SYNC_MAX_RETRIES + 1):
         if built is None:
             built = _build_messages(user, template, budget, chronological)
+        built = _unchanged(user, built, lambda: _build_messages(
+            user, template, budget, chronological))
         if built is None:
             raise RuntimeError(f"user {user_id}: no AI-readable archive")
-        messages, export, est = built
+        messages, export, est, _read = built
         built = None  # a retry rebuilds at the reduced budget
         if progress:
             progress(f"calling {model_id} synchronously (~{est:,} export tokens"
                      f"{', retry ' + str(attempt) if attempt else ''})")
         logger.info("intentions user %s: sync attempt %s, export ~%s est tokens, budget=%s",
                     user.id, attempt + 1, est, budget)
+        _stop_if_refused(user, read_at, model_id)
         try:
             # One-shot: no prompt cache write (#803).
             response = LLMProvider.get_completion(
@@ -578,6 +656,18 @@ def handle_failed_intentions_item(user, item, job, keys):
     if item.get("resubmitted"):
         mark_intentions_item_gave_up(item, job)
         logger.warning("intentions user %s: batch failed again after resubmit — giving up", user.id)
+        return
+    from backend.tasks.profile_windows import reading_refused
+    from backend.utils.hidden_rows import item_read_at
+    why = reading_refused(user, item_read_at(item))
+    if why is not None:
+        # The account read again before the archive is read and sent
+        # again, hours after the first submit: set to AI usage None,
+        # deleted or on hold meanwhile (a content deletion since the read
+        # was dropped by the poller already).
+        mark_intentions_item_gave_up(item, job)
+        logger.info("intentions user %s: batch failed and %s; not "
+                    "resubmitted", user.id, why)
         return
     from backend.utils.intentions_versions import may_replace
     if not may_replace(user.id, item.get("confirmed")):

@@ -284,9 +284,23 @@ def _save_draft_result(item, result):
                 resp.id, item["poll_id"])
 
 
+def _drop_cancelled_draft(item):
+    """A draft whose batch Loore cancelled before it ran (the answer was
+    hidden by "Delete all my content", user_purge.cancel_job_once): not
+    billed and no failure of the provider's. The answer, hidden or not,
+    is marked draft_failed, so a restore finds it where the user can write
+    it or ask for a draft again."""
+    from backend.utils.hidden_rows import including_hidden_rows
+    with including_hidden_rows():
+        _fail_response(PollResponse.query.get(item["response_id"]))
+    logger.info("Poll draft item %s never ran: the batch was cancelled by "
+                "Loore", item["custom_id"])
+
+
 def _collect_poll_draft_batches():
     """Core of collect (plain function so tests can call it without the
     Celery machinery)."""
+    from backend.utils.user_purge import CANCEL_MARK, cancel_requested
     jobs = PollDraftBatchJob.query.filter_by(status="pending").all()
     if not jobs:
         return
@@ -296,9 +310,13 @@ def _collect_poll_draft_batches():
         flask_app.config)
 
     for job in jobs:
+        # A batch Loore asked to cancel ends with requests that never ran:
+        # expected, so not logged as an error.
+        ours = ({"cancelled": {job.batch_id}} if cancel_requested(job)
+                else {})
         try:
             results, still_pending, _ = batch_check_and_collect(
-                {job.provider_key: job.batch_id}, keys)
+                {job.provider_key: job.batch_id}, keys, **ours)
         except Exception:
             logger.exception("Collect failed for poll batch %s",
                              job.batch_id)
@@ -321,6 +339,12 @@ def _collect_poll_draft_batches():
                     "poll draft batch")
             if result:
                 _save_draft_result(item, result)
+            elif item.get(CANCEL_MARK):
+                # Loore cancelled the batch before the draft ran: "Delete
+                # all my content" hid the answer. As for a result dropped
+                # for that reason (_save_draft_result), a restore finds the
+                # answer where the user can write it or ask again.
+                _drop_cancelled_draft(item)
             else:
                 logger.warning(
                     "Poll draft item %s missing from batch %s",

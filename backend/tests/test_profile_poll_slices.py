@@ -367,3 +367,55 @@ def test_the_passs_memory_does_not_grow_with_the_number_of_jobs(
 
     assert sum(len(c["user_ids"]) for c in provider.calls) == 24
     assert peak < 20, f"the pass peaked at {peak:.1f} MB"
+
+
+# ── each next step is read again before its slice goes out ───────────────
+
+def _content_deletion(user_id):
+    from datetime import timedelta
+    from backend.models import UserDataPurge
+    now = datetime.utcnow()
+    db.session.execute(UserDataPurge.__table__.insert().values(
+        user_id=user_id, source="self", scope="hidden", status="scheduled",
+        requested_at=now, first_requested_at=now,
+        scheduled_for=now + timedelta(days=30), delete_account=False))
+
+
+def _openai_model(user_id):
+    db.session.execute(User.__table__.update()
+                       .where(User.__table__.c.id == user_id)
+                       .values(preferred_model="test-openai"))
+
+
+@pytest.mark.parametrize("change", [_content_deletion, _openai_model])
+def test_a_next_step_whose_account_changed_does_not_go_out(
+        app, monkeypatch, change):
+    """The first user's next step is built from their collected job; while
+    the second user's job is handled, the first user deletes their
+    content or picks another provider's model (written as another request
+    would). The first user's step, built before, is not sent; the
+    second user's is. The first user is not left in flight, and their
+    work is held for a later pass."""
+    app.config["SUPPORTED_MODELS"] = dict(MODELS, **{"test-openai": {
+        "provider": "openai", "api_model": "gpt-x",
+        "input_price_per_mtok": 5.0, "output_price_per_mtok": 30.0}})
+    provider = Provider()
+    monkeypatch.setattr(pb, "batch_submit", provider)
+    first, second = _users(2)
+    _jobs([[first], [second]])
+
+    def next_step(user, item, result, submitted_at):
+        if user.id == second.id:
+            change(first.id)
+        step = _next_step(user, item, result, submitted_at)
+        step["meta"]["read_at"] = datetime.utcnow().isoformat()
+        return step
+    monkeypatch.setattr(pb, "_apply_result", next_step)
+
+    pb._poll_profile_batches()
+
+    assert [c["user_ids"] for c in provider.calls] == [[second.id]]
+    db.session.expire_all()
+    a = User.query.get(first.id)
+    assert a.profile_batch_pending is False
+    assert a.profile_work_held is True
