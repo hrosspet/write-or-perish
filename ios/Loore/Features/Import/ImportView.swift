@@ -30,7 +30,7 @@ struct ImportView: View {
 
     /// The web page's intro: what belongs here, and where someone else's writing goes.
     private var intro: some View {
-        (Text("Bring in what you wrote elsewhere: notes, journals, documents you wrote, your tweets and your conversations with ChatGPT or Claude. Everything imported here becomes your entries, and Loore treats it as written by you. For things written by someone else, use ")
+        (Text("Bring in what you wrote elsewhere: notes, journals, documents you wrote, your tweets and your conversations with ChatGPT or Claude. Everything imported here becomes your entries, and Loore treats it as written by you (in imported conversations, the AI's replies stay AI replies). For things written by someone else, use ")
          + Text("[References](loore-app://references)").foregroundColor(LooreColor.accent)
          + Text("."))
             .font(LooreFont.sans(14, .light))

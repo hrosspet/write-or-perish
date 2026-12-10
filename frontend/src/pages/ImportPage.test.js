@@ -41,7 +41,8 @@ test('the intro says everything here is the person\'s own writing, and links Ref
   expect(intro).toHaveTextContent(
     'Bring in what you wrote elsewhere: notes, journals, documents you wrote, your tweets and your '
     + 'conversations with ChatGPT or Claude. Everything imported here becomes your entries, and Loore '
-    + 'treats it as written by you. For things written by someone else, use References.',
+    + "treats it as written by you (in imported conversations, the AI's replies stay AI replies). "
+    + 'For things written by someone else, use References.',
   );
   expect(within(intro).getByRole('link', { name: 'References' })).toHaveAttribute('href', '/references');
   expect(screen.getByTestId('import-data')).toBeInTheDocument();

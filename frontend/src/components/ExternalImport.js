@@ -144,15 +144,23 @@ export default function ExternalImport({ onItemsChanged, onAlreadySaved }) {
   // connect comes back to /references?x_connect=…; the Account page and
   // the clipper link to #sources and #clipper. React Router doesn't
   // scroll to hashes on SPA navigation, and the X card only takes its
-  // final height once the status has loaded — so re-run on xStatus.
+  // final height once the status has loaded — so scroll again when the
+  // first status is in, and then never again for this address: the polls
+  // of a fetch or sync replace xStatus every few seconds, and the person
+  // may have scrolled down to the list meanwhile.
   const target = location.hash
     ? location.hash.slice(1)
     : (new URLSearchParams(location.search).has('x_connect') ? 'x-bookmarks' : '');
+  const scrolledFor = useRef(null);
+  const statusIn = xStatus !== null;
   useEffect(() => {
     if (!target) return;
+    const address = `${location.key}:${target}`;
+    if (scrolledFor.current === address) return;
     const el = document.getElementById(target);
     if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start' });
-  }, [target, xStatus]);
+    if (statusIn) scrolledFor.current = address;
+  }, [target, location.key, statusIn]);
 
   const createToken = async () => {
     setBusy(true);

@@ -49,7 +49,8 @@ export default function ImportPage() {
         Bring in what you wrote elsewhere: notes, journals, documents you
         wrote, your tweets and your conversations with ChatGPT or Claude.
         Everything imported here becomes your entries, and Loore treats it as
-        written by you. For things written by someone else, use{" "}
+        written by you (in imported conversations, the AI's replies stay AI
+        replies). For things written by someone else, use{" "}
         <Link to="/references" style={{ color: "var(--accent)" }}>References</Link>.
       </p>
       <ImportData inline />

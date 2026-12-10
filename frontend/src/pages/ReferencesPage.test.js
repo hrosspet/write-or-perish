@@ -157,6 +157,63 @@ describe('the header, what references are, and the sources', () => {
     // Refreshed without the loading state: the sources stayed open
     expect(screen.getByTestId('sources')).toBeInTheDocument();
   });
+
+  // A fetch can add hundreds of references: the list starts again at the
+  // newest page, with "Load more" for the rest, newest saved first.
+  describe('many new references at once', () => {
+    let saved;  // the account's references, newest saved first
+    const ref = (id) => ({ id, source: 'community_archive', content: `Tweet ${id}` });
+    const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+    const shownIds = () => screen.getAllByTestId('card')
+      .map((c) => Number(c.querySelector('span').textContent));
+
+    function serve() {
+      api.get.mockImplementation((path, { params } = {}) => {
+        if (path !== '/external/items') return Promise.resolve({ data: { connected: false } });
+        const start = (params.page - 1) * params.per_page;
+        return Promise.resolve({ data: {
+          items: saved.slice(start, start + params.per_page),
+          has_more: start + params.per_page < saved.length,
+        } });
+      });
+    }
+    const loadMore = () => fireEvent.click(screen.getByText('Load more...'));
+    const newRefs = () => fireEvent.click(screen.getByRole('button', { name: 'new references' }));
+
+    test('a short list, then 50 new: the newest 20, and Load more brings the rest', async () => {
+      saved = range(1, 10).reverse().map(ref);           // 10 … 1
+      serve();
+      renderPage('/references#sources');
+      await waitFor(() => expect(shownIds()).toHaveLength(10));
+      expect(screen.queryByText('Load more...')).toBeNull();
+
+      saved = [...range(11, 60).reverse().map(ref), ...saved];   // 60 … 1
+      newRefs();
+      await waitFor(() => expect(shownIds()).toEqual(range(41, 60).reverse()));
+      loadMore();
+      await waitFor(() => expect(shownIds()).toHaveLength(40));
+      loadMore();
+      await waitFor(() => expect(shownIds()).toHaveLength(60));
+      expect(shownIds()).toEqual(range(1, 60).reverse());
+      expect(screen.queryByText('Load more...')).toBeNull();
+    });
+
+    test('a long list, then 50 new: Load more keeps newest-saved-first order', async () => {
+      saved = range(1, 45).reverse().map(ref);           // 45 … 1
+      serve();
+      renderPage('/references#sources');
+      await waitFor(() => expect(shownIds()).toEqual(range(26, 45).reverse()));
+
+      saved = [...range(46, 95).reverse().map(ref), ...saved];   // 95 … 1
+      newRefs();
+      await waitFor(() => expect(shownIds()).toEqual(range(76, 95).reverse()));
+      loadMore();
+      await waitFor(() => expect(shownIds()).toEqual(range(56, 95).reverse()));
+      loadMore();
+      await waitFor(() => expect(shownIds()).toHaveLength(60));
+      expect(shownIds()).toEqual(range(36, 95).reverse());
+    });
+  });
 });
 
 describe('Save a link on the page', () => {

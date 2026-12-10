@@ -48,5 +48,5 @@ async function test() {
 
 $('save').addEventListener('click', save);
 $('test').addEventListener('click', test);
-$('baseUrl').addEventListener('change', syncImportLink);
+$('baseUrl').addEventListener('change', syncReferencesLink);
 load();

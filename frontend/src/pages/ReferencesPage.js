@@ -115,8 +115,8 @@ function ReferencesPage({ onSearchClick }) {
         const { items: rows, has_more } = response.data;
         setItems((prev) => {
           if (isFirst) return rows;
-          // A reference added at the top since (refreshNewest) shifts the
-          // pages by one; leave out what the list already shows.
+          // A link saved at the top since (handleSaved) shifts the pages
+          // by one; leave out what the list already shows.
           const shown = new Set(prev.map((i) => i.id));
           return [...prev, ...rows.filter((r) => !shown.has(r.id))];
         });
@@ -145,16 +145,16 @@ function ReferencesPage({ onSearchClick }) {
   }, [sourcesWanted, location.hash]);
 
   // New references from a source below (an archive fetch, an X sync, a
-  // bookmarks file, a PDF): the newest page again, put above what the
-  // list shows, without the loading state (which would close the cards).
+  // bookmarks file, a PDF): the list starts again at the newest page, with
+  // "Load more" for the rest, as on the iPhone. A fetch can add hundreds,
+  // so putting one page above the old list would hide the others and mix
+  // the order. No loading state, which would close the cards.
   const refreshNewest = useCallback(() => {
     api.get('/external/items', { params: { sort: 'saved', page: 1, per_page: 20 } })
       .then((response) => {
-        const rows = response.data.items || [];
-        setItems((prev) => {
-          const fresh = new Set(rows.map((r) => r.id));
-          return [...rows, ...prev.filter((i) => !fresh.has(i.id))];
-        });
+        setItems(response.data.items || []);
+        setHasMore(!!response.data.has_more);
+        setPage(1);
       })
       .catch(() => { /* the list stays as it is */ });
   }, []);

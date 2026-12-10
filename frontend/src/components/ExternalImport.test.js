@@ -98,6 +98,37 @@ test('X connect coming back scrolls to the X card', async () => {
   expect(Element.prototype.scrollIntoView.mock.instances[0]).toHaveAttribute('id', 'x-bookmarks');
 });
 
+// The polls of a fetch replace the X status every few seconds; the page
+// must not jump back to the card each time (the person may be reading
+// the list below by then).
+test.each(['/references#x-bookmarks', '/references?x_connect=ok', '/references#clipper'])(
+  '%s scrolls to its card once, not on every poll of a fetch', async (entry) => {
+    jest.useFakeTimers();
+    mockUser = { id: 1, external_content_enabled: true };
+    api.post.mockResolvedValue({ data: { task_id: 't', status: 'pending' } });
+    renderSources(entry);
+    await act(async () => { await Promise.resolve(); });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Connect X' })).toBeInTheDocument());
+    const afterLoad = Element.prototype.scrollIntoView.mock.calls.length;
+    expect(afterLoad).toBeGreaterThan(0);
+
+    const statusReads = () => api.get.mock.calls
+      .filter(([p]) => p === '/external/twitter/status').length;
+    const before = statusReads();
+    fireEvent.change(screen.getByPlaceholderText('@username'), { target: { value: '@someone' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fetch tweets' }));
+    for (let tick = 0; tick < 4; tick += 1) {
+      total += 5;
+      // eslint-disable-next-line no-await-in-loop
+      await act(async () => { jest.advanceTimersByTime(5000); });
+    }
+    // The polls ran (each read the X status again) and did not scroll.
+    expect(statusReads() - before).toBeGreaterThanOrEqual(3);
+    expect(Element.prototype.scrollIntoView.mock.calls.length).toBe(afterLoad);
+    jest.useRealTimers();
+  },
+);
+
 test('tweets from a Community Archive fetch reach the list as they arrive', async () => {
   jest.useFakeTimers();
   const onItemsChanged = jest.fn();
