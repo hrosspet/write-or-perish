@@ -57,6 +57,7 @@ import org.loore.app.markdown.InlineMarkdown
 import org.loore.core.feature.TodoDoc
 import org.loore.core.feature.TodoModel
 import org.loore.core.feature.TodoSections
+import org.loore.core.feature.VersionHistorySource
 import org.loore.core.state.AppState
 import org.loore.core.text.JsText
 import org.loore.core.text.LooreDateFormat
@@ -88,6 +89,7 @@ fun TodoScreen(
     var openedOn by remember { mutableStateOf<TodoDoc?>(null) }
     var conflict by remember { mutableStateOf<TodoDoc?>(null) }
     var saving by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
     var quick by remember { mutableStateOf("") }
     var quickOpen by remember { mutableStateOf(false) }
     var addingKey by remember { mutableStateOf<String?>(null) }
@@ -129,6 +131,7 @@ fun TodoScreen(
                     VersionChip("v${doc.versionNumber ?: ""} · ${LooreDateFormat.date(doc.createdAt)}", tag = "todo.version") {
                         if (text != null) save(text, openedOn) else openEditor(doc)
                     }
+                    HistoryLink { showHistory = true }
                     if (text == null) {
                         Text(
                             if (quickOpen) "×" else "+",
@@ -228,6 +231,15 @@ fun TodoScreen(
             }
             ChoiceButton("Keep editing") { conflict = null }
         }
+    }
+    if (showHistory) {
+        val source = remember(model) {
+            VersionHistorySource.todo(app.api) { reverted ->
+                model.adopt(reverted)
+                if (reverted != null && editing != null) editing = reverted.content
+            }
+        }
+        VersionHistorySheet(app, source, onClose = { showHistory = false })
     }
 }
 

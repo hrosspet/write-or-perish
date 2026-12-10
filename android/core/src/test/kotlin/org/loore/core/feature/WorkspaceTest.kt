@@ -110,6 +110,38 @@ class ArtifactMenuTest {
     }
 }
 
+/** The history rows' labels and the version list's ids (port of `testVersionLabel`). */
+class VersionLabelsTest {
+    @Test
+    fun versionLabel() {
+        assertEquals("Manual edit", VersionLabels.versionLabel("user", null))
+        assertEquals("Manual edit", VersionLabels.versionLabel("manual", "update"))
+        assertEquals("Reverted", VersionLabels.versionLabel("revert", null))
+        assertEquals("Orient session", VersionLabels.versionLabel("orient_session", null))
+        assertEquals("Voice", VersionLabels.versionLabel("voice_session", null))
+        assertEquals("Imported", VersionLabels.versionLabel("import", null))
+        assertEquals("Auto-updated (gpt-5)", VersionLabels.versionLabel("gpt-5", "update"))
+        assertEquals("Iterative build (gpt-5)", VersionLabels.versionLabel("gpt-5", "iterative"))
+        assertEquals("Integrated profile (gpt-5)", VersionLabels.versionLabel("gpt-5", "integration"))
+        assertEquals("Auto-generated (gpt-5)", VersionLabels.versionLabel("gpt-5", null))
+        assertEquals("Auto-generated (null)", VersionLabels.versionLabel(null, null))
+    }
+
+    @Test
+    fun versionIdsAndTheSecondLine() {
+        val list = VersionSummary.list(
+            LooreJson.parseObject(
+                """{"versions":[{"id":"default","version_number":0},{"id":"7","version_number":"2","source_tokens_used":12345,"generated_by":"user"},{"id":9.0,"version_number":3}]}""",
+            ),
+        )
+        assertEquals(listOf(VersionId.FileDefault, VersionId.Row(7), VersionId.Row(9)), list.map { it.id })
+        assertEquals(listOf(0, 2, 3), list.map { it.versionNumber })
+        assertEquals("File default · Auto-generated (null)", VersionLabels.secondLine(list[0]))
+        assertEquals("File default · Manual edit · ~12,345 source tokens", VersionLabels.secondLine(list[1]))
+        assertEquals("text", VersionSummary.content(LooreJson.parseObject("""{"artifact":{"content":"text"}}""")))
+    }
+}
+
 /** Port of `intentions.test.js` / `IntentionsParserTests` (with neutral sample text). */
 class IntentionsParserTest {
     private val sample = """

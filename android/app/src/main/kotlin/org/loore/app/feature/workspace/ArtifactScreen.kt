@@ -48,6 +48,7 @@ import org.loore.core.feature.ArtifactPageModel
 import org.loore.core.feature.ArtifactTexts
 import org.loore.core.feature.ArtifactsStore
 import org.loore.core.feature.IntentionsParser
+import org.loore.core.feature.VersionHistorySource
 import org.loore.core.nav.WorkspaceDocument
 import org.loore.core.state.AppState
 import org.loore.core.text.LooreDateFormat
@@ -75,6 +76,7 @@ fun ArtifactScreen(
     val s by model.state.collectAsState()
     val list by store.state.collectAsState()
     var listed by remember(model) { mutableStateOf(false) }
+    var showHistory by remember(model) { mutableStateOf(false) }
     val copy = rememberCopier()
     LaunchedEffect(model) {
         model.loadList()
@@ -112,6 +114,7 @@ fun ArtifactScreen(
                         if (!s.editing) model.startEditing()
                     }
                     Text(LooreDateFormat.date(active.createdAt), style = LooreType.sans(12f), color = c.textMuted.copy(alpha = 0.7f))
+                    HistoryLink { showHistory = true }
                 }
             }
         }
@@ -177,6 +180,10 @@ fun ArtifactScreen(
                 LooreButton("Write ${active.title}", model::startWriting, kind = ButtonKind.FILLED, modifier = Modifier.testTag("artifact.write"))
             }
         }
+    }
+    if (showHistory && active != null) {
+        val source = remember(active.kind) { VersionHistorySource.artifact(app.api, active, store, app.signals) }
+        VersionHistorySheet(app, source, onClose = { showHistory = false }, onReverted = { scope.launch { model.fetchVersionCount() } })
     }
 }
 

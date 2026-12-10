@@ -119,6 +119,26 @@ class TodoTest : StubbedAppTest() {
     }
 
     @Test
+    fun theHistoryListsVersionsLoadsTextAndReverts() = test {
+        backend.stub { r ->
+            when (r.call) {
+                "GET /api/todo/versions" -> json(200, """{"versions":[{"id":8,"version_number":2},{"id":7,"version_number":1}]}""")
+                "GET /api/todo/versions/7" -> json(200, """{"todo":{"id":7,"content":"- [ ] old"}}""")
+                "POST /api/todo/revert/7" -> json(200, doc("- [ ] old", "r9"))
+                else -> json(404, "{}")
+            }
+        }
+        var adopted: TodoDoc? = null
+        val source = VersionHistorySource.todo(app.api) { adopted = it }
+        assertEquals("Todo History", source.title)
+        val versions = source.loadVersions()
+        assertEquals(listOf(2, 1), versions.map { it.versionNumber })
+        assertEquals("- [ ] old", source.loadContent(versions[1]))
+        source.revert!!(versions[1])
+        assertEquals("r9", adopted?.revision)
+    }
+
+    @Test
     fun sectionsNestByIndentAndQuickAddMakesToday() {
         val sections = TodoSections.parse("intro\n## Today\n- [ ] a\n  - [x] a1\n- b\n## Later\n- [ ] c")
         assertEquals(listOf("Today", "Later"), sections.map { it.title })
