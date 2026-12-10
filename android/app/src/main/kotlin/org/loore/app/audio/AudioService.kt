@@ -27,6 +27,8 @@ data class VoiceNotice(
     val text: String? = null,
     val since: Long? = null,
     val actions: List<VoiceAction> = emptyList(),
+    /** The reply plays: a media notification on the media session (play/pause, ±10 s, position, rate). */
+    val media: Boolean = false,
 )
 
 /** The notification's buttons; each works without unlocking, as on the iPhone. */
@@ -135,6 +137,27 @@ class AudioService : Service() {
         @Volatile
         var onTaskRemoved: (() -> Unit)? = null
 
+        /**
+         * The media session on the shared player (design §3.18): the lock
+         * screen and the system media controls show the reply's play/pause,
+         * ±10 s, position and rate. Made once per process.
+         */
+        @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+        private var session: androidx.media3.session.MediaSession? = null
+
+        @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+        fun bindPlayer(context: Context, player: androidx.media3.common.Player) {
+            if (session != null) return
+            val open = PendingIntent.getActivity(
+                context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            session = androidx.media3.session.MediaSession.Builder(context.applicationContext, player)
+                .setId("loore-voice")
+                .setSessionActivity(open)
+                .build()
+        }
+
         /** Starts the service in the foreground (the record tap, from the Voice screen in front). */
         fun start(context: Context, notice: VoiceNotice) {
             current = notice
@@ -203,7 +226,15 @@ class AudioService : Service() {
                 )
                 builder.addAction(0, action.label, pending)
             }
+            mediaStyle(builder, notice)
             return builder.build()
+        }
+
+        @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+        private fun mediaStyle(builder: NotificationCompat.Builder, notice: VoiceNotice) {
+            val s = session ?: return
+            if (!notice.media) return
+            builder.setStyle(androidx.media3.session.MediaStyleNotificationHelper.MediaStyle(s))
         }
     }
 }
