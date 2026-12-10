@@ -102,6 +102,29 @@ class ProfileGenerationWatcherTest {
         assertEquals(listOf("Profile generation failed"), toasts)
     }
 
+    /** Review 3, finding 5: no polling while the app is in the background; at once again on return. */
+    @Test
+    fun pausedInTheBackgroundAndPollingAgainOnReturn() {
+        var fetches = 0
+        val w = ProfileGenerationWatcher(scope).also { w ->
+            w.fetch = { _, _ ->
+                fetches += 1
+                ProfileProgress(running = true, source = "sync", status = "progress")
+            }
+        }
+        w.start()
+        assertEquals(1, fetches)
+        assertTrue(w.polling)
+        w.pause()
+        assertFalse(w.polling)
+        assertTrue("the watch itself stays", w.active)
+        w.resume()
+        assertEquals("polls again at once", 2, fetches)
+        w.stop()
+        w.resume()
+        assertEquals("a stopped watch does not poll", 2, fetches)
+    }
+
     @Test
     fun idleOutcomes() {
         val w = watcher()

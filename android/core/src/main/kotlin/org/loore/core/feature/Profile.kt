@@ -222,6 +222,20 @@ class ProfileGenerationWatcher(private val scope: CoroutineScope) {
         loop = scope.launch { run() }
     }
 
+    /** Polling right now (not paused, not ended). */
+    val polling: Boolean get() = loop?.isActive == true
+
+    /** The app went to the background: no polling until [resume] (review 3, finding 5). The watch stays. */
+    fun pause() {
+        loop?.cancel()
+        loop = null
+    }
+
+    /** Back in the foreground: a watch still on polls again, at once. */
+    fun resume() {
+        if (active && loop?.isActive != true) loop = scope.launch { run() }
+    }
+
     fun stop() {
         loop?.cancel()
         loop = null

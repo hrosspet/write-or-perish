@@ -96,6 +96,12 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 scope.launch { app.refreshPayments() }
+                // The profile watcher polls only while the app is in front (review 3, finding 5).
+                app.profileWatcher.resume()
+            }
+
+            override fun onStop(owner: LifecycleOwner) {
+                app.profileWatcher.pause()
             }
         })
     }
