@@ -149,6 +149,9 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.browser)
     implementation(libs.androidx.work.runtime)
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.datasource.okhttp)
+    implementation(libs.androidx.media3.session)
     // Images in markdown (§3.24, §6), on the app's OkHttp client so /media requests carry the sign-in.
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
