@@ -19,6 +19,7 @@ import org.loore.app.BuildConfig
 import org.loore.core.auth.AuthService
 import org.loore.core.auth.CookieVault
 import org.loore.core.auth.EncryptedFileStore
+import org.loore.core.feature.ShareFiles
 import org.loore.core.net.ApiClient
 import org.loore.core.net.MemoryCookieJar
 import org.loore.core.state.AppEnvironment
@@ -81,6 +82,8 @@ class AppContainer(context: Context, val options: LaunchOptions) {
     fun start() {
         if (started) return
         started = true
+        // Android does not say when another app has read a shared file: they go at the next launch.
+        scope.launch(Dispatchers.IO) { ShareFiles.clear(File(appContext.cacheDir, ShareFiles.DIR)) }
         scope.launch {
             app.session.drop(1).collect {
                 _session.value.close()
@@ -121,6 +124,8 @@ class AppContainer(context: Context, val options: LaunchOptions) {
      * and kept on disk: removed at sign-out (§3.5, §3.6).
      */
     private fun clearWebData() {
+        // Files shared out of the last session (the export) go with it.
+        ShareFiles.clear(File(appContext.cacheDir, ShareFiles.DIR))
         runCatching {
             CookieManager.getInstance().removeAllCookies(null)
             CookieManager.getInstance().flush()

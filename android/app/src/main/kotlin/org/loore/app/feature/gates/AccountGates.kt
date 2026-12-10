@@ -40,7 +40,9 @@ import org.loore.app.designsystem.LooreRadius
 import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreType
 import org.loore.app.feature.account.DeleteAccountSection
+import org.loore.app.feature.more.rememberExport
 import org.loore.core.feature.AccountRestoreModel
+import org.loore.core.feature.DataExport
 import org.loore.core.nav.AppRoute
 import org.loore.core.state.AppState
 import java.time.Instant
@@ -120,7 +122,7 @@ fun AccountDeletedScreen(app: AppState, deleteOn: Instant?) {
 
 /**
  * Payments on, no subscription yet (`NoSubscriptionView`): no price, no
- * link, no way to buy; account deletion. "Download your data" follows with Export.
+ * link, no way to buy; "Download your data" and account deletion.
  */
 @Composable
 fun NoSubscriptionScreen(app: AppState) {
@@ -129,6 +131,7 @@ fun NoSubscriptionScreen(app: AppState) {
         // "Start from your tweets?" (#697): with payments on, a new account comes here.
         Column(Modifier.widthIn(max = 420.dp).padding(bottom = 12.dp)) { PrefillConsentCard(app, eyebrow = "Already on X?") }
         LooreButton("Sign out", kind = ButtonKind.LINK, onClick = { scope.launch { app.signOut() } })
+        DownloadYourData(app)
         // Every account can delete itself.
         Column(Modifier.widthIn(max = 420.dp).padding(top = 28.dp)) { DeleteAccountSection(app) }
     }
@@ -140,6 +143,7 @@ fun AccountNotActiveScreen(app: AppState) {
     val scope = rememberCoroutineScope()
     MessagePage("This account is not active. Write to info@loore.org.", "", "accountNotActive") {
         LooreButton("Sign out", kind = ButtonKind.LINK, onClick = { scope.launch { app.signOut() } })
+        DownloadYourData(app)
         Column(Modifier.widthIn(max = 420.dp).padding(top = 28.dp)) { DeleteAccountSection(app) }
     }
 }
@@ -184,6 +188,17 @@ fun WaitlistScreen(app: AppState) {
             }
         }
     }
+}
+
+/** "Download your data" (#438): the export, then the share sheet. */
+@Composable
+private fun DownloadYourData(app: AppState) {
+    val export = rememberExport(app, failure = DataExport.DOWNLOAD_FAILED_MESSAGE)
+    LooreButton(
+        if (export.running) "Preparing your data…" else DataExport.DOWNLOAD_LABEL,
+        export.start, kind = ButtonKind.LINK, enabled = !export.running,
+        modifier = Modifier.testTag("export.download"),
+    )
 }
 
 /** `BetaRelease.waitingText`. */

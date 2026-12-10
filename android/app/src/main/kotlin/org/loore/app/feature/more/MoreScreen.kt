@@ -58,7 +58,8 @@ fun versionLine(app: AppState): String {
 
 /**
  * More (`MoreView.swift`), in the web's order: Import data · Admin · Account ·
- * My public page · References · Light mode · Craft mode (+ Prompts) · About ·
+ * My public page · References · Light mode · Craft mode (+ Write new entry,
+ * Export data, Prompts) · About ·
  * Logout. Turning craft mode on asks first.
  */
 @Composable
@@ -72,6 +73,7 @@ fun MoreScreen(app: AppState, theme: ThemeManager, models: org.loore.app.state.S
     var confirmLogout by remember { mutableStateOf(false) }
     var craftDialog by remember { mutableStateOf(false) }
     var writing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val export = rememberExport(app)
     if (writing) org.loore.app.feature.write.WriteNewEntrySheet(app, models) { writing = false }
     Column(
         Modifier.fillMaxSize().background(c.bgDeep).verticalScroll(rememberScrollState()),
@@ -108,6 +110,7 @@ fun MoreScreen(app: AppState, theme: ThemeManager, models: org.loore.app.state.S
                 }
                 if (caps.craftMode) {
                     MenuRow("Write new entry", "more.writeNewEntry") { writing = true }
+                    MenuRow(if (export.running) "Exporting…" else "Export data", "more.export") { export.start() }
                     MenuRow("Prompts", "more.prompts") { app.open(AppRoute.Prompts) }
                 }
             }

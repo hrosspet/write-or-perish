@@ -162,6 +162,35 @@ class ApiClient(
         }
     }
 
+    /**
+     * Sends [request] and streams a 2xx answer into [target] without holding
+     * it in memory (the data export). A failure leaves no partial file.
+     */
+    suspend fun download(request: ApiRequest, target: java.io.File) {
+        val okRequest = buildRequest(request)
+        val response = try {
+            clientFor(request).newCall(okRequest).await()
+        } catch (e: IOException) {
+            throw ApiError.fromTransport(e)
+        }
+        response.use { r ->
+            if (r.code !in 200..299) {
+                val text = withContext(Dispatchers.IO) { r.body.string() }
+                val error = ApiError.from(r.code, r.headers["Content-Type"], text)
+                emitFor(error)
+                throw error
+            }
+            withContext(Dispatchers.IO) {
+                try {
+                    r.body.byteStream().use { input -> target.outputStream().use { input.copyTo(it) } }
+                } catch (e: IOException) {
+                    target.delete()
+                    throw ApiError.fromTransport(e)
+                }
+            }
+        }
+    }
+
     private fun redirected(previous: Request, url: HttpUrl, status: Int): Request {
         val keepMethod = status == 307 || status == 308
         val b = previous.newBuilder().url(url)
