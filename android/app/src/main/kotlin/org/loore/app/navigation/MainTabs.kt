@@ -210,6 +210,8 @@ private fun RouteScreen(route: AppRoute, tab: AppTab, index: Int, container: App
         is AppRoute.TextMode -> org.loore.app.feature.write.TextModeScreen(app, models, route.glean)
         AppRoute.References -> org.loore.app.feature.references.ReferencesScreen(app)
         is AppRoute.Reference -> org.loore.app.feature.references.ReferenceScreen(app, route.id, route.fromNode)
+        AppRoute.Prompts -> org.loore.app.feature.workspace.PromptsScreen(app)
+        is AppRoute.Prompt -> org.loore.app.feature.workspace.PromptDetailScreen(app, route.key, onLink = { openLink(app, models, it) })
         is AppRoute.ConfirmAccountDeletion -> org.loore.app.feature.account.ConfirmAccountDeletionScreen(app, route.token)
         AppRoute.Profile, AppRoute.Todo, is AppRoute.Artifacts, AppRoute.NewArtifact ->
             org.loore.app.feature.workspace.WorkspaceScreen(app, models, onLink = { openLink(app, models, it) }, pinned = route.workspaceDocument)
