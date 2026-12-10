@@ -31,23 +31,31 @@ final class ShareSender {
 
     func save(_ input: ShareInput, with credential: ShareCredential) async -> ShareOutcome {
         guard input != .nothing else { return .nothingToSave }
-        return await send(input, credential)
+        let (status, outcome) = await send(input, credential)
+        // Safari's page that Loore would not take as it is (too large, a
+        // server error): the link alone, which Loore opens itself.
+        if case .page(let page) = input, let status, status == 400 || status == 413 || status >= 500 {
+            return await send(.link(page.url), credential).outcome
+        }
+        return outcome
     }
 
-    private func send(_ input: ShareInput, _ credential: ShareCredential) async -> ShareOutcome {
-        guard let request = ShareSave.request(for: input, credential: credential) else { return .failed }
+    private func send(_ input: ShareInput, _ credential: ShareCredential) async -> (status: Int?, outcome: ShareOutcome) {
+        guard let request = ShareSave.request(for: input, credential: credential) else { return (nil, .failed) }
+        let status: Int
         let outcome: ShareOutcome
         do {
             let (data, response) = try await session.data(for: request)
-            outcome = ShareOutcome.of(status: (response as? HTTPURLResponse)?.statusCode ?? 0, body: data)
+            status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            outcome = ShareOutcome.of(status: status, body: data)
         } catch {
-            return ShareOutcome.of(error: error)
+            return (nil, ShareOutcome.of(error: error))
         }
         if outcome == .signedOut {
             // Loore no longer takes it: removed, so the app asks for a new one
             // the next time it is opened.
             storage.remove()
         }
-        return outcome
+        return (status, outcome)
     }
 }

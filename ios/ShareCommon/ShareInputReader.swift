@@ -6,10 +6,18 @@ import UniformTypeIdentifiers
 // the unit tests reach it.
 
 enum ShareInputReader {
-    /// The first web link among the items: an attached URL, else the first
+    /// Safari's page, read by the extension's JavaScript (the property list
+    /// Safari attaches after running `LoorePage.js`), when it holds text; else
+    /// the first web link among the items: an attached URL, else the first
     /// http(s) link in shared text ("Look at this https://…").
     static func read(_ items: [NSExtensionItem]) async -> ShareInput {
         let providers = items.flatMap { $0.attachments ?? [] }
+        var pageLink: URL?
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.propertyList.identifier) {
+            guard let results = await loadPreprocessingResults(provider) else { continue }
+            if let page = page(fromResults: results) { return .page(page) }
+            pageLink = pageLink ?? (results["pageURL"] as? String).flatMap(URL.init(string:)).flatMap(webLink)
+        }
         for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
             if let url = await loadURL(provider), let link = webLink(url) { return .link(link) }
         }
@@ -20,7 +28,29 @@ enum ShareInputReader {
         for item in items {
             if let text = item.attributedContentText?.string, let link = link(in: text) { return .link(link) }
         }
+        // Safari's tab, when its page gave no text and no URL came with it.
+        if let pageLink { return .link(pageLink) }
         return .nothing
+    }
+
+    /// The page in the JavaScript's results (`extension/capture.js`'s
+    /// fields), when it has a web address and text.
+    static func page(fromResults results: [String: Any]) -> SharedPage? {
+        guard let content = (results["content"] as? String)?.trimmedOrNil,
+              let address = (results["url"] as? String) ?? (results["pageURL"] as? String),
+              let url = URL(string: address).flatMap(webLink) else { return nil }
+        return SharedPage(url: url,
+                          title: (results["title"] as? String)?.trimmedOrNil,
+                          content: content,
+                          author: (results["author"] as? String)?.trimmedOrNil,
+                          postedAt: (results["posted_at"] as? String)?.trimmedOrNil,
+                          authorProtected: results["author_protected"] as? Bool ?? false)
+    }
+
+    private static func loadPreprocessingResults(_ provider: NSItemProvider) async -> [String: Any]? {
+        let item = try? await provider.loadItem(forTypeIdentifier: UTType.propertyList.identifier)
+        let dictionary = (item as? NSDictionary) as? [String: Any]
+        return dictionary?[NSExtensionJavaScriptPreprocessingResultsKey] as? [String: Any]
     }
 
     /// An http(s) URL with a host; nil for file URLs and anything else.

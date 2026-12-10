@@ -3,8 +3,23 @@ import Foundation
 // What the share extension sends and what it says afterwards (A.171).
 // Compiled into the app as well, so the unit tests reach it.
 
+/// A page as Safari showed it, read by the extension's JavaScript
+/// (`LoorePage.js`: the Chrome clipper's reader, `extension/capture.js`).
+struct SharedPage: Equatable, Sendable {
+    var url: URL
+    var title: String?
+    /// Markdown of the readable part, as the person saw it (signed in, past a paywall).
+    var content: String
+    var author: String?
+    var postedAt: String?
+    /// A lock seen next to a tweet's author (only ever true; absent is unknown).
+    var authorProtected: Bool = false
+}
+
 /// What the person shared.
 enum ShareInput: Equatable, Sendable {
+    /// From Safari: the page itself (its link is the fallback).
+    case page(SharedPage)
     /// A link from any app (or found in shared text).
     case link(URL)
     /// Nothing with a web link in it.
@@ -12,6 +27,7 @@ enum ShareInput: Equatable, Sendable {
 
     var link: URL? {
         switch self {
+        case .page(let page): return page.url
         case .link(let url): return url
         case .nothing: return nil
         }
@@ -19,17 +35,28 @@ enum ShareInput: Equatable, Sendable {
 }
 
 enum ShareSave {
+    static let clipPath = "/api/external/clip"
     static let saveLinkPath = "/api/external/save-link"
     /// The server reads a link within about 20 seconds; the request waits a little longer.
     static let timeout: TimeInterval = 45
 
-    /// `POST /api/external/save-link` for a link; nil when there is nothing to
-    /// send or the credential names no usable server.
+    /// `POST /api/external/clip` for Safari's page (the text as the person saw
+    /// it, as the Chrome clipper sends it), `POST /api/external/save-link` for a
+    /// link; nil when there is nothing to send or the credential names no
+    /// usable server.
     static func request(for input: ShareInput, credential: ShareCredential) -> URLRequest? {
         guard let server = credential.serverURL else { return nil }
         let path: String
         let body: [String: Any]
         switch input {
+        case .page(let page):
+            path = clipPath
+            var fields: [String: Any] = ["url": page.url.absoluteString, "content": page.content]
+            if let title = page.title?.trimmedOrNil { fields["title"] = title }
+            if let author = page.author?.trimmedOrNil { fields["author"] = author }
+            if let posted = page.postedAt?.trimmedOrNil { fields["posted_at"] = posted }
+            if page.authorProtected { fields["author_protected"] = true }
+            body = fields
         case .link(let url):
             path = saveLinkPath
             body = ["url": url.absoluteString]
@@ -214,5 +241,13 @@ enum ShareOutcome: Equatable, Sendable {
         guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
               text.contains(" ") else { return nil }
         return text.last.map { ".!?".contains($0) } == true ? text : text + "."
+    }
+}
+
+extension String {
+    /// Trimmed, or nil when nothing is left.
+    var trimmedOrNil: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
