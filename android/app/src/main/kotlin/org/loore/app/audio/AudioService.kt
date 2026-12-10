@@ -1,0 +1,260 @@
+package org.loore.app.audio
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import org.loore.app.MainActivity
+import org.loore.app.R
+
+/**
+ * What the conversation's notification shows (design §3.18: the Live
+ * Activity's phases, texts and buttons). [since] counts the clock up from
+ * an `elapsedRealtime` base while recording.
+ */
+data class VoiceNotice(
+    val title: String,
+    val text: String? = null,
+    val since: Long? = null,
+    val actions: List<VoiceAction> = emptyList(),
+)
+
+/** The notification's buttons; each works without unlocking, as on the iPhone. */
+enum class VoiceAction(val label: String, val intentAction: String) {
+    PAUSE("Pause", "org.loore.app.voice.PAUSE"),
+    RESUME("Resume", "org.loore.app.voice.RESUME"),
+    STOP("Stop", "org.loore.app.voice.STOP"),
+    RECORD("Record a reply", "org.loore.app.voice.RECORD"),
+    GLEAN("Glean", "org.loore.app.voice.GLEAN"),
+}
+
+/**
+ * The one foreground service (design §3.18), types `microphone` and
+ * `mediaPlayback`. Voice starts it at the record tap while the Voice screen
+ * is in front (Android grants the microphone type only then), and it stays
+ * in the foreground for the whole conversation, so Resume and Record from
+ * the lock screen can open the microphone again. Its notification stands
+ * for the iPhone's Live Activity; updates go through
+ * `NotificationManager.notify` with the same id. A partial wake lock (10
+ * minutes per wait) keeps polling and streams going with the screen off
+ * between Stop and the reply's audio.
+ *
+ * The app's audio code talks to it through the companion: [show], [handler],
+ * [stop]. An action that arrives with no conversation (the process ended
+ * meanwhile) posts the iPhone's "Loore was closed in the meantime" alert.
+ */
+class AudioService : Service() {
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        running = true
+        ensureChannels(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action
+        val voiceAction = VoiceAction.entries.firstOrNull { it.intentAction == action }
+        if (voiceAction != null) {
+            val h = handler
+            if (h == null) {
+                Alerts.post(this, Alerts.RECORD_FAILED, "Loore could not start recording",
+                    "Loore was closed in the meantime. Open Voice in Loore to continue the conversation.")
+                stopSelf()
+            } else {
+                h(voiceAction)
+            }
+            return START_NOT_STICKY
+        }
+        enterForeground(current ?: VoiceNotice("Starting…", "Loore · Voice"))
+        return START_NOT_STICKY
+    }
+
+    private fun enterForeground(notice: VoiceNotice) {
+        ServiceCompat.startForeground(
+            this, NOTIFICATION_ID, build(this, notice),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+        )
+    }
+
+    /** The app was swiped away from Recents during a conversation: it ends as leaving the Voice screen does. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        onTaskRemoved?.invoke()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        instance = null
+        running = false
+        super.onDestroy()
+    }
+
+    private fun holdWakeLock() {
+        val lock = wakeLock ?: (getSystemService(POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "loore:voice-wait").also { it.setReferenceCounted(false); wakeLock = it }
+        lock.acquire(WAIT_LOCK_MS)
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { if (it.isHeld) it.release() }
+    }
+
+    companion object {
+        private const val NOTIFICATION_ID = 7301
+        const val CONVERSATION_CHANNEL = "voice-conversation"
+
+        /** The iPhone's thinking cue limit: at most 10 minutes per wait. */
+        private const val WAIT_LOCK_MS = 10L * 60 * 1000
+
+        @Volatile
+        var running: Boolean = false
+            private set
+
+        private var instance: AudioService? = null
+        private var current: VoiceNotice? = null
+
+        /** Receives the notification's buttons (set by the conversation; null when there is none). */
+        @Volatile
+        var handler: ((VoiceAction) -> Unit)? = null
+
+        /** Called when the app is swiped away from Recents while the service runs. */
+        @Volatile
+        var onTaskRemoved: (() -> Unit)? = null
+
+        /** Starts the service in the foreground (the record tap, from the Voice screen in front). */
+        fun start(context: Context, notice: VoiceNotice) {
+            current = notice
+            ContextCompat.startForegroundService(context, Intent(context, AudioService::class.java))
+        }
+
+        /** Updates the notification (same id). */
+        fun show(context: Context, notice: VoiceNotice) {
+            current = notice
+            if (!running) return
+            val manager = context.getSystemService(NotificationManager::class.java)
+            runCatching { manager.notify(NOTIFICATION_ID, build(context, notice)) }
+        }
+
+        /** From Stop until audio plays, and while the queue waits: the CPU stays on (10 minutes per wait). */
+        fun waiting(on: Boolean) {
+            val s = instance ?: return
+            if (on) s.holdWakeLock() else s.releaseWakeLock()
+        }
+
+        /** Leaves the foreground and stops; the notification goes. */
+        fun stop(context: Context) {
+            current = null
+            handler = null
+            instance?.let {
+                it.releaseWakeLock()
+                ServiceCompat.stopForeground(it, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                it.stopSelf()
+            }
+        }
+
+        fun ensureChannels(context: Context) {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(
+                NotificationChannel(CONVERSATION_CHANNEL, "Voice conversation", NotificationManager.IMPORTANCE_LOW).apply {
+                    setSound(null, null)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                },
+            )
+            Alerts.ensureChannel(context)
+        }
+
+        private fun build(context: Context, notice: VoiceNotice): Notification {
+            val open = PendingIntent.getActivity(
+                context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val builder = NotificationCompat.Builder(context, CONVERSATION_CHANNEL)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(notice.title)
+                .setContentText(notice.text)
+                .setContentIntent(open)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            notice.since?.let {
+                builder.setUsesChronometer(true).setWhen(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - it)).setShowWhen(true)
+            }
+            for (action in notice.actions) {
+                val pending = PendingIntent.getService(
+                    context, action.ordinal + 1, Intent(context, AudioService::class.java).setAction(action.intentAction),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+                builder.addAction(0, action.label, pending)
+            }
+            return builder.build()
+        }
+    }
+}
+
+/**
+ * The five recording alerts (design §3.19), on their own channel. Silent
+ * while Loore is in front (no sound, no banner), as on the iPhone; a banner
+ * with sound otherwise. Each replaces its earlier copy.
+ */
+object Alerts {
+    const val CHANNEL = "recording-alerts"
+    const val RECORDING_PAUSED = 1
+    const val LONG_RECORDING = 2
+    const val RESUME_FAILED = 3
+    const val RECORD_FAILED = 4
+    const val GLEAN_FAILED = 5
+
+    /** Whether Loore is in front (set by the app's lifecycle observer). */
+    @Volatile
+    var appInFront: Boolean = false
+
+    fun ensureChannel(context: Context) {
+        context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "Recording alerts", NotificationManager.IMPORTANCE_HIGH).apply {
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            },
+        )
+    }
+
+    fun post(context: Context, id: Int, title: String, body: String) {
+        ensureChannel(context)
+        val open = PendingIntent.getActivity(
+            context, 100 + id, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val n = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setSilent(appInFront)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+        runCatching { context.getSystemService(NotificationManager::class.java).notify(TAG, id, n) }
+    }
+
+    fun withdraw(context: Context, id: Int) {
+        context.getSystemService(NotificationManager::class.java).cancel(TAG, id)
+    }
+
+    private const val TAG = "loore-alert"
+}

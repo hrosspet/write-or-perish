@@ -68,9 +68,13 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         debugSessionCookie = LaunchOptions.sessionCookie(options, environment),
     )
 
+    /** The recording upload queue, its WorkManager copies and the recording log (§3.12). */
+    val uploads = org.loore.app.audio.RecordingUploads(appContext, api, scope)
+
     init {
         app.launchRoute = options.route
         app.skipUpdates = options.skipUpdates
+        app.recordingHooks = uploads
     }
 
     private val _session = MutableStateFlow(SessionModels(app))
@@ -116,6 +120,8 @@ class AppContainer(context: Context, val options: LaunchOptions) {
 
             override fun onStop(owner: LifecycleOwner) {
                 app.profileWatcher.pause()
+                // Chunks still to send go to WorkManager when no audio service keeps the process (§3.12).
+                if (!org.loore.app.audio.AudioService.running) uploads.handOffToBackground()
             }
         })
     }

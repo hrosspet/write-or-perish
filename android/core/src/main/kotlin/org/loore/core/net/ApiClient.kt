@@ -13,6 +13,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.loore.core.auth.CookieVault
@@ -189,6 +190,25 @@ class ApiClient(
                 }
             }
         }
+    }
+
+    /**
+     * POSTs [file] to the absolute [url] as the request body (a recorded
+     * chunk's prepared multipart body), streamed from disk, with the app's
+     * headers and cookies; no silent retry. Returns the status and body of
+     * any answer; throws [IOException] only when no answer came.
+     */
+    suspend fun uploadFile(url: String, contentType: String, file: java.io.File, timeoutSeconds: Long = 120): Pair<Int, ByteArray> {
+        val request = Request.Builder()
+            .url(url)
+            .post(file.asRequestBody(contentType.toMediaType()))
+            .header("Accept", "application/json")
+            .header("X-Timezone", timeZone())
+            .header(CLIENT_HEADER, CLIENT_NAME)
+            .header("User-Agent", userAgent)
+            .build()
+        val client = clientFor(ApiRequest("POST", "/upload", timeoutSeconds = timeoutSeconds))
+        return client.newCall(request).await().use { r -> r.code to withContext(Dispatchers.IO) { r.body.bytes() } }
     }
 
     private fun redirected(previous: Request, url: HttpUrl, status: Int): Request {

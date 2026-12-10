@@ -27,6 +27,13 @@ data class LaunchOptions(
     val route: String? = null,
     val theme: String? = null,
     val skipUpdates: Boolean = false,
+    /**
+     * Debug builds: a WAV file (48 kHz mono 16-bit) in `files/debug-audio/`
+     * that the recorder reads at real-time pace instead of the microphone
+     * (the iPhone's `-LooreDebugAudioFile`), so the emulator records speech
+     * without the computer's microphone.
+     */
+    val audioFile: String? = null,
 ) {
     companion object {
         const val EXTRA_ENVIRONMENT = "loore.environment"
@@ -34,6 +41,7 @@ data class LaunchOptions(
         const val EXTRA_ROUTE = "loore.route"
         const val EXTRA_THEME = "loore.theme"
         const val EXTRA_SKIP_UPDATES = "loore.skipUpdates"
+        const val EXTRA_AUDIO_FILE = "loore.audioFile"
 
         /** Created by `adb shell run-as <package> touch no_backup/debug-launch-options`. */
         const val MARKER_FILE = "debug-launch-options"
@@ -65,6 +73,8 @@ data class LaunchOptions(
                 route = intent.getStringExtra(EXTRA_ROUTE)?.takeIf { it.isNotEmpty() },
                 theme = intent.getStringExtra(EXTRA_THEME)?.takeIf { it == "light" || it == "dark" },
                 skipUpdates = intent.getStringExtra(EXTRA_SKIP_UPDATES)?.lowercase() in setOf("1", "yes", "true"),
+                // A plain file name only: nothing outside files/debug-audio/ is read.
+                audioFile = intent.getStringExtra(EXTRA_AUDIO_FILE)?.takeIf { it.matches(Regex("[A-Za-z0-9._-]+")) },
             )
         }
 

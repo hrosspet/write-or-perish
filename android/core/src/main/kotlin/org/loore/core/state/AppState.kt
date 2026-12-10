@@ -214,6 +214,7 @@ class AppState(
         // Waiting for approval, the account cannot open the page its link pointed to (#704).
         if (!newUser.approved) pendingLandingPath = null
         newUser.craftMode?.let { prefs.setBool(PrefKey.CRAFT_MODE, it) }
+        recordingHooks?.signedIn(newUser.id)
         if (newUser.spendBlocked) _spendCapped.value = true
         SpendCap.liftsWithPayment = newUser.spendBlocked && newUser.spendCapLiftsWithPayment
         applyPayments(newUser)
@@ -396,6 +397,7 @@ class AppState(
 
     /** Logout: `GET /auth/logout`, then forget everything local. */
     suspend fun signOut() {
+        recordingHooks?.signedOutByPerson(_user.value?.id)
         auth.signOut()
         clearPlatformSession()
         resetSessionState()
@@ -403,6 +405,7 @@ class AppState(
 
     /** Forget everything local without calling the server (a 401, or leaving the restore question). */
     suspend fun signOutLocally(deleted: DeletedAccount? = null) {
+        recordingHooks?.signedOutBySystem(deleted)
         auth.clearLocalSession()
         clearPlatformSession()
         resetSessionState()
@@ -414,6 +417,7 @@ class AppState(
      * way from the old session change nothing (a 401 only acts while signed in).
      */
     suspend fun accountDeletionScheduled(deleteOn: Instant?) {
+        _user.value?.id?.let { recordingHooks?.signedOutBySystem(DeletedAccount(it, deleteOn, restorable = true)) }
         resetSessionState(Phase.AccountDeleted(deleteOn))
         auth.clearLocalSession()
         clearPlatformSession()
@@ -459,6 +463,13 @@ class AppState(
     /** Screens and stores that hold per-account data (navigation, caches) reset here. */
     @Volatile
     var onSessionReset: (() -> Unit)? = null
+
+    /**
+     * The recording upload queue's part in signing in and out (design §3.12,
+     * #763, #777): set by the app, absent in tests that need no audio.
+     */
+    @Volatile
+    var recordingHooks: RecordingHooks? = null
 
     // API events
 
@@ -526,4 +537,19 @@ class AppState(
     companion object {
         const val PAYMENT_FAILED_MESSAGE = "Your last payment didn't go through, so Loore doesn't reply for now."
     }
+}
+
+/**
+ * What the recording upload queue does when the sign-in changes (the
+ * iPhone's `ChunkUploader.resumePending`, `reset`, `hold`, `accountDeleted`).
+ */
+interface RecordingHooks {
+    /** An account signed in: its queued recordings upload again. */
+    fun signedIn(account: Int)
+
+    /** The person's own Logout: their account's unsent audio is deleted. */
+    fun signedOutByPerson(account: Int?)
+
+    /** A sign-out the person did not ask for: the queue is held for the same account; a deleted account's audio gets an end. */
+    fun signedOutBySystem(deleted: DeletedAccount?)
 }
