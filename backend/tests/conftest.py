@@ -10,7 +10,7 @@ import types
 import pytest
 
 from backend.config import Config
-from backend.tests import network_guard
+from backend.tests import module_guard, network_guard
 
 # Each test file handles its own mocking and imports
 # to avoid triggering the full backend initialization
@@ -97,24 +97,114 @@ def align_package_attributes():
     function: test_window_scope's token-count stub missed and the real
     count went to the provider (#633), and test_privacy_utils failed
     after such a file. Only a module is replaced by a module: an attribute
-    or a sys.modules entry that a test set to a stand-in is left alone."""
+    or a sys.modules entry that a test set to a stand-in is left alone.
+
+    The same holds for the two other ways the two places part: an
+    attribute that is missing while sys.modules has the module is set,
+    and one that names a copy of a module that is not in sys.modules (a
+    file imported it afresh and removed it again) is removed, so the next
+    import loads the module as a new process would."""
     for name, module in list(sys.modules.items()):
-        if not name.startswith("backend.") or not isinstance(
-                module, types.ModuleType):
+        if not name.startswith("backend.") or not module_guard.loaded_module(
+                module):
             continue
         parent_name, _, child = name.rpartition(".")
         parent = sys.modules.get(parent_name)
         if not isinstance(parent, types.ModuleType):
             continue
         current = parent.__dict__.get(child)
-        if isinstance(current, types.ModuleType) and current is not module:
+        if current is not module and (
+                current is None or isinstance(current, types.ModuleType)):
             setattr(parent, child, module)
+    for parent_name, parent in list(sys.modules.items()):
+        if not (parent_name == "backend" or parent_name.startswith(
+                "backend.")) or not module_guard.loaded_module(parent):
+            continue
+        for child, current in list(parent.__dict__.items()):
+            full = parent_name + "." + child
+            if isinstance(current, types.ModuleType) and \
+                    getattr(current, "__name__", None) == full and \
+                    full not in sys.modules:
+                delattr(parent, child)
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item):
     """Before any fixture of the test is set up (module-scoped ones too)."""
     align_package_attributes()
+    if _module_guard["file"] != item.path:
+        _module_guard["file"] = item.path
+        _module_guard["before"] = module_guard.Snapshot()
+
+
+# A test file leaves sys.modules and the backend modules as it found them
+# (backend/tests/module_guard.py): checked after each test module's import
+# and after the teardown of each file's last test.
+_module_guard = {"file": None, "before": None, "leaked": {},
+                 "collection_leaks": []}
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector):
+    if not isinstance(collector, pytest.Module):
+        return (yield)
+    before = module_guard.Snapshot()
+    report = yield
+    # The next test module imports what this one left, not a copy it made.
+    align_package_attributes()
+    problems = module_guard.problems_since(before)
+    if problems and report.passed:
+        report.outcome = "failed"
+        report.longrepr = module_guard.report(
+            "Importing %s (or a module it imports)" % collector.path.name,
+            problems)
+    return report
+
+
+def pytest_collection_finish(session):
+    # A production module holding a test file's function since an import.
+    leaked = module_guard.leaked_test_objects()
+    _module_guard["leaked"] = leaked
+    _module_guard["collection_leaks"] = module_guard.leak_lines(leaked)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    result = yield
+    if nextitem is not None and nextitem.path == item.path:
+        return result
+    before = _module_guard["before"]
+    _module_guard["file"] = _module_guard["before"] = None
+    if before is None:
+        return result
+    align_package_attributes()
+    problems = module_guard.problems_since(before)
+    leaked = module_guard.leaked_test_objects()
+    new = {k: v for k, v in leaked.items()
+           if _module_guard["leaked"].get(k) != v}
+    _module_guard["leaked"] = leaked
+    problems += module_guard.leak_lines(new)
+    if problems:
+        pytest.fail(module_guard.report(item.path.name, problems),
+                    pytrace=False)
+    return result
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _task_modules_imported_before_the_first_test():
+    """backend.celery_app builds the app when it is first imported, and
+    with it imports every task module and every route module. Imported
+    inside a test, each of those binds what that test had patched (``from
+    backend.utils.llm_batch import batch_submit`` took test_letter_drafts'
+    stub into the batch poller) and keeps it for the rest of the process;
+    which test that is depended on how the files are grouped. Imported
+    here, before the first test and after every test module, it is the
+    same in every grouping. Should the import fail, the first test that
+    imports it reports why."""
+    try:
+        import backend.celery_app  # noqa: F401
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # Refusals made outside a test's call (a fixture, an import, a thread that
@@ -143,10 +233,16 @@ def pytest_runtest_call(item):
 
 
 def pytest_sessionfinish(session, exitstatus):
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    leaks = _module_guard["collection_leaks"]
+    if leaks:
+        if reporter is not None:
+            reporter.write_line(module_guard.report(
+                "Importing the test modules", leaks), red=True)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
     refused = _refused_outside_tests + network_guard.take()
     if not refused:
         return
-    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if reporter is not None:
         reporter.write_line(
             "Outside connections refused outside a test's call (a fixture, "

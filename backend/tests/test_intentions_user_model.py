@@ -9,8 +9,6 @@ through tasks/intentions.model_for_user), priced at its provider's
 rates. "A user's model is theirs" (Peter, 2026-10-02): no provider
 switch, not even as a fallback. The windows' model of a run:
 test_letter_drafts_intentions_runs.py. No real LLM is called."""
-import importlib
-import sys
 from unittest.mock import MagicMock
 
 import pytest
@@ -18,6 +16,7 @@ import pytest
 from backend.tests.test_twitter_import import app, _make_user, _db  # noqa: F401
 from backend.tests.test_intentions_task import wired  # noqa: F401
 from backend.models import UserArtifact, APICostLog
+from backend.tests.module_stubs import import_fresh, stub_module
 
 
 @pytest.fixture
@@ -148,12 +147,8 @@ def test_model_input_cap_keeps_the_price_tier_by_default(app):  # noqa: F811
 @pytest.fixture
 def script(monkeypatch):
     # backend.app builds the whole app at import; these checks need none of it.
-    monkeypatch.setitem(sys.modules, "backend.app", MagicMock())
-    monkeypatch.delitem(sys.modules, "backend.scripts.backfill_intentions",
-                        raising=False)
-    module = importlib.import_module("backend.scripts.backfill_intentions")
-    monkeypatch.delitem(sys.modules, "backend.scripts.backfill_intentions")
-    return module
+    stub_module(monkeypatch, "backend.app", MagicMock())
+    return import_fresh(monkeypatch, "backend.scripts.backfill_intentions")
 
 
 def test_backfill_resolves_the_users_model(app, wired, script, capsys):  # noqa: F811
