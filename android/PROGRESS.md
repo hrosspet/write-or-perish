@@ -333,13 +333,10 @@ handling), `ImportScreensTest` (9, Robolectric).
   Loore takes it off the clipboard after 5 minutes." (iPhone: "It stays on
   the clipboard for 5 minutes."; Android has no clip expiry and no
   Universal Clipboard).
-- **Connect X** sets `WebPresentation(<backend>/api/external/twitter/connect,
-  AUTHENTICATED, "Connect X")`, which today opens in Custom Tabs without the
-  app's sign-in, as Admin does; it needs the cookie web view (Sign in with X's
-  work) to connect. The X card reads its status again when the app comes back.
-- No `xBookmarksChanged` signal: the iPhone's Account posts it after
-  Disconnect X, which Android does not have yet; the card reads its status
-  each time the page opens.
+- **Connect X** opens the X-bookmarks connect in the signed-in web view
+  (`XBookmarksConnectSheet`, §3.5); its first frontend landing closes it and
+  the card reads `GET /api/external/twitter/status` again. The card also
+  reads it again when Disconnect X on Account posts `xBookmarksChanged` (#815).
 - The result's `ask_both_providers` is not shown (the iPhone does not show it
   either).
 
@@ -358,6 +355,114 @@ for accounts that build profiles, when the import adds writing AI may read),
 and "Rebuild my profile" starts a rebuild. Community Archive fetch and Sync
 bookmarks start fetch tasks; new references are embedded by the periodic
 sweep. All tests here run against a stub server on 127.0.0.1.
+
+## Sign in with X and the signed-in web views (built)
+
+Design §3.5 and §3.6; nothing of it was tried on an emulator or a phone yet.
+
+- **Sign in with X** on the sign-in screen (start and email steps): the
+  button with X's logo and the iPhone's note, the error line at the top of
+  the card. The web view starts at `<backend>/auth/login?next=/profile` with
+  an empty cookie store; the first navigation to the frontend origin whose
+  path is not under `/auth` or `/api/` is cancelled and ends it.
+  `/login?error=<code>` shows that code's message; otherwise the backend's
+  `session` and `remember_token` are read with `CookieManager.getCookie` and
+  become the app's sign-in (none → "Sign in with X did not finish. Please
+  try again."), dated now + 30 days; `/account-restore` gives the restore
+  question, any other page opens Home.
+- **Connect X** (Account, when X is not connected): `<backend>/auth/x/connect`
+  with the app's cookies copied in; the landing's `x_login=` (linked,
+  cancelled, failed, wait, other_x, taken, taken_placeholder) or
+  `/prepared-account` gives the iPhone's message under the X row, then the
+  user is read again.
+- **Disconnect X** (Account, X sign-in with an email): `GET /api/account/data`
+  first; with an X bookmarks connection the question "Disconnect X?" (stop
+  the sync too, keep it, Cancel), otherwise at once; `DELETE
+  /api/dashboard/x`, with `{"end_bookmark_sync":true}` only for the first
+  choice; the web's message; the user's X fields, the deletion notes' X flags
+  and `AppSignals.xBookmarksChanged` (for Import's card) follow.
+- **X bookmarks connect** for Import: `XBookmarksConnectSheet(app,
+  onLanding: (String) -> Unit, onClose: () -> Unit)` in
+  `app/feature/web/WebFlowSheet.kt` opens
+  `<backend>/api/external/twitter/connect` with the app's cookies and ends on
+  the first frontend page (`/import?x_connect=ok|failed`); the caller reads
+  `GET /api/external/twitter/status` again in `onLanding`.
+- **Admin** (`WebPresentation.Kind.AUTHENTICATED`) opens `<frontend>/admin`
+  in the web view with "Done", no longer in Custom Tabs. It stays on the
+  environment's hosts and the four flow hosts (Stripe checkout and billing,
+  twitter.com, x.com, https only); any other site opens in Custom Tabs.
+- **Where the X flows may go** (review of e87bbb2b): the environment's
+  backend and frontend hosts, and X's OAuth hosts over https, exact hosts
+  only (`SessionWebFlowHosts.X_OAUTH`): `api.twitter.com` (flask-dance's
+  `oauth/authorize`, Sign in with X and Connect X), `api.x.com` (the same
+  page on X's domain), `twitter.com` (`X_AUTHORIZE_URL`, the bookmarks
+  connect) and `x.com` (X's own sign-in and where twitter.com continues). Any
+  other site opens in Custom Tabs and the flow stays open; the web view shows
+  no address, so it never shows another site's page. Frames inside X's pages
+  (a captcha) are not checked.
+- **Where it lives:** the rules in `:core` (`core/auth/WebFlow.kt`:
+  `WebFlow.decide`, `WebLoginRouting`, `SessionWebView.leaves`,
+  `SessionWebFlowHosts`; `AuthService.adoptWebLoginCookieHeader`;
+  `SignInModel.xSignInLanded`; `AccountModel`'s X part); the shell in
+  `:app` (`WebFlowSheet`, `WebFlowSession`, `WebViewData`).
+- **The web view:** a full-screen dialog; JavaScript and DOM storage on, no
+  JavaScript interface, no file or content access, no geolocation, no
+  second windows. Before a flow the cookie store is emptied; Connect X, the
+  bookmarks connect and Admin then get the app's `session` and
+  `remember_token` for the backend URL, host-only (no `Domain`, so the web
+  view sends them to the backend's host and to no other) and without an
+  expiry (kept in memory only). The end is detected in `shouldOverrideUrlLoading` (main frame,
+  server redirects included). Afterwards all cookies are removed (`flush()`
+  once the removal is done), web storage is deleted, the cache and history
+  cleared, and the web view destroyed. No URL is logged. Logout already
+  cleared cookies and web storage (§3.6); it now flushes after the removal
+  has finished instead of before.
+- **Tests:** 39 JVM tests (`WebFlowTest.kt`: routing, the session page's
+  hosts ported from `SessionWebViewTests`, the navigations and the X flows'
+  hosts, the cookie header; `XAccountTest.kt`: the X row, Disconnect X and
+  Connect X outcomes ported from `FeaturePagesTests`, and Sign in with X's
+  outcomes) and 8 Robolectric tests (`WebFlowShellTest.kt`: the cookie store
+  before, during and after each kind of flow, the sign-in sent to the
+  backend's host only, the page's dialogs, the re-attached web view, the
+  sign-in screen's button and sheet, the Account row and the Disconnect X
+  question).
+
+**Decided while building (differences from the iPhone):**
+- A rotation keeps the page: the web view is kept for the sign-in session
+  (`SessionModels.keep`) and re-attached to the new Activity through a
+  `MutableContextWrapper`; whether a sheet shows is kept in `SignInModel`,
+  `AccountModel` and the router. The iPhone's sheets survive rotation by
+  themselves.
+- System Back goes back in the page's history, then closes as Cancel or
+  Done (the iPhone has the swipe back in Admin only).
+- Links with an app's scheme (`intent:`, `twitter:`, `mailto:`) are not
+  loaded: a web view cannot open them.
+- A page's `alert`, `confirm` and `prompt` show nothing and `confirm()`
+  answers false, as on the iPhone, whose web views have no UI delegate
+  (decided in the review of e87bbb2b). So Admin's actions that ask
+  with `confirm()` first do nothing in the app, on both phones.
+- When the web view's page process ends (memory, a crash), the flow closes
+  as Cancel would instead of the app ending with it.
+- A flow cut off by Android ending the process leaves X's cookies in the web
+  view's store (on disk) until the next flow or sign-out empties it; the
+  iPhone's store lives in memory only. Decided in the review: no clearing at
+  launch (it would load the web view at every start).
+- The X flows stay on Loore's and X's OAuth hosts (above); the iPhone's
+  load any site.
+
+**Trying it against the local Docker stack:** the backend gives X
+`FRONTEND_URL` + `/auth/twitter/authorized` as the callback
+(`backend/oauth.py`), `http://localhost:3001/…` in the local container, and
+the bookmarks connect uses `X_REDIRECT_URI` on `localhost:5010`. On the
+emulator `localhost` is the emulator itself, and a session cookie set for
+`10.0.2.2` is not sent to `localhost`, so with the default local URLs no X
+round trip can come back. Both work only after `adb reverse tcp:5010
+tcp:5010` and `adb reverse tcp:3001 tcp:3001` with the local URLs set to
+`http://localhost:5010` and `http://localhost:3001` (the environment
+switcher), and only if X accepts that callback for the local key (registered
+on X's side, not visible here). Opening either X sheet makes the backend ask
+X for a request token. Admin needs no X: `--es loore.route /admin` opens the
+web page for any signed-in account (the More row is for admins only).
 
 ## Differences from the iPhone app
 
@@ -398,6 +503,11 @@ Behaviours the iPhone app has too, kept the same on Android for now:
   `base_content` and becomes its newest version, and "Create Todo" after a
   failed first load saves without `base_revision` (finding 6). The history
   keeps the earlier version in each case.
+- The iPhone's X web views (Sign in with X in `WebLoginView`, Connect X and
+  the bookmarks connect in `CookieWebFlowSheet`) load any site: only the
+  frontend landing is stopped. Android keeps them on the environment's hosts
+  and X's OAuth hosts, any other site in the browser (review of e87bbb2b);
+  the iPhone is left as it is.
 
 ## Input kept across a tab switch and a configuration change (review 3, finding 1)
 
@@ -477,23 +587,18 @@ model kept for the sign-in session (`SessionModels.keep`, `rememberKept`,
 
 ## Known gaps (later milestones)
 
-- Sign in with X, Connect X, the Admin web view and the other signed-in web
-  views (§3.5): need the cookie web views; Admin opens in the browser without
-  the app's sign-in until then. Deferred until they can be tried on a device.
 - **Need a device (not built):** recording and dictation (M1b, M5), Voice
   mode and the thread's "Voice Mode" button (M6), reply audio, the speaker
   and download in the focal footer, the thinking cue setting (M6), the lock
   screen, notifications and the foreground service (M7), audio file upload
   from the writing form (the picker and the copy to cache want a phone to
-  check), recovered recordings in a draft, Sign in with X, Connect X,
-  Disconnect X and the other cookie web views (§3.5).
+  check), recovered recordings in a draft.
 - **Not built, CI-verifiable in part:** a news gleaning's article cards
   ("What Loore read", "Discussion ↗"); Selection's "•\t" copy format and the
   link's long-press menu (Open Link / Copy Link).
 - **M8 not built:** Import (archives, references, clipper tokens; the file
   picker wants a phone to check), the waiting page's "Get notified" email
-  form, the Profile's Listen (audio), the Account's X rows and the voice
-  cue (need a device).
+  form, the Profile's Listen (audio) and the voice cue (need a device).
 - Reveal animations (the iPhone's fade-ins) are not ported.
 - The share of devices on Android 12 and later (§11 item 19) was not checked:
   it is read from Android Studio's distribution chart, which needs Studio.

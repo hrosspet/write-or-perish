@@ -8,24 +8,49 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.loore.core.json.bool
+import org.loore.core.json.string
 import org.loore.core.model.CurrentUser
 import org.loore.core.model.PrefillConsent
 import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
+import org.loore.core.net.ApiRequest
+import org.loore.core.net.LooseUrl
 import org.loore.core.state.AppState
 import org.loore.core.text.JsText
 
 /**
- * The Account page's basic rows (the parts of `AccountModel.swift` this build
- * has): username, the email and X lines, the subscription or plan, default
- * privacy, default AI usage and craft mode. Email changes, Connect X, the
- * model picker, Glean, the experimental switches and account deletion come
- * with the full Account page.
+ * The Account page's logic (port of `AccountModel.swift`): username, the
+ * email verification flow, Connect X and Disconnect X, the subscription or
+ * plan, and the settings rows that save on change.
  */
 class AccountModel(private val app: AppState) {
-    enum class Kind { SUCCESS, ERROR }
+    enum class Kind { SUCCESS, INFO, ERROR }
 
     data class Message(val kind: Kind, val text: String)
+
+    /** `DELETE /api/dashboard/x`'s answer (#494): what became of X's access and of the bookmark sync. */
+    data class DisconnectXAnswer(val xAccessRemoved: Boolean = false, val bookmarkSync: BookmarkSync? = null) {
+        enum class BookmarkSync {
+            /** Its tokens were revoked at X and the connection deleted. */
+            ENDED,
+
+            /** It stays, so X still lists Loore. */
+            KEPT,
+        }
+
+        companion object {
+            /** Tolerant: a server from before #494 sends neither field; an unknown value is none. */
+            fun from(o: JsonObject) = DisconnectXAnswer(
+                xAccessRemoved = o.bool("x_access_removed", false),
+                bookmarkSync = when (o.string("bookmark_sync")) {
+                    "ended" -> BookmarkSync.ENDED
+                    "kept" -> BookmarkSync.KEPT
+                    else -> null
+                },
+            )
+        }
+    }
 
     data class State(
         val username: String,
@@ -40,6 +65,13 @@ class AccountModel(private val app: AppState) {
         /** Why an on/off setting's last change did not save, by its field. */
         val switchErrors: Map<String, String> = emptyMap(),
         val tweetSeedError: String? = null,
+        /** What Connect X or Disconnect X did, under the X row. */
+        val xMessage: Message? = null,
+        val xSaving: Boolean = false,
+        /** The Connect X web view is open. */
+        val connectingX: Boolean = false,
+        /** Disconnect X's question for an account whose X bookmarks also sync to Loore. */
+        val disconnectXAsked: Boolean = false,
     )
 
     private val _state = MutableStateFlow(State(username = app.user.value?.username.orEmpty()))
@@ -104,6 +136,75 @@ class AccountModel(private val app: AppState) {
 
     val xHelper: String
         get() = if (user?.twitterLogin == true) "Sign in with X opens this account." else "Lets you sign in with X as well. X will ask you to allow Loore."
+
+    // X (#311): Connect X in the web view, Disconnect X (#494, #815).
+
+    /** An X-only account cannot disconnect (it would have no way to sign in). */
+    val showsDisconnectX: Boolean get() = user?.twitterLogin == true && user?.email != null
+
+    /** "Connect X": the web view opens (`WebFlow.xConnect`). */
+    fun connectX() = _state.update { it.copy(connectingX = true) }
+
+    /** The web view closes (Cancel, or its landing): Cancel changes nothing. */
+    fun closeConnectX() = _state.update { it.copy(connectingX = false) }
+
+    /**
+     * The Connect X web view came back with [outcome] (`x_login=<outcome>`,
+     * or "prepared"; unknown → no message); the user is read again.
+     */
+    suspend fun xLoginReturned(outcome: String?) {
+        _state.update { it.copy(connectingX = false, xMessage = outcome?.let { o -> X_LOGIN_MESSAGES[o] }) }
+        app.loadUser()
+    }
+
+    /**
+     * "Disconnect X" (web `startDisconnectX`). Disconnecting revokes Loore's
+     * access at X. The X bookmarks connection is separate, and Loore can't know
+     * whether it should end too, so an account that has one is asked; any
+     * other disconnects at once. Whether it has one is read again first
+     * (`GET /api/account/data`): a connection made on Import or on the web
+     * since the app loaded the user must not be kept without asking. If that
+     * read fails, the user loaded with the app decides.
+     */
+    suspend fun startDisconnectX() {
+        if (_state.value.xSaving) return
+        _state.update { it.copy(xSaving = true, xMessage = null) }
+        try {
+            app.applyDataDeletion(app.api.get(ApiPath.ACCOUNT_DATA) { it })
+        } catch (_: ApiError) {
+        }
+        _state.update { it.copy(xSaving = false) }
+        if (DataDeletionStatus.from(user?.dataDeletion)?.xConnected == true) {
+            _state.update { it.copy(disconnectXAsked = true) }
+        } else {
+            disconnectX(endBookmarkSync = false)
+        }
+    }
+
+    /** Cancel (or Back) on the question: nothing is disconnected. */
+    fun dismissDisconnectX() = _state.update { it.copy(disconnectXAsked = false) }
+
+    /**
+     * `DELETE /api/dashboard/x`, with `{"end_bookmark_sync": true}` when the
+     * person chose to stop the bookmark sync too; no body otherwise (the web's
+     * request). The question closes either way; the X row says what happened.
+     */
+    suspend fun disconnectX(endBookmarkSync: Boolean) {
+        _state.update { it.copy(xSaving = true, xMessage = null) }
+        val request = if (endBookmarkSync) {
+            ApiRequest.json("DELETE", ApiPath.DISCONNECT_X, buildJsonObject { put("end_bookmark_sync", true) })
+        } else {
+            ApiRequest("DELETE", ApiPath.DISCONNECT_X)
+        }
+        val message = try {
+            val answer = app.api.send(request, DisconnectXAnswer::from)
+            app.markXDisconnected(bookmarkSyncKept = answer.bookmarkSync == DisconnectXAnswer.BookmarkSync.KEPT)
+            Message(Kind.SUCCESS, disconnectXMessage(answer))
+        } catch (e: ApiError) {
+            Message(Kind.ERROR, e.userMessage("Could not disconnect X."))
+        }
+        _state.update { it.copy(xSaving = false, disconnectXAsked = false, xMessage = message) }
+    }
 
     /** "Standard. Renews on …" with payments on; else the plan's name. Nothing about buying. */
     val planText: String
@@ -247,6 +348,64 @@ class AccountModel(private val app: AppState) {
 
     companion object {
         const val SAVE_FAILED = "Couldn't save your choice. Please try again."
+
+        /** `?x_login=<outcome>` after Connect X (#311), and "prepared" (#714). */
+        val X_LOGIN_MESSAGES: Map<String, Message> = mapOf(
+            "linked" to Message(Kind.SUCCESS, "X connected. Sign in with X now opens this account."),
+            "cancelled" to Message(Kind.INFO, "X was not connected."),
+            "failed" to Message(Kind.ERROR, "Could not read your X account. Please try again."),
+            // Started many times from this network (backend/oauth.py).
+            "wait" to Message(Kind.ERROR, "Connect X was started many times from this network. Please wait a few minutes, then try again."),
+            "other_x" to Message(Kind.ERROR, "This account is already connected to a different X account."),
+            "taken" to Message(
+                Kind.ERROR,
+                "That X account already signs in to another Loore account, so it can't be connected here. If that account " +
+                    "was made by accident, write to info@loore.org and we'll remove it so you can connect X here.",
+            ),
+            "taken_placeholder" to Message(
+                Kind.ERROR,
+                "An account was set up for that X account, but it can't be opened now. Write to info@loore.org.",
+            ),
+            // The web's question at /prepared-account (#714). Its answer needs the
+            // X proof the web view's session held, which ended with it.
+            "prepared" to Message(
+                Kind.INFO,
+                "Loore prepared an account for that X account. To open it, use Connect X in Settings on the Loore website.",
+            ),
+        )
+
+        /**
+         * The outcome of the Connect X web view from the frontend page it landed
+         * on: `x_login=<outcome>` on the Account page, or "prepared" when the
+         * server asked about a prepared account (#714).
+         */
+        fun xConnectOutcome(url: String): String? {
+            val u = LooseUrl.parse(url)
+            if (u.path == "/prepared-account") return "prepared"
+            return u.queryItem("x_login")
+        }
+
+        /**
+         * What Disconnect X did, in the web's words (`disconnectXMessage`): what
+         * became of the bookmark sync, and whether X confirmed that Loore's
+         * access is gone; otherwise the steps to remove Loore on X.
+         */
+        fun disconnectXMessage(answer: DisconnectXAnswer): String {
+            val parts = mutableListOf("X disconnected. You sign in with email.")
+            if (answer.bookmarkSync == DisconnectXAnswer.BookmarkSync.KEPT) {
+                parts += "Your X bookmarks keep syncing, so X still lists Loore as an app with access to your account."
+                return parts.joinToString(" ")
+            }
+            if (answer.bookmarkSync == DisconnectXAnswer.BookmarkSync.ENDED) {
+                parts += "Bookmark sync has stopped; bookmarks already in Loore stay."
+            }
+            parts += if (answer.xAccessRemoved) {
+                "Loore has removed its access on X."
+            } else {
+                "X may still list Loore as an app with access to your account. To remove it: ${AccountDeletionTexts.X_REMOVE_ACCESS_STEPS}"
+            }
+            return parts.joinToString(" ")
+        }
 
         /**
          * The default model picker's own suggestion is saved only when it
