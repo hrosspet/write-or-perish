@@ -3,6 +3,7 @@ package org.loore.core.model
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import org.loore.core.json.bool
 import org.loore.core.json.int
 import org.loore.core.json.list
 import org.loore.core.json.obj
@@ -25,6 +26,10 @@ data class LLMStatus(
     val threadLengthMessage: String? = null,
     /** The answer continues on another node (#158): follow it. */
     val continuationNodeId: Int? = null,
+    /** The reply's TTS task (pending at node creation in a Voice chain). */
+    val ttsTaskStatus: TaskStatus? = null,
+    /** TTS is spoken while the reply is written (`tts_task_id == "voice-stream"`). */
+    val ttsStreaming: Boolean = false,
     /** Present when status is completed or cancelled. */
     val content: String? = null,
     val toolCallsMeta: List<ToolCallMeta>? = null,
@@ -45,6 +50,8 @@ data class LLMStatus(
             threadLength = ThreadLength.from(o.string("thread_length")),
             threadLengthMessage = ThreadLength.message(o.string("thread_length_message")),
             continuationNodeId = o.int("continuation_node_id"),
+            ttsTaskStatus = o.string("tts_task_status")?.let(::TaskStatus),
+            ttsStreaming = o.bool("tts_streaming", false),
             content = o.string("content"),
             toolCallsMeta = if (o["tool_calls_meta"] is JsonArray) o.list("tool_calls_meta", ToolCallMeta::from) else null,
             stage = o.string("stage"),

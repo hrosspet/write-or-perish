@@ -56,6 +56,22 @@ object GleanSources {
         return "Glean: ${names[source] ?: source}"
     }
 
+    /**
+     * A news or World risks glean refused because the source has nothing
+     * (more) to read (NEWS_GLEAN_V1): the gleaning's llm-status `error_code`.
+     */
+    val otherSourceRefusals = setOf("news_glean_empty", "news_glean_done", "world_risks_empty", "world_risks_done")
+
+    /** The toast when such a refusal comes without the server's words. */
+    const val NOTHING_NEW_TEXT = "Nothing new to glean there yet."
+
+    /** The Voice screen's Glean button hint, by source. */
+    val voiceHints = mapOf(
+        PEOPLE to "Find today's tweets worth your time, from what you have said so far",
+        NEWS to "Find today's news worth your time, from what you have said so far",
+        WORLD_RISKS to "Find what in the Sentinel monitor's latest digest is worth your time, from what you have said so far",
+    )
+
     /** The Glean button's hint for a source other than People. */
     val titles = mapOf(
         NEWS to "Read the last day of news against this thread, your profile and your intentions",

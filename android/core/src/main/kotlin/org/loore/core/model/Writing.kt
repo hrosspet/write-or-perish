@@ -182,6 +182,10 @@ enum class ThreadLength(val raw: String) {
             "including what it quotes, and this one has grown too large. You can still write here. " +
             "To keep talking with AI, start a new thread."
         const val NEW_THREAD_LABEL = "Start a new thread"
+        /** Said aloud in Voice mode when a turn is refused (#648). */
+        const val SPOKEN_TEXT = "This thread is too long for another reply. Start a new thread to keep talking."
+        /** The Voice screen's heading in place of the record button. */
+        const val BLOCK_TITLE = "This thread is too long"
 
         /** Unknown values (a later server) are no state. */
         fun from(raw: String?): ThreadLength? = entries.firstOrNull { it.raw == raw }
