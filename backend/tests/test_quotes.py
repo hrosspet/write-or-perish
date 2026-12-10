@@ -4,15 +4,11 @@ import sys
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
-# Mock flask_login before any backend imports
-mock_flask_login = MagicMock()
-sys.modules['flask_login'] = mock_flask_login
-
-# Mock celery logger
-mock_celery = MagicMock()
-sys.modules['celery'] = mock_celery
-sys.modules['celery.utils'] = MagicMock()
-sys.modules['celery.utils.log'] = MagicMock()
+# A stand-in for celery's logger only where celery is not loaded (as in
+# the other test files): a loaded module is never replaced.
+sys.modules.setdefault('celery', MagicMock())
+sys.modules.setdefault('celery.utils', MagicMock())
+sys.modules.setdefault('celery.utils.log', MagicMock())
 
 # Mock backend.models so the import of quotes.py doesn't pull in
 # SQLAlchemy models, but keep it as a module-level variable only —
