@@ -82,6 +82,8 @@ struct ShareSheetView: View {
     var close: () -> Void
     var openLoore: () -> Void
 
+    /// The system presents a share extension as a sheet of its own; this
+    /// fills it (a smaller card inside it would sit on the system's grey).
     var body: some View {
         VStack(spacing: 0) {
             header

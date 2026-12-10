@@ -2030,7 +2030,8 @@ Item JSON (`_serialize_item`), used by list and detail:
 - GET 200: `{ "tokens": [Token] }` (active only, newest first)
 - POST request `{ "name"?: str /* default "Chrome clipper", max 64 */ }` -> 201 `Token + { "token": "loore_<43 url-safe chars>" }` (plaintext shown only here). Errors: 403 `Turn on external content under Account first.` (`external_content_enabled` false); 400 `You already have 10 active tokens; revoke one first.`
 - DELETE 200: `{ "revoked": true, "id": int }`; 404 `not found`.
-- Notes: tokens have a single scope, `external:write`. It authorizes only `POST /api/external/clip`, `GET /api/external/clip/status` and `POST /api/external/save-link` (A.162), so it cannot serve as a general native-app credential without backend changes.
+- Notes: these are the clipper's tokens, scope `external:write`. It authorizes only `POST /api/external/clip`, `GET /api/external/clip/status` and `POST /api/external/save-link` (A.162), so it cannot serve as a general native-app credential without backend changes. The list and the cap of 10 count clipper tokens only.
+- The iPhone share sheet's token (A.171), scope `reference:save`: `POST /api/external/share-token` (session only, JSON body `{}`) → 201 `{ "token": "loore_…", "expires_at": ISO }` (30 days); 429 `too_many_share_tokens` past 10 an hour; 415 without JSON. `DELETE /api/external/share-token {token}` → 200 `{ "revoked": bool }` (only the account's own share-sheet token). The token is taken by `POST /api/external/clip` and `POST /api/external/save-link` only; `/clip/status` refuses it. It ends when the sign-in that asked for it signs out (`/auth/logout`), with Sign out everywhere, after 30 days and past 5 per account.
 
 ##### `POST /api/external/clip` and `GET /api/external/clip/status` (Chrome extension)
 - Backend: routes/external.py:clip / clip_status
@@ -2044,7 +2045,7 @@ Item JSON (`_serialize_item`), used by list and detail:
 - Auth: as `/clip` (session, or a token with `external:write`).
 - Called from: the References page (web `SaveLinkField.js`, iOS `SaveLink.swift`).
 - Request `{ "url": str }` (a link inside shared text and a bare `example.com/a` are taken). Responses: 201 `{ "created": true, "id", "source", "title", "truncated", "text_missing": bool, "reason"?: str, "item": ExternalItem }`; 200 for one saved before `{ "created": false, "updated": bool, … }`. A token gets neither `id`, `title` nor `item`. Errors: 400 `{error, code}` with `not_a_link`, `too_long`, `credentials`, `not_public` (a host on a private network or one that does not resolve, on any port; nothing saved); 429 `too_many_saves` (60 links an hour), `too_many_clips` (500 new references a day, shared with the clipper) or `save_in_progress` (another save of the account is reading); 503 `busy` (the server reads many links at once); 401 signed out. `reason` values include `too_short`, `not_html`, `http_<status>`, `timeout`, `blocked_port`, `not_public` (a redirect to such a host) and `tweet_unavailable`.
-- Notes: a native share extension could reuse this route: the user mints a token in the app via `POST /api/external/tokens`, and the extension posts clips with it.
+- Notes: the iPhone share extension (A.171) posts here with the share sheet's own token (`reference:save`, above), which the app asks for while signed in; no clipper token is needed.
 
 ---
 
