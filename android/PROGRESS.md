@@ -49,9 +49,9 @@ code and the iPhone app disagree on what the app does, the iPhone app wins
   stack per tab and system Back, the Log (paging as the last card appears,
   pull to refresh, reload on `nodeCreated`/`logChanged`), More with Logout.
 - **Debug:** `loore.environment`, `loore.sessionCookie`, `loore.theme`, read
-  only from the debugger (the marker file in README "Debug launch extras")
-  and never from a launch out of Recents; the session cookie only for the
-  local backend, never stored.
+  only from the debugger, once per marker (README "Debug launch extras"),
+  never from a launch out of Recents or a re-created screen; the session
+  cookie only for the local backend, never stored.
 
 ## M2 — Shell, gates and reading a thread (built; review fixes)
 
@@ -161,6 +161,22 @@ wrapper jar; backups leave the web views' store out.
 | First launch after an install | clears a Keychain record an earlier install left | nothing to clear | Android deletes the app's files with the app |
 | Dialogs (Logout, craft mode, invite question) | confirmation dialogs and the dialog card | Material alert dialogs in Loore's colours | platform |
 | A cookie set by an answer that arrives after Logout | stored: the next launch can be signed in again (unchanged in this PR) | not stored until the next sign-in begins | review of PR 876, finding 3 |
+
+## Shared with the iPhone (left as they are, from the review of PR 876)
+
+Behaviours the iPhone app has too, kept the same on Android for now:
+
+- A draft that arrives after the person started typing in a new form
+  replaces the typing (B8).
+- An inline reply set to AI usage None still asks for the automatic reply
+  when auto-generate is on; the server refuses it and a toast says why,
+  instead of "Turning off auto-generate" (B9).
+- When a reply's stream ends by itself (five failed reconnects, too many
+  streams, the server's close), a reload while the reply is still being
+  written does not open the stream again; the final text still comes from
+  `llm-status` (B10).
+- A default model whose save failed stays shown in the picker; only the line
+  under the settings says it failed (B11).
 
 ## Decisions taken while building
 
