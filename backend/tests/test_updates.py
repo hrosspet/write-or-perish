@@ -614,6 +614,10 @@ TEST_MODELS_CONFIG = {
 def pipeline(app, monkeypatch):
     """Wire poll_draft's glue (stub flask_app config, no-op app_context,
     captured batch calls) inside the real test app context."""
+    # The account checks (poll_draft._account_refuses) are profile_windows'
+    # own: imported here, before a test stubs backend.tasks.exports, which
+    # profile_windows imports.
+    import backend.tasks.profile_windows  # noqa: F401
     prev_config = poll_draft_mod.flask_app.config
     poll_draft_mod.flask_app.config = dict(TEST_MODELS_CONFIG)
     monkeypatch.setattr(poll_draft_mod, "get_api_keys_for_usage",
@@ -660,11 +664,14 @@ class TestDraftBatchPipeline:
         assert job.provider_key == "anthropic"
         assert job.batch_id == "batch-abc"
         assert job.status == "pending"
-        assert job.items == [{
+        [item] = job.items
+        read_at = datetime.fromisoformat(item.pop("read_at"))
+        assert read_at <= datetime.utcnow()
+        assert item == {
             "custom_id": f"poll-draft-{resp.id}",
             "response_id": resp.id, "poll_id": poll.id,
-            "model_id": "test-model",
-        }]
+            "model_id": "test-model", "provider": "anthropic",
+        }
         request = captured["anthropic"][0]
         body = request["messages"][1]["content"]
         assert "PROFILE: daily journaler" in body

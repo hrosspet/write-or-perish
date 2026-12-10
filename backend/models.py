@@ -2611,7 +2611,9 @@ class Poll(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     question = db.Column(db.Text, nullable=False)
     # Model that drafts answers (chosen at creation; frozen per poll so
-    # consent shown to early responders can't drift).
+    # consent shown to early responders can't drift), for a person whose
+    # own provider is its provider; anyone else's draft runs on their own
+    # model, or is not made (llm_nodes.poll_draft_model).
     model_id = db.Column(db.String(64), nullable=True)
     # What the draft may read: 'derived' = profile + recent summary +
     # intentions; 'recent_window' = the most recent raw writing that fits
