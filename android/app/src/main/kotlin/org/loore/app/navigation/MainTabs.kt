@@ -208,6 +208,8 @@ private fun RouteScreen(route: AppRoute, tab: AppTab, index: Int, container: App
             severalGleanSources = app.capabilities.choosesGleanSource,
         )
         is AppRoute.TextMode -> org.loore.app.feature.write.TextModeScreen(app, models, route.glean)
+        AppRoute.References -> org.loore.app.feature.references.ReferencesScreen(app)
+        is AppRoute.Reference -> org.loore.app.feature.references.ReferenceScreen(app, route.id, route.fromNode)
         else -> PlaceholderScreen(route, app.capabilities.showsCommons)
     }
 }
