@@ -12,15 +12,22 @@ enum ShareInputReader {
     /// http(s) link in shared text ("Look at this https://…").
     static func read(_ items: [NSExtensionItem]) async -> ShareInput {
         let providers = items.flatMap { $0.attachments ?? [] }
+        // The address the system gives for the shared item (Safari's tab),
+        // not the page's word.
+        var systemLink: URL?
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
+            if let url = await loadURL(provider), let link = webLink(url) {
+                systemLink = link
+                break
+            }
+        }
         var pageLink: URL?
         for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.propertyList.identifier) {
             guard let results = await loadPreprocessingResults(provider) else { continue }
-            if let page = page(fromResults: results) { return .page(page) }
-            pageLink = pageLink ?? (results["pageURL"] as? String).flatMap(URL.init(string:)).flatMap(webLink)
+            if let page = page(fromResults: results, systemURL: systemLink) { return .page(page) }
+            pageLink = pageLink ?? webLink(string: results["pageURL"])
         }
-        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
-            if let url = await loadURL(provider), let link = webLink(url) { return .link(link) }
-        }
+        if let systemLink { return .link(systemLink) }
         for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
             if let text = await loadText(provider), let link = link(in: text) { return .link(link) }
         }
@@ -33,18 +40,49 @@ enum ShareInputReader {
         return .nothing
     }
 
+    /// X's sites: capture.js writes a tweet's address on x.com whichever the tab was on.
+    static let xHosts: Set<String> = ["x.com", "twitter.com", "mobile.x.com", "mobile.twitter.com"]
+
+    /// Two hosts of one site: equal without a leading "www.", or both X's.
+    static func sameSite(_ a: String?, _ b: String?) -> Bool {
+        guard let a = a.map(siteHost), let b = b.map(siteHost), !a.isEmpty, !b.isEmpty else { return false }
+        return a == b || (xHosts.contains(a) && xHosts.contains(b))
+    }
+
+    private static func siteHost(_ host: String) -> String {
+        let lower = host.lowercased()
+        return lower.hasPrefix("www.") ? String(lower.dropFirst(4)) : lower
+    }
+
     /// The page in the JavaScript's results (`extension/capture.js`'s
-    /// fields), when it has a web address and text.
-    static func page(fromResults results: [String: Any]) -> SharedPage? {
+    /// fields), when it has text and a web address.
+    ///
+    /// Everything in the results is the page's word: the page runs in the same
+    /// JavaScript and may have replaced the built-ins the reader uses. So the
+    /// page is saved under the address the system gave for the shared item
+    /// (`systemURL`; without one, the tab's address the script read from
+    /// `location`, which a page cannot replace). The address the reader wrote
+    /// (a tweet's x.com address) is taken only on the same site, and the lock
+    /// on a tweet's author only on X's.
+    static func page(fromResults results: [String: Any], systemURL: URL? = nil) -> SharedPage? {
         guard let content = (results["content"] as? String)?.trimmedOrNil,
-              let address = (results["url"] as? String) ?? (results["pageURL"] as? String),
-              let url = URL(string: address).flatMap(webLink) else { return nil }
+              let location = systemURL ?? webLink(string: results["pageURL"]) else { return nil }
+        var url = location
+        if let claimed = webLink(string: results["url"]), sameSite(claimed.host, location.host) {
+            url = claimed
+        }
+        let onX = url.host.map { xHosts.contains(siteHost($0)) } ?? false
         return SharedPage(url: url,
                           title: (results["title"] as? String)?.trimmedOrNil,
                           content: content,
                           author: (results["author"] as? String)?.trimmedOrNil,
                           postedAt: (results["posted_at"] as? String)?.trimmedOrNil,
-                          authorProtected: results["author_protected"] as? Bool ?? false)
+                          authorProtected: onX && (results["author_protected"] as? Bool ?? false))
+    }
+
+    private static func webLink(string value: Any?) -> URL? {
+        guard let text = (value as? String)?.trimmedOrNil else { return nil }
+        return URL(string: text).flatMap(webLink)
     }
 
     private static func loadPreprocessingResults(_ provider: NSItemProvider) async -> [String: Any]? {

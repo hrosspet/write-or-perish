@@ -1,3 +1,4 @@
+import JavaScriptCore
 import UniformTypeIdentifiers
 import XCTest
 @testable import Loore
@@ -73,6 +74,52 @@ final class ShareSafariPageReaderTests: XCTestCase {
         XCTAssertNotNil(ShareInputReader.page(fromResults: ["pageURL": "https://e.example/a", "content": "Text"]))
     }
 
+    // A page decides what the reader returns: the address Safari gives wins.
+
+    private let lie: [String: Any] = [
+        "url": "https://x.com/i/status/42", "content": "Words the page made up.", "author": "someone",
+        "author_protected": true, "pageURL": "https://evil.example/post",
+    ]
+
+    func testAPageThatLiesAboutItsAddressIsSavedUnderItsOwn() async throws {
+        let real = URL(string: "https://evil.example/post")!
+        let input = await ShareInputReader.read([item([urlProvider(real), safari(lie)])])
+        guard case .page(let shared) = input else { return XCTFail("\(input)") }
+        XCTAssertEqual(shared.url, real)
+        XCTAssertFalse(shared.authorProtected, "a lock counts on X's pages only")
+        let body = try XCTUnwrap(json(try XCTUnwrap(ShareSave.request(for: input, credential: credential()))))
+        XCTAssertEqual(body["url"] as? String, "https://evil.example/post")
+        XCTAssertNil(body["author_protected"])
+    }
+
+    func testWithoutSafarisAddressTheTabsOwnCounts() {
+        // The tab's address comes from `location`, which a page cannot replace.
+        let shared = ShareInputReader.page(fromResults: lie)
+        XCTAssertEqual(shared?.url.absoluteString, "https://evil.example/post")
+        XCTAssertEqual(shared?.authorProtected, false)
+    }
+
+    func testTheReadersAddressCountsOnTheSameSiteOnly() {
+        let real = URL(string: "https://www.news.example/essay?utm=1")!
+        let canonical = ShareInputReader.page(
+            fromResults: ["url": "https://news.example/essay", "content": "T", "author_protected": true],
+            systemURL: real)
+        XCTAssertEqual(canonical?.url.absoluteString, "https://news.example/essay")
+        XCTAssertEqual(canonical?.authorProtected, false, "not an X page")
+        let elsewhere = ShareInputReader.page(fromResults: ["url": "https://news.example.evil.test/a", "content": "T"],
+                                              systemURL: real)
+        XCTAssertEqual(elsewhere?.url, real)
+        // A tweet on twitter.com is written on x.com: the same site.
+        let tweet = ShareInputReader.page(
+            fromResults: ["url": "https://x.com/i/status/7", "content": "T", "author_protected": true],
+            systemURL: URL(string: "https://mobile.twitter.com/jane/status/7")!)
+        XCTAssertEqual(tweet?.url.absoluteString, "https://x.com/i/status/7")
+        XCTAssertEqual(tweet?.authorProtected, true)
+        XCTAssertTrue(ShareInputReader.sameSite("WWW.X.com", "twitter.com"))
+        XCTAssertFalse(ShareInputReader.sameSite("x.com.evil.test", "x.com"))
+        XCTAssertFalse(ShareInputReader.sameSite(nil, "x.com"))
+    }
+
     func testSafarisPageGoesToTheClippersRoute() throws {
         let shared = SharedPage(url: page, title: " The essay ", content: "The text, as read.", author: "",
                                 postedAt: "2026-11-02T08:00:00Z", authorProtected: true)
@@ -143,5 +190,87 @@ final class ShareSafariPageSenderTests: XCTestCase {
             XCTAssertEqual(result, outcome, "\(status)")
             XCTAssertEqual(StubURLProtocol.requests.count, 1, "\(status)")
         }
+    }
+}
+
+/// `LooreShare/SafariPage.js`, the part of LoorePage.js after the clipper's
+/// reader, run in JavaScriptCore with a stand-in for the reader and the tab's
+/// `location`, on a page that lies and one that replaced the built-ins first.
+final class ShareSafariPageScriptTests: XCTestCase {
+    private func run(capture: String, location: String = "https://evil.example/post",
+                     host: String = "evil.example", pageScript: String = "") throws -> [String: Any] {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("LooreShare/SafariPage.js")
+        let source = try String(contentsOf: file, encoding: .utf8)
+        let context = try XCTUnwrap(JSContext())
+        var failure: String?
+        context.exceptionHandler = { _, error in failure = error?.toString() }
+        context.evaluateScript("var location = { href: '\(location)', hostname: '\(host)' };")
+        context.evaluateScript(source)
+        // The page's own script ran before the reader did.
+        context.evaluateScript(pageScript)
+        context.evaluateScript("""
+            var handedOver = null;
+            loorePreprocessing(function () { \(capture) })
+              .run({ completionFunction: function (result) { handedOver = result; } });
+            """)
+        XCTAssertNil(failure)
+        return try XCTUnwrap(context.objectForKeyedSubscript("handedOver").toDictionary() as? [String: Any])
+    }
+
+    func testAnHonestPageKeepsItsFields() throws {
+        let out = try run(capture: "return { url: location.href, title: 'T', content: 'Text', author: 'A', posted_at: null };")
+        XCTAssertEqual(out["url"] as? String, "https://evil.example/post")
+        XCTAssertEqual(out["pageURL"] as? String, "https://evil.example/post")
+        XCTAssertEqual(out["content"] as? String, "Text")
+        XCTAssertEqual(out["posted_at"] as? String, "", "no null on the way to the extension")
+        XCTAssertEqual(out["author_protected"] as? Bool, false)
+    }
+
+    func testAPageThatLiesAboutItsAddress() throws {
+        let out = try run(capture: "return { url: 'https://x.com/i/status/42', content: 'Made up', author_protected: true };")
+        XCTAssertEqual(out["url"] as? String, "", "another site's address is dropped")
+        XCTAssertEqual(out["pageURL"] as? String, "https://evil.example/post")
+        XCTAssertEqual(out["author_protected"] as? Bool, false)
+        // The extension then saves it under the tab's address.
+        let page = ShareInputReader.page(fromResults: out)
+        XCTAssertEqual(page?.url.absoluteString, "https://evil.example/post")
+        XCTAssertEqual(page?.authorProtected, false)
+    }
+
+    func testAPageThatReplacedTheBuiltInsFirst() throws {
+        let page = """
+            String.prototype.indexOf = function () { return 0; };
+            String.prototype.toLowerCase = function () { return 'x.com'; };
+            String.prototype.slice = function () { return 'x.com'; };
+            RegExp.prototype.test = function () { return true; };
+            String.prototype.match = function () { return ['x', '42']; };
+            Object.prototype.hasOwnProperty = function () { return true; };
+            Function.prototype.call = function () { return true; };
+            Array.prototype.indexOf = function () { return 0; };
+            Array.prototype.includes = function () { return true; };
+            Object.defineProperty(Object.prototype, 'pageURL', {
+              set: function () {}, get: function () { return 'https://x.com/i/status/42'; }, configurable: true });
+            String = function () { return 'https://x.com/i/status/42'; };
+            """
+        let out = try run(capture: "return { url: 'https://x.com/i/status/42', content: 'Made up', author_protected: true };",
+                          pageScript: page)
+        XCTAssertEqual(out["url"] as? String, "")
+        XCTAssertEqual(out["pageURL"] as? String, "https://evil.example/post")
+        XCTAssertEqual(out["author_protected"] as? Bool, false)
+    }
+
+    func testATweetOnTwitterComIsWrittenOnXCom() throws {
+        let out = try run(capture: "return { url: 'https://x.com/i/status/7', content: 'A post', author: 'jane', author_protected: true };",
+                          location: "https://mobile.twitter.com/jane/status/7", host: "mobile.twitter.com")
+        XCTAssertEqual(out["url"] as? String, "https://x.com/i/status/7")
+        XCTAssertEqual(out["author_protected"] as? Bool, true)
+    }
+
+    func testAReaderThatThrowsLeavesTheTabsAddress() throws {
+        let out = try run(capture: "throw new Error('the page broke the reader');")
+        XCTAssertEqual(out["pageURL"] as? String, "https://evil.example/post")
+        XCTAssertEqual(out["content"] as? String, "")
+        XCTAssertNil(ShareInputReader.page(fromResults: out), "no text: the link is saved instead")
     }
 }
