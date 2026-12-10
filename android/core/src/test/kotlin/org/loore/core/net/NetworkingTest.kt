@@ -192,7 +192,7 @@ class ApiClientTest {
         backend.enqueue(backend.json(200, """{"timezone":"Europe/Prague"}"""))
         val zone = backend.client.get("/api/dashboard") { it.string("timezone") }
         assertEquals("Europe/Prague", zone)
-        val request = backend.server.takeRequest()
+        val request = backend.take()
         assertEquals("/api/dashboard/", request.path)
         assertEquals("Europe/Prague", request.getHeader("X-Timezone"))
         assertEquals("application/json", request.getHeader("Accept"))
@@ -205,14 +205,14 @@ class ApiClientTest {
     fun pollsSendNoCache() = runBlocking {
         backend.enqueue(backend.json(200, """{"node_id":5,"status":"processing"}"""))
         backend.client.get(ApiPath.llmStatus(5), poll = true) { it.string("status") }
-        assertEquals("no-cache", backend.server.takeRequest().getHeader("Cache-Control"))
+        assertEquals("no-cache", backend.take().getHeader("Cache-Control"))
     }
 
     @Test
     fun jsonBodyAndQueryEncoding() = runBlocking {
         backend.enqueue(backend.json(200, "{}"))
         backend.client.put(ApiPath.USER, buildJsonObject { put("craft_mode", true); put("username", "a b") }) { it }
-        val request = backend.server.takeRequest()
+        val request = backend.take()
         assertEquals("PUT", request.method)
         assertEquals("application/json", request.getHeader("Content-Type"))
         val body = LooreJson.parseObject(request.body.readUtf8())
@@ -222,7 +222,7 @@ class ApiClientTest {
         val cursor = "2026-09-30T10:11:12.345678+00:00|98765"
         val url = backend.client.buildRequest(ApiRequest("GET", ApiPath.LOG, listOf("cursor" to cursor))).url
         assertEquals(cursor, url.queryParameter("cursor"))
-        assertTrue(url.toString(), url.toString().contains("%2B00:00"))
+        assertTrue("a + is sent as %2B: $url", url.toString().contains("%2B00"))
     }
 
     @Test
@@ -230,8 +230,8 @@ class ApiClientTest {
         backend.enqueue(MockResponse().setResponseCode(308).addHeader("Location", "/api/log/"))
         backend.enqueue(backend.json(200, """{"nodes":[]}"""))
         backend.client.get(ApiPath.LOG) { it }
-        assertEquals("/api/log", backend.server.takeRequest().path)
-        assertEquals("/api/log/", backend.server.takeRequest().path)
+        assertEquals("/api/log", backend.take().path)
+        assertEquals("/api/log/", backend.take().path)
 
         backend.enqueue(MockResponse().setResponseCode(302).addHeader("Location", "https://api.x.com/oauth"))
         val answer = backend.client.execute(ApiRequest("GET", ApiPath.LOGOUT))
@@ -272,8 +272,8 @@ class ApiClientTest {
         // And the jar sends it back.
         backend.enqueue(backend.json(200, "{}"))
         backend.client.get(ApiPath.LOG) { it }
-        backend.server.takeRequest()
-        assertEquals("session=refreshed", backend.server.takeRequest().getHeader("Cookie"))
+        backend.take()
+        assertEquals("session=refreshed", backend.take().getHeader("Cookie"))
     }
 
     @Test

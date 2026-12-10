@@ -308,7 +308,7 @@ class AuthServiceTest {
         } catch (e: AuthFailure) {
             assertEquals(wait, e.message)
         }
-        assertEquals("/auth/magic-link/send", backend.server.takeRequest().path)
+        assertEquals("/auth/magic-link/send", backend.take().path)
     }
 
     @Test
@@ -316,7 +316,7 @@ class AuthServiceTest {
         backend.enqueue(backend.json(200, """{"message":"If that email is associated with an account, you'll receive a sign-in link shortly."}"""))
         val answer = backend.auth.sendMagicLink(" someone@example.com ")
         assertTrue(answer.startsWith("If that email"))
-        assertEquals("""{"email":"someone@example.com"}""", backend.server.takeRequest().body.readUtf8())
+        assertEquals("""{"email":"someone@example.com"}""", backend.take().body.readUtf8())
     }
 
     @Test
@@ -330,7 +330,7 @@ class AuthServiceTest {
         )
         val landing = backend.auth.verifyMagicLink("Sign in: https://loore.org/auth/magic-link/verify?token=$token")
         assertEquals("/welcome", landing)
-        val request = backend.server.takeRequest()
+        val request = backend.take()
         assertEquals("/auth/magic-link/verify?token=$token", request.path)
         assertTrue(backend.auth.hasAuthCookies)
         assertEquals(setOf("remember_token", "session"), backend.vault.load()?.cookies?.map { it.name }?.toSet())
@@ -390,8 +390,8 @@ class AuthServiceTest {
         }
         backend.enqueue(backend.json(200, """{"redirect":"/welcome"}""", "Set-Cookie" to "session=signed-in; Path=/; HttpOnly"))
         assertEquals("/welcome", backend.auth.continueWithoutInvite())
-        backend.server.takeRequest()
-        val continued = backend.server.takeRequest()
+        backend.take()
+        val continued = backend.take()
         assertEquals("/auth/invite-choice/continue", continued.path)
         assertEquals("session=held", continued.getHeader("Cookie"))
         assertEquals("signed-in", backend.vault.load()?.cookie("session")?.value)
@@ -405,8 +405,8 @@ class AuthServiceTest {
         assertTrue(backend.vault.hasRecord)
         backend.enqueue(MockResponse().setResponseCode(302).addHeader("Location", "https://loore.org/"))
         backend.auth.signOut()
-        backend.server.takeRequest()
-        val logout = backend.server.takeRequest()
+        backend.take()
+        val logout = backend.take()
         assertEquals("/auth/logout", logout.path)
         assertFalse(backend.vault.hasRecord)
         assertFalse(backend.auth.hasAuthCookies)
