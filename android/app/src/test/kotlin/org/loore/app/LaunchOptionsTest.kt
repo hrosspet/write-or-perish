@@ -52,6 +52,21 @@ class LaunchOptionsTest {
         assertEquals("cookie", LaunchOptions.sessionCookie(options, AppEnvironment.LOCAL))
     }
 
+    /** The extras are read once per marker, and never by an Activity re-created after the process ended. */
+    @Test
+    fun theOptionsAreReadOncePerMarker() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val marker = File(context.noBackupFilesDir, LaunchOptions.MARKER_FILE)
+        marker.parentFile?.mkdirs()
+        marker.writeText("")
+        assertEquals("/node/1", LaunchOptions.consume(context, intent(), restored = false).route)
+        assertFalse("the marker is removed as it is read", marker.exists())
+        assertEquals(LaunchOptions(), LaunchOptions.consume(context, intent(), restored = false))
+        marker.writeText("")
+        assertEquals(LaunchOptions(), LaunchOptions.consume(context, intent(), restored = true))
+        assertFalse(marker.exists())
+    }
+
     @Test
     fun theMarkerIsAFileTheAppNeverWrites() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()

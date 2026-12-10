@@ -105,17 +105,19 @@ builds (`src/debug/res/xml/network_security_config.xml`).
 ## Debug launch extras
 
 Debug builds read these intent extras (release builds read none), and only
-from the debugger: while a marker file exists that only `adb` can create.
-Create it once after installing the debug build (it goes when the app's data
-is cleared; delete it to stop the extras):
+from the debugger: once per marker file that only `adb` can create. The app
+removes the marker when it reads the extras, so create it before each launch
+that should use them (with the app's process stopped):
 
 ```sh
+adb shell am force-stop org.loore.app
 adb shell run-as org.loore.app sh -c 'mkdir -p no_backup && touch no_backup/debug-launch-options'
-# and to stop: adb shell run-as org.loore.app rm no_backup/debug-launch-options
+adb shell am start -n org.loore.app/.MainActivity --es loore.route /node/123
 ```
 
-Without the marker, and when the app is opened again from Recents, the
-extras are ignored.
+Without the marker, when the app is opened again from Recents, and when the
+system re-creates the screen after ending the process, the extras are
+ignored.
 
 | Extra | Effect |
 |---|---|

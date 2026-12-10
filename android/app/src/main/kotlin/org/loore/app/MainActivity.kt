@@ -20,7 +20,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        val container = (application as LooreApplication).container(intent)
+        // A re-created Activity (after the process ended) does not read its launch's options again.
+        val container = (application as LooreApplication).container(intent, restored = savedInstanceState != null)
         container.start()
         setContent {
             val choice by container.theme.choice.collectAsState()

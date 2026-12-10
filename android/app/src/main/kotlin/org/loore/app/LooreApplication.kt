@@ -9,7 +9,11 @@ import org.loore.app.state.LaunchOptions
 class LooreApplication : Application() {
     private var container: AppContainer? = null
 
-    /** The app's objects, made at the first launch with that launch's debug options. */
-    fun container(intent: Intent?): AppContainer =
-        container ?: AppContainer(this, LaunchOptions.from(intent, LaunchOptions.markerPresent(this))).also { container = it }
+    /**
+     * The app's objects, made at the first launch with that launch's debug
+     * options: read once per marker (the marker is removed when read), and
+     * never from an Activity re-created after the process ended ([restored]).
+     */
+    fun container(intent: Intent?, restored: Boolean = false): AppContainer =
+        container ?: AppContainer(this, LaunchOptions.consume(this, intent, restored)).also { container = it }
 }

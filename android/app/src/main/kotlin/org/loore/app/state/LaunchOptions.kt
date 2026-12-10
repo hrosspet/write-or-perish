@@ -14,11 +14,12 @@ import java.io.File
  * (§3.2, android/README.md "Debug launch extras"). Release builds read none of
  * them (`BuildConfig.DEBUG` is false and R8 removes the code).
  *
- * A debug build reads them only from the debugger: while the marker file
- * [MARKER_FILE] exists in the app's no-backup folder, which only
- * `adb shell run-as` can create (the app never writes it), and never from a
- * launch out of Recents. The session cookie counts only for the local
- * backend, and that sign-in is never stored.
+ * A debug build reads them only from the debugger, once per marker: the
+ * marker file [MARKER_FILE] in the app's no-backup folder, which only
+ * `adb shell run-as` can create; the app removes it as it reads the extras.
+ * Never from a launch out of Recents, nor by an Activity re-created after
+ * the process ended. The session cookie counts only for the local backend,
+ * and that sign-in is never stored.
  */
 data class LaunchOptions(
     val environment: AppEnvironment? = null,
@@ -40,6 +41,19 @@ data class LaunchOptions(
         /** Whether the debugger's marker is there (always false in release builds). */
         fun markerPresent(context: Context): Boolean =
             BuildConfig.DEBUG && File(context.noBackupFilesDir, MARKER_FILE).exists()
+
+        /**
+         * The launch options for this process, read once per marker: the
+         * marker is removed as it is read, so each use needs a fresh adb
+         * command; an Activity re-created after the process ended reads none.
+         */
+        fun consume(context: Context, intent: Intent?, restored: Boolean): LaunchOptions {
+            if (!BuildConfig.DEBUG) return LaunchOptions()
+            val marker = File(context.noBackupFilesDir, MARKER_FILE)
+            if (!marker.exists()) return LaunchOptions()
+            marker.delete()
+            return if (restored) LaunchOptions() else from(intent, markerPresent = true)
+        }
 
         fun from(intent: Intent?, markerPresent: Boolean): LaunchOptions {
             if (!BuildConfig.DEBUG || intent == null || !markerPresent) return LaunchOptions()
