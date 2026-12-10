@@ -68,6 +68,8 @@ fun RootScreen(container: AppContainer) {
     }
 
     val screen = Gates.rootScreen(phase, user)
+    // Screens keep their models (typed text, open questions) for the session: see `rememberKept`.
+    androidx.compose.runtime.CompositionLocalProvider(org.loore.app.state.LocalSessionModels provides models) {
     Box(Modifier.fillMaxSize().background(c.bgDeep)) {
         when (screen) {
             Screen.LAUNCH -> LaunchScreen()
@@ -85,7 +87,7 @@ fun RootScreen(container: AppContainer) {
         // The Updates sheet: once per launch, never over the Terms.
         val updates = pendingUpdates
         if (updates != null && !terms && screen == Screen.TABS) {
-            val model = remember(updates) { UpdatesModel(updates, app.api, models.scope) }
+            val model = models.keep("updates/${System.identityHashCode(updates)}") { UpdatesModel(updates, app.api, models.scope) }
             UpdatesSheet(app, model, onClose = { app.pendingUpdates.value = null })
         }
         BottomNotices(
@@ -101,6 +103,7 @@ fun RootScreen(container: AppContainer) {
                 .navigationBarsPadding()
                 .padding(bottom = if (screen == Screen.TABS) 88.dp else 24.dp),
         )
+    }
     }
 }
 

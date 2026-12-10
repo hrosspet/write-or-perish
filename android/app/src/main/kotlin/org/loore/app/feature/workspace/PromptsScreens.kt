@@ -115,9 +115,10 @@ fun PromptsScreen(app: AppState) {
 fun PromptDetailScreen(app: AppState, key: String, onLink: (String) -> Unit) {
     val c = Loore.colors
     val scope = rememberCoroutineScope()
-    val model = remember(key) { PromptDetailModel(app, key) }
+    // Kept for the session: an edit survives a tab switch and a rotation.
+    val model = org.loore.app.state.rememberKept("prompt/$key") { PromptDetailModel(app, key) }
     val s by model.state.collectAsState()
-    var showHistory by remember { mutableStateOf(false) }
+    var showHistory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(model) { model.load() }
     PromptPage("prompt") {
         val prompt = s.prompt

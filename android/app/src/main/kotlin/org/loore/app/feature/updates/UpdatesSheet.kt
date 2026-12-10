@@ -199,8 +199,12 @@ internal fun UpdatesPolls(polls: List<PendingPoll>, app: AppState, model: Update
 private fun PollItem(poll: PendingPoll, app: AppState, updates: UpdatesModel) {
     val c = Loore.colors
     val scope = rememberCoroutineScope()
-    val model = remember(poll.id) { PollModel(poll, app.api, scope) { updates.pollLater(poll) } }
-    DisposableEffect(model) { onDispose { model.stop() } }
+    // Kept for the session: a typed answer survives a rotation (review 3, finding 1).
+    val model = org.loore.app.state.rememberKept("poll/${poll.id}") { s -> PollModel(poll, app.api, s) { updates.pollLater(poll) } }
+    DisposableEffect(model) {
+        model.resume()
+        onDispose { model.stop() }
+    }
     val state by model.state.collectAsState()
     ItemContainer {
         ItemEyebrow("A question from the developer")

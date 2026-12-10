@@ -47,9 +47,10 @@ import org.loore.core.state.AppState
 fun ConfirmEmailScreen(app: AppState, token: String?) {
     val c = Loore.colors
     val scope = rememberCoroutineScope()
-    val model = remember(token) { ConfirmEmailModel(app, token, scope) }
+    // Kept for the session: a rotation does not post the token a second time.
+    val model = org.loore.app.state.rememberKept("confirmEmail/$token") { s -> ConfirmEmailModel(app, token, s) }
     val status by model.status.collectAsState()
-    var signOutQuestion by remember { mutableStateOf(false) }
+    var signOutQuestion by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(model) { model.startOnce() }
     Column(
         Modifier.fillMaxSize().background(c.bgDeep).verticalScroll(rememberScrollState()).testTag("confirmEmail"),

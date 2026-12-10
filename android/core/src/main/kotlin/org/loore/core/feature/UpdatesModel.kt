@@ -179,6 +179,11 @@ class PollModel(val poll: PendingPoll, private val api: ApiClient, private val s
         polling?.cancel()
     }
 
+    /** Shown again (after a rotation or a tab switch): a draft still being written is watched again. */
+    fun resume() {
+        if (_state.value.response?.status == "drafting") startPolling()
+    }
+
     companion object {
         const val POLL_INTERVAL_MS = 5_000L
     }

@@ -118,6 +118,37 @@ class TodoTest : StubbedAppTest() {
         assertEquals("- [x] a\n- [x] b", model.todo.value?.content)
     }
 
+    /** Review 3, finding 1: the editor's text, its base and the open question live in the (session-kept) model. */
+    @Test
+    fun theEditorAndItsQuestionLiveInTheModel() = test {
+        backend.stub { r ->
+            when (r.method) {
+                "GET" -> json(200, doc("- [ ] a", "r1"))
+                else -> json(409, """{"code":"todo_changed","todo":{"id":1,"content":"- [ ] newer","revision":"r2"}}""")
+            }
+        }
+        val model = TodoModel(app, scope)
+        model.openEditor(model.fetch())
+        model.setEditorText("- [ ] mine")
+        model.saveEditor()
+        assertEquals("r1", body("PUT /api/todo/")?.get("base_revision")?.jsonPrimitive?.content)
+        assertEquals("r2", model.conflict.value?.revision)
+        assertEquals("the text stays in the editor", "- [ ] mine", model.editor.value?.text)
+        model.showNewest()
+        assertEquals(listOf("- [ ] mine"), model.keptTexts.value)
+        assertEquals("- [ ] newer", model.editor.value?.text)
+        assertEquals("r2", model.editor.value?.openedOn?.revision)
+        assertEquals(null, model.conflict.value)
+        // "Save mine anyway" saves over the newest version.
+        model.setEditorText("- [ ] mine again")
+        backend.stub { r -> if (r.method == "GET") json(200, doc("- [ ] newer", "r2")) else json(409, """{"code":"todo_changed","todo":{"id":1,"content":"- [ ] newest","revision":"r3"}}""") }
+        model.saveEditor()
+        backend.stub { json(200, doc("- [ ] mine again", "r4")) }
+        model.saveMineAnyway()
+        assertEquals("r3", body("PUT /api/todo/")?.get("base_revision")?.jsonPrimitive?.content)
+        assertEquals("saved: the editor closes", null, model.editor.value)
+    }
+
     @Test
     fun theHistoryListsVersionsLoadsTextAndReverts() = test {
         backend.stub { r ->

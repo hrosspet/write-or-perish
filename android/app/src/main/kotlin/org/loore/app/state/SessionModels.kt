@@ -67,6 +67,20 @@ class SessionModels(val app: AppState) {
         )
     }
 
+    private val kept = mutableMapOf<String, Any>()
+
+    /**
+     * A screen's model under [key], made once and kept for the session (review
+     * 3, finding 1): an editor's text, its base version and its open question
+     * survive a tab switch and a configuration change, as the writing forms do.
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun <T : Any> keep(key: String, make: () -> T): T = kept.getOrPut(key, make) as T
+
+    fun drop(key: String) {
+        kept.remove(key)
+    }
+
     /** The artifact list behind the workspace's bubbles, kept for the session. */
     val artifacts = org.loore.core.feature.ArtifactsStore(app.api)
 

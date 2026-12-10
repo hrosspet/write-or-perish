@@ -70,7 +70,7 @@ fun MoreScreen(app: AppState, theme: ThemeManager, models: org.loore.app.state.S
     val themeChoice by theme.choice.collectAsState()
     val systemLight = !isSystemInDarkTheme()
     val caps = app.capabilities
-    var confirmLogout by remember { mutableStateOf(false) }
+    var confirmLogout by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var craftDialog by remember { mutableStateOf(false) }
     var writing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val export = rememberExport(app)

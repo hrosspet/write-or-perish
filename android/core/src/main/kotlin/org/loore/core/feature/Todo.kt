@@ -175,6 +175,68 @@ class TodoModel(private val app: AppState, private val scope: CoroutineScope) {
         }
     }
 
+    /** The raw editor: its text and the version it was opened on (null: the first list). */
+    data class Editor(val text: String, val openedOn: TodoDoc?)
+
+    private val _editor = MutableStateFlow<Editor?>(null)
+    val editor: StateFlow<Editor?> = _editor.asStateFlow()
+
+    /** The newest list a refused Save brought (#476): the question is open while set. */
+    private val _conflict = MutableStateFlow<TodoDoc?>(null)
+    val conflict: StateFlow<TodoDoc?> = _conflict.asStateFlow()
+
+    private val _saving = MutableStateFlow(false)
+    val saving: StateFlow<Boolean> = _saving.asStateFlow()
+
+    fun openEditor(on: TodoDoc?) {
+        _editor.value = Editor(on?.content ?: "", on)
+    }
+
+    fun setEditorText(text: String) {
+        _editor.value = _editor.value?.copy(text = text)
+    }
+
+    fun closeEditor() {
+        _editor.value = null
+    }
+
+    /**
+     * The editor's Save over [base] (the version it opened on, or the newest
+     * one for "Save mine anyway"). Saved closes the editor; a refusal opens
+     * the question with the newest list.
+     */
+    suspend fun saveEditor(base: TodoDoc? = _editor.value?.openedOn) {
+        val text = _editor.value?.text ?: return
+        if (_saving.value) return
+        _saving.value = true
+        when (val result = save(text, base)) {
+            SaveResult.Saved -> _editor.value = null
+            is SaveResult.Changed -> _conflict.value = result.newest
+            SaveResult.Failed -> {}
+        }
+        _saving.value = false
+    }
+
+    /** "Save mine anyway". */
+    suspend fun saveMineAnyway() {
+        val newest = _conflict.value ?: return
+        _conflict.value = null
+        saveEditor(newest)
+    }
+
+    /** "Show the newest list": the person's text is kept below; the editor gets the newest list. */
+    fun showNewest() {
+        val newest = _conflict.value ?: return
+        _conflict.value = null
+        _editor.value?.let { keep(it.text) }
+        openEditor(newest)
+    }
+
+    /** "Keep editing". */
+    fun dismissConflict() {
+        _conflict.value = null
+    }
+
     fun keep(text: String) {
         if (text !in _keptTexts.value) _keptTexts.value = _keptTexts.value + text
     }

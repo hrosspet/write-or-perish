@@ -22,6 +22,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,11 +73,16 @@ fun ArtifactScreen(
     onLink: (String) -> Unit,
 ) {
     val c = Loore.colors
-    val model = remember(kind, store) { ArtifactPageModel(kind, app, store, scope) }
+    // Kept for the session: the form's text, its base and the new-artifact form survive a
+    // tab switch and a rotation (review 3, finding 1); dropped when a new artifact is saved
+    // or its form cancelled, so the next "+" starts empty.
+    val keyName = "artifact/${kind ?: "+create"}"
+    val session = org.loore.app.state.LocalSessionModels.current
+    val model = org.loore.app.state.rememberKept(keyName) { s -> ArtifactPageModel(kind, app, store, s) }
     val s by model.state.collectAsState()
     val list by store.state.collectAsState()
     var listed by remember(model) { mutableStateOf(false) }
-    var showHistory by remember(model) { mutableStateOf(false) }
+    var showHistory by rememberSaveable(keyName) { mutableStateOf(false) }
     val copy = rememberCopier()
     LaunchedEffect(model) {
         model.loadList()
@@ -101,6 +107,7 @@ fun ArtifactScreen(
             model.save()?.let { next ->
                 // Saved: nothing is unsaved any more, so the switch does not ask.
                 onDirty(false)
+                if (model.creating) session?.drop(keyName)
                 nav.onSelect(next)
             }
         }
@@ -154,7 +161,10 @@ fun ArtifactScreen(
                     DocEditButtons(s.saving, onSave = { save() }, onCancel = {
                         model.cancel()
                         onDirty(false)
-                        if (model.creating) nav.onSelect(WorkspaceDocument.Artifact("memory"))
+                        if (model.creating) {
+                            session?.drop(keyName)
+                            nav.onSelect(WorkspaceDocument.Artifact("memory"))
+                        }
                     }, saveDisabled = !model.saveEnabled)
                 }
             }

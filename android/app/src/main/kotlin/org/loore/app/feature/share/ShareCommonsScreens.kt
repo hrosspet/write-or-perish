@@ -116,15 +116,17 @@ private fun QuietAction(title: String, color: Color = Loore.colors.textMuted, ta
 fun ShareScreen(app: AppState, openNode: (Int) -> Unit, onLink: (String) -> Unit) {
     val c = Loore.colors
     val scope = rememberCoroutineScope()
-    val model = remember(app) { ShareModel(app.api) }
+    val model = org.loore.app.state.rememberKept("share") { ShareModel(app.api) }
     val s by model.state.collectAsState()
+    // Kept for the session (review 3, finding 1): the form's text and type and the open
+    // question survive a tab switch and a rotation.
     // null: no form; NEW_ID: a new share; else the share being edited.
-    var editingId by remember { mutableStateOf<Int?>(null) }
-    var editContent by remember { mutableStateOf("") }
-    var editType by remember { mutableStateOf("other") }
-    var confirmPublishId by remember { mutableStateOf<Int?>(null) }
-    var confirmDeleteId by remember { mutableStateOf<Int?>(null) }
-    var refusal by remember { mutableStateOf<QuotesNotPublic?>(null) }
+    var editingId by org.loore.app.state.rememberKeptState<Int?>("share/editingId") { null }
+    var editContent by org.loore.app.state.rememberKeptState("share/editContent") { "" }
+    var editType by org.loore.app.state.rememberKeptState("share/editType") { "other" }
+    var confirmPublishId by org.loore.app.state.rememberKeptState<Int?>("share/confirmPublish") { null }
+    var confirmDeleteId by org.loore.app.state.rememberKeptState<Int?>("share/confirmDelete") { null }
+    var refusal by org.loore.app.state.rememberKeptState<QuotesNotPublic?>("share/refusal") { null }
     val user by app.user.collectAsState()
     val enabled = user?.let { it.approved && it.shareV1Enabled } == true
     LaunchedEffect(enabled) { if (enabled) model.fetch() }
@@ -294,7 +296,7 @@ private const val NEW_ID = -1
 fun CommonsScreen(app: AppState, openNode: (Int) -> Unit, onLink: (String) -> Unit) {
     val c = Loore.colors
     val scope = rememberCoroutineScope()
-    val model = remember(app) { CommonsModel(app.api) }
+    val model = org.loore.app.state.rememberKept("commons") { CommonsModel(app.api) }
     val s by model.state.collectAsState()
     val user by app.user.collectAsState()
     val enabled = user?.let { it.approved && it.shareV1Enabled } == true

@@ -64,10 +64,11 @@ import org.loore.core.state.AppState
 fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
     val c = Loore.colors
     val scope = rememberCoroutineScope()
-    val model = remember(app) { AccountModel(app) }
+    // Kept for the session: a typed username or address survives a tab switch and a rotation (review 3, finding 1).
+    val model = org.loore.app.state.rememberKept("account") { AccountModel(app) }
     val state by model.state.collectAsState()
     val user by app.user.collectAsState()
-    var craftDialog by remember { mutableStateOf(false) }
+    var craftDialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val u = user ?: return
     Column(
         Modifier.fillMaxSize().background(c.bgDeep).verticalScroll(rememberScrollState()).testTag("account"),
@@ -120,7 +121,7 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                             }, enabled = !state.emailSaving)
                             LooreButton("Cancel", { scope.launch { model.cancelPendingEmail() } }, enabled = !state.emailSaving)
                         }
-                        var link by remember { mutableStateOf("") }
+                        var link by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             LooreTextField(link, { link = it }, placeholder = "Paste the link", modifier = Modifier.weight(1f))
                             LooreButton("Confirm", { scope.launch { model.confirmPastedLink(link) } },

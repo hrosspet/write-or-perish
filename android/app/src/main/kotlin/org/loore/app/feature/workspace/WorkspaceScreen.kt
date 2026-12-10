@@ -46,14 +46,17 @@ import org.loore.core.state.AppState
 fun WorkspaceScreen(app: AppState, models: SessionModels, onLink: (String) -> Unit, pinned: WorkspaceDocument? = null) {
     val store = models.artifacts
     val routed by app.router.workspace.collectAsState()
-    var local by remember { mutableStateOf<WorkspaceDocument?>(null) }
+    // Kept for the session (review 3, finding 1): the open question, the edit asked for and
+    // which document holds unsaved text survive a tab switch and a rotation.
+    val ws = "workspace/${pinned ?: "tab"}"
+    var local by org.loore.app.state.rememberKeptState<WorkspaceDocument?>("$ws/local") { null }
     val document = local ?: pinned ?: routed
     val list by store.state.collectAsState()
-    var editRequest by remember { mutableStateOf<WorkspaceDocument?>(null) }
-    var deleteTarget by remember { mutableStateOf<ArtifactDoc?>(null) }
-    var unsavedKind by remember { mutableStateOf<String?>(null) }
-    var createDirty by remember { mutableStateOf(false) }
-    var pendingNav by remember { mutableStateOf<WorkspaceDocument?>(null) }
+    var editRequest by org.loore.app.state.rememberKeptState<WorkspaceDocument?>("$ws/editRequest") { null }
+    var deleteTarget by org.loore.app.state.rememberKeptState<ArtifactDoc?>("$ws/deleteTarget") { null }
+    var unsavedKind by org.loore.app.state.rememberKeptState<String?>("$ws/unsavedKind") { null }
+    var createDirty by org.loore.app.state.rememberKeptState("$ws/createDirty") { false }
+    var pendingNav by org.loore.app.state.rememberKeptState<WorkspaceDocument?>("$ws/pendingNav") { null }
     LaunchedEffect(store) {
         store.refresh()
         app.signals.artifactsChanged.drop(1).collect { store.refresh() }

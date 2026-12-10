@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,10 +73,11 @@ import org.loore.core.state.AppState
 @Composable
 fun DeleteAccountSection(app: AppState) {
     val c = Loore.colors
-    val model = remember(app) { DeleteAccountModel(app) }
+    // Kept for the session: the typed username and "link sent" survive a rotation (review 3, finding 1).
+    val model = org.loore.app.state.rememberKept("deleteAccount") { DeleteAccountModel(app) }
     val state by model.state.collectAsState()
-    var dialogShown by remember { mutableStateOf(false) }
-    var pasteShown by remember { mutableStateOf(false) }
+    var dialogShown by rememberSaveable { mutableStateOf(false) }
+    var pasteShown by rememberSaveable { mutableStateOf(false) }
     if (!model.isAvailable) return
     Column(Modifier.fillMaxWidth().padding(top = 32.dp).testTag("deleteAccount"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Delete my account", style = LooreType.sans(15f, FontWeight.Normal), color = c.textPrimary, modifier = Modifier.semantics { heading() })
@@ -174,9 +176,9 @@ private fun DeleteAccountSheet(model: DeleteAccountModel, onClose: () -> Unit) {
 private fun ConfirmAccountDeletionContent(app: AppState, token: String?, onKeep: () -> Unit) {
     val c = Loore.colors
     val scope = rememberCoroutineScope()
-    val model = remember(token) { ConfirmAccountDeletionModel(app, token) }
+    val model = org.loore.app.state.rememberKept("confirmDeletion/$token") { ConfirmAccountDeletionModel(app, token) }
     val state by model.state.collectAsState()
-    var signOutQuestion by remember { mutableStateOf(false) }
+    var signOutQuestion by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text(model.heading, style = LooreType.serif(28f), color = c.textPrimary, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
         Text(model.message, style = LooreType.sans(15f).copy(lineHeight = 24.sp), color = c.textSecondary, textAlign = TextAlign.Center)
@@ -236,8 +238,8 @@ fun ConfirmAccountDeletionScreen(app: AppState, token: String?) {
 private fun ConfirmAccountDeletionPasteSheet(app: AppState, onClose: () -> Unit) {
     val c = Loore.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var link by remember { mutableStateOf("") }
-    var token by remember { mutableStateOf<String?>(null) }
+    var link by rememberSaveable { mutableStateOf("") }
+    var token by rememberSaveable { mutableStateOf<String?>(null) }
     ModalBottomSheet(onDismissRequest = onClose, sheetState = sheetState, containerColor = c.bgDeep) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding()

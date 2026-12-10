@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import org.loore.app.designsystem.ButtonKind
 import org.loore.app.designsystem.Loore
@@ -75,7 +76,7 @@ fun PrefillConsentCard(app: AppState, eyebrow: String = "While you wait") {
     val c = Loore.colors
     val scope = rememberCoroutineScope()
     val user by app.user.collectAsState()
-    val model = remember(app) { PrefillConsentModel(app) }
+    val model = org.loore.app.state.rememberKept("prefillConsent") { PrefillConsentModel(app) }
     val s by model.state.collectAsState()
     val u = user ?: return
     val point = u.startingPoint
@@ -122,7 +123,11 @@ private fun StartingPointCard(app: AppState, initial: String, noted: String) {
     val c = Loore.colors
     val model = remember(app) { StartingPointModel(app, initial) }
     val status by model.status.collectAsState()
-    LaunchedEffect(model) { model.run() }
+    // Checks only while the app is in front (review 3, finding 5); again at once on return.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(model, lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { model.run() }
+    }
     if (status == "checking" || status == "none") {
         Card("startingPoint") { Text(noted, style = LooreType.sans(15f).copy(lineHeight = 24.sp), color = c.textSecondary) }
     } else {
@@ -141,7 +146,7 @@ private fun StartingPointCard(app: AppState, initial: String, noted: String) {
 @Composable
 fun WelcomeScreen(app: AppState, models: SessionModels) {
     val c = Loore.colors
-    var writing by remember { mutableStateOf(false) }
+    var writing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     Column(
         Modifier.fillMaxSize().background(c.bgDeep).verticalScroll(rememberScrollState()).testTag("welcome"),
         horizontalAlignment = Alignment.CenterHorizontally,

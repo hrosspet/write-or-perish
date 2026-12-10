@@ -142,8 +142,19 @@ wrapper jar; backups leave the web views' store out.
   and its state kept in `tool_calls_meta`; "Apply again" when retryable.
 - **Markdown:** quote cards (`resolve-quotes`, again only when the markers
   change), GFM autolinks (a port of `AutolinkScanner`), the owner's task
-  boxes ticking in place (#795), image placeholders opening through the
-  router.
+  boxes ticking in place (#795); bare node links show the node's title
+  (`NodeTitleStore`: one request per frame, 50 ids, kept for the session);
+  images through Coil on the app's OkHttp client (Loore's `/media` loads,
+  any other image is a placeholder that loads when tapped); the clipper's
+  linked images repaired; code blocks with Copy; `{user_*}` placeholders as
+  the collapsed cards with what the model received. Selection: one
+  selection container per document, so it crosses paragraphs; its copy
+  format and the link menu need a phone to check.
+- **Reference cards in a reply** (the owner's): the card opens the
+  reference's page; opening the original marks it read; ⊕/⊖; Mark as read /
+  unread; on a gleaning's pick the pick's verdict pair (#502) and the
+  bookmark that saves it to the references. A proposal's Todo rows have the
+  row "+" (the iPhone does not reorder the priority order).
 
 ## M4 — Home, Glean and References (built, Text path)
 
@@ -152,7 +163,8 @@ wrapper jar; backups leave the web views' store out.
   the placeholder until Voice mode is built.
 - **Glean:** the Glean button and its source picker, "Glean for this
   reflection", the gleaning's head on the system prompt, picks read and
-  marked, the empty day.
+  marked, the empty day, the Glean card's sources on Home (with two or
+  more), one gleaning per node at a time across the session.
 - **References:** the list (paged, delete) and a reference's page (read
   mark, feedback).
 
@@ -228,6 +240,41 @@ Behaviours the iPhone app has too, kept the same on Android for now:
   `llm-status` (B10).
 - A default model whose save failed stays shown in the picker; only the line
   under the settings says it failed (B11).
+- From the third review (raised with Peter): a revert made from the history
+  while the Todo or a prompt's editor is open replaces the typed text, which
+  is not set aside ("Accept new default" too) (finding 2); "Revert to this
+  version" and "Accept new default" post without asking first (finding 3);
+  a new artifact made under a kind that already exists sends no
+  `base_content` and becomes its newest version, and "Create Todo" after a
+  failed first load saves without `base_revision` (finding 6). The history
+  keeps the earlier version in each case.
+
+## Input kept across a tab switch and a configuration change (review 3, finding 1)
+
+Only the selected tab's top screen is composed, and a rotation, a dark-mode
+switch, a font-size change or a split-screen resize recreates the activity.
+Every editor's text, base version and open question therefore lives in a
+model kept for the sign-in session (`SessionModels.keep`, `rememberKept`,
+`rememberKeptState`), as the writing forms already did; small flags use
+`rememberSaveable`. Checked, screen by screen:
+
+| Screen | What is kept |
+|---|---|
+| Writing forms (reply, edit, new entry, Text mode) | session (unchanged) |
+| Todo | the editor's text, the version it opened on, the conflict question, the texts set aside, quick add, the row "+" |
+| Artifacts and the new-artifact form | the form's text, description, kind, base, the "Unsaved changes" and delete questions (the new-artifact form is dropped after Save or Cancel) |
+| Profile | the edit, its base version, the two questions, the history sheet |
+| Prompts | the edit (a reload keeps it), the history sheet |
+| Share | the form's text and type, which share is edited, the publish and delete questions, a refusal |
+| Account | username, new address, the pasted confirmation link, the craft-mode question |
+| Delete my account | the typed username, "link sent", the dialog and paste sheets, the pasted link |
+| Confirm email, Confirm deletion | the model (a rotation does not post the token again) |
+| Updates sheet | a poll's typed or drafted answer (a draft being written is watched again) |
+| Log | the search's query and results, the rename and delete dialogs and the typed name |
+| Welcome, waiting page | the prefill card's answer, the Write New Entry sheet |
+| More | the Logout and craft-mode questions |
+| Proposal card | the row "+" text |
+| Sign-in | session (unchanged) |
 
 ## Decisions taken while building
 
@@ -288,11 +335,9 @@ Behaviours the iPhone app has too, kept the same on Android for now:
   from the writing form (the picker and the copy to cache want a phone to
   check), recovered recordings in a draft, Sign in with X, Connect X,
   Disconnect X and the other cookie web views (§3.5).
-- **CI-verifiable, not built yet (M3):** node titles for bare links, images
-  loaded in place, selection across paragraphs, reordering a proposal's
-  priority order and its row "+", the verdicts and read marks on reference
-  cards in the text.
-- **CI-verifiable, not built yet (M4):** the Glean card's source row.
+- **Not built, CI-verifiable in part:** a news gleaning's article cards
+  ("What Loore read", "Discussion ↗"); Selection's "•\t" copy format and the
+  link's long-press menu (Open Link / Copy Link).
 - **M8 not built:** Import (archives, references, clipper tokens; the file
   picker wants a phone to check), the waiting page's "Get notified" email
   form, the Profile's Listen (audio), the Account's X rows and the voice

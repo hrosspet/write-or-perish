@@ -86,7 +86,8 @@ class PromptDetailModel(private val app: AppState, val key: String) {
     suspend fun load() {
         try {
             val doc = app.api.get(ApiPath.prompt(key), read = PromptDoc::envelope)
-            _state.update { it.copy(prompt = doc, content = doc.content) }
+            // An edit in progress keeps its text when the page loads again.
+            _state.update { it.copy(prompt = doc, content = if (it.editing) it.content else doc.content) }
         } catch (e: ApiError) {
             // "Prompt not found."
         }

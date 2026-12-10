@@ -59,13 +59,14 @@ fun ProfileScreen(
     onLink: (String) -> Unit,
 ) {
     val c = Loore.colors
-    val model = remember(app) { ProfileModel(app) }
+    // Kept for the session: the edit, its base version and the open question survive a tab switch and a rotation.
+    val model = org.loore.app.state.rememberKept("profile") { ProfileModel(app) }
     val s by model.state.collectAsState()
     val user by app.user.collectAsState()
     val progress by app.profileWatcher.progress.collectAsState()
     var generating by remember { mutableStateOf(false) }
     var failMessage by remember { mutableStateOf("") }
-    var showHistory by remember { mutableStateOf(false) }
+    var showHistory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val runningFlag = user?.let { it.profileGenerationTaskId != null || it.profileBatchPending || it.profileMergePending } == true
     LaunchedEffect(model) { model.fetchProfile() }
     LaunchedEffect(runningFlag) { if (runningFlag) generating = true }

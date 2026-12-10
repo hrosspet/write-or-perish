@@ -55,12 +55,13 @@ fun LogScreen(app: AppState, model: LogModel, onOpenNode: (Int) -> Unit) {
     val c = Loore.colors
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var searching by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
-    var renameTarget by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<org.loore.core.model.LogCard?>(null) }
-    var deleteTarget by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<org.loore.core.model.LogCard?>(null) }
+    // Kept for the session: an open dialog and the search survive a rotation (review 3, finding 1).
+    var renameTarget by org.loore.app.state.rememberKeptState<org.loore.core.model.LogCard?>("log/rename") { null }
+    var deleteTarget by org.loore.app.state.rememberKeptState<org.loore.core.model.LogCard?>("log/delete") { null }
     LaunchedEffect(Unit) { model.appear() }
 
     if (searching) {
-        val search = androidx.compose.runtime.remember { org.loore.core.feature.SearchModel(app, scope, external = false) }
+        val search = org.loore.app.state.rememberKept("log/search") { s -> org.loore.core.feature.SearchModel(app, s, external = false) }
         org.loore.app.feature.search.SearchSheet(app, search, onOpenNode) { searching = false }
     }
     renameTarget?.let { card ->
@@ -159,7 +160,7 @@ private fun BubblePreviewTitle(card: org.loore.core.model.LogCard): String =
 /** "Rename thread" (`RenameThreadDialog`): 120 characters; empty shows the entry's own title. [onDone] null = Cancel. */
 @Composable
 private fun RenameThreadDialog(current: String, fallbackTitle: String, onDone: (String?) -> Unit) {
-    var value by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(current) }
+    var value by androidx.compose.runtime.saveable.rememberSaveable(current) { androidx.compose.runtime.mutableStateOf(current) }
     org.loore.app.designsystem.LooreDialog("Rename thread", { onDone(null) }) {
         org.loore.app.designsystem.LooreTextField(
             value = value,

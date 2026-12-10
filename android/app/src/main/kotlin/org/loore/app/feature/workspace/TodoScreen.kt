@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,24 +80,23 @@ fun TodoScreen(
     onLink: (String) -> Unit,
 ) {
     val c = Loore.colors
-    // The session's scope: a save in flight finishes after the page is left (the iPhone's Task does too).
-    val model = remember(app) { TodoModel(app, scope) }
+    // Kept for the session, on its scope: the editor's text, its base version, the open
+    // question and the texts set aside survive a tab switch and a rotation (review 3,
+    // finding 1); a save in flight finishes after the page is left.
+    val model = org.loore.app.state.rememberKept("todo") { s -> TodoModel(app, s) }
     OnReturnToForeground(model) { scope.launch { model.fetch() } }
     val todo by model.todo.collectAsState()
     val loading by model.loading.collectAsState()
     val kept by model.keptTexts.collectAsState()
-    var editing by remember { mutableStateOf<String?>(null) }
-    var openedOn by remember { mutableStateOf<TodoDoc?>(null) }
-    var conflict by remember { mutableStateOf<TodoDoc?>(null) }
-    var saving by remember { mutableStateOf(false) }
-    var showHistory by remember { mutableStateOf(false) }
-    var quick by remember { mutableStateOf("") }
-    var quickOpen by remember { mutableStateOf(false) }
-    var addingKey by remember { mutableStateOf<String?>(null) }
-    fun openEditor(on: TodoDoc?) {
-        openedOn = on
-        editing = on?.content ?: ""
-    }
+    val editor by model.editor.collectAsState()
+    val conflictState by model.conflict.collectAsState()
+    val saving by model.saving.collectAsState()
+    var showHistory by rememberSaveable { mutableStateOf(false) }
+    var quick by rememberSaveable { mutableStateOf("") }
+    var quickOpen by rememberSaveable { mutableStateOf(false) }
+    var addingKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val editing = editor?.text
+    fun openEditor(on: TodoDoc?) = model.openEditor(on)
     LaunchedEffect(model) {
         model.fetch()
         // Reloads when the list changes elsewhere in the app (an approved change, an applied proposal).
@@ -106,20 +106,11 @@ fun TodoScreen(
     LaunchedEffect(editRequested, loading) {
         if (editRequested && !loading) {
             onEditTaken()
-            if (editing == null) openEditor(model.todo.value)
+            if (model.editor.value == null) openEditor(model.todo.value)
         }
     }
-    fun save(text: String, base: TodoDoc?) {
-        if (saving) return
-        saving = true
-        scope.launch {
-            when (val result = model.save(text, base)) {
-                TodoModel.SaveResult.Saved -> editing = null
-                is TodoModel.SaveResult.Changed -> conflict = result.newest
-                TodoModel.SaveResult.Failed -> {}
-            }
-            saving = false
-        }
+    fun save() {
+        scope.launch { model.saveEditor() }
     }
     WorkspaceScroll(nav, tag = "todo") {
         val text = editing
@@ -129,7 +120,7 @@ fun TodoScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     // The version chip opens the editor (and saves while editing), as on the iPhone.
                     VersionChip("v${doc.versionNumber ?: ""} · ${LooreDateFormat.date(doc.createdAt)}", tag = "todo.version") {
-                        if (text != null) save(text, openedOn) else openEditor(doc)
+                        if (text != null) save() else openEditor(doc)
                     }
                     HistoryLink { showHistory = true }
                     if (text == null) {
@@ -168,8 +159,8 @@ fun TodoScreen(
         when {
             loading && doc == null && text == null -> LoadingLine()
             text != null -> {
-                DocEditor(text, { editing = it }, placeholder = "Todo list", tag = "todo.editor")
-                DocEditButtons(saving, onSave = { save(text, openedOn) }, onCancel = { editing = null }, saveDisabled = JsText.trim(text).isEmpty())
+                DocEditor(text, model::setEditorText, placeholder = "Todo list", tag = "todo.editor")
+                DocEditButtons(saving, onSave = { save() }, onCancel = model::closeEditor, saveDisabled = JsText.trim(text).isEmpty())
             }
             doc == null -> Column(
                 Modifier.fillMaxWidth().padding(vertical = 40.dp),
@@ -217,26 +208,20 @@ fun TodoScreen(
             }
         }
     }
-    conflict?.let { newest ->
-        LooreDialog("Your todo list changed after you opened the editor", { conflict = null }) {
+    if (conflictState != null) {
+        LooreDialog("Your todo list changed after you opened the editor", model::dismissConflict) {
             DialogBodyText("Your text wasn't saved. Saving it anyway replaces those changes; the newer version stays in history.")
-            ChoiceButton("Save mine anyway") {
-                conflict = null
-                editing?.let { save(it, newest) }
-            }
-            ChoiceButton("Show the newest list") {
-                conflict = null
-                editing?.let(model::keep)
-                openEditor(newest)
-            }
-            ChoiceButton("Keep editing") { conflict = null }
+            ChoiceButton("Save mine anyway") { scope.launch { model.saveMineAnyway() } }
+            ChoiceButton("Show the newest list", onClick = model::showNewest)
+            ChoiceButton("Keep editing", onClick = model::dismissConflict)
         }
     }
     if (showHistory) {
         val source = remember(model) {
             VersionHistorySource.todo(app.api) { reverted ->
                 model.adopt(reverted)
-                if (reverted != null && editing != null) editing = reverted.content
+                // As on the iPhone: an open editor gets the reverted list (shared with the iPhone, review 3 finding 2).
+                if (reverted != null && model.editor.value != null) model.openEditor(reverted)
             }
         }
         VersionHistorySheet(app, source, onClose = { showHistory = false })
@@ -279,7 +264,7 @@ private fun TodoRow(
     val c = Loore.colors
     val checked = item.checked
     var collapsed by remember { mutableStateOf(true) }
-    var addText by remember { mutableStateOf("") }
+    var addText by rememberSaveable(item.text) { mutableStateOf("") }
     Column(Modifier.fillMaxWidth().padding(start = (depth * 22).dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (checked != null) {
