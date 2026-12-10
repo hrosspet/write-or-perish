@@ -7,9 +7,19 @@ import { useUser } from '../contexts/UserContext';
 import { useToast } from '../contexts/ToastContext';
 import ReferenceFeedback from './ReferenceFeedback';
 import PickVerdict from './PickVerdict';
+import LooreReadLine from './LooreReadLine';
+import PickSaveBookmark from './PickSaveBookmark';
 
 // Sources whose reference is a tweet: the card names its author.
 const TWEET_SOURCES = ['community_archive', 'read_pick', 'twitter_bookmark', 'twitter_like'];
+// An article a news glean picked, or an item of Sentinel's digest a
+// World risks glean picked (NEWS_GLEAN_V1): its byline is the outlet or
+// the source (author_name), else the site.
+const ARTICLE_PICK_SOURCES = ['news_pick', 'world_risk_pick'];
+// The recommendation kinds that are a gleaning's picks.
+const PICK_KINDS = ['read', 'news', 'risk'];
+// How the pick's verdicts name the picked thing, by its kind.
+const PICK_NOUN = { read: 'tweet', news: 'article', risk: 'item' };
 
 // The preview is cut here, with "…"; the reference page has the rest.
 export const QUOTE_PREVIEW_CHARS = 500;
@@ -98,9 +108,10 @@ const ExternalQuoteBubble = ({ quote, nodeId, onReadChange, onFeedbackChange, on
     ? formatDate(quote.posted_at, { relative: false })
     : null;
   const mine = !!currentUser && quote.user_id === currentUser.id;
-  // A gleaning's pick: the verdicts go under the card (#502).
+  // A gleaning's pick: the verdicts go under the card (#502). A news
+  // glean's pick ('news', NEWS_GLEAN_V1) too.
   const gleaningPick = mine && showRecommendationFeedback && !!nodeId
-    && quote.recommendation_kind === 'read';
+    && PICK_KINDS.includes(quote.recommendation_kind);
 
   const setRead = (want, via) => {
     setMarking(true);
@@ -157,6 +168,15 @@ const ExternalQuoteBubble = ({ quote, nodeId, onReadChange, onFeedbackChange, on
   };
 
   const host = hostOf(quote.url);
+  const outlet = ARTICLE_PICK_SOURCES.includes(quote.source)
+    ? (quote.author_name || host) : (quote.author_handle || host);
+  // What Loore read of a glean's pick of an article (NEWS_GLEAN_V1).
+  const looreRead = mine ? quote.loore_read : null;
+  const discussionUrl = looreRead && looreRead.discussion_url;
+  const openDiscussion = (e) => {
+    e.stopPropagation();
+    window.open(discussionUrl, '_blank', 'noopener,noreferrer');
+  };
   const byline = isTweet ? (
     <>
       {quote.author_name && <span className="ext-quote-name">{quote.author_name}</span>}
@@ -165,8 +185,8 @@ const ExternalQuoteBubble = ({ quote, nodeId, onReadChange, onFeedbackChange, on
   ) : (
     <>
       {quote.title && <span className="ext-quote-name">{quote.title}</span>}
-      {(quote.author_handle || host) && (
-        <span className="ext-quote-handle">{quote.author_handle || host}</span>
+      {outlet && (
+        <span className="ext-quote-handle">{outlet}</span>
       )}
     </>
   );
@@ -185,6 +205,7 @@ const ExternalQuoteBubble = ({ quote, nodeId, onReadChange, onFeedbackChange, on
         {byline}
         {postedAt && <span className="ext-quote-date">· {postedAt}</span>}
       </div>
+      {looreRead && <LooreReadLine info={looreRead} />}
       <div style={contentStyle}>
         <MarkdownBody paragraphMargin="0">
           {previewText(quote.content)}
@@ -199,6 +220,16 @@ const ExternalQuoteBubble = ({ quote, nodeId, onReadChange, onFeedbackChange, on
             title={isTweet ? 'Open the tweet on Twitter in a new tab' : 'Open the original in a new tab'}
           >
             {isTweet ? 'Twitter ↗' : 'Open original ↗'}
+          </button>
+        )}
+        {discussionUrl && (
+          <button
+            type="button"
+            className="ext-quote-open"
+            onClick={openDiscussion}
+            title="Open the discussion of it in a new tab"
+          >
+            Discussion ↗
           </button>
         )}
         {mine && showRecommendationFeedback && !gleaningPick && (
@@ -228,6 +259,11 @@ const ExternalQuoteBubble = ({ quote, nodeId, onReadChange, onFeedbackChange, on
             {readAt ? 'Mark as unread' : 'Mark as read'}
           </button>
         )}
+        {gleaningPick && (
+          // Save the pick to the references, or take it back out: its
+          // owner only, on every gleaning's pick card.
+          <PickSaveBookmark itemId={quote.id} saved={!!quote.saved} />
+        )}
         {mine && showRecommendationFeedback && !gleaningPick
           && quote.rated_before && !quote.feedback && (
           <span style={ratedBeforeStyle}>
@@ -248,6 +284,7 @@ const ExternalQuoteBubble = ({ quote, nodeId, onReadChange, onFeedbackChange, on
         tweet={quote.feedback}
         tweetShared={!!quote.feedback_shared}
         ratedBefore={quote.rated_before}
+        noun={PICK_NOUN[quote.recommendation_kind] || 'tweet'}
         onChange={(data, sent) => {
           if ('tweet' in sent && onFeedbackChange) onFeedbackChange(quote.id, data.feedback || null);
           if ('intro' in sent && onIntroVerdictChange) {

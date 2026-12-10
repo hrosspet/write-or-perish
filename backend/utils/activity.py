@@ -31,7 +31,15 @@ TOUCH_INTERVAL = timedelta(minutes=5)
 # refresh last_seen_at).
 UNINFORMATIVE_PREFIXES = ("/api/dashboard", "/api/notifications", "/api/ready",
                           "/api/health", "/api/terms", "/api/changelog",
-                          "/api/updates")  # App.js fetches /updates once per load
+                          "/api/updates",  # App.js fetches /updates once per load
+                          # First letters' reading record: the Voice and
+                          # Text pages' signals, sent from wherever the
+                          # person is (utils/letter_tracking).
+                          "/api/cohort/reflection/tracking",
+                          "/api/cohort/reflection/signals")
+# The letter page's events, sent as the page goes (a beacon can arrive
+# after the person moved on): /api/invitation/<code>/events.
+_UNINFORMATIVE_PATH = re.compile(r"^/api/invitation/[^/]+/events/?$")
 # User-initiated cost rows — what the person actually did. Everything
 # else in api_cost_log is automation (profile/batch/embedding/summaries,
 # pre-fill, bookmarks, polls, cache warming).
@@ -74,7 +82,8 @@ def touch_last_seen(user, path, now=None):
     /api/dashboard bootstrap fired a moment earlier), otherwise at most
     once per TOUCH_INTERVAL. Returns True when it wrote. Never raises."""
     now = now or datetime.utcnow()
-    informative = bool(path) and not path.startswith(UNINFORMATIVE_PREFIXES)
+    informative = (bool(path) and not path.startswith(UNINFORMATIVE_PREFIXES)
+                   and not _UNINFORMATIVE_PATH.match(path))
     area = redact_artifact_path(path)[:128] if informative else None
     moved = informative and area != user.last_seen_path
     if not moved and user.last_seen_at and now - user.last_seen_at < TOUCH_INTERVAL:
@@ -188,6 +197,52 @@ def _day_counts(query_col, filters, since):
     return out
 
 
+# What the tab counts as use, in one place: a "write" is a node the person
+# wrote themselves (text or voice; not an import, not an AI reply), alive;
+# "voice" is a write that was recorded; an "ask" is an AI reply the person
+# asked for (a conversation cost row). An active day has at least one
+# write or ask (UTC days). First letters' reading record counts the days
+# after an invited person's first reflection, and the writes in that
+# reflection, with these same definitions (utils/letter_tracking).
+
+def write_filters(user_id):
+    """The SQL conditions on Node of the person's writes."""
+    return (Node.human_owner_id == user_id, Node.deleted_at.is_(None),
+            Node.node_type == "user", Node.origin.is_(None))
+
+
+def voice_filters(user_id):
+    """The SQL conditions on Node of the person's recorded writes."""
+    return write_filters(user_id) + (Node.audio_original_url.isnot(None),)
+
+
+def ask_filters(user_id):
+    """The SQL conditions on APICostLog of the person's asks."""
+    return (APICostLog.user_id == user_id,
+            APICostLog.request_type == "conversation")
+
+
+def user_day_counts(user_id, since, until=None):
+    """({day: writes}, {day: asks}, {day: voice}) from *since* (and
+    before *until*, when given), by UTC day ("YYYY-MM-DD"). Metadata only:
+    no content is read."""
+    writes_f = write_filters(user_id)
+    voice_f = voice_filters(user_id)
+    asks_f = ask_filters(user_id)
+    if until is not None:
+        writes_f += (Node.created_at < until,)
+        voice_f += (Node.created_at < until,)
+        asks_f += (APICostLog.created_at < until,)
+    return (_day_counts(Node.created_at, writes_f, since),
+            _day_counts(APICostLog.created_at, asks_f, since),
+            _day_counts(Node.created_at, voice_f, since))
+
+
+def active_days_of(writes_by_day, asks_by_day):
+    """The active days (a write or an ask), sorted."""
+    return sorted(set(writes_by_day) | set(asks_by_day))
+
+
 def artifact_views(user_id, since):
     """The user's artifact views since *since*, most recent first.
 
@@ -249,13 +304,8 @@ def activity_report(days=14, now=None):
     for u in users:
         since = activated_at(u)
         own = (Node.human_owner_id == u.id, Node.deleted_at.is_(None))
-        writes_f = own + (Node.node_type == "user", Node.origin.is_(None))
-        voice_f = writes_f + (Node.audio_original_url.isnot(None),)
-        asks_f = (APICostLog.user_id == u.id, APICostLog.request_type == "conversation")
-        writes_by_day = _day_counts(Node.created_at, writes_f, since)
-        asks_by_day = _day_counts(APICostLog.created_at, asks_f, since)
-        voice_by_day = _day_counts(Node.created_at, voice_f, since)
-        active_days = sorted(set(writes_by_day) | set(asks_by_day))
+        writes_by_day, asks_by_day, voice_by_day = user_day_counts(u.id, since)
+        active_days = active_days_of(writes_by_day, asks_by_day)
         strip = [{"d": k, "w": writes_by_day.get(k, 0), "a": asks_by_day.get(k, 0),
                   "v": voice_by_day.get(k, 0), "pre": k < since.date().isoformat()}
                  for k in day_keys]

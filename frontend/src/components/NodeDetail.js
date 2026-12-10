@@ -5,7 +5,6 @@ import NodeFooter from "./NodeFooter";
 import SpeakerIcon from "./SpeakerIcon";
 import DownloadAudioIcon from "./DownloadAudioIcon";
 import ModelSelector from "./ModelSelector";
-import LooreTooltip from "./LooreTooltip";
 import NodeForm from "./NodeForm";
 import ProposalInline, { hasProposalSections, hasShareBlocks, splitProposalText } from "./ProposalInline";
 import SemanticNeighbors from "./SemanticNeighbors";
@@ -19,24 +18,43 @@ import {
   AUTO_GENERATE_OFF_HINT, ONLY_YOU_SEE_REPLY, isAutoGenerateOff,
   isSharedPrivacy, onlyYouSeeReply,
 } from "../utils/sharedThread";
-import { useCheckboxToggle, useTaskInsert } from "../utils/markdown";
+import {
+  NEWER_ENTRY_MESSAGE, insertEdit, tickEdit, useChecklistEdits,
+} from "../utils/markdown";
+import { llmRequestErrorToast } from "../utils/llmRequestError";
 import {
   contextAllowsAi, isAiUsageRefusedError, keptFromTrainRepliesNote,
 } from "../utils/aiUsage";
-import { THREAD_TOO_LONG_CODE, isThreadTooLong } from "../utils/threadLength";
+import {
+  THREAD_LIMIT_TEXT, THREAD_TOO_LONG_CODE, isThreadTooLong,
+} from "../utils/threadLength";
 import ThreadLengthNotice from "./ThreadLengthNotice";
 import NodeFormModal from "./NodeFormModal";
 import Bubble from "./Bubble";
 import BubbleKebabMenu from "./BubbleKebabMenu";
 import QuotedContent from "./QuotedContent";
 import FeedPicks from "./FeedPicks";
+import GleanSourceGroup from "./GleanSourceGroup";
 import ToolActionsTaken from "./ToolActionsTaken";
 import ToolApprovalDialog from "./ToolApprovalDialog";
 import { useToolApprovals } from "../hooks/useToolApprovals";
-import { ReadWindowLine, ReadReplyTail, ReadCancelledLine } from "./ReadReply";
+import {
+  ReadWindowLine, ReadReplyTail, ReadCancelledLine, NewsWindowLine, WorldRisksWindowLine,
+} from "./ReadReply";
+import {
+  GLEAN_TITLES, PEOPLE, gleaningsSubline, SOURCE_OF_PROMPT_KEY, chosenSource, gleanPath, gleanSourcesOf,
+  saveGleanSource,
+} from "../utils/gleanSources";
 
 import DeleteConfirmDialog from "./DeleteConfirmDialog";
 import NotSharedNotice from "./NotSharedNotice";
+import { letterPath } from "../utils/cohort";
+import { isReflectionThread, useReflectionSignals } from "./cohort/reflectionSignals";
+
+// First letters' private reflection (backend utils/cohort.REFLECTION_KEY):
+// a failed opening under its prompt sends the person back to their letter,
+// which says so and offers Try again, instead of the prompt shown whole.
+const REFLECTION_PROMPT_KEY = 'cohort_first_reflection';
 
 
 // Glean (#435) is the Community Archive read under its user-facing name.
@@ -155,7 +173,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user: currentUser } = useUser();
+  const { user: currentUser, setUser } = useUser();
   const { addToast } = useToast();
   const craftMode = !!currentUser?.craft_mode;
   // Opened from another node: its data was fetched before this page opened
@@ -167,7 +185,21 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // or none at all; the server never says which (#704).
   const [notShared, setNotShared] = useState(false);
   const [showEditOverlay, setShowEditOverlay] = useState(false);
+  // The model the LLM Response picker shows: the account's until the
+  // picker fills in the thread's (ModelSelector).
   const [selectedModel, setSelectedModel] = useState(currentUser?.preferred_model || null);
+  // The model the person picked in that picker on this page, else null.
+  const [pickedModel, setPickedModel] = useState(null);
+  const handleModelChange = useCallback((model, { picked = false } = {}) => {
+    setSelectedModel(model);
+    if (picked) setPickedModel(model);
+  }, []);
+  // The model a reply asked for on this page names (#791): the one picked
+  // here, while the picker still shows it. Otherwise none, and the server
+  // continues on the thread's model (resolve_chat_model), the account's in
+  // a thread with no AI reply yet. The account's model sent unpicked moved
+  // the thread to it, and that turn read the whole thread uncached.
+  const chatModel = pickedModel && pickedModel === selectedModel ? pickedModel : null;
   // The Read button's own model: reads run only on the read models
   // (#355), so it never shares the LLM Response picker's choice. Null
   // until its picker loads; the backend then picks (resolve_read_model).
@@ -186,6 +218,11 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   const [pinLoading, setPinLoading] = useState(false);
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [readLoading, setReadLoading] = useState(false);
+  // The Glean source chosen in a Glean group's list on this page
+  // (NEWS_GLEAN_V1); it is remembered on the server too. Null: the
+  // group's own default (the reply's source, else the user's choice).
+  const [pickedSource, setPickedSource] = useState(null);
+  useEffect(() => { setPickedSource(null); }, [id]);
   const [toolActionsExpanded, setToolActionsExpanded] = useState(false);
   const [showPromptEditConfirm, setShowPromptEditConfirm] = useState(false);
   // Per-bubble action targets. The kebab on any rendered Bubble (focal,
@@ -202,6 +239,26 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
     setEditTarget(slot === 'edit' ? value : null);
     setDeleteTarget(slot === 'delete' ? value : null);
   }, []);
+  // Edit opens on the entry as it is now, not on the page's copy (#799
+  // review): after a refused Save the page still shows the older text, and
+  // a form opened on it would write into the older edit's draft. The entry
+  // is read first; the page's copy is the fallback (its Save is still
+  // checked against the stored text). The focal entry's text on the page
+  // follows.
+  const openEdit = useCallback(async (target) => {
+    let current = target;
+    try {
+      const fresh = (await api.get(`/nodes/${target.id}`)).data;
+      if (fresh && fresh.id === target.id) {
+        current = { ...target, ...fresh };
+        setNode((prev) => (prev && prev.id === fresh.id && prev.content !== fresh.content
+          ? { ...prev, content: fresh.content } : prev));
+      }
+    } catch (err) {
+      console.error('Could not read the entry before editing:', err);
+    }
+    setExclusiveTarget('edit', current);
+  }, [setExclusiveTarget]);
   // autoGenerate is shared across the whole text-mode experience — the
   // NodeDetailWrapper uses `key={id}` which remounts NodeDetail on every
   // node navigation, so local useState would reset the toggle. Persist to
@@ -526,7 +583,14 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       }
       setLlmTaskNodeId(null);
     } else if (llmStatus === 'failed') {
-      if (llmData?.error_code === THREAD_TOO_LONG_CODE) {
+      const lengthRefusal = llmData?.error_code === THREAD_TOO_LONG_CODE;
+      // A Glean refused for the thread's length (#746): its refusal never
+      // counts as the thread's length (#717), so the entry this page goes
+      // back to shows no limit. The toast gives the server's sentence.
+      if (lengthRefusal && String(llmTaskNodeId) === String(id)
+          && isGleaningNode(node)) {
+        addToast(llmData?.error || THREAD_LIMIT_TEXT, 8000);
+      } else if (lengthRefusal) {
         // Refused for the thread's length (#648): the reply form of the
         // entry says so, with the way to a new thread, instead of a toast.
         if (String(llmTaskNodeId) !== String(id)) {
@@ -546,7 +610,11 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       // replace the dead history entry, so a back press walks real nodes.
       if (String(llmTaskNodeId) === String(id)) {
         const parent = node?.ancestors?.[node.ancestors.length - 1];
-        if (parent && !parent.deleted) {
+        const letterCode = currentUser?.cohort?.code;
+        if (parent && !parent.deleted && letterCode
+            && parent.prompt_key === REFLECTION_PROMPT_KEY) {
+          navigate(letterPath(letterCode), { replace: true });
+        } else if (parent && !parent.deleted) {
           if (location.state?.fromParent) {
             navigate(-1);
           } else {
@@ -579,11 +647,25 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
     ));
   }, [llmTaskNodeId, id, llmStatus, polledMeta]);
 
-  const getNodeContent = useCallback(() => node?.content, [node]);
-  const setNodeContent = useCallback((newContent) => setNode(prev => ({ ...prev, content: newContent })), []);
-  const saveNodeContent = useCallback((newContent) => api.put(`/nodes/${id}`, { content: newContent }), [id]);
-  const handleCheckboxToggle = useCheckboxToggle(getNodeContent, setNodeContent, saveNodeContent);
-  const handleTaskInsert = useTaskInsert(getNodeContent, setNodeContent, saveNodeContent);
+  // Ticks and the row "+" in the entry's checklists (#795): shown at once,
+  // saved only over the text the page shows (base_content), one after the
+  // other; refused when the entry changed elsewhere, then undone with a
+  // toast that asks for a reload.
+  const nodeRef = useRef(node);
+  nodeRef.current = node;
+  const applyChecklistEdit = useChecklistEdits({
+    getContent: (key) => (nodeRef.current && nodeRef.current.id === key ? nodeRef.current.content : null),
+    setContent: (key, content) => setNode(prev => (prev && prev.id === key ? { ...prev, content } : prev)),
+    save: (key, content, base) => api.put(`/nodes/${key}`, { content, base_content: base }),
+    newerMessage: NEWER_ENTRY_MESSAGE,
+    notify: addToast,
+  });
+  const handleCheckboxToggle = useCallback((itemText, checked) => applyChecklistEdit(
+    nodeRef.current?.id, tickEdit(itemText, checked), "Couldn't save change",
+  ), [applyChecklistEdit]);
+  const handleTaskInsert = useCallback((afterItemText, newText) => applyChecklistEdit(
+    nodeRef.current?.id, insertEdit(afterItemText, newText), "Couldn't add task",
+  ), [applyChecklistEdit]);
 
   // The action row: [LLM Response | model] [Read further | model]. When
   // the second group wraps onto a line of its own (a phone), the row
@@ -627,6 +709,12 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // After every render: a new model label can change the widths.
   useLayoutEffect(() => { checkActionsStacked(); });
 
+  // First letters: in an invited person's private reflection only, the
+  // reading record's "a text draft started" (the reply form's first input).
+  const onReflectionDraft = useReflectionSignals({
+    nodeId: node?.id, isReflection: isReflectionThread(node),
+  });
+
   if (loading) return <div style={{ color: "var(--text-muted)", padding: "20px" }}>Loading node...</div>;
   if (notShared) return <NotSharedNotice />;
   if (error) return <div style={{ color: "var(--accent)", padding: "20px" }}>{error}</div>;
@@ -652,7 +740,16 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // Glean card, the way to glean is the entry's menu, at any time, days
   // later too. Not on a system prompt (no reflection there) nor on a
   // reply still being written or kept away from AI.
-  const gleanFromMenu = (n, owned = ownedByMe(n)) => !!currentUser?.glean_enabled
+  // Glean's sources (NEWS_GLEAN_V1): the ones the menus offer; without
+  // the experiment the one source is People while Glean is on, so this
+  // is the glean_enabled test it replaces.
+  const gleanSources = gleanSourcesOf(currentUser);
+  const gleanKeys = gleanSources.map((s) => s.key);
+  // The user's own source: the one chosen on this page, else the one
+  // remembered for them. "Glean for this reflection" gleans it.
+  const userSource = pickedSource && gleanKeys.includes(pickedSource)
+    ? pickedSource : chosenSource(currentUser, gleanSources);
+  const gleanFromMenu = (n, owned = ownedByMe(n)) => gleanSources.length > 0
     && !node?.glean_thread && owned && !n.deleted && !n.is_system_prompt
     && n.ai_usage !== 'none'
     && !['pending', 'processing'].includes(n.llm_task_status);
@@ -677,7 +774,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   };
   const gleanMenuItem = (n) => ({
     label: GLEAN_MENU_LABEL,
-    action: () => handleReadFromNode(gleanTargetOf(n)),
+    action: () => handleReadFromNode(gleanTargetOf(n), userSource),
     color: 'var(--text-primary)',
   });
 
@@ -694,7 +791,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
     if (ownedByMe(n)) {
       actions.push({
         label: 'Edit',
-        action: () => setExclusiveTarget('edit', n),
+        action: () => openEdit(n),
         color: 'var(--text-primary)',
       });
       actions.push({
@@ -869,7 +966,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // auto_generate_off); LLM Response is the user's own request.
   const requestLlmFor = async (parentNodeId, { sourceMode = 'textmode', auto = false } = {}) => {
     const response = await api.post(`/nodes/${parentNodeId}/llm`, {
-      model: selectedModel,
+      ...(chatModel && { model: chatModel }),
       source_mode: sourceMode,
       ...(auto && { auto_generate: true }),
     });
@@ -882,23 +979,20 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // used by the explicit button and the auto-generate-on-submit/edit paths.
   // - 402 (monthly spend cap): surfaced globally by SpendCapBanner — return
   //   silently so the thread stays exactly where the user was.
-  // - otherwise: toast. Never setError() here — that replaces the whole
-  //   node view (thread, inline form and all) with the failure text and
-  //   strands the user on a dead end.
+  // - otherwise: toast (llmRequestErrorToast, which Write New Entry uses
+  //   too). Never setError() here — that replaces the whole node view
+  //   (thread, inline form and all) with the failure text and strands the
+  //   user on a dead end.
   const handleLlmRequestError = (err) => {
     console.error(err);
-    const status = err?.response?.status;
-    const apiErr = err?.response?.data?.error;
-    if (status === 402) return;
-    // No automatic reply under a shared node: LLM Response stays offered.
-    if (isAutoGenerateOff(err)) return;
     // The thread is too long for another reply (#648): the reply form
     // says so, with the way to a new thread, in place of LLM Response.
     if (isThreadTooLong(err)) {
-      markThreadTooLong(apiErr);
+      markThreadTooLong(err.response.data?.error);
       return;
     }
-    addToast(apiErr || err.message || "Error requesting LLM response.", 8000);
+    const message = llmRequestErrorToast(err);
+    if (message) addToast(message, 8000);
   };
 
   // The server refused a reply for the thread's length: the page shows the
@@ -1009,7 +1103,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           ? { content, privacy_level, ai_usage }
           : {
             content, privacy_level, ai_usage, agentic: true,
-            auto_generate: autoGenerateActive, model: selectedModel,
+            auto_generate: autoGenerateActive, ...(chatModel && { model: chatModel }),
           },
       );
       return res.data;
@@ -1023,7 +1117,8 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       return res.data;
     }
     const res = await api.post(`/textmode/from-node/${id}`, {
-      content, ai_usage, model: selectedModel, auto_generate: autoGenerateActive,
+      content, privacy_level, ai_usage, ...(chatModel && { model: chatModel }),
+      auto_generate: autoGenerateActive,
     });
     return res.data;
   };
@@ -1105,7 +1200,9 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
     setVoiceLoading(true);
     setError("");
     api
-      .post(`/${sessionType}/from-node/${id}`, { model: selectedModel })
+      // No model: Voice continues on the thread's model (#784); the LLM
+      // Response picker's choice is for LLM Response.
+      .post(`/${sessionType}/from-node/${id}`, {})
       .then((response) => {
         const { mode, llm_node_id, parent_id, fresh } = response.data;
         // A thread started from the Glean card keeps its Glean button
@@ -1153,11 +1250,13 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // prompt, a read turn under the node). The click is the request, so
   // auto-generate does not apply. *targetId* is the node whose menu
   // asked ("Glean for this reflection"), else this page's node.
-  const handleReadFromNode = (targetId = id) => {
+  // *source* (NEWS_GLEAN_V1) is what it gleans: People (the tweets, as
+  // above), News or World risks, each by its own route.
+  const handleReadFromNode = (targetId = id, source = PEOPLE) => {
     setReadLoading(true);
     setError("");
     api
-      .post(`/read/from-node/${targetId}`, {
+      .post(gleanPath(source, targetId), {
         // The model picked beside the Glean button (everyone who gleans
         // has the picker, #435); without one the server takes the
         // default, the glean model set for the user's provider.
@@ -1294,13 +1393,26 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // Has the thread gleaned already? The button's label stays "Glean"; its
   // tooltip says what the next press does.
   const readReplyAbove = !!node.read_reply_above || isReadReply;
-  const readLabel = 'Glean';
-  const readTitle = readReplyAbove ? GLEAN_AGAIN_TITLE : GLEAN_TITLE;
+  // The Glean group's source on this page: one chosen in its list here,
+  // else this node's own when it is a glean's reply or entry ("Glean
+  // again" repeats it), else the user's.
+  const nodeSource = node.glean_source || (node.is_system_prompt
+    ? SOURCE_OF_PROMPT_KEY[node.prompt_key] : null);
+  const groupSource = (pickedSource && gleanKeys.includes(pickedSource) && pickedSource)
+    || (gleanKeys.includes(nodeSource) ? nodeSource : null)
+    || userSource;
+  const chooseGleanSource = (key) => {
+    setPickedSource(key);
+    saveGleanSource(key, setUser);
+  };
+  const readTitle = groupSource === PEOPLE || !groupSource
+    ? (readReplyAbove ? GLEAN_AGAIN_TITLE : GLEAN_TITLE)
+    : GLEAN_TITLES[groupSource];
   // Who sees Glean at all (#435): the rollout gate and the user's own
   // switch, both in glean_enabled. A thread started from the Glean card
   // offers the Glean button; any other thread "Glean for this
   // reflection" in the entry's menu.
-  const gleanEnabled = !!currentUser?.glean_enabled;
+  const gleanEnabled = gleanSources.length > 0;
   const gleanThread = !!node.glean_thread;
   // The gleaning's own head (#435): "Today's gleanings", how many picks,
   // or the empty day. Old replies that kept their picks in rows only
@@ -1377,9 +1489,11 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // carries Glean and its picker too (Peter, 2026-10-09), in any thread:
   // it is Glean's own entry, and after a failed gleaning it is where the
   // page lands, so it is where the user tries again. Any other system
-  // prompt has no reflection to glean from.
+  // prompt has no reflection to glean from. A news or World risks entry
+  // counts only while its source is one the user has (NEWS_GLEAN_V1): with
+  // the experiment off it is an ordinary prompt, as on main.
   const isGleanEntry = !!node.is_system_prompt
-    && ['read', 'read_thread'].includes(node.prompt_key);
+    && gleanKeys.includes(SOURCE_OF_PROMPT_KEY[node.prompt_key]);
   // How long the next AI reply's prompt would be (#648): "notice" from 90 %
   // of the limit, "limit" at it, where no AI reply is offered (LLM
   // Response, Try again, Glean); writing an entry still works. The server
@@ -1399,8 +1513,8 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // Without craft mode there is no LLM Response, so an entry whose
   // automatic reply failed left the user no way to ask again. Everyone
   // gets a plain Try again there (Peter, 2026-11-10): the same request
-  // LLM Response sends, without a model picker, so it asks with the model
-  // the automatic reply used (selectedModel, the user's own). Only where
+  // LLM Response sends, without a model picker, so like the automatic
+  // reply it names no model and runs on the thread's (#791). Only where
   // a reply was attempted and did not succeed: a failed or cancelled
   // reply stands under the entry (or its last part) and no other reply
   // does (awaitsReply, which also keeps it away from an upload whose
@@ -1443,28 +1557,26 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
     flex: 1, justifyContent: 'space-between',
   };
   const readBusy = readLoading || llmRequesting || !!llmTaskNodeId || moving;
+  // [Glean: News ▾ | model ▾] (NEWS_GLEAN_V1): with one source it is the
+  // Glean button and its picker, as before. Under a failed reply the next
+  // one starts where it did (its parent), so the failed reply is not part
+  // of what is read.
   const readButton = (
-    <span data-action-group style={actionGroupStyle}>
-      <LooreTooltip text={readTitle}>
-        <button
-          // Under a failed reply the next one starts where it did (its
-          // parent), so the failed reply is not part of what is read.
-          onClick={() => handleReadFromNode(gleanTargetOf(node))}
-          disabled={readBusy}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', ...joinedButtonStyle }}
-        >
-          {readLoading ? 'Starting…' : readLabel}
-        </button>
-      </LooreTooltip>
-      <ModelSelector
-        nodeId={node.id}
-        purpose="read"
-        selectedModel={readModel}
-        onModelChange={setReadModel}
-        disabled={readBusy}
-        style={joinedPickerStyle}
-      />
-    </span>
+    <GleanSourceGroup
+      sources={gleanSources}
+      source={groupSource}
+      onSourceChange={chooseGleanSource}
+      onGlean={() => handleReadFromNode(gleanTargetOf(node), groupSource)}
+      busy={readBusy}
+      starting={readLoading}
+      title={readTitle}
+      nodeId={node.id}
+      readModel={readModel}
+      onReadModelChange={setReadModel}
+      groupStyle={actionGroupStyle}
+      buttonStyle={{ ...joinedButtonStyle, flex: 1 }}
+      pickerStyle={joinedPickerStyle}
+    />
   );
   const llmResponseTitle = underReadReply
     ? `To chat about the gleaning, send your reply first.${readActions ? ' To glean again, use Glean.' : ''}`
@@ -1507,7 +1619,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // no entry of theirs yet. The newest is by created_at; entries without
   // one keep thread order (ancestors, this node, then its descendants).
   const newestOwnEntry = (() => {
-    if (!currentUser?.glean_enabled || node.glean_thread) return null;
+    if (!gleanEnabled || node.glean_thread) return null;
     const flat = [];
     const walk = (kids) => (kids || []).forEach((c) => { flat.push(c); walk(c.children); });
     walk(node.ancestors);
@@ -1530,49 +1642,61 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // name ends in "…").
   const topGleanBusy = readLoading || llmRequesting || !!llmTaskNodeId || moving;
   // Not on the Glean entry itself: its action row already has Glean and its picker.
+  // With more than one source (NEWS_GLEAN_V1) the name carries the
+  // source and a caret, so the group grows past 172px; with one it is
+  // exactly the old Glean button and picker.
+  const topSeveral = gleanSources.length > 1;
   const topGleanButton = newestOwnEntry && !readActions && (
-    <span style={{ display: 'inline-flex', alignItems: 'stretch', width: '172px', height: '32px' }}>
-      <LooreTooltip text={GLEAN_TITLE}>
-        <button
-          type="button"
-          onClick={() => handleReadFromNode(gleanTargetOf(newestOwnEntry))}
-          disabled={topGleanBusy}
-          style={{
-            ...topRightButtonStyle, ...joinedButtonStyle, width: '66px', padding: '0 6px',
-          }}
-        >
-          {readLoading ? 'Starting…' : 'Glean'}
-        </button>
-      </LooreTooltip>
-      <ModelSelector
-        nodeId={newestOwnEntry.id}
-        purpose="read"
-        selectedModel={readModel}
-        onModelChange={setReadModel}
-        disabled={topGleanBusy}
-        style={{
-          ...joinedPickerStyle, width: '106px', height: '32px', boxSizing: 'border-box',
-          padding: '0 8px', gap: '4px', fontSize: topRightButtonStyle.fontSize,
-        }}
-      />
-    </span>
+    <GleanSourceGroup
+      sources={gleanSources}
+      source={groupSource}
+      onSourceChange={chooseGleanSource}
+      onGlean={() => handleReadFromNode(gleanTargetOf(newestOwnEntry), groupSource)}
+      busy={topGleanBusy}
+      starting={readLoading}
+      title={groupSource === PEOPLE || !groupSource ? GLEAN_TITLE : GLEAN_TITLES[groupSource]}
+      nodeId={newestOwnEntry.id}
+      readModel={readModel}
+      onReadModelChange={setReadModel}
+      inActionRow={false}
+      groupStyle={{
+        display: 'inline-flex', alignItems: 'stretch', height: '32px',
+        ...(topSeveral ? { maxWidth: '100%' } : { width: '172px' }),
+      }}
+      buttonStyle={{
+        ...topRightButtonStyle, ...joinedButtonStyle,
+        ...(topSeveral ? { width: 'auto', padding: '0 10px' } : { width: '66px', padding: '0 6px' }),
+      }}
+      caretStyle={{
+        background: 'none', border: '1px solid var(--border)', borderLeft: 'none',
+        borderRight: 'none', color: 'var(--text-muted)', height: '32px', boxSizing: 'border-box',
+      }}
+      pickerStyle={{
+        ...joinedPickerStyle, width: '106px', height: '32px', boxSizing: 'border-box',
+        padding: '0 8px', gap: '4px', fontSize: topRightButtonStyle.fontSize,
+      }}
+    />
   );
   const nodeAllowsAi = node.ai_usage !== 'none';
   // Payments on (#438): an account without Voice mode (free, or its
   // subscription ended) still plays its own recordings; no new speech.
   const ownRecording = !!(currentUser?.payments_enabled && node.has_original_audio
     && node.user && node.user.id === currentUser.id);
+  // With several sources the Glean group is wider than 172px, so the
+  // other two controls take its width: all three share both edges.
+  const topWide = !!topGleanButton && topSeveral;
+  const topWideStyle = topWide ? { width: '100%', minWidth: '172px' } : null;
   const topRightControls = isOwner && !isPublicThread && (
     <div style={{
       display: 'flex',
       flexDirection: 'column',
-      alignItems: 'flex-end',
+      alignItems: topWide ? 'stretch' : 'flex-end',
       gap: '6px',
     }}>
       <button
         onClick={() => handleSessionFromNode('voice')}
         disabled={voiceLoading}
-        style={{ ...topRightButtonStyle, justifyContent: 'space-between' }}
+        style={{ ...topRightButtonStyle, justifyContent: 'space-between', ...topWideStyle }}
         title="Continue this conversation by voice"
       >
         <span>{voiceLoading ? 'Starting…' : 'Voice Mode'}</span>
@@ -1596,7 +1720,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           title={autoGenerateLocked ? AUTO_GENERATE_OFF_HINT
             : autoGenerate ? 'Auto-generate is on — click to turn off' : 'Auto-generate is off — click to turn on'}
           style={{
-            ...topRightButtonStyle, justifyContent: 'space-between',
+            ...topRightButtonStyle, justifyContent: 'space-between', ...topWideStyle,
             ...(autoGenerateLocked && { opacity: 0.5, cursor: 'not-allowed' }),
           }}
         >
@@ -1636,7 +1760,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
             items={[
               {
                 label: 'Edit',
-                action: () => setExclusiveTarget('edit', node),
+                action: () => openEdit(node),
                 color: 'var(--text-primary)',
               },
               {
@@ -1678,7 +1802,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
             <h3 className="gleanings-title">{GLEANINGS_TITLE}</h3>
             {gleaningDone && pickIds.length > 0 && (
               <p className="gleanings-sub">
-                {`${pickIds.length} ${pickIds.length === 1 ? 'tweet' : 'tweets'} from today, chosen for what you said.`}
+                {gleaningsSubline(pickIds.length, node.glean_source)}
               </p>
             )}
           </div>
@@ -1696,6 +1820,8 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         {isReadReply && node.read_window && (
           <ReadWindowLine window={node.read_window} />
         )}
+        {node.news_window && <NewsWindowLine window={node.news_window} />}
+        {node.world_risks_window && <WorldRisksWindowLine window={node.world_risks_window} />}
         {isLlmPending && partialReplyText(streamText).trim() ? (
           // #367: the reply as far as it's written, then the same pulsing
           // dots — the text is still coming.
@@ -1806,7 +1932,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
                   tc.name === toolName ? { ...tc, ...updates } : tc),
               };
             })}
-            onError={(msg) => addToast(msg)}
+            onError={(msg, ms) => addToast(msg, ms)}
           />
         )}
         {showProposal && proposalAfter && (
@@ -1952,7 +2078,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
                 <ModelSelector
                   nodeId={node.id}
                   selectedModel={selectedModel}
-                  onModelChange={setSelectedModel}
+                  onModelChange={handleModelChange}
                   disabled={llmRequesting || !!llmTaskNodeId || underReadReply || moving}
                   style={joinedPickerStyle}
                 />
@@ -1989,7 +2115,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         )}
       </div>
       {showInlineInput && (
-        <div style={{
+        <div onInputCapture={onReflectionDraft} style={{
           width: '95%',
           maxWidth: '1500px',
           marginLeft: '20px',
@@ -2007,6 +2133,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
             key={`inline-${id}`}
             parentId={parseInt(id, 10)}
             parentPrivacyLevel={node.privacy_level}
+            parentOwnedByViewer={!!isOwner}
             hidePowerFeatures={!craftMode}
             hideAudioUpload={!craftMode}
             compact

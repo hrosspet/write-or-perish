@@ -86,7 +86,7 @@ export default function WelcomePage() {
       </div>
 
       {/* Second touch for the tweets opt-in — only for X-login users who
-          never answered on /alpha-thank-you. Renders null otherwise. Above
+          never answered on /beta-thank-you. Renders null otherwise. Above
           Reflect for the same reason as the import strip: this is the last
           place the app asks. */}
       <div style={{ maxWidth: 580, margin: "0 auto" }}>

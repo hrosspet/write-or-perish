@@ -14,6 +14,7 @@ import ReferenceFeedback, { TWEET_LABELS } from '../components/ReferenceFeedback
 import { useToast } from '../contexts/ToastContext';
 import { formatDate, formatDateTime } from '../utils/date';
 import YouTubeEmbed from '../components/YouTubeEmbed';
+import LooreReadLine from '../components/LooreReadLine';
 import {
   bodyWithoutTitle, referenceKind, sourceLine, sourceLinkLabel, youtubeVideo,
 } from '../utils/references';
@@ -326,6 +327,21 @@ function ReferenceDetailPage() {
           // No title: the link stands where the title would be.
           <a className="ref-card-out ref-card-out-titleless" {...anchor}>
             {linkLabel}
+          </a>
+        )}
+        {/* A glean's pick of an article (NEWS_GLEAN_V1): what Loore read
+            of it, the text below; for a Sentinel item its discussion. */}
+        {item.loore_read && (
+          <LooreReadLine info={item.loore_read} style={{ margin: '4px 0 6px' }} />
+        )}
+        {item.loore_read && item.loore_read.discussion_url && (
+          <a
+            className="ref-card-out"
+            href={item.loore_read.discussion_url}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Discussion ↗
           </a>
         )}
         {video && <YouTubeEmbed videoId={video.id} start={video.start} />}

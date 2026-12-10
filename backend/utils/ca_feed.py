@@ -48,7 +48,9 @@ repeated reads in a thread page through the window (#717; Peter,
 #648 a prompt over THREAD_PROMPT_TOKEN_LIMIT is refused. So the
 completion task measures the rest of the prompt (thread, instructions,
 profile, intentions) and keeps, newest first, as many of the window's
-tweets as fit glean_prompt_budget (community_archive.newest_that_fit).
+tweets as fit glean_prompt_budget (community_archive.newest_that_fit):
+the thread limit, or the model's price step where that is lower (#733:
+Haiku 5.5's 100k).
 The next read in the same thread leaves out what the thread's earlier
 reads of that window read (gleaned_tweet_ids, from their pinned
 renders), so it reads the next older tweets; another thread, or a new
@@ -62,10 +64,13 @@ earlier read's list for the prompt cache): a read again now reads other
 tweets, so only the part before the list (the thread, the instructions,
 the profile and the intentions) can come from the cache.
 """
+import time
 import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
+
+from backend.utils.tool_record import entry_names
 
 log = logging.getLogger(__name__)
 
@@ -114,10 +119,24 @@ GLEAN_DAY_DONE_CODE = "glean_day_done"
 GLEAN_DAY_DONE_MESSAGE = ("You've gleaned through all of today's tweets. "
                           "New ones come in once a day.")
 
+# A Glean with no room for one tweet because its model's price step sets
+# its budget (#733: Haiku 5.5's 100k), in a thread the thread limit still
+# leaves room in: a Glean on another model, or a reply, still works here,
+# so the thread-length sentences (which say none does) would be untrue.
+# Refused before any call, nothing billed, with this text (the reply's
+# error; both apps show the server's words for a code they do not know:
+# a toast on the thread page, the failed gleaning's page from Voice) and
+# this code (REFUSED_MARKER entry; llm-status ``error_code``), which no
+# app reads as the thread's limit.
+GLEAN_TOO_LONG_FOR_MODEL_CODE = "glean_too_long_for_model"
+GLEAN_TOO_LONG_FOR_MODEL_MESSAGE = (
+    "This thread is too long for a Glean on {model}. Pick another model "
+    "for this Glean, or start a new thread.")
+
 # Heuristic (#717): the share of a Glean's token budget kept free for
 # what its count can miss: the provider's own tokenizer drifting from
 # tiktoken's o200k_base, and the message framing. 2 % of the 250k limit
-# is 5,000 tokens.
+# is 5,000 tokens; of Haiku 5.5's 100k price step (#733), 2,000.
 GLEAN_BUDGET_MARGIN = 0.02
 
 # tool_calls_meta entry name on a placeholder the Read button created
@@ -210,10 +229,17 @@ def is_feed_node(node):
     prefetches their DEKs first), never to a list of many threads.
     """
     from backend.utils.placeholders import CA_TWEETS_PATTERN
+    from backend.utils.news_glean import NEWS_PICK_KINDS, NEWS_PROMPT_KEYS
     key = node.get_prompt_key() if hasattr(node, "get_prompt_key") else None
     if key in READ_PROMPT_KEYS:
         return True
     if has_read_picks(node):
+        return True
+    # The news glean's prompt and a reply that named news picks
+    # (NEWS_GLEAN_V1): third-party articles, never 'train' either.
+    if key in NEWS_PROMPT_KEYS or any(
+            p.kind in NEWS_PICK_KINDS
+            for p in (getattr(node, "feed_picks", None) or [])):
         return True
     return bool(CA_TWEETS_PATTERN.search(node.get_content() or ""))
 
@@ -225,8 +251,8 @@ def is_read_reply(node):
     is the one shape this misses)."""
     if node is None or not (node.node_type == "llm" or node.llm_model):
         return False
-    if '"_batch"' in (node.tool_calls_meta or ""):
-        return True  # no query
+    if "_batch" in entry_names(node):
+        return True  # no query, nothing decrypted
     if getattr(node, "feed_render", None) is not None:
         return True
     return has_read_picks(node)
@@ -274,7 +300,7 @@ def read_reply_ids(node_chain):
     if not llm_ids:
         return frozenset()
     found = {n.id for n in node_chain
-             if n.id in llm_ids and '"_batch"' in (n.tool_calls_meta or "")}
+             if n.id in llm_ids and "_batch" in entry_names(n)}
     rest = [i for i in llm_ids if i not in found]
     if rest:
         found.update(r[0] for r in db.session.query(FeedRender.node_id)
@@ -380,11 +406,21 @@ def glean_prompt_budget(model_id, config):
     """The most tokens a read's prompt may hold (#717): the thread limit
     (THREAD_PROMPT_TOKEN_LIMIT, 250k; Peter, 2026-11-12), or the model's
     own input ceiling when that is lower (its window minus the answer's
-    room, or OpenAI's max_input_tokens), less GLEAN_BUDGET_MARGIN. The
-    tweets fill what the rest of the prompt leaves of it. A model's price
-    tier is not applied: GPT Luna's (272k) is above the limit, and
-    keeping Haiku 5.5 under its 100k tier is a cost-for-quality choice
-    left to Peter. None when neither is known."""
+    room, OpenAI's max_input_tokens, or its price step), less
+    GLEAN_BUDGET_MARGIN. The tweets fill what the rest of the prompt
+    leaves of it.
+
+    The price step (#733; Peter, 2026-11-21) is the model's
+    ``long_context_threshold`` in SUPPORTED_MODELS, the price table: a
+    prompt over it bills the whole request at a higher rate. Haiku 5.5's
+    is 100k, so a Haiku Glean stays under 98,000 tokens; the OpenAI
+    models' 272k is above the limit and changes nothing; a model with no
+    step in the table (Sonnet 5.5, flat across its 1M window) has the
+    thread limit. None when neither is known."""
+    return _glean_budget(model_id, config, price_tier=True)
+
+
+def _glean_budget(model_id, config, price_tier):
     from backend.llm_providers import model_input_cap
     from backend.utils.thread_size import prompt_limit
     limits = []
@@ -393,10 +429,30 @@ def glean_prompt_budget(model_id, config):
         limits.append(limit)
     cfg = (config.get("SUPPORTED_MODELS") or {}).get(model_id)
     if cfg:
-        limits.append(model_input_cap(cfg, price_tier=False))
+        limits.append(model_input_cap(cfg, price_tier=price_tier))
     if not limits:
         return None
     return int(min(limits) * (1 - GLEAN_BUDGET_MARGIN))
+
+
+def glean_too_long_for_model(model_id, config, rest_tokens):
+    """The refusal text for a Glean that has no room for one tweet because
+    its model's price step sets its budget (#733), or None. *rest_tokens*:
+    the prompt without the list, as _fit_read_list measured it. The text
+    applies only while the budget without the step (the thread limit, or
+    the model's window) would still leave the rest room: then a Glean on
+    another model, or a reply, works in this thread. When the rest fills
+    that budget too, the thread itself is too long and the thread-length
+    sentences hold (None)."""
+    stepped = _glean_budget(model_id, config, price_tier=True)
+    unstepped = _glean_budget(model_id, config, price_tier=False)
+    if not stepped or not unstepped or stepped >= unstepped:
+        return None
+    if rest_tokens is None or rest_tokens >= unstepped:
+        return None
+    cfg = (config.get("SUPPORTED_MODELS") or {}).get(model_id) or {}
+    return GLEAN_TOO_LONG_FOR_MODEL_MESSAGE.format(
+        model=cfg.get("display_name") or model_id)
 
 
 def record_feed_render(node, stats, refs, days=1, scope="all"):
@@ -677,6 +733,70 @@ def export_newest_at(snapshot_dir):
         _newest_memo[key] = (datetime.strptime(newest, "%Y-%m-%d %H:%M:%S")
                              if newest else None)
     return _newest_memo[key]
+
+
+# How many tweets the day a Glean would read holds, for the Glean menu's
+# People line. The count is a scan of the export (seconds, and it stops a
+# web worker while it runs), so a web request never counts: a background
+# task counts and leaves the number in Redis, and the request only reads
+# it. Without Redis there is no count.
+DAY_COUNT_KEY = "loore:community-archive:day-tweets:current"
+DAY_COUNT_ASKED_KEY = "loore:community-archive:day-tweets:asked"
+# A stored count older than this is counted again (a new export or day
+# may have arrived); one count is asked for per this long. Heuristics.
+DAY_COUNT_FRESH_SECONDS = 30 * 60
+DAY_COUNT_ASK_SECONDS = 10 * 60
+
+
+def day_tweet_count(snapshot_dir, now=None):
+    """Count the day's tweets (the whole archive's, before the reader's
+    own and already-read tweets are left out), or None when nothing is
+    cached. A scan: background tasks only."""
+    from backend.utils import community_archive as ca
+    source = glean_source_dir(snapshot_dir, days=1, now=now)
+    return ca.count_recent_tweets(source, days=1)
+
+
+def store_day_tweet_count(snapshot_dir):
+    """Count and leave the number for the web processes (the task's body).
+    Returns the count."""
+    from backend.utils.provider_alerts import _redis
+    count = day_tweet_count(snapshot_dir)
+    client = _redis(_alert_config())
+    if client is not None and count is not None:
+        client.set(DAY_COUNT_KEY, f"{int(count)}|{int(time.time())}",
+                   ex=3 * 24 * 3600)
+    return count
+
+
+def stored_day_tweet_count(request_count=None):
+    """The last stored count, or None. When there is none, or it is older
+    than DAY_COUNT_FRESH_SECONDS, *request_count* (a callable that queues
+    the background count) is called, at most once per
+    DAY_COUNT_ASK_SECONDS across processes. Never scans."""
+    from backend.utils.provider_alerts import _redis
+    try:
+        client = _redis(_alert_config())
+        if client is None:
+            return None
+        raw = client.get(DAY_COUNT_KEY)
+        count = None
+        age = None
+        if raw is not None:
+            text = raw.decode() if isinstance(raw, bytes) else str(raw)
+            number, _, at = text.partition("|")
+            count = int(number)
+            age = time.time() - int(at or 0)
+        if request_count is not None and (
+                count is None or age > DAY_COUNT_FRESH_SECONDS):
+            if client.set(DAY_COUNT_ASKED_KEY, "1", nx=True,
+                          ex=DAY_COUNT_ASK_SECONDS):
+                request_count()
+        return count
+    except Exception:  # noqa: BLE001 - the menu line is optional
+        log.warning("Glean menu: the day's tweet count could not be read",
+                    exc_info=True)
+        return None
 
 
 def export_is_stale(snapshot_dir, now=None):

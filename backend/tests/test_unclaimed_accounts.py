@@ -350,7 +350,7 @@ def test_activate_and_welcome_keeps_the_account_for_the_links_30_days(
 
     # An unclicked sign-in link request on day 85 (its expiry: minutes).
     assert app.test_client().post(
-        "/auth/magic-link/send",
+        "/auth/magic-link/send", buffered=True,
         json={"email": "inv@example.com"}).status_code == 200
     assert _status(u).status == "waiting"
     assert _status(u, day_70 + 31 * DAY).status == "due"
@@ -673,7 +673,7 @@ def test_a_sign_in_by_email_link_is_recorded(app, stubs, mail):
     the record does not depend on the app loading afterwards."""
     u = _prefilled("emailer", email="emailer@example.com")
     c = app.test_client()
-    assert c.post("/auth/magic-link/send",
+    assert c.post("/auth/magic-link/send", buffered=True,
                   json={"email": "emailer@example.com"}).status_code == 200
     token = re.search(r"token=(\S+)", mail[-1][2]).group(1)
     c.get(f"/auth/magic-link/verify?token={token}")

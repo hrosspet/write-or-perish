@@ -162,8 +162,11 @@ final class VoiceTurnController {
         if case .waiting = gleanPhase { return true }
         return false
     }
-    /// The labeled Glean button under the record button (and on the lock screen).
-    var showsGleanButton: Bool { gleanSession && hasRecordedMessage }
+    /// The labeled Glean button under the record button (and on the lock screen),
+    /// while the user gleans (`userGleans`, read live: Glean turned off in Account
+    /// takes it away at once, turned on again brings it back). A glean already
+    /// running keeps its "Gleaning" until the gleaning is in.
+    var showsGleanButton: Bool { gleanSession && hasRecordedMessage && (userGleans() || isGleaning) }
     /// Glean may be pressed: its node is known, no glean runs, and no recording
     /// or reply wait is on (the button sits under Record or Continue).
     var canGlean: Bool {
@@ -192,6 +195,14 @@ final class VoiceTurnController {
 
     @ObservationIgnored var model: () -> String? = { nil }
     @ObservationIgnored var aiUsage: () -> String = { "none" }
+    /// The source a glean reads (NEWS_GLEAN_V1): the user's chosen one, as the
+    /// web's Voice page gleans it; nil is People, the only source outside the
+    /// experiment.
+    @ObservationIgnored var gleanSource: () -> String? = { nil }
+    /// Whether the user gleans now (the rollout gate and Account's Glean switch;
+    /// `AudioCenter` reads the signed-in user). A session that started as a Glean
+    /// session offers Glean only while this is true.
+    @ObservationIgnored var userGleans: () -> Bool = { true }
     /// Whether the app is in the foreground (live: `UIApplication`); the glean
     /// wait counts its limits only then.
     @ObservationIgnored var appIsActive: () -> Bool = { true }
@@ -209,6 +220,8 @@ final class VoiceTurnController {
         var errorDot: Double = 3
         var tick: Double = 0.25
         var longRecording: Double = 59 * 60
+        /// Recorded audio past which the rest is not turned into text (#736).
+        var untranscribed: Double = RecordingLimits.transcribedSeconds
         /// No llm-status answer for this long ends the turn (M12; heuristic).
         var llmErrorGiveUp: Double = 2 * 60
         /// Most thinking-cue time in one wait (Stop → first chunk, or a drain); after
@@ -275,6 +288,8 @@ final class VoiceTurnController {
     /// The current hold left the microphone running (a lost headset mic, #423).
     @ObservationIgnored private var holdKeepsCapture = false
     @ObservationIgnored private var longRecordingWarned = false
+    /// This recording's two-hour message was shown (#736).
+    @ObservationIgnored private var untranscribedSaid = false
     @ObservationIgnored private var flowTask: Task<Void, Never>?
     @ObservationIgnored private var tickTask: Task<Void, Never>?
     @ObservationIgnored private var llmTask: Task<Void, Never>?
@@ -399,6 +414,7 @@ final class VoiceTurnController {
         isPaused = false
         isInterrupted = false
         longRecordingWarned = false
+        untranscribedSaid = false
         gleaningDone = false
         turnUserNodeId = nil
         elapsed = draft.map { Double($0.chunkCount) * 15 } ?? 0
@@ -645,6 +661,17 @@ final class VoiceTurnController {
                     self.notices.toast(RecordingLimits.longRecordingWarning, duration: 10)
                     self.notices.notify(.longRecording)
                 }
+                if !self.untranscribedSaid && self.elapsed >= self.timings.untranscribed {
+                    // Past two hours of audio the server keeps the rest without its
+                    // text (#736). Voice does not read the transcription stream that
+                    // says so in dictation and on the web, so it counts the audio
+                    // itself, as the server does. Not a failure, as there: no sound
+                    // and no notification; the message stays until dismissed, as the
+                    // four-hour one does. A continued recording past two hours says
+                    // it at once.
+                    self.untranscribedSaid = true
+                    self.notices.lastingToast(RecordingLimits.tooLongMessage)
+                }
                 let whole = Int(self.elapsed)
                 if whole != lastWhole {
                     lastWhole = whole
@@ -732,12 +759,18 @@ final class VoiceTurnController {
     }
 
     /// The server took no more of this recording (past what one recording may
-    /// hold, `ChunkUploader.onLimit`): said in its words, then the turn goes on
-    /// as after Stop, finalized with the chunks the server holds. Found at Stop,
-    /// it is only said.
+    /// hold, about four hours; `ChunkUploader.onLimit`): said in its words, then
+    /// the turn goes on as after Stop, finalized with the chunks the server
+    /// holds. Found at Stop, it is only said. Voice is used hands-free, often
+    /// with the screen off (#736, Peter 2026-11-21): the message stays until
+    /// dismissed, through the reply and the app's time in the background; the
+    /// error sound plays, as in dictation and on the web; and a notification
+    /// with the same words is posted, as at 59 minutes.
     private func reachedLimit(_ message: String) {
         guard state == .recording || state == .stopping else { return }
-        notices.toast(message, duration: 10)
+        notices.lastingToast(message)
+        audio.playErrorSound()
+        notices.notify(.recordingStopped, body: message)
         if state == .recording { stop() }
     }
 
@@ -1478,8 +1511,16 @@ final class VoiceTurnController {
 
     // MARK: Glean (#435, #475)
 
-    /// `entry` for the request that starts a fresh thread from the Glean card.
-    private var entry: String? { gleanSession && threadParentId == nil ? "glean" : nil }
+    /// `entry` for the request that starts a fresh thread from the Glean card
+    /// (not once Glean is off: the server would not mark it either).
+    private var entry: String? { gleanSession && threadParentId == nil && userGleans() ? "glean" : nil }
+
+    /// Glean was turned on or off: the lock screen's Glean button follows now.
+    /// The Voice screen follows by itself (`showsGleanButton` reads `userGleans`).
+    func gleanSettingChanged() {
+        guard gleanSession else { return }
+        audio.refreshNowPlaying()
+    }
 
     /// The server saved the recording as an entry (web `onEntrySaved`): the
     /// thread has a message, and Glean waits for this turn's reply.
@@ -1514,7 +1555,7 @@ final class VoiceTurnController {
         stopReplyForGlean()
         audio.refreshNowPlaying()
         do {
-            let answer = try await backend.startGlean(nodeId: anchor)
+            let answer = try await backend.startGlean(nodeId: anchor, source: gleanSource())
             guard gleanPhase == .starting else { return true }  // a new conversation meanwhile
             guard let id = answer.llmNodeId else {
                 gleanPhase = .idle
@@ -1592,8 +1633,30 @@ final class VoiceTurnController {
                 self.gleanRefused(refusal, message: answer?.error)
                 return
             }
+            if outcome == .failed, GleanSources.otherSourceRefusals.contains(answer?.errorCode ?? "") {
+                self.gleanFoundNothingNew(message: answer?.error)
+                return
+            }
             self.gleaningLanded(id, outcome)
         }
+    }
+
+    /// A news or World risks glean with nothing (more) to read (NEWS_GLEAN_V1):
+    /// refused before any model call. Shown, and the Voice screen stays, as the
+    /// web's Voice page does; nothing is said aloud (the web says nothing either).
+    /// With the app in the background (a lock-screen Glean) the toast is not
+    /// seen, so the same sentence also comes as a notification, as every other
+    /// lock-screen Glean that does not come through does.
+    private func gleanFoundNothingNew(message: String?) {
+        gleanPhase = .idle
+        gleanTask = nil
+        gleanInactiveSince = nil
+        gleaningDone = false
+        audio.refreshNowPlaying()
+        let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = trimmed.isEmpty ? GleanSources.nothingNewText : trimmed
+        notices.toast(text, duration: 8)
+        if !appIsActive() { notices.notify(.gleanNothingNew, body: text) }
     }
 
     /// The thread has gleaned all of today's tweets (#717): the server refused the
@@ -1735,19 +1798,25 @@ final class VoiceTurnController {
     /// Leaving the Voice screen (the web's unmount cleanup).
     func tearDown() {
         timing.endTurn()
-        // Left before the first chunk: no audio will ever reach the session.
-        // Kept, it stayed in 'recording' on the server, where Text mode found
-        // it as a draft that no Send or Discard removed. Only while recording:
-        // in `.starting`, `sessionId` may still name the last turn's session
-        // (kept on the phone or the server after an error); a new session
-        // created meanwhile is discarded by the start flow.
-        let emptySession = state == .recording && !recorder.hasProducedChunks ? sessionId : nil
-        if state == .recording || state == .starting { recorder.cancel() }
-        resetTurn(keepQueue: false)
-        if let emptySession {
-            recorder.forget(sessionId: emptySession)
-            Task { [backend] in await backend.discard(sessionId: emptySession) }
+        // Left mid-recording (#753): the recorder queues the unfinished
+        // segment with the others, so the recovery banner has everything said,
+        // and is free at once (`resetTurn`'s cancel finds nothing running).
+        // Then a recording with no earlier piece and under
+        // `VoiceRecorder.shortestKeptRecording` (a Record tapped by accident)
+        // is discarded: kept, it stayed in 'recording' on the server, where
+        // Text mode found it as a draft that no Send or Discard removed. One
+        // whose chunks are all on the server is released, so the next Voice
+        // screen offers it at once instead of after the server's live window.
+        // One with chunks still on the phone is left as it is, and so is one
+        // this phone continued meanwhile. In `.starting` the recorder runs only
+        // for a continued session waiting for its claim, which sends nothing
+        // (#388); `sessionId` may still name the last turn's session, and a
+        // new session created meanwhile is discarded by the start flow.
+        if state == .recording || state == .starting {
+            recorder.leave(release: { [backend] sid in await backend.release(sessionId: sid) },
+                           discard: { [backend] sid in await backend.discard(sessionId: sid) })
         }
+        resetTurn(keepQueue: false)
         state = .idle
         aiBlock = nil
         lengthNotice = false

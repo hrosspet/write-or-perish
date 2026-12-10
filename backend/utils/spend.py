@@ -206,13 +206,28 @@ def alpha_unpaid_since(user):
     return None
 
 
+def cohort_free_since(user):
+    """First letters (COHORT_V1): when the free period's ceiling counts
+    from for *user* (the invitation's acceptance), or None for an account
+    outside a free period (utils/cohort.free_ceiling_start). The
+    free period is the trial (Peter, 2026-11-30), so it has the trial's
+    ceiling, with its own start and its own sentence."""
+    if getattr(user, "id", None) is None:
+        return None
+    from backend.utils.cohort import free_ceiling_start
+    return free_ceiling_start(user)
+
+
 def under_trial_ceiling(user):
     """Trialing, or active after the trial before its first payment went
     through: Stripe makes the subscription active at the trial's end and
     charges the first invoice about an hour later, and until then
     nothing has been paid. Also an alpha tester before their first paid
-    invoice (alpha_unpaid_since)."""
+    invoice (alpha_unpaid_since), and a first-letters account in its free
+    period (cohort_free_since)."""
     if alpha_unpaid_since(user) is not None:
+        return True
+    if cohort_free_since(user) is not None:
         return True
     status = getattr(user, "subscription_status", None)
     if status == "trialing":
@@ -225,9 +240,13 @@ def under_trial_ceiling(user):
 def trial_limit_usd(user, config):
     if not under_trial_ceiling(user):
         return 0
-    if getattr(user, "plan_set_by_hand", True):
-        return 0
     if getattr(user, "monthly_spend_limit_usd", None) is not None:
+        return 0
+    if cohort_free_since(user) is not None:
+        # A first-letters free period counts as a plan set by hand for
+        # access, and has the trial's ceiling (Peter, 2026-11-30).
+        return float(config.get("SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD") or 0)
+    if getattr(user, "plan_set_by_hand", True):
         return 0
     if alpha_unpaid_since(user) is not None:
         # An alpha tester (#438): from the free month's start to the first
@@ -243,10 +262,12 @@ def trial_limit_usd(user, config):
 
 
 def trial_ceiling_start(user):
-    """Where the trial's or an alpha tester's free month's ceiling
-    (trial_limit_usd) counts the spend from: the free month's start, else
-    the trial's; None for neither."""
+    """Where the trial's, an alpha tester's free month's or a first-letters
+    free period's ceiling (trial_limit_usd) counts the spend from: the
+    free month's start, else the invitation's acceptance, else the
+    trial's; None for none of them."""
     return (alpha_unpaid_since(user)
+            or cohort_free_since(user)
             or getattr(user, "subscription_trial_start", None))
 
 
@@ -255,10 +276,9 @@ def trial_capped(user):
                 and under_trial_ceiling(user))
 
 
-def enforce_trial_cap(user, config, send_email=None):
-    """Set (or clear) the trial block from the spend since the trial's
-    start. Commits when it changed. Returns True when the user is
-    blocked by it."""
+def _trial_cap_state(user, config):
+    """(blocked, spend in microdollars, limit in USD) of the trial's (or a
+    free month's, or a first-letters free period's) ceiling now."""
     limit = trial_limit_usd(user, config)
     since = trial_ceiling_start(user)
     blocked = False
@@ -266,6 +286,29 @@ def enforce_trial_cap(user, config, send_email=None):
     if limit > 0 and since is not None:
         spend = user_spend_since_microdollars(user.id, since)
         blocked = spend >= _usd_to_microdollars(limit)
+    return blocked, spend, limit
+
+
+def reconcile_trial_cap(user, config):
+    """Set or clear the stored trial block (``subscription_trial_capped``)
+    to match its inputs now, after one of them changed without new spend:
+    the admin's limit or plan edit (an admin's limit or a plan set by hand
+    replaces the trial's ceiling, trial_limit_usd), or a first-letters
+    invitation accepted (its free period's ceiling starts then). Without
+    this the flag kept an earlier answer until the next cost row, which a
+    blocked account never makes. Does not commit, sends no email. Returns
+    True when the account is blocked by it."""
+    blocked, _spend, _limit = _trial_cap_state(user, config)
+    if bool(user.subscription_trial_capped) != blocked:
+        user.subscription_trial_capped = blocked
+    return blocked
+
+
+def enforce_trial_cap(user, config, send_email=None):
+    """Set (or clear) the trial block from the spend since the trial's
+    start. Commits when it changed. Returns True when the user is
+    blocked by it."""
+    blocked, spend, limit = _trial_cap_state(user, config)
     if bool(user.subscription_trial_capped) == blocked:
         return blocked
     user.subscription_trial_capped = blocked
@@ -285,6 +328,235 @@ def enforce_trial_cap(user, config, send_email=None):
             logger.exception("Failed to send trial cap email for user %s",
                              user.id)
     return blocked
+
+
+# --- The ceiling of a paid period -------------------------------------------
+# An account whose ceiling is its subscription level's has it once per
+# paid period (Stripe's current period of the subscription,
+# User.subscription_period_start), not once per calendar month: a period
+# that spans two calendar months gets one ceiling, not two.
+#
+# Which accounts: access from a subscription (trialing or active), no
+# admin per-user limit, no plan set by hand, and a known period start.
+# Every other account keeps the calendar month, with everything about it
+# unchanged: a plan set by hand, an admin's limit, an alpha tester's free
+# month without a subscription, and a subscription whose period start is
+# not stored yet (no event from Stripe since the column exists).
+#
+# The first paid period after a trial counts from the trial's start: the
+# trial's ceiling is part of the first period's, not on top of it (Peter,
+# 2026-11-12: "$30 for the free trial period, and if the user pays, extend
+# this to the subscription's cap").
+#
+# The #594 rule holds per period: what a period spends above the ceiling
+# counts toward the next one (User.spend_period_carry_microdollars, for
+# the period starting at User.spend_period_start). The carry is taken on
+# only where the next period arrives (the subscription event,
+# carry_into_next_period), from the stored period and with the ceiling
+# that period ran under. While the subscription gives nothing (a payment
+# is late, it ended) the stored period and carry stay as they are and
+# are taken on when access returns. While an admin's limit or a plan set
+# by hand decides the ceiling they are forgotten (roll_spend_carry), so
+# the period after that time starts at 0, as a month never rolled does.
+# An event for an earlier period than the stored one changes nothing.
+# The admin's clear action clears the carry (clear_spend_carry). The
+# block is the start
+# of the period it is for (User.spend_blocked_period_start), so it ends
+# by itself when Stripe starts the next period. While an account is
+# counted per period its calendar-month block is not read, and its
+# months carry nothing (roll_spend_carry marks them).
+
+def ceiling_period_start(user):
+    """Where the paid period's ceiling counts the spend from, or None for
+    an account whose ceiling is counted over the calendar month."""
+    if user is None:
+        return None
+    if getattr(user, "monthly_spend_limit_usd", None) is not None:
+        return None
+    if getattr(user, "plan_set_by_hand", True):
+        return None
+    if not getattr(user, "subscription_grants_access", False):
+        return None
+    start = getattr(user, "subscription_period_start", None)
+    if not isinstance(start, datetime):
+        return None
+    trial_start = getattr(user, "subscription_trial_start", None)
+    trial_end = getattr(user, "subscription_trial_end", None)
+    if (isinstance(trial_start, datetime) and isinstance(trial_end, datetime)
+            and trial_start <= start <= trial_end):
+        # The trial itself, or the period that began when it ended.
+        return trial_start
+    return start
+
+
+def _user_spend_between_microdollars(user_id, start, end):
+    """One user's spend from *start* up to, not including, *end*."""
+    q = db.session.query(
+        func.coalesce(func.sum(APICostLog.cost_microdollars), 0)
+    ).filter(
+        APICostLog.user_id == user_id,
+        APICostLog.created_at >= start,
+        APICostLog.created_at < end,
+    )
+    return int(q.scalar() or 0)
+
+
+def rolled_period_carry(user, config, start):
+    """The carry into the period that starts at *start*, in microdollars,
+    as stored: 0 when what is stored is for another period (the carry
+    is taken on only by carry_into_next_period)."""
+    if getattr(user, "spend_period_start", None) != start:
+        return 0
+    return getattr(user, "spend_period_carry_microdollars", None) or 0
+
+
+def roll_period_carry(user, config, start):
+    """Make the period that starts at *start* the one the stored carry is
+    for: 0 unless it is already. A stored later period stays (an event
+    for an earlier period arrived after it). Does not commit. Returns
+    True when it changed the row."""
+    stored = user.spend_period_start
+    if stored is not None and stored > start:
+        return False
+    limit_usd = get_user_spend_limit_usd(user, config)
+    if stored == start:
+        # The ceiling the period runs under, kept current (a change of
+        # level inside the period).
+        if user.spend_period_limit_usd == limit_usd:
+            return False
+        user.spend_period_limit_usd = limit_usd
+        return True
+    user.spend_period_start = start
+    user.spend_period_carry_microdollars = 0
+    user.spend_period_limit_usd = limit_usd
+    return True
+
+
+def _forget_period_count(user):
+    """An admin's limit or a plan set by hand decides the ceiling: the
+    stored period and its carry are dropped, so nothing from that time
+    is counted per period later. Returns True when it changed the row."""
+    if (getattr(user, "monthly_spend_limit_usd", None) is None
+            and not getattr(user, "plan_set_by_hand", False)):
+        return False
+    if user.spend_period_start is None \
+            and not user.spend_period_carry_microdollars:
+        return False
+    user.spend_period_start = None
+    user.spend_period_carry_microdollars = 0
+    user.spend_period_limit_usd = None
+    return True
+
+
+def carry_into_next_period(user, config, previous, limit_usd):
+    """A subscription event has been written on *user*. When it brings a
+    later period than the stored one, what the stored period counted
+    above its ceiling is carried into the new one, and when the carry
+    alone reaches the ceiling now in force the account is blocked for
+    the period. The stored period is charged the ceiling it ran under
+    (User.spend_period_limit_usd), whatever the level now and however
+    long the account was without access in between. For a row without
+    that record it is *limit_usd* (the limit before the event) when the
+    stored period is the one that just ended (*previous*), else the
+    ceiling now in force. Nothing changes while the account is not
+    counted per period, and for an event about an earlier period than
+    the stored one. Does not commit."""
+    start = ceiling_period_start(user)
+    stored = user.spend_period_start
+    if start is None or stored == start:
+        return
+    if stored is not None and stored > start:
+        return
+    carry = 0
+    now_limit = _usd_to_microdollars(get_user_spend_limit_usd(user, config))
+    if stored is not None:
+        if user.spend_period_limit_usd is not None:
+            limit = _usd_to_microdollars(user.spend_period_limit_usd)
+        elif previous is not None:
+            limit = _usd_to_microdollars(limit_usd)
+        else:
+            limit = now_limit
+        if limit > 0:
+            carry = max(0, (user.spend_period_carry_microdollars or 0)
+                        + _user_spend_between_microdollars(
+                            user.id, stored, start) - limit)
+    user.spend_period_start = start
+    user.spend_period_carry_microdollars = carry
+    user.spend_period_limit_usd = get_user_spend_limit_usd(user, config)
+    if now_limit > 0 and carry >= now_limit:
+        user.spend_blocked_period_start = start
+        logger.warning(
+            "User %s capped for the period from %s by the carry: $%.2f "
+            "carried >= $%.2f limit", user.id, start.isoformat(),
+            carry / 1e6, now_limit / 1e6)
+
+
+def carried_spend_microdollars(user, config, now=None):
+    """What earlier periods (or months) spent above the limit and is
+    counted now, without writing anything."""
+    start = ceiling_period_start(user)
+    if start is not None:
+        return rolled_period_carry(user, config, start)
+    return rolled_spend_carry(user, config, now)
+
+
+def counted_spend_microdollars(user, config, now=None):
+    """What counts against the user's limit now: the carry and the spend
+    of the paid period, or of the calendar month for an account counted
+    by the month."""
+    start = ceiling_period_start(user)
+    if start is not None:
+        return (rolled_period_carry(user, config, start)
+                + user_spend_since_microdollars(user.id, start))
+    return (rolled_spend_carry(user, config, now)
+            + get_user_month_spend_microdollars(user.id, now=now))
+
+
+def _ceiling_blocked(user, now=None):
+    """The stored block of the limit itself (not the trial's): for the
+    current paid period, or for the current calendar month."""
+    start = ceiling_period_start(user)
+    if start is not None:
+        return user.spend_blocked_period_start == start
+    blocked = user.spend_blocked_month
+    return bool(blocked) and blocked == current_month(now)
+
+
+def _add_months(day, months):
+    """*day* (a date) *months* later, on the same day of the month or
+    the month's last."""
+    index = day.year * 12 + (day.month - 1) + months
+    year, month = index // 12, index % 12 + 1
+    last = (_month_first_day(f"{year:04d}-{month:02d}", 1)
+            - _month_first_day(f"{year:04d}-{month:02d}")).days
+    return date(year, month, min(day.day, last))
+
+
+def _period_lift_date(user, config, start):
+    """The date (UTC) the period's block lifts if nothing more is spent:
+    the day the next period starts, or a later period's when what is
+    counted exceeds the ceiling by a whole ceiling or more. None for a
+    subscription that ends with this period (nothing starts again)."""
+    end = getattr(user, "subscription_period_end", None)
+    if end is None or getattr(user, "subscription_cancel_at_period_end",
+                              False):
+        return None
+    limit = _usd_to_microdollars(get_user_spend_limit_usd(user, config))
+    if limit <= 0:
+        return end.date()
+    counted = (rolled_period_carry(user, config, start)
+               + user_spend_since_microdollars(user.id, start))
+    overflow = counted - limit
+    return _add_months(end.date(), overflow // limit if overflow > 0 else 0)
+
+
+def _period_state(user, config, start):
+    """(carried, spend) of the period in USD, with the carry rolled on
+    the row. Does not commit."""
+    roll_period_carry(user, config, start)
+    carried_usd = (user.spend_period_carry_microdollars or 0) / 1_000_000
+    spend_usd = user_spend_since_microdollars(user.id, start) / 1_000_000
+    return carried_usd, spend_usd
 
 
 def _user_spend_in_month_microdollars(user_id, month):
@@ -350,6 +622,9 @@ def rolled_spend_carry(user, config, now=None):
     limit = _usd_to_microdollars(get_user_spend_limit_usd(user, config))
     if limit <= 0:
         return 0
+    if ceiling_period_start(user) is not None:
+        # Counted per paid period: the months carry nothing.
+        return 0
     stored = getattr(user, "spend_carry_month", None)
     if stored is None or stored > month:
         return 0
@@ -368,14 +643,17 @@ def roll_spend_carry(user, config, now=None):
     Returns True when it changed the row."""
     month = current_month(now)
     carry = rolled_spend_carry(user, config, now)
-    changed = False
+    changed = _forget_period_count(user)
     if user.spend_carry_month != month or \
             (user.spend_carry_microdollars or 0) != carry:
         user.spend_carry_month = month
         user.spend_carry_microdollars = carry
         changed = True
     limit = _usd_to_microdollars(get_user_spend_limit_usd(user, config))
-    if limit <= 0 and user.spend_carry_free_month != month:
+    # No monthly limit in force: none at all, or the ceiling is counted
+    # per paid period. Either way the month carries nothing.
+    by_period = ceiling_period_start(user) is not None
+    if (limit <= 0 or by_period) and user.spend_carry_free_month != month:
         user.spend_carry_free_month = month
         changed = True
     if limit > 0 and carry >= limit and user.spend_blocked_month != month:
@@ -407,14 +685,35 @@ def set_user_spend_limit(user, limit_usd, config, now=None):
     when the new limit is 0). Does not commit."""
     roll_spend_carry(user, config, now)
     user.monthly_spend_limit_usd = limit_usd
+    # An admin's limit replaces the trial's ceiling (trial_limit_usd): the
+    # stored trial block follows at once, not at the next cost row.
+    reconcile_trial_cap(user, config)
+    return reconcile_user_spend_block(user, config, now=now)
+
+
+def set_user_plan(user, plan, config, now=None):
+    """The admin's plan edit: the carry is rolled with what was in force
+    before, then the plan applies and the block follows what is counted
+    under it (reconcile_user_spend_block), as for a limit edit. Does not
+    commit."""
+    roll_spend_carry(user, config, now)
+    user.plan = plan
+    # A plan set by hand has no trial ceiling: the stored block follows.
+    reconcile_trial_cap(user, config)
     return reconcile_user_spend_block(user, config, now=now)
 
 
 def clear_spend_carry(user, config, now=None):
     """The admin's clear action: the carry into this month goes to 0 and
-    the block follows the month's own spend. Does not commit."""
+    the block follows the month's own spend; for an account counted per
+    paid period, the carry into the period and the period's own spend.
+    Does not commit."""
     user.spend_carry_month = current_month(now)
     user.spend_carry_microdollars = 0
+    period_start = ceiling_period_start(user)
+    if period_start is not None:
+        user.spend_period_start = period_start
+        user.spend_period_carry_microdollars = 0
     return reconcile_user_spend_block(user, config, now=now)
 
 
@@ -451,6 +750,10 @@ def spend_cap_lift_date(user, config, now=None):
     whole month's limit or more."""
     now = now or datetime.utcnow()
     month = current_month(now)
+    period_start = ceiling_period_start(user)
+    if period_start is not None:
+        # Counted per paid period: the day the next period starts.
+        return _period_lift_date(user, config, period_start)
     limit = _usd_to_microdollars(get_user_spend_limit_usd(user, config))
     if limit <= 0:
         return _month_first_day(month, 1)
@@ -495,6 +798,23 @@ def reconcile_user_spend_block(user, config, now=None):
     month = current_month(now)
     roll_spend_carry(user, config, now)
     limit_usd = get_user_spend_limit_usd(user, config)
+    period_start = ceiling_period_start(user)
+    if period_start is not None:
+        # Counted per paid period: the block is the period's.
+        carried_usd, spend_usd = _period_state(user, config, period_start)
+        blocked = limit_usd > 0 and carried_usd + spend_usd >= limit_usd
+        if blocked:
+            user.spend_blocked_period_start = period_start
+        elif user.spend_blocked_period_start == period_start:
+            user.spend_blocked_period_start = None
+        return {
+            "blocked": blocked,
+            "spend_usd": round(spend_usd, 4),
+            "carried_usd": round(carried_usd, 4),
+            "limit_usd": limit_usd,
+            "month": month,
+            "period_start": period_start.isoformat(),
+        }
     if limit_usd <= 0:
         user.spend_carry_microdollars = 0
     carried_usd = (user.spend_carry_microdollars or 0) / 1_000_000
@@ -525,7 +845,9 @@ def user_is_capped(user, now=None):
 
     Pass a loaded User to avoid any query (the flag is already on the row);
     a bare id triggers a single primary-key lookup. The block auto-expires at
-    month rollover because we compare the stored month to the current one.
+    month rollover because we compare the stored month to the current one;
+    for an account counted per paid period (ceiling_period_start) it is the
+    period's block, which ends when the next period starts.
     """
     from backend.models import User
     if user is None:
@@ -534,10 +856,13 @@ def user_is_capped(user, now=None):
         user = db.session.get(User, user)
         if user is None:
             return False
-    blocked = user.spend_blocked_month
-    if bool(blocked) and blocked == current_month(now):
+    if _ceiling_blocked(user, now):
         return True
-    # The trial's own ceiling (#438); always False while payments are off.
+    # The trial's own ceiling (#438), an alpha tester's free month's, and a
+    # first-letters free period's (COHORT_V1). While payments are off only
+    # the last can apply: to an invited account without a plan set by
+    # hand (new accounts get "alpha" while payments are off, so in
+    # practice one made while they were on).
     return trial_capped(user)
 
 
@@ -566,6 +891,11 @@ def enforce_user_spend_cap(user_id, config, now=None, send_email=None):
     limit_usd = get_user_spend_limit_usd(user, config)
     if limit_usd <= 0:
         return {"status": "disabled", "user_id": user_id}
+
+    period_start = ceiling_period_start(user)
+    if period_start is not None:
+        return _enforce_period_cap(user, config, period_start, limit_usd,
+                                   send_email)
 
     refresh_spend_carry(user, config, now)
 
@@ -613,18 +943,77 @@ def enforce_user_spend_cap(user_id, config, now=None, send_email=None):
     }
 
 
+def _enforce_period_cap(user, config, start, limit_usd, send_email=None):
+    """enforce_user_spend_cap for an account counted per paid period:
+    block it when the period's carry and spend have reached the ceiling,
+    and alert the admin once per period."""
+    if roll_period_carry(user, config, start):
+        db.session.commit()
+    period = start.isoformat()
+    if user.spend_blocked_period_start == start:
+        return {"status": "already_blocked", "user_id": user.id,
+                "period_start": period}
+    carried_usd = (user.spend_period_carry_microdollars or 0) / 1_000_000
+    spend_usd = user_spend_since_microdollars(user.id, start) / 1_000_000
+    if carried_usd + spend_usd < limit_usd:
+        return {
+            "status": "ok", "user_id": user.id,
+            "spend_usd": round(spend_usd, 4),
+            "carried_usd": round(carried_usd, 4), "limit_usd": limit_usd,
+            "blocked": False, "period_start": period,
+        }
+
+    # The block first, then the alert (as for the month).
+    user.spend_blocked_period_start = start
+    db.session.commit()
+
+    if send_email is None:
+        from backend.utils.email import send_user_spend_block_email
+        send_email = send_user_spend_block_email
+    try:
+        send_email(
+            to_email=config.get("SPEND_ALERT_EMAIL") or "signup@loore.org",
+            username=user.username,
+            spend_usd=spend_usd,
+            limit_usd=limit_usd,
+            carried_usd=carried_usd,
+        )
+    except Exception:
+        logger.exception(
+            "Failed to send per-user spend block email for user %s", user.id)
+
+    logger.warning(
+        "User %s hard-blocked: $%.2f spent + $%.2f carried >= $%.2f cap "
+        "for the period from %s", user.id, spend_usd, carried_usd,
+        limit_usd, period)
+    return {
+        "status": "blocked", "user_id": user.id, "period_start": period,
+        "spend_usd": round(spend_usd, 4),
+        "carried_usd": round(carried_usd, 4), "limit_usd": limit_usd,
+        "blocked": True,
+    }
+
+
 SPEND_CAP_MESSAGE = ("You've reached your monthly usage limit for the free "
                      "alpha.")
 # While payments are on (#438) the limit is not the free alpha's.
 SPEND_CAP_MESSAGE_PAID = "You've reached your monthly usage limit."
 
 
-def spend_cap_message(lifts_on=None, now=None):
+def spend_cap_message(lifts_on=None, now=None, by_period=False):
     """The 402's text. It names the date only when the cap lifts later than
-    the start of next month (a carry over a whole month's limit, #594)."""
+    the start of next month (a carry over a whole month's limit, #594).
+    For an account counted per paid period (``by_period``) it names the
+    day the next period starts, or no reset when the subscription ends
+    with this period."""
     from backend.utils.subscriptions import payments_enabled
     first = SPEND_CAP_MESSAGE_PAID if payments_enabled() else \
         SPEND_CAP_MESSAGE
+    if by_period:
+        if lifts_on is None:
+            return first
+        return (f"{first} It resets on "
+                f"{lifts_on.strftime('%B')} {lifts_on.day}.")
     next_start = _month_first_day(current_month(now), 1)
     if lifts_on is None or lifts_on <= next_start:
         return f"{first} It resets at the start of next month."
@@ -641,18 +1030,38 @@ TRIAL_CAP_MESSAGE = ("You've reached the usage limit of your trial. It "
                      "lifts with your first payment.")
 FREE_MONTH_CAP_MESSAGE = ("You've reached the usage limit of your free "
                           "month. It lifts with your first payment.")
+# A first-letters free period's ceiling (the trial's, Peter, 2026-11-30) is
+# not lifted by a payment: the person is told to write to the founder
+# (utils/cohort.free_cap_message names him), and the clients get
+# ``lifts_with_founder`` instead of ``lifts_with_payment``.
+
+
+def _only_trial_capped(user, now=None):
+    """*user* (a User or an id) is capped by a ceiling over a whole period
+    (the trial's, the free month's, a free period's), and not
+    (also) by this month's. The User, or None."""
+    from backend.models import User
+    if user is not None and not isinstance(user, User):
+        user = db.session.get(User, user)
+    if (isinstance(user, User) and trial_capped(user)
+            and not _ceiling_blocked(user, now)):
+        return user
+    return None
 
 
 def cap_lifts_with_payment(user, now=None):
     """Capped by the trial's or the free month's ceiling, and not (also)
     by this month's: only the first payment lifts it. *user* is a User or
-    an id."""
-    from backend.models import User
-    if user is not None and not isinstance(user, User):
-        user = db.session.get(User, user)
-    return (isinstance(user, User) and trial_capped(user)
-            and not (user.spend_blocked_month
-                     and user.spend_blocked_month == current_month(now)))
+    an id. Not a first-letters free period's (cap_lifts_with_founder)."""
+    user = _only_trial_capped(user, now)
+    return user is not None and cohort_free_since(user) is None
+
+
+def cap_lifts_with_founder(user, now=None):
+    """Capped by a first-letters free period's ceiling (and not by this
+    month's): the person writes to the founder; no payment lifts it."""
+    user = _only_trial_capped(user, now)
+    return user is not None and cohort_free_since(user) is not None
 
 
 def spend_cap_payload(user=None, now=None):
@@ -666,9 +1075,11 @@ def spend_cap_payload(user=None, now=None):
     from flask import current_app
     from backend.models import User
     lifts_on = None
-    if isinstance(user, User) and cap_lifts_with_payment(user, now):
+    by_period = False
+    if isinstance(user, User) and _only_trial_capped(user, now):
         return trial_cap_payload(user)
     if user is not None and isinstance(user, User):
+        by_period = ceiling_period_start(user) is not None
         try:
             lifts_on = spend_cap_lift_date(user, current_app.config, now)
         except Exception:
@@ -676,14 +1087,24 @@ def spend_cap_payload(user=None, now=None):
                              getattr(user, "id", None))
     return {
         "error": "monthly_spend_limit_reached",
-        "message": spend_cap_message(lifts_on, now),
+        "message": spend_cap_message(lifts_on, now, by_period=by_period),
         "lifts_on": lifts_on.isoformat() if lifts_on else None,
     }
 
 
 def trial_cap_payload(user):
     """The 402 body for a ceiling only the first payment lifts (the
-    trial's, an alpha tester's free month's; trial_limit_usd)."""
+    trial's, an alpha tester's free month's; trial_limit_usd), or, for a
+    first-letters free period's, that the founder is to be written to
+    (``lifts_with_founder``)."""
+    if cohort_free_since(user) is not None:
+        from backend.utils.cohort import free_cap_message
+        return {
+            "error": "monthly_spend_limit_reached",
+            "message": free_cap_message(user),
+            "lifts_on": None,
+            "lifts_with_founder": True,
+        }
     alpha = alpha_unpaid_since(user) is not None
     return {
         "error": "monthly_spend_limit_reached",
@@ -710,6 +1131,9 @@ def spend_capped_fields(user):
               "spend_cap_lifts_on": payload["lifts_on"]}
     if payload.get("lifts_with_payment"):
         fields["spend_cap_lifts_with_payment"] = True
+    if payload.get("lifts_with_founder"):
+        fields["spend_cap_lifts_with_founder"] = True
+        fields["spend_cap_message"] = payload["message"]
     return fields
 
 
@@ -727,6 +1151,33 @@ def require_spend_headroom(fn):
     return wrapper
 
 
+def _per_user_cap_on(config):
+    """Whether a per-user ceiling can apply: the global default is set,
+    or payments are on (#438: a subscription has a ceiling of its own even
+    when the global default is 0)."""
+    return ((config.get("PER_USER_MONTHLY_LIMIT_USD") or 0) > 0
+            or bool(config.get("PAYMENTS_ENABLED")))
+
+
+def refresh_user_cap(user_id, config):
+    """Set the account's block from the spend recorded so far
+    (enforce_user_spend_cap, in the caller's run), when a per-user ceiling
+    can apply. The reply task asks it when it starts, before it reads the
+    flag: a reply queued behind others of the same account then sees what
+    they cost, not only the block the deferred check
+    (_dispatch_user_cap_check) sets later, behind the same queue. A
+    failure is logged and the flag is left as it was."""
+    if not _per_user_cap_on(config):
+        return None
+    try:
+        return enforce_user_spend_cap(user_id, config)
+    except Exception:
+        db.session.rollback()
+        logger.exception("Per-user spend cap check failed for user %s",
+                         user_id)
+        return None
+
+
 @event.listens_for(APICostLog, "after_insert")
 def _dispatch_user_cap_check(mapper, connection, target):
     """After any cost row is written, schedule a (deferred, out-of-band)
@@ -736,10 +1187,7 @@ def _dispatch_user_cap_check(mapper, connection, target):
         from flask import current_app, has_app_context
         if not has_app_context():
             return
-        # Payments on (#438): a subscription has a ceiling of its own even
-        # when the global default is 0.
-        if ((current_app.config.get("PER_USER_MONTHLY_LIMIT_USD") or 0) <= 0
-                and not current_app.config.get("PAYMENTS_ENABLED")):
+        if not _per_user_cap_on(current_app.config):
             return
         if target.user_id is None:
             return

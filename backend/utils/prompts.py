@@ -49,6 +49,60 @@ PROMPT_DEFAULTS = {
         'file': 'read_thread.txt',
         'admin': True,
     },
+    # The news glean (NEWS_GLEAN_V1, experimental; utils/news_glean.py):
+    # attached under an existing thread by "Glean news", it carries
+    # {news_items} in place of {ca_tweets}. Admins only, like the others.
+    'read_news': {
+        'title': 'Glean news',
+        'file': 'read_news.txt',
+        'admin': True,
+        'flag': 'NEWS_GLEAN_V1',
+    },
+    # The first, broad step of a two-step news glean (NEWS_GLEAN_STEPS =
+    # 2): its instructions replace read_news's for that step; the profile,
+    # intentions and list sections are read_news's own.
+    'read_news_shortlist': {
+        'title': 'Glean news: shortlist',
+        'file': 'read_news_shortlist.txt',
+        'admin': True,
+        'flag': 'NEWS_GLEAN_V1',
+    },
+    # The scoring first step (NEWS_GLEAN_STEP1 = "score", the default):
+    # every article of the day scored 1-10 in batches.
+    'read_news_score': {
+        'title': 'Glean news: scores',
+        'file': 'read_news_score.txt',
+        'admin': True,
+        'flag': 'NEWS_GLEAN_V1',
+    },
+    # The World risks glean (NEWS_GLEAN_V1; utils/world_risks.py): the
+    # Sentinel monitor's digest in place of the news, {world_risks} in
+    # place of {news_items}, and its own scoring first step.
+    'read_world_risks': {
+        'title': 'Glean World risks',
+        'file': 'read_world_risks.txt',
+        'admin': True,
+        'flag': 'NEWS_GLEAN_V1',
+    },
+    'read_world_risks_score': {
+        'title': 'Glean World risks: scores',
+        'file': 'read_world_risks_score.txt',
+        'admin': True,
+        'flag': 'NEWS_GLEAN_V1',
+    },
+    # First letters (experiment, COHORT_V1; utils/first_reflection.py): the
+    # prompt of the private reflection an invited person starts from their
+    # letter, a prompt of its own (not the agentic one, no tools), with
+    # {founder_name} and {invitation_letter} filled in when its thread is
+    # made; {user_profile} and {user_intentions} are the prompt layer's.
+    # Listed on the Prompts page only for a founder and invited people
+    # (`cohort`), readable there and never editable (`fixed`).
+    'cohort_first_reflection': {
+        'title': 'First reflection',
+        'file': 'cohort_first_reflection.txt',
+        'cohort': True,
+        'fixed': True,
+    },
 }
 
 PROMPTS_DIR = os.path.join(

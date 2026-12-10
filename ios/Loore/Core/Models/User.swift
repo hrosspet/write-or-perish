@@ -19,8 +19,14 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     var preferredModel: String?
     var profileGenerationTaskId: String?
     var profileBatchPending: Bool
+    /// A pre-fill load's final merge still running after the person was let in
+    /// (#731): the profile watcher follows it as it follows a build.
+    var profileMergePending: Bool
     var defaultPrivacyLevel: PrivacyLevel
     var defaultAIUsage: AIUsage
+    /// Search by meaning is off because the account keeps its writing with this
+    /// provider and the search model is another one's (web `search_kept_to_provider`).
+    var searchKeptToProvider: String?
     var twitterLogin: Bool
     var twitterHandle: String?
     var pendingEmail: String?
@@ -47,6 +53,12 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     /// The gate and the user's own switch: every Glean card, button and menu
     /// entry shows only when this is true (#475).
     var gleanEnabled: Bool
+    /// Glean's sources (NEWS_GLEAN_V1, experimental): sent only inside the
+    /// experiment; nil means the one source is People, as before. The enabled
+    /// sources in order, the one the Glean button gleans, and Account's switches.
+    var gleanSources: [GleanSourceRow]?
+    var gleanSource: String?
+    var gleanSourceChoices: [GleanSourceChoice]?
     /// A load of the material Loore prepared for the person's X account
     /// (#698), after their Yes on "Start from your tweets"; nil when none.
     var startingPoint: StartingPoint?
@@ -69,8 +81,10 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case preferredModel = "preferred_model"
         case profileGenerationTaskId = "profile_generation_task_id"
         case profileBatchPending = "profile_batch_pending"
+        case profileMergePending = "profile_merge_pending"
         case defaultPrivacyLevel = "default_privacy_level"
         case defaultAIUsage = "default_ai_usage"
+        case searchKeptToProvider = "search_kept_to_provider"
         case twitterLogin = "twitter_login"
         case twitterHandle = "twitter_handle"
         case pendingEmail = "pending_email"
@@ -88,6 +102,9 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case dataDeletion = "data_deletion"
         case gleanAvailable = "glean_available"
         case gleanEnabled = "glean_enabled"
+        case gleanSources = "glean_sources"
+        case gleanSource = "glean_source"
+        case gleanSourceChoices = "glean_source_choices"
         case startingPoint = "starting_point"
         case paymentsEnabled = "payments_enabled"
         case subscription
@@ -109,8 +126,10 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         preferredModel = c.tolerant(.preferredModel)
         profileGenerationTaskId = c.tolerant(.profileGenerationTaskId)
         profileBatchPending = c.tolerant(.profileBatchPending, default: false)
+        profileMergePending = c.tolerant(.profileMergePending, default: false)
         defaultPrivacyLevel = c.tolerant(.defaultPrivacyLevel, default: .private)
         defaultAIUsage = c.tolerant(.defaultAIUsage, default: .chat)
+        searchKeptToProvider = c.tolerant(.searchKeptToProvider)
         twitterLogin = c.tolerant(.twitterLogin, default: false)
         twitterHandle = c.tolerant(.twitterHandle)
         pendingEmail = c.tolerant(.pendingEmail)
@@ -129,6 +148,9 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         dataDeletion = c.tolerant(.dataDeletion)
         gleanAvailable = c.tolerant(.gleanAvailable, default: false)
         gleanEnabled = c.tolerant(.gleanEnabled, default: false)
+        gleanSources = c.tolerant(.gleanSources)
+        gleanSource = c.tolerant(.gleanSource)
+        gleanSourceChoices = c.tolerant(.gleanSourceChoices)
         startingPoint = c.tolerant(.startingPoint)
         paymentsEnabled = c.tolerant(.paymentsEnabled, default: false)
         subscription = c.tolerant(.subscription)
@@ -177,8 +199,18 @@ struct UserCapabilities: Equatable, Sendable {
     var twitterLogin = false
     var spendBlocked = false
     /// Glean (#475): the Reflect / Glean home cards, the Glean buttons and
-    /// "Glean for this reflection". Off: today's app.
+    /// "Glean for this reflection". Off: today's app. With Glean's sources
+    /// (NEWS_GLEAN_V1) the user gleans while one is enabled; without them this
+    /// is `glean_enabled`, as before (web `gleanSourcesOf(user).length > 0`).
     var gleanEnabled = false
+    /// The sources the Glean menus offer (People alone outside the experiment).
+    var gleanSources: [GleanSourceRow] = []
+    /// The source the Glean button gleans; nil without Glean.
+    var gleanSource: String?
+
+    /// More than one source: the home card's row of sources and the thread's
+    /// list next to Glean. With one, Glean looks as it always did.
+    var choosesGleanSource: Bool { gleanSources.count > 1 }
 
     init() {}
 
@@ -197,7 +229,9 @@ struct UserCapabilities: Equatable, Sendable {
         externalContentAvailable = user.externalContentAvailable
         twitterLogin = user.twitterLogin
         spendBlocked = user.spendBlocked
-        gleanEnabled = user.gleanEnabled
+        gleanSources = GleanSources.sources(sent: user.gleanSources, gleanEnabled: user.gleanEnabled)
+        gleanEnabled = !gleanSources.isEmpty
+        gleanSource = GleanSources.chosen(user.gleanSource, among: gleanSources)
     }
 
     /// Commons tab and Share card (map A §2.1: approved and `share_v1_enabled`).
@@ -300,6 +334,37 @@ struct EmailState: Decodable, Equatable, Sendable {
         email = c.tolerant(.email)
         pendingEmail = c.tolerant(.pendingEmail)
         pendingEmailExpired = c.tolerant(.pendingEmailExpired, default: false)
+    }
+}
+
+/// `DELETE /api/dashboard/x` answer (#494): whether X confirmed that Loore
+/// has no access left, and what became of the X bookmarks connection
+/// (nil: the account had none). Servers before #494 send neither.
+struct DisconnectXAnswer: Decodable, Equatable, Sendable {
+    enum BookmarkSync: String, Decodable, Sendable {
+        /// Its tokens were revoked at X and the connection deleted.
+        case ended
+        /// It stays, so X still lists Loore.
+        case kept
+    }
+
+    var xAccessRemoved: Bool
+    var bookmarkSync: BookmarkSync?
+
+    enum CodingKeys: String, CodingKey {
+        case xAccessRemoved = "x_access_removed"
+        case bookmarkSync = "bookmark_sync"
+    }
+
+    init(xAccessRemoved: Bool = false, bookmarkSync: BookmarkSync? = nil) {
+        self.xAccessRemoved = xAccessRemoved
+        self.bookmarkSync = bookmarkSync
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        xAccessRemoved = c.tolerant(.xAccessRemoved, default: false)
+        bookmarkSync = c.tolerant(.bookmarkSync)
     }
 }
 

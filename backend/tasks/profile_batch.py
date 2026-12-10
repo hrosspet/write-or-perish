@@ -4,11 +4,13 @@ Profile chunks are sequential (chunk N's prompt embeds chunk N-1's output), so
 a single user's rebuild can't be parallel-batched. Instead:
 
 - ``seed_profile_batches`` (hourly) accumulates each batch-selected, eligible
-  user's CURRENT step into one cohort batch and submits it.
+  user's CURRENT step into one cohort batch and submits it (in several
+  batches when the requests pass PROFILE_BATCH_MAX_BYTES).
 - ``poll_profile_batches`` (~60s) collects finished batches, saves each result
   (advancing that user's chain via the same ``_save_profile`` the sync path
   uses), enqueues the next step (next chunk → integration → done), and submits
-  the next cohort batch.
+  the next cohort batch (in several batches when the next steps pass
+  PROFILE_BATCH_MAX_BYTES).
 
 State = ProfileBatchJob (the batch envelope + per-item metadata to route
 results back) + the per-chunk UserProfile rows (the resume cursor) + the
@@ -34,6 +36,8 @@ from backend.llm_providers import (
 from backend.utils.chunk_plan import (
     UPDATE_THRESHOLD_UNITS, next_window_budget, max_units_for_cap)
 from backend.utils.api_keys import get_api_keys_for_usage
+from backend.utils.encryption import key_service_unavailable
+from backend.utils.error_privacy import describe_exception
 from backend.utils.privacy import account_allows_ai
 from backend.utils import refusal_backoff, soft_limit
 from backend.utils.llm_batch import (
@@ -550,6 +554,9 @@ def _build_next_profile_request(user, allow_chunk=True, chunk_num=1):
                     "messages": [{"role": "user", "content": [
                         {"type": "text", "text": prompt}]}],
                     "max_tokens": DEFAULT_MAX_OUTPUT_TOKENS,
+                    # The next chunk's prompt carries this one's result:
+                    # no shared prefix, no prompt cache write (#803).
+                    "one_shot": True,
                 },
                 "meta": {
                     "custom_id": cid, "user_id": user.id, "kind": "chunk",
@@ -611,6 +618,9 @@ def _build_next_profile_request(user, allow_chunk=True, chunk_num=1):
                         "custom_id": cid, "model_id": model_id,
                         "api_model": api_model, "messages": messages,
                         "max_tokens": DEFAULT_MAX_OUTPUT_TOKENS,
+                        # Ends with the integration prompt: no later
+                        # request starts with it (#803).
+                        "one_shot": True,
                     },
                     "meta": {
                         "custom_id": cid, "user_id": user.id,
@@ -645,6 +655,8 @@ def _merge_request(user, prev, version, provider, api_model, model_id,
             "custom_id": cid, "model_id": model_id,
             "api_model": api_model, "messages": messages,
             "max_tokens": DEFAULT_MAX_OUTPUT_TOKENS,
+            # As an integration: no prompt cache write (#803).
+            "one_shot": True,
         },
         "meta": {
             "custom_id": cid, "user_id": user.id, "kind": "merge",
@@ -827,6 +839,26 @@ def _apply_merge(user, item, response, submitted_at):
         chunk_num=item.get("chunk_num") or 1)
 
 
+def _keep_first_step(b, seen_users, seen_ids):
+    """Invariant: ONE in-flight step per user on the chained path. False
+    for a duplicate custom_id (OpenAI rejects the whole batch) and for an
+    extra step of a user already seen (they'd race each other on the
+    chain): the first built is kept. A window set's items (meta "set",
+    #545) are independent of each other: one user's windows, groups and
+    final go out together. ``seen_users`` and ``seen_ids`` are the
+    caller's, updated here: one submission's, or a whole pass's when it
+    sends in slices (_RequestSlices)."""
+    uid, cid = b["meta"]["user_id"], b["request"]["custom_id"]
+    chained = "set" not in b["meta"]
+    if cid in seen_ids or (chained and uid in seen_users):
+        logger.warning(f"Dropping duplicate batch request {cid} for user {uid}")
+        return False
+    if chained:
+        seen_users.add(uid)
+    seen_ids.add(cid)
+    return True
+
+
 def _submit_requests(built, keys):
     """Group built requests by provider, submit one batch per provider/model,
     persist a ProfileBatchJob per returned batch id, and set guards.
@@ -838,22 +870,8 @@ def _submit_requests(built, keys):
     account reason (#369): a spend limit or a revoked key says nothing about
     the requests, and an outage spanning three hourly seeds would otherwise
     move every unpinned batch user to the full-price path for good."""
-    # Invariant: ONE in-flight step per user on the chained path. Drop
-    # duplicate custom_ids (OpenAI rejects the whole batch) and extra steps
-    # for the same user (they'd race each other on the chain); keep the
-    # first built. A window set's items (meta "set", #545) are independent
-    # of each other: one user's windows, groups and final go out together.
-    seen_users, seen_ids, unique = set(), set(), []
-    for b in built:
-        uid, cid = b["meta"]["user_id"], b["request"]["custom_id"]
-        chained = "set" not in b["meta"]
-        if cid in seen_ids or (chained and uid in seen_users):
-            logger.warning(f"Dropping duplicate batch request {cid} for user {uid}")
-            continue
-        if chained:
-            seen_users.add(uid)
-        seen_ids.add(cid); unique.append(b)
-    built = unique
+    seen_users, seen_ids = set(), set()
+    built = [b for b in built if _keep_first_step(b, seen_users, seen_ids)]
     if not built:
         return 0
     # The users whose writing these requests read: a user whose entries
@@ -996,6 +1014,103 @@ def _hold_unsent(items):
     _hold_work(i["user_id"] for i in items if i.get("kind") != "intentions")
 
 
+class _RequestSlices:
+    """Built requests of one seeder or poller pass, sent in slices of
+    PROFILE_BATCH_MAX_BYTES (15 MB), as a window build sends its windows
+    (profile_windows._Submission): the pass holds the requests of one
+    slice at a time, not those of every user it builds for.
+
+    A request joins the slice being filled. When it would take the slice
+    past the limit, the slice goes out first and the request starts the
+    next one; a slice that reaches the limit goes out at once, so a
+    request larger than the limit by itself goes out alone. Each slice is
+    one _submit_requests call: its own batch per provider and model, its
+    own ProfileBatchJob, and its own handling of a failed submission
+    (users not in flight, an attempt counted unless the refusal was for
+    an account reason or a full queue, the work held for the hourly
+    seeder). The slices sent before a failed one stay in flight and the
+    ones after it go out as usual. The one-step-per-user rule
+    (_keep_first_step) spans the slices, as it spanned the one
+    submission before.
+
+    When a slice's submission raises (the task's soft time limit; the
+    batches created before it are recorded and _submit_requests holds
+    the rest of that slice), the pass sends nothing more: ``finish``
+    holds what was built and not sent (_hold_unsent)."""
+
+    def __init__(self, keys):
+        from backend.tasks import profile_windows
+        self.keys = keys
+        self.max_bytes = int(profile_windows._setting(
+            "PROFILE_BATCH_MAX_BYTES", profile_windows.DEFAULT_BATCH_MAX_BYTES))
+        # The size measure a window build's slices use.
+        self._bytes = profile_windows._request_bytes
+        self.built, self.size = [], 0    # the slice being filled
+        self.sent = 0                    # requests put in flight
+        self.stopped = False             # a slice's submission raised
+        self._users, self._ids = set(), set()
+
+    def add(self, req):
+        if not _keep_first_step(req, self._users, self._ids):
+            return
+        size = self._bytes(req["request"])
+        if self.built and self.size + size > self.max_bytes:
+            # The request is kept before the full slice goes out, so
+            # ``finish`` holds it if that submission raises.
+            full, self.built, self.size = self.built, [req], size
+            self._submit(full)
+        else:
+            self.built.append(req)
+            self.size += size
+        if self.size >= self.max_bytes:
+            self.send()
+
+    def add_all(self, reqs):
+        """Add ``reqs`` in order, taking each out of the caller's list as
+        it is added: what a raised submission leaves there is unsent."""
+        while reqs and not self.stopped:
+            self.add(reqs.pop(0))
+
+    def send(self):
+        """Send the slice being filled (also an empty one: _submit_requests
+        returns 0 for it, as the single submission did); returns the
+        requests the pass has put in flight."""
+        built, self.built, self.size = self.built, [], 0
+        self._submit(built)
+        return self.sent
+
+    def _submit(self, built):
+        try:
+            self.sent += _submit_requests(built, self.keys)
+        except Exception:
+            self.stopped = True
+            raise
+
+    def finish(self, rest=None):
+        """The end of the pass: ``rest`` (built, not yet added; emptied
+        here) joins the slices and the last slice goes out. After a
+        slice's submission raised, nothing more goes out: the requests
+        built and not sent are held for a later pass, with no attempt
+        counted, as _submit_requests holds what the soft time limit kept
+        from going out."""
+        rest = rest if rest is not None else []
+        try:
+            self.add_all(rest)
+            if not self.stopped:
+                self.send()
+        finally:
+            if self.stopped:
+                unsent = self.built + rest
+                self.built, self.size = [], 0
+                del rest[:]
+                # A submission that raised for another reason than the
+                # soft limit (which commits before it raises) may have
+                # left the session failed.
+                db.session.rollback()
+                _hold_unsent([b["meta"] for b in unsent])
+        return self.sent
+
+
 def _notify_prefill_complete(user):
     """Email the admin when a PRE-FILLED account's INITIAL chain completes.
 
@@ -1099,7 +1214,15 @@ def _fail_job(job, reason):
     advance_users = set()
     if set_items:
         from backend.tasks import profile_windows
-        advance_users = profile_windows.collect(job, set_items, {})
+        try:
+            advance_users = profile_windows.collect(job, set_items, {})
+        except Exception as e:
+            # The job is given up all the same: left pending it would be
+            # failed again on every pass.
+            soft_limit.reraise(e)
+            db.session.rollback()
+            logger.error(f"Profile batch {job.batch_id}: recording its "
+                         f"window items failed: {describe_exception(e)}")
     job.status = "failed"
     job.collected_at = datetime.utcnow()
     for item in job.items:
@@ -1195,7 +1318,15 @@ def _seed_profile_batches(users=None, ignore_backoff=False,
     The hourly pass and an import's deferred seed (``after_import``) build
     nothing for a user whose imports are still settling (#598,
     import_settling); an immediate seed the admin sends (Build profile,
-    pre-fill) does not wait for them."""
+    pre-fill) does not wait for them.
+
+    The requests go out in slices of PROFILE_BATCH_MAX_BYTES
+    (_RequestSlices), as a window build's do (profile_windows._Submission):
+    a slice is submitted as soon as the next request would take it past
+    that size, so the pass holds the prompts of one slice at a time, not
+    those of every user it builds for. A pass below that size submits
+    once, at its end."""
+    from backend.tasks import profile_windows
     from backend.utils.spend import refresh_spend_carry, user_is_capped
     config = current_app.config
     if config.get("PROFILE_UPDATES_PAUSED"):
@@ -1203,7 +1334,7 @@ def _seed_profile_batches(users=None, ignore_backoff=False,
         return 0
     keys = apply_batch_key_override(
         get_api_keys_for_usage(config, 'chat'), config)
-    built = []
+    slices = _RequestSlices(keys)
     # The hourly pass and an import's seed wait for the imports to stop.
     wait_for_imports = users is None or after_import
     if users is None:
@@ -1268,7 +1399,6 @@ def _seed_profile_batches(users=None, ignore_backoff=False,
             # A build that plans into two or more chunks, or the next step
             # of a window set, goes to the window pipeline (#545); its
             # advance task renders outside this pass's lock.
-            from backend.tasks import profile_windows
             if profile_windows.wants_window_build(user):
                 profile_windows.dispatch_advance(
                     user, wait_for_imports=wait_for_imports)
@@ -1296,13 +1426,13 @@ def _seed_profile_batches(users=None, ignore_backoff=False,
             user.profile_seed_error = None
             db.session.commit()
         if req:
-            built.append(req)   # a submitted step releases the hold
+            slices.add(req)   # a submitted step releases the hold
         elif user_is_capped(user):
             _hold_for_cap(user)   # the builder's own check blocked them
         else:
             _release_cap_hold(user)
             _release_work_hold(user)
-    return _submit_requests(built, keys)
+    return slices.finish()
 
 
 @celery.task(bind=True, max_retries=20, default_retry_delay=30)
@@ -1362,12 +1492,27 @@ def poll_profile_batches():
 
 
 def _poll_profile_batches():
-    """Impl — runs inside an active app context (testable directly)."""
+    """Impl — runs inside an active app context (testable directly).
+
+    The next steps go out in slices of PROFILE_BATCH_MAX_BYTES
+    (_RequestSlices), as the seeder's requests do: a job's next steps
+    join the slices once the job is handled (collected, failed or left
+    pending, and committed), and a slice goes out as soon as the next
+    step would take it past that size. So the pass holds one slice and
+    the next steps of the job being handled, not those of every job it
+    collects. A slice is never sent while a job is being handled: the
+    job's row is still pending then, and _submit_requests reads the
+    pending jobs (_queue_holds_others, _hold_unsent). Whatever ends the
+    pass, what is built goes out at its end, as before; after a slice's
+    submission raised (the soft time limit), nothing more goes out, the
+    rest is held for a later pass, and the jobs not reached wait for the
+    next poll."""
     from backend.utils.spend import user_is_capped
     config = current_app.config
     keys = apply_batch_key_override(
         get_api_keys_for_usage(config, 'chat'), config)
-    next_built = []
+    slices = _RequestSlices(keys)
+    next_built = []   # the next steps of the job being handled
     jobs = ProfileBatchJob.query.filter_by(status="pending").all()
     now = datetime.utcnow()
     live = [j for j in jobs if now - j.submitted_at <= BATCH_STALE_AFTER]
@@ -1379,247 +1524,265 @@ def _poll_profile_batches():
         [(j.provider_key, j.batch_id) for j in live], keys,
         oldest=min((j.submitted_at for j in live), default=None)) \
         if live else {}
-    for job in jobs:
-        if datetime.utcnow() - job.submitted_at > BATCH_STALE_AFTER:
-            _fail_job(job, "stale")
-            # Given up: nothing reads the batch again, so it is cancelled
-            # if it still runs and its files go (#667).
-            if (job.provider_key or "").startswith("openai:"):
-                drop_openai_batch(keys.get("openai"), job.batch_id)
-            continue
-        batch = listed.get(job.batch_id)
-        try:
-            if batch is None:
-                results, still_pending, _ = batch_check_and_collect(
-                    {job.provider_key: job.batch_id}, keys)
-            elif not batch_ended(job.provider_key, batch):
-                continue  # not ended yet, and no call made for it
-            else:
-                results, still_pending, _ = batch_check_and_collect(
-                    {job.provider_key: job.batch_id}, keys,
-                    known={job.batch_id: batch})
-        except Exception as e:
-            logger.warning(f"Poll failed for batch {job.batch_id}: {e}")
-            # Unreadable, not merely unfinished: the age check above
-            # fails it once it is older than BATCH_STALE_AFTER.
-            continue
-        if job.provider_key in still_pending:
-            continue  # not ended yet
-        # The batch failed only because the provider's queue was full
-        # (OpenAI's enqueued-token limit): its items wait for the next
-        # pass, with no attempt counted (Peter, 2026-11-03).
-        queue_full = job.provider_key in (
-            getattr(results, "queue_full", None) or ())
-        if queue_full and not _queue_holds_others(job.provider_key, job.id):
-            # Nothing else of ours is queued for that model: the batch is
-            # over the enqueued-token limit by itself and would fail on
-            # every pass. Its items fail as before the queue rule (an
-            # attempt counted; a window stops after three), and it shows.
-            queue_full = False
-            logger.error(
-                f"Profile batch {job.batch_id} ({job.provider_key}) failed "
-                f"on the enqueued-token limit with no other batch of ours "
-                f"queued: the batch is larger than the limit; its items "
-                f"count as failed")
-        # An admin "Cancel batch" may have landed while the provider call
-        # above was in flight: re-read the row, and never collect (or
-        # overflow-resubmit) a job that is no longer pending. Nothing
-        # reads its ended batch again, so its files go (#667).
-        db.session.refresh(job)
-        if job.status != "pending":
-            anthropic_batch_deletion.delete_collected_batches(
-                results, keys, ProfileBatchJob.__tablename__)
-            continue
-
-        set_items = []
-        dropped_set_ids = set()
-        blocked = blocked_items(results)
-        for item in job.items:
-            user = User.query.get(item["user_id"])
-            if not user:
-                continue
-            if corpus_changed(user.id, item_read_at(item)):
-                # The request read content the user then deleted ("Delete
-                # all my content", #590), or read during a deletion she
-                # has restored since (the restored profile is the one in
-                # use), or the account is being deleted: nothing is saved
-                # from it, and a billed result gets its cost row (Peter,
-                # 2026-10-22).
-                _drop_read_before_deletion(user, item,
-                                           results.get(item["custom_id"]))
-                if item.get("kind") in SET_ITEM_KINDS:
-                    dropped_set_ids.add(item["custom_id"])
-                continue
-            if item.get("kind") in SET_ITEM_KINDS:
-                # A window set's item (#545): collected below, together.
-                set_items.append(item)
-                continue
-            result = results.get(item["custom_id"])
-            if item.get("kind") == "intentions":
-                # Admin "Infer intentions" rides the same job table/poller
-                # but never touches the profile pending/attempt flags.
-                from backend.tasks import intentions as intentions_mod
-                try:
-                    if item["custom_id"] in blocked:
-                        # A content-policy block is final: no resubmit.
-                        intentions_mod.mark_intentions_item_gave_up(item, job)
-                        # The model the item ran on (#585); an item
-                        # from before carries none.
-                        refusal_backoff.report_policy_block(
-                            user.id, blocked[item["custom_id"]],
-                            item.get("model_id")
-                            or intentions_mod.PINNED_MODEL_ID,
-                            "intentions batch")
-                    elif result is None:
-                        intentions_mod.handle_failed_intentions_item(user, item, job, keys)
-                    else:
-                        intentions_mod.apply_intentions_item(
-                            user, item, result,
-                            read_at=item_read_at(item))
-                except EmptyTruncatedOutputError as e:
-                    # Refused (cut off before any text, #368): the cost row
-                    # is written and nothing saved. Shown as "failed" in the
-                    # admin column, not as the older version "complete".
-                    db.session.rollback()
-                    intentions_mod.mark_intentions_item_gave_up(item, job)
-                    logger.warning(f"Intentions result refused for user "
-                                   f"{user.id}: {e}")
-                except Exception as e:
-                    logger.error(f"Apply intentions result failed for user "
-                                 f"{user.id}: {e}", exc_info=True)
-                    if result is not None:
-                        # A paid result that was not saved: shown as
-                        # failed, and its batch is kept while the provider
-                        # keeps results, for `backfill_intentions.py
-                        # --collect <batch id>` (#693 review).
-                        db.session.rollback()
-                        intentions_mod.mark_intentions_item_unsaved(
-                            item, job)
-                continue
-            if item["custom_id"] in blocked:
-                _stop_for_policy_block(user, item, blocked[item["custom_id"]])
-                continue
-            if result is None and queue_full:
-                # Nothing ran: the next seed pass builds the step again
-                # (the hold brings in an account not yet activated). No
-                # batch attempt, so no full-price fallback.
-                user.profile_batch_pending = False
-                user.profile_work_held = True
-                db.session.commit()
-                continue
-            if result is None:
-                if item["custom_id"] in getattr(
-                        results, "transient_failures", ()):
-                    # The provider was down or overloaded, or the account
-                    # could not pay: not billed, and nothing wrong with
-                    # the request. Not an attempt, as an account-refused
-                    # submit is not (#406): an outage spanning three
-                    # hourly seeds would otherwise move the user to the
-                    # full-price path for good. The seeder resends it;
-                    # the hold brings in an account not yet activated.
-                    user.profile_batch_pending = False
-                    user.profile_work_held = True
-                    db.session.commit()
-                    logger.warning(
-                        f"Batch item failed for user {user.id} "
-                        f"({item['custom_id']}) for a provider or account "
-                        f"reason; not counted as an attempt")
-                    continue
-                user.profile_batch_attempts = (
-                    user.profile_batch_attempts or 0) + 1
-                user.profile_batch_pending = False
-                user.profile_work_held = True   # re-seeded next cycle
-                db.session.commit()
-                logger.warning(
-                    f"Batch item failed for user {user.id} "
-                    f"({item['custom_id']}); attempt "
-                    f"{user.profile_batch_attempts}")
-                continue
+    try:
+        for job in jobs:
+            # The job before this one is handled: its next steps join the
+            # slices, and a full slice goes out.
+            slices.add_all(next_built)
             try:
-                nxt = _apply_result(user, item, result, job.submitted_at)
-            except ReadBeforeDeletion:
-                # Deleted between the check above and the save (#590): the
-                # cost row is written, nothing saved, no attempt counted.
-                user.profile_batch_pending = False
+                if datetime.utcnow() - job.submitted_at > BATCH_STALE_AFTER:
+                    _fail_job(job, "stale")
+                    # Given up: nothing reads the batch again, so it is cancelled
+                    # if it still runs and its files go (#667).
+                    if (job.provider_key or "").startswith("openai:"):
+                        drop_openai_batch(keys.get("openai"), job.batch_id)
+                    continue
+                batch = listed.get(job.batch_id)
+                try:
+                    if batch is None:
+                        results, still_pending, _ = batch_check_and_collect(
+                            {job.provider_key: job.batch_id}, keys)
+                    elif not batch_ended(job.provider_key, batch):
+                        continue  # not ended yet, and no call made for it
+                    else:
+                        results, still_pending, _ = batch_check_and_collect(
+                            {job.provider_key: job.batch_id}, keys,
+                            known={job.batch_id: batch})
+                except Exception as e:
+                    logger.warning(f"Poll failed for batch {job.batch_id}: {e}")
+                    # Unreadable, not merely unfinished: the age check above
+                    # fails it once it is older than BATCH_STALE_AFTER.
+                    continue
+                if job.provider_key in still_pending:
+                    continue  # not ended yet
+                # The batch failed only because the provider's queue was full
+                # (OpenAI's enqueued-token limit): its items wait for the next
+                # pass, with no attempt counted (Peter, 2026-11-03).
+                queue_full = job.provider_key in (
+                    getattr(results, "queue_full", None) or ())
+                if queue_full and not _queue_holds_others(job.provider_key, job.id):
+                    # Nothing else of ours is queued for that model: the batch is
+                    # over the enqueued-token limit by itself and would fail on
+                    # every pass. Its items fail as before the queue rule (an
+                    # attempt counted; a window stops after three), and it shows.
+                    queue_full = False
+                    logger.error(
+                        f"Profile batch {job.batch_id} ({job.provider_key}) failed "
+                        f"on the enqueued-token limit with no other batch of ours "
+                        f"queued: the batch is larger than the limit; its items "
+                        f"count as failed")
+                # An admin "Cancel batch" may have landed while the provider call
+                # above was in flight: re-read the row, and never collect (or
+                # overflow-resubmit) a job that is no longer pending. Nothing
+                # reads its ended batch again, so its files go (#667).
+                db.session.refresh(job)
+                if job.status != "pending":
+                    anthropic_batch_deletion.delete_collected_batches(
+                        results, keys, ProfileBatchJob.__tablename__)
+                    continue
+
+                set_items = []
+                dropped_set_ids = set()
+                blocked = blocked_items(results)
+                for item in job.items:
+                    user = User.query.get(item["user_id"])
+                    if not user:
+                        continue
+                    if corpus_changed(user.id, item_read_at(item)):
+                        # The request read content the user then deleted ("Delete
+                        # all my content", #590), or read during a deletion she
+                        # has restored since (the restored profile is the one in
+                        # use), or the account is being deleted: nothing is saved
+                        # from it, and a billed result gets its cost row (Peter,
+                        # 2026-10-22).
+                        _drop_read_before_deletion(user, item,
+                                                   results.get(item["custom_id"]))
+                        if item.get("kind") in SET_ITEM_KINDS:
+                            dropped_set_ids.add(item["custom_id"])
+                        continue
+                    if item.get("kind") in SET_ITEM_KINDS:
+                        # A window set's item (#545): collected below, together.
+                        set_items.append(item)
+                        continue
+                    result = results.get(item["custom_id"])
+                    if item.get("kind") == "intentions":
+                        # Admin "Infer intentions" rides the same job table/poller
+                        # but never touches the profile pending/attempt flags.
+                        from backend.tasks import intentions as intentions_mod
+                        try:
+                            if item["custom_id"] in blocked:
+                                # A content-policy block is final: no resubmit.
+                                intentions_mod.mark_intentions_item_gave_up(item, job)
+                                # The model the item ran on (#585); an item
+                                # from before carries none.
+                                refusal_backoff.report_policy_block(
+                                    user.id, blocked[item["custom_id"]],
+                                    item.get("model_id")
+                                    or intentions_mod.PINNED_MODEL_ID,
+                                    "intentions batch")
+                            elif result is None:
+                                intentions_mod.handle_failed_intentions_item(user, item, job, keys)
+                            else:
+                                intentions_mod.apply_intentions_item(
+                                    user, item, result,
+                                    read_at=item_read_at(item))
+                        except EmptyTruncatedOutputError as e:
+                            # Refused (cut off before any text, #368): the cost row
+                            # is written and nothing saved. Shown as "failed" in the
+                            # admin column, not as the older version "complete".
+                            db.session.rollback()
+                            intentions_mod.mark_intentions_item_gave_up(item, job)
+                            logger.warning(f"Intentions result refused for user "
+                                           f"{user.id}: {e}")
+                        except Exception as e:
+                            logger.error(f"Apply intentions result failed for user "
+                                         f"{user.id}: {e}", exc_info=True)
+                            if result is not None:
+                                # A paid result that was not saved: shown as
+                                # failed, and its batch is kept while the provider
+                                # keeps results, for `backfill_intentions.py
+                                # --collect <batch id>` (#693 review).
+                                db.session.rollback()
+                                intentions_mod.mark_intentions_item_unsaved(
+                                    item, job)
+                        continue
+                    if item["custom_id"] in blocked:
+                        _stop_for_policy_block(user, item, blocked[item["custom_id"]])
+                        continue
+                    if result is None and queue_full:
+                        # Nothing ran: the next seed pass builds the step again
+                        # (the hold brings in an account not yet activated). No
+                        # batch attempt, so no full-price fallback.
+                        user.profile_batch_pending = False
+                        user.profile_work_held = True
+                        db.session.commit()
+                        continue
+                    if result is None:
+                        if item["custom_id"] in getattr(
+                                results, "transient_failures", ()):
+                            # The provider was down or overloaded, or the account
+                            # could not pay: not billed, and nothing wrong with
+                            # the request. Not an attempt, as an account-refused
+                            # submit is not (#406): an outage spanning three
+                            # hourly seeds would otherwise move the user to the
+                            # full-price path for good. The seeder resends it;
+                            # the hold brings in an account not yet activated.
+                            user.profile_batch_pending = False
+                            user.profile_work_held = True
+                            db.session.commit()
+                            logger.warning(
+                                f"Batch item failed for user {user.id} "
+                                f"({item['custom_id']}) for a provider or account "
+                                f"reason; not counted as an attempt")
+                            continue
+                        user.profile_batch_attempts = (
+                            user.profile_batch_attempts or 0) + 1
+                        user.profile_batch_pending = False
+                        user.profile_work_held = True   # re-seeded next cycle
+                        db.session.commit()
+                        logger.warning(
+                            f"Batch item failed for user {user.id} "
+                            f"({item['custom_id']}); attempt "
+                            f"{user.profile_batch_attempts}")
+                        continue
+                    try:
+                        nxt = _apply_result(user, item, result, job.submitted_at)
+                    except ReadBeforeDeletion:
+                        # Deleted between the check above and the save (#590): the
+                        # cost row is written, nothing saved, no attempt counted.
+                        user.profile_batch_pending = False
+                        db.session.commit()
+                        continue
+                    except Exception as e:
+                        logger.error(
+                            f"Apply batch result failed for user {user.id}: {e}",
+                            exc_info=True)
+                        # Counts as a failed attempt like a provider-side error:
+                        # the step produced nothing, retries stay bounded, and
+                        # the progress endpoint reports the chain as failed.
+                        # Re-seeded after the refusal backoff, also for an account
+                        # not yet activated.
+                        user.profile_batch_attempts = (
+                            user.profile_batch_attempts or 0) + 1
+                        user.profile_batch_pending = False
+                        user.profile_work_held = True
+                        db.session.commit()
+                        continue
+                    if nxt:
+                        # Stays pending; submitted once this job is handled.
+                        next_built.append(nxt)
+                    else:
+                        user.profile_batch_pending = False
+                        if (item.get("kind") in ("chunk", "merge")
+                                and user_is_capped(user)):
+                            # Stopped by the spend cap, not finished: no
+                            # "pre-fill complete" email for a chain that resumes
+                            # when the cap lifts (the hold marks it for the
+                            # hourly seeder, also for a not-yet-activated account).
+                            # A rebuild's merge step (#183) goes on to the next
+                            # step as a chunk does.
+                            user.profile_cap_held = True
+                            logger.warning(f"User {user.id}: profile chain stopped "
+                                           f"at the spend cap after this step")
+                        else:
+                            _notify_prefill_complete(user)
+                    db.session.commit()
+
+                advance_users = set()
+                if set_items:
+                    from backend.tasks import profile_windows
+                    advance_users = profile_windows.collect(
+                        job, set_items, results, queue_full=queue_full)
+                if dropped_set_ids:
+                    # The window pipeline's attempt history reads the outcomes.
+                    job.items = [dict(i, outcome="dropped")
+                                 if i.get("custom_id") in dropped_set_ids else i
+                                 for i in job.items or []]
+                if queue_full:
+                    logger.warning(
+                        f"Profile batch {job.batch_id} ({job.provider_key}) failed "
+                        f"on the provider's full queue: {len(job.items or [])} "
+                        f"item(s) wait for the next pass, no attempt counted")
+                job.status = "failed" if queue_full else "collected"
+                job.collected_at = datetime.utcnow()
                 db.session.commit()
-                continue
-            except Exception as e:
-                logger.error(
-                    f"Apply batch result failed for user {user.id}: {e}",
-                    exc_info=True)
-                # Counts as a failed attempt like a provider-side error:
-                # the step produced nothing, retries stay bounded, and
-                # the progress endpoint reports the chain as failed.
-                # Re-seeded after the refusal backoff, also for an account
-                # not yet activated.
-                user.profile_batch_attempts = (
-                    user.profile_batch_attempts or 0) + 1
-                user.profile_batch_pending = False
-                user.profile_work_held = True
-                db.session.commit()
-                continue
-            if nxt:
-                next_built.append(nxt)   # stays pending; re-submitted below
-            else:
-                user.profile_batch_pending = False
-                if (item.get("kind") in ("chunk", "merge")
-                        and user_is_capped(user)):
-                    # Stopped by the spend cap, not finished: no
-                    # "pre-fill complete" email for a chain that resumes
-                    # when the cap lifts (the hold marks it for the
-                    # hourly seeder, also for a not-yet-activated account).
-                    # A rebuild's merge step (#183) goes on to the next
-                    # step as a chunk does.
-                    user.profile_cap_held = True
-                    logger.warning(f"User {user.id}: profile chain stopped "
-                                   f"at the spend cap after this step")
+                if anthropic_batch_deletion.holds_unsaved_result(job.items):
+                    # A result a save failed on stays at the provider for a
+                    # --collect; the sweep deletes the batch once the provider no
+                    # longer keeps results.
+                    logger.warning(f"Profile batch {job.batch_id} kept at the "
+                                   f"provider: it holds a result that was not "
+                                   f"saved")
                 else:
-                    _notify_prefill_complete(user)
-            db.session.commit()
-
-        advance_users = set()
-        if set_items:
-            from backend.tasks import profile_windows
-            advance_users = profile_windows.collect(
-                job, set_items, results, queue_full=queue_full)
-        if dropped_set_ids:
-            # The window pipeline's attempt history reads the outcomes.
-            job.items = [dict(i, outcome="dropped")
-                         if i.get("custom_id") in dropped_set_ids else i
-                         for i in job.items or []]
-        if queue_full:
-            logger.warning(
-                f"Profile batch {job.batch_id} ({job.provider_key}) failed "
-                f"on the provider's full queue: {len(job.items or [])} "
-                f"item(s) wait for the next pass, no attempt counted")
-        job.status = "failed" if queue_full else "collected"
-        job.collected_at = datetime.utcnow()
-        db.session.commit()
-        if anthropic_batch_deletion.holds_unsaved_result(job.items):
-            # A result a save failed on stays at the provider for a
-            # --collect; the sweep deletes the batch once the provider no
-            # longer keeps results.
-            logger.warning(f"Profile batch {job.batch_id} kept at the "
-                           f"provider: it holds a result that was not "
-                           f"saved")
-        else:
-            # Saved: the batch's files at OpenAI (#667) and the batch at
-            # Anthropic (#693) can go.
-            anthropic_batch_deletion.delete_collected_batches(
-                results, keys, ProfileBatchJob.__tablename__)
-        if queue_full and set_items:
-            # Nothing of these window sets is in flight any more (unless a
-            # user has another job pending): clear the flag as the chained
-            # branch does, so "Build profile" and an import's seed are not
-            # held, and the hourly R7 clean-up has nothing to report.
-            from backend.tasks import profile_windows
-            for user_id in {i["user_id"] for i in set_items}:
-                u = User.query.get(user_id)
-                if u is not None:
-                    u.profile_batch_pending = bool(
-                        profile_windows.inflight_items(user_id))
-                    u.profile_work_held = True
-            db.session.commit()
-        _advance_users(advance_users)
-
-    _submit_requests(next_built, keys)
+                    # Saved: the batch's files at OpenAI (#667) and the batch at
+                    # Anthropic (#693) can go.
+                    anthropic_batch_deletion.delete_collected_batches(
+                        results, keys, ProfileBatchJob.__tablename__)
+                if queue_full and set_items:
+                    # Nothing of these window sets is in flight any more (unless a
+                    # user has another job pending): clear the flag as the chained
+                    # branch does, so "Build profile" and an import's seed are not
+                    # held, and the hourly R7 clean-up has nothing to report.
+                    from backend.tasks import profile_windows
+                    for user_id in {i["user_id"] for i in set_items}:
+                        u = User.query.get(user_id)
+                        if u is not None:
+                            u.profile_batch_pending = bool(
+                                profile_windows.inflight_items(user_id))
+                            u.profile_work_held = True
+                    db.session.commit()
+                _advance_users(advance_users)
+            except Exception as e:
+                # One job's handling (one account's rows, an answer that
+                # does not parse) must not stop the pass for every job
+                # after it, nor the chained steps of the jobs before it.
+                # A key-service outage ends the pass as before: every
+                # later job would wait out the same retries.
+                soft_limit.reraise(e)
+                db.session.rollback()
+                if key_service_unavailable(e):
+                    raise
+                logger.error(f"Profile batch {job.batch_id}: handling it "
+                             f"failed: {describe_exception(e)}")
+    finally:
+        slices.finish(next_built)

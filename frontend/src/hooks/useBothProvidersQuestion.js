@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { WELCOME_PATH, QUIET_PATHS } from './useSessionUpdates';
+import { WELCOME_PATH, QUIET_PATHS, isLetterPath } from './useSessionUpdates';
 import { isRecordingActive, subscribeRecording } from '../utils/recordingActivity';
 
 // Set for the tab when the user closes the both-providers question
@@ -14,7 +14,7 @@ export const LATER_FLAG = 'loore.bothProvidersLater';
 // result asks), and the signed-out and account-deletion pages.
 export const NO_ASK_PATHS = [
   '/voice', '/textmode', WELCOME_PATH, '/account', '/import',
-  '/alpha-thank-you', '/landing', '/login', '/confirm-email',
+  '/beta-thank-you', '/alpha-thank-you', '/landing', '/login', '/confirm-email',
   '/account-deleted', ...QUIET_PATHS,
 ];
 
@@ -47,7 +47,8 @@ export function useBothProvidersQuestion(user, pathname, blocked) {
 
   useEffect(() => {
     if (skipVisit.current === null) {
-      skipVisit.current = pathname === WELCOME_PATH || QUIET_PATHS.includes(pathname);
+      skipVisit.current = pathname === WELCOME_PATH || isLetterPath(pathname)
+        || QUIET_PATHS.includes(pathname);
     }
     if (shown.current || skipVisit.current) return;
     if (!user || !user.approved || !user.terms_up_to_date) return;

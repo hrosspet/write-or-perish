@@ -28,6 +28,7 @@ from backend.tests.test_referrals import (  # noqa: F401
     signup_app)
 from backend.utils import referrals
 from backend.utils.referrals import InviteRefused
+from backend.tests.session_ids import account_id  # noqa: E402
 
 NOW = datetime(2026, 11, 13, 12, 0)
 
@@ -451,7 +452,7 @@ def _send(client, email, invite):
     sent = {}
     with patch("backend.routes.auth.send_magic_link_email",
                lambda e, url, **_kw: sent.update(url=url)):
-        r = client.post("/auth/magic-link/send",
+        r = client.post("/auth/magic-link/send", buffered=True,
                         json={"email": email, "invite": invite})
     return r, "/" + sent["url"].split("://", 1)[1].split("/", 1)[1]
 
@@ -589,7 +590,7 @@ MISMATCH = f"{FRONTEND_URL}/invite-mismatch?for="
 
 def _signed_in_as(client):
     with client.session_transaction() as sess:
-        return sess.get("_user_id")
+        return account_id(sess.get("_user_id"))
 
 
 class TestSomeoneElse:
@@ -623,6 +624,8 @@ class TestSomeoneElse:
         assert (invite.state, invite.target) == ("open", "fred@example.com")
         fred_client = signup_app.test_client()
         _r, link = _send(fred_client, "fred@example.com", invite.code)
+        from flask import g
+        g.pop("_login_user", None)   # Vic's, cached on the fixture's context
         fred_client.get(link)
         assert Referral.query.one().inviter_id == ana.id
 
@@ -687,7 +690,7 @@ class TestSomeoneElse:
         sent = {}
         with patch("backend.routes.auth.send_magic_link_email",
                    lambda e, url, **_kw: sent.update(url=url)):
-            client.post("/auth/magic-link/send", json={
+            client.post("/auth/magic-link/send", buffered=True, json={
                 "email": "fred.work@example.com", "invite": invite.code,
                 "next_url": "/@ana/entry?x=1#r"})
         link = "/" + sent["url"].split("://", 1)[1].split("/", 1)[1]

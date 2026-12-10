@@ -217,10 +217,19 @@ def _row_signals(user_id):
     from backend.utils.activity import USER_REQUEST_TYPES
     from backend.utils.hidden_rows import including_hidden_rows
 
+    # A first letters' reflection thread made ahead in the account for an
+    # invitation (utils/first_reflection) is Loore's, not a sign of use:
+    # the 90 days still apply to an invitation nobody answered.
+    from backend.models import User
+    from backend.utils.cohort import made_ahead_node_ids
+    owner = db.session.get(User, user_id)
+    made_ahead = sorted(made_ahead_node_ids(owner)) if owner else []
+
     checks = (
         ("an entry of their own",
          lambda: db.session.query(Node.id).filter(
-             _own_nodes(user_id), _not_fetched())),
+             _own_nodes(user_id), _not_fetched(),
+             Node.id.notin_(made_ahead))),
         ("edited an entry",
          lambda: db.session.query(NodeVersion.id).join(
              Node, NodeVersion.node_id == Node.id).filter(

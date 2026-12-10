@@ -30,6 +30,7 @@ const DECODE_ROUNDS = 2;
 export const EXCLUDED_PATHS = [
   '/auth', '/api', '/media', '/static', '/health', '/ready',
   '/login', '/invite', '/invite-mismatch', '/account-restore', '/account-deleted',
+  '/switch-account',
 ];
 
 // A checkout's return to the Account page completes it when opened.
@@ -162,7 +163,7 @@ export function signInPath(destination) {
 // from one of them goes to the start page, not back to it.
 const START_PAGE_FROM = new Set([
   '/', '/landing', '/vision', '/why-loore', '/how-to', '/login',
-  '/alpha-thank-you', '/welcome', '/dashboard',
+  '/beta-thank-you', '/alpha-thank-you', '/welcome', '/dashboard',
   '/account-deleted', '/account-restore',
 ]);
 

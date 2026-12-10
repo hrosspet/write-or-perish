@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, Suspense, lazy } from "react";
 import XLookupConfirmDialog from "./XLookupConfirmDialog";
 import PurgeDataDialog from "./PurgeDataDialog";
 import AdminDeleteAccountDialog from "./AdminDeleteAccountDialog";
@@ -9,10 +9,15 @@ import AdminRefusalDialog, { REFUSAL_TITLES } from "./AdminRefusalDialog";
 import AdminPrefillBundles from "./AdminPrefillBundles";
 import { offeredModels } from "./ModelSelector";
 import { FaTimesCircle, FaFilter, FaCaretDown, FaCaretUp, FaEye, FaEyeSlash } from "react-icons/fa";
+import Switch from "./Switch";
 import api from "../api";
 import { formatDate, formatDateTime } from "../utils/date";
 import { useUser } from "../contexts/UserContext";
 import AdminSubscriptions from "./AdminSubscriptions";
+import ActivityStrip from "./ActivityStrip";
+
+// The first cohort's tab, loaded when it is opened (COHORT_V1 only).
+const AdminCohorts = lazy(() => import("./AdminCohorts"));
 
 // Small header toggle that hides rows with $0 in its column.
 function ZeroFilterToggle({ active, onToggle, label }) {
@@ -104,6 +109,9 @@ const ADMIN_TABS = [
 ];
 // Payments (#438): shown only while the server has payments on.
 const SUBSCRIPTIONS_TAB = { key: "subscriptions", label: "Subscriptions" };
+// The first cohort: shown only while COHORT_V1 is on (the current user
+// then carries a `cohort` field, null for most accounts).
+const COHORTS_TAB = { key: "cohorts", label: "Cohorts" };
 
 // Same select treatment as AccountPage's Settings (inputStyle+selectStyle
 // there) so admin controls don't render as bare browser widgets.
@@ -352,11 +360,20 @@ const pathArea = (p) => {
   return seg || null;
 };
 
-export function AdminActivity() {
+// `focus`: a username to show (Admin -> Cohorts' "In the Activity tab"
+// link from an invitation's timeline): the list opens on "all" with that
+// account's line marked and scrolled to.
+export function AdminActivity({ focus = null } = {}) {
   const [data, setData] = useState(null);
-  const [cohort, setCohort] = useState("seeded");
+  const [cohort, setCohort] = useState(focus ? "all" : "seeded");
   const [days, setDays] = useState(14);
   const [err, setErr] = useState("");
+  useEffect(() => {
+    if (!focus || !data) return;
+    const row = Array.from(document.querySelectorAll("[data-activity-user]"))
+      .find((el) => el.getAttribute("data-activity-user") === focus);
+    if (row && row.scrollIntoView) row.scrollIntoView({ block: "center" });
+  }, [focus, data]);
 
   useEffect(() => {
     setData(null);
@@ -431,8 +448,12 @@ export function AdminActivity() {
               {users.length === 0 && (
                 <tr><td style={cell} colSpan={14}><span style={{ color: "var(--text-muted)" }}>No accounts in this cohort.</span></td></tr>
               )}
+              {focus && !users.some((u) => u.username === focus) && (
+                <tr><td style={cell} colSpan={14}><span style={{ color: "var(--text-muted)" }}>@{focus} is not on this list: it lists approved accounts with paid or free access whose AI setting is not None.</span></td></tr>
+              )}
               {users.map((u) => (
-                <tr key={u.id}>
+                <tr key={u.id} data-activity-user={u.username}
+                  style={u.username === focus ? { background: "var(--bg-card)", outline: "1px solid var(--accent)" } : undefined}>
                   <td style={cell}>{u.username}</td>
                   <td style={cell}>
                     {u.seeded === "x" ? "X" : u.seeded === "ca" ? "CA" : "—"}
@@ -452,19 +473,8 @@ export function AdminActivity() {
                         ? <span style={{ color: "var(--text-muted)" }}>terms {relTime(u.accepted_terms_at)}</span>
                         : <span style={{ color: "var(--error)" }}>never</span>}
                   </td>
-                  <td style={{ ...cell, fontFamily: "monospace", fontSize: "1.25em", letterSpacing: "2px", lineHeight: 1 }}>
-                    {u.strip.map((d) => {
-                      const active = d.w + d.a > 0;
-                      return (
-                        <span
-                          key={d.d}
-                          title={`${d.d}: ${d.w} writes, ${d.a} asks${d.v ? `, ${d.v} voice` : ""}${d.pre ? " (before activation)" : ""}`}
-                          style={{ color: d.pre ? "var(--border)" : active ? "var(--accent)" : "var(--text-muted)" }}
-                        >
-                          {d.pre ? "·" : active ? (d.v ? "◉" : "●") : "○"}
-                        </span>
-                      );
-                    })}
+                  <td style={{ ...cell, fontSize: "1em" }}>
+                    <ActivityStrip strip={u.strip} />
                   </td>
                   <td style={cell}>{u.active_days}/{u.days_since_activation}</td>
                   <td style={cell}>{u.writes}</td>
@@ -629,12 +639,15 @@ export function purgeLabel(job) {
 
 // The Users tab's Status cell. Payments on (#697): "Blocked" for an
 // account the admin blocked; "Held (spam)" for one the spam mark holds
-// (#713: not let in, Activate lets it in); "Inactive" is then one that has
-// not come back since payments went on (it is let in at its next visit).
+// (#713: not let in, Activate lets it in); "Waiting" for a new account
+// held for approval because the day's number of new accounts was reached
+// (Activate lets it in); "Inactive" is then one that has not come back
+// since payments went on (it is let in at its next visit).
 export function statusLabel(u, letInWithoutApproval) {
   if (u.approved) return "Active";
   if (letInWithoutApproval && u.blocked) return "Blocked";
   if (letInWithoutApproval && u.held_as_spam) return "Held (spam)";
+  if (letInWithoutApproval && u.waits_for_approval) return "Waiting";
   return "Inactive";
 }
 
@@ -651,9 +664,15 @@ export function isNewAccount(u, now = Date.now()) {
 
 function AdminPanel() {
   const [activeTab, setActiveTab] = useState("users");
+  // The account Admin -> Cohorts' timeline asked to see in Activity.
+  const [activityFocus, setActivityFocus] = useState(null);
   const userCtx = useUser();
-  const tabs = userCtx?.user?.payments_enabled
-    ? [...ADMIN_TABS, SUBSCRIPTIONS_TAB] : ADMIN_TABS;
+  const cohortsOn = !!userCtx?.user && "cohort" in userCtx.user;
+  const tabs = [
+    ...ADMIN_TABS,
+    ...(userCtx?.user?.payments_enabled ? [SUBSCRIPTIONS_TAB] : []),
+    ...(cohortsOn ? [COHORTS_TAB] : []),
+  ];
   // Payments on (#697): nobody waits for approval, and the Users tab's
   // switch blocks and unblocks.
   const letInWithoutApproval = !!userCtx?.user?.payments_enabled;
@@ -986,7 +1005,9 @@ function AdminPanel() {
       fetchUsers();
     } catch (err) {
       console.error(err);
-      setError("Error updating email.");
+      // The server says why: an account someone has signed in to, an
+      // address another account holds, an address that is not valid.
+      setError(err.response?.data?.error || "Error updating email.");
     }
   };
 
@@ -1116,7 +1137,6 @@ function AdminPanel() {
     if (c.timeline_cap != null) return xCheckLabel(c);
     const n = (v) => (v == null ? "?" : v.toLocaleString());
     const parts = [`${n(c.archived)} archived`];
-    if (c.archived_live != null) parts.push(`(${n(c.archived_live)} live)`);
     if (c.retweets != null) parts.push(`${n(c.retweets)} RT`);
     if (c.replies != null) parts.push(`${n(c.replies)} replies`);
     if (c.originals != null) parts.push(`${n(c.originals)} originals`);
@@ -1209,8 +1229,17 @@ function AdminPanel() {
       const reported = r.account_num_tweets != null && r.account_num_tweets !== r.archived
         ? `; account reports ${r.account_num_tweets.toLocaleString()} tweets`
         : "";
+      // With an API key (#712): the latest export first, then the newer
+      // tweets through the API, and how many requests that took.
+      const n = (v) => (v || 0).toLocaleString();
+      const sourceNote = r.source === "parquet" ? " (snapshot)"
+        : r.source === "export" ? ` (${n(r.from_export)} from the export only)`
+          : r.source === "export+api-v1"
+            ? ` (${n(r.from_export)} from the export${r.export_id ? "" : ": none available"}, ` +
+              `${n(r.from_api)} newer via the API in ${n(r.api_requests)} requests)`
+            : "";
       return `Done: ${(r.created || 0).toLocaleString()} nodes${archived} from @${r.handle}` +
-        `${r.source === "parquet" ? " (snapshot)" : ""}${rts}${reported}` +
+        `${sourceNote}${rts}${reported}` +
         `${r.skipped ? `, ${r.skipped} already imported` : ""}` +
         `${r.imported_tokens != null ? `, ~${r.imported_tokens.toLocaleString()} tokens` : ""}` +
         queuedNote + idNote;
@@ -1289,7 +1318,7 @@ function AdminPanel() {
         {tabs.map((t) => (
           <button
             key={t.key}
-            onClick={() => setActiveTab(t.key)}
+            onClick={() => { setActivityFocus(null); setActiveTab(t.key); }}
             style={adminBubbleStyle(activeTab === t.key)}
           >
             {t.label}
@@ -1304,9 +1333,17 @@ function AdminPanel() {
       </h1>
 
       {activeTab === "polls" && <AdminPolls />}
-      {activeTab === "activity" && <AdminActivity />}
+      {activeTab === "activity" && <AdminActivity key={activityFocus || ""} focus={activityFocus} />}
       {activeTab === "feedback" && <AdminFeedback />}
       {activeTab === "subscriptions" && <AdminSubscriptions />}
+      {activeTab === "cohorts" && (
+        <Suspense fallback={<div style={{ color: "var(--text-muted)" }}>Loading…</div>}>
+          <AdminCohorts onShowActivity={(username) => {
+            setActivityFocus(username);
+            setActiveTab("activity");
+          }} />
+        </Suspense>
+      )}
 
       {activeTab === "users" && (<>
       {/* Whitelist New User Section */}
@@ -1366,14 +1403,11 @@ function AdminPanel() {
 
       {error && <div style={{ color: "var(--error)" }}>{error}</div>}
       {signupEmail !== null && (
-        <label style={{ display: "block", margin: "8px 0", color: "var(--text-primary)" }}>
-          <input
-            type="checkbox"
-            checked={signupEmail}
-            onChange={(e) => changeSignupEmail(e.target.checked)}
-          />{" "}
-          Email me about new signups
-        </label>
+        <div style={{ margin: "8px 0", color: "var(--text-primary)" }}>
+          <Switch checked={signupEmail} onChange={(on) => changeSignupEmail(on)}>
+            Email me about new signups
+          </Switch>
+        </div>
       )}
       <table style={{ width: "100%", borderCollapse: "collapse", color: "var(--text-primary)" }}>
         <thead>
@@ -1483,6 +1517,14 @@ function AdminPanel() {
               </td>
               <td style={{ border: "1px solid var(--border)", padding: "8px", width: "140px", whiteSpace: "nowrap" }}>
                 ${(u.current_month_spending_usd || 0).toFixed(2)}
+                {u.spend_period_start && (
+                  <span
+                    title={`Counted against the limit in the paid period since ${new Date(u.spend_period_start).toLocaleDateString()}`}
+                    style={{ color: "var(--text-muted)", marginLeft: "6px", fontSize: "0.85em" }}
+                  >
+                    (period ${(u.spend_period_usd || 0).toFixed(2)})
+                  </span>
+                )}
                 {u.spend_blocked && (
                   <FaTimesCircle
                     title="Blocked this month"

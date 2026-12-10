@@ -940,3 +940,85 @@ A client over the bound gets a 429 with a calm message. To let a network
 in at once, delete its counters:
 `redis-cli --scan --pattern 'loore:send-limit:*:client:*' | xargs -r redis-cli del`
 (that clears every client's counters, not one network's).
+
+Sign-in emails also have two caps a day, counted for every address alike
+(with an account or without): per client, `SIGN_IN_EMAILS_PER_CLIENT_PER_DAY`
+(unset: 10), and for all clients together, `SIGN_IN_EMAILS_PER_DAY`
+(unset: 200; `send_limits.EMAILS_PER_CLIENT_PER_DAY`, `EMAILS_PER_DAY`).
+Over a cap an address without an account gets no email, while an
+account's sign-in email is always sent; the asker gets the usual "link
+sent" answer either way. When the cap for all is reached, Sentry gets one
+event a day ("… reached their cap of N a day. They came from M different
+clients …"). New people cannot sign up by email until the 24-hour window
+ends, so when that event arrives, look at whether the sign-ups are real;
+if they are, raise the setting and restart the web service, or let them
+in at once by deleting the counters:
+`redis-cli --scan --pattern 'loore:send-limit:sign-in:all-emails*' | xargs -r redis-cli del`
+(and `'loore:send-limit:sign-in:client-emails:*'` for the per-client
+ones). Raise `SIGN_IN_EMAILS_PER_DAY` beforehand for a day that may bring
+more sign-ups (a launch, a post that spreads), and
+`SIGN_IN_EMAILS_PER_CLIENT_PER_DAY` for a workshop on one network: with
+the default, the eleventh new person on one network that day gets no
+email and no message saying so.
+
+A group on one network also meets the web server's own request limits
+per address (`configs/nginx.txt`, the `limit_req` lines): sign-in routes
+allow 60 requests at once and then one every 3 seconds (an X sign-in is
+4 requests), and `/api/` allows 200 at once and then 10 a second (opening
+the app is 6 to 12). About 25 people opening the app in the same moment
+on one network can reach the `/api/` limit; some first page loads then
+fail and work on reload. Before such an event, raise `burst` on those
+lines and deploy.
+
+The sign-in email is handed to the mail relay after the answer has gone
+out (`routes/auth._send_after_answer`), so how long the answer takes
+does not depend on whether an email was sent. A relay failure shows in
+the log as "Error in magic link send", as before.
+
+## A dependency advisory email arrived: what to do
+
+Once a day the server looks every package of
+`backend/requirements.lock.txt` up in the OSV advisory database
+(`backend/utils/dependency_check.py`). It emails `SPEND_ALERT_EMAIL` when
+the findings change (a new advisory, or one gone), and once a week while
+any remain. Each finding names the package, the installed version, the
+advisories with links, the release that fixes them when OSV lists one, and
+the command that updates the package.
+
+The findings are not published on GitHub on purpose: until the fix is
+deployed, keep the advisory out of issues, pull request text and commit
+messages.
+
+1. In a checkout of `main`, on a new branch, for each package the email
+   names:
+
+   ```bash
+   scripts/refresh_dependency_lock.sh --now NAME
+   ```
+
+   It moves that package alone to its newest release, without the 7-day
+   wait, keeps every other package at its version, and records the
+   package in `backend/requirements.cooldown-exceptions.txt` so the next
+   monthly refresh keeps the release. When the email says the range in
+   `backend/requirements.txt` does not allow the fixed release, change
+   that range first, then run the command.
+2. Commit the requirements file (if it changed), both lock files and the
+   exceptions file, push, and open a pull request. A plain title is
+   enough ("Update NAME to X.Y"); it need not say why.
+3. CI runs the backend tests on the branch. Merge it: the push to `main`
+   deploys, and `deploy.sh` installs the new lock.
+4. After the deploy, from the project directory on the server, with the
+   app's environment:
+
+   ```bash
+   flask dependency-check
+   ```
+
+   It looks the deployed lock up at once and prints what it finds,
+   without sending an email. The next daily run (04:13 UTC) sends the
+   email saying the finding is gone.
+
+When OSV lists no fixed release yet, there is nothing to update; the
+weekly reminder comes until a fix is released or the package is replaced.
+`DEPENDENCY_CHECK_ENABLED=false` in the server's environment, then a
+restart of the Celery workers, turns the daily check off.

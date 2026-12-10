@@ -190,9 +190,12 @@ def holds_other_material(user_id):
     from backend.models import Node, UserArtifact, UserProfile, UserTodo
     from backend.utils.prefill_bundle_load import (
         ARTIFACT_KINDS, PERSON_MADE, account_node_exists)
+    from backend.utils.cohort import made_ahead_node_ids
     from backend.utils.privacy import PREFILL_PROVENANCES
+    # A first letters' reflection made ahead is Loore's, not theirs.
+    made_ahead = sorted(made_ahead_node_ids(user_id)) or [-1]
     if account_node_exists(
-            user_id, Node.deleted_at.is_(None),
+            user_id, Node.deleted_at.is_(None), Node.id.notin_(made_ahead),
             or_(func.coalesce(Node.origin, "") != "twitter",
                 func.coalesce(Node.provenance, "").notin_(PREFILL_PROVENANCES),
                 Node.source_key.is_(None), Node.node_type != "user")):
@@ -431,11 +434,14 @@ def run_export(storage, *, dry_run=False, only=None, limit=None, force=False,
     from backend.extensions import db
     from backend.models import User
     from backend.utils import prefill_bundles as pb
-    from backend.utils.encryption import is_encryption_enabled
-    if is_encryption_enabled():
-        sys.exit("Content is encrypted here: export runs only on the lab, "
-                 "where the pre-filled material is stored unencrypted. "
-                 "Exporting here would decrypt users' writing.")
+    from backend.utils.encryption import reads_decrypt
+    if reads_decrypt():
+        # Also with encryption off and a key name set: what was stored
+        # encrypted earlier is decrypted on read there.
+        sys.exit("Content is encrypted here, or a key name is set: export "
+                 "runs only on the lab, where the pre-filled material is "
+                 "stored unencrypted and no key name is set. Exporting "
+                 "here would decrypt users' writing.")
     snapshot = (check_archive_snapshot(archive_snapshot)
                 if not dry_run or archive_snapshot else None)
     excluded = pb.excluded_x_ids(storage)

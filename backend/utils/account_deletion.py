@@ -49,6 +49,7 @@ import time
 from collections import Counter
 from datetime import datetime, timedelta
 
+from flask import jsonify, session
 from itsdangerous import BadSignature, SignatureExpired
 from sqlalchemy import func, null, or_
 
@@ -102,16 +103,67 @@ def format_day(value):
 
 def session_user(user_id):
     """flask-login's user loader: the account behind a session or a
-    remember cookie, or None. A deleted account in its grace period is
-    signed out everywhere at once this way; signing in again offers a
-    restore (routes/auth.py)."""
-    try:
-        user = db.session.get(User, int(user_id))
-    except (TypeError, ValueError):
-        return None
+    remember cookie, or None. *user_id* is "<id>.<token>", or the bare id
+    of a sign-in from before A.153 (utils/session_tokens: refused once
+    the account's token changed; a bare id is upgraded). A deleted
+    account in its grace period is signed out everywhere at once this
+    way; signing in again offers a restore (routes/auth.py)."""
+    from backend.utils import session_tokens
+    user = session_tokens.user_for(user_id)
     if user is None or user.deleted_at is not None:
         return None
+    session_tokens.keep_cookies_current(user_id, user)
     return user
+
+
+# The 401 of a sign-in whose account was deleted (#777).
+DELETED_ACCOUNT_CODE = "account_deleted"
+
+
+def refused_sign_in():
+    """When this request's sign-in stopped working because its account
+    was deleted: the fields the 401 adds, else None.
+
+    A deleted account loads as nobody (``session_user``), so its sessions
+    get the 401 of a request without a sign-in. The iPhone keeps audio it
+    has not sent yet under the account it was recorded under, and this
+    tells it until when (#777): ``delete_on`` while the deletion waits
+    and a sign-in can still restore the account; ``restorable`` false
+    once the deletion has started, or the account is gone.
+
+    Read after flask-login has tried the session and the remember cookie:
+    either leaves the value it carried in ``session["_user_id"]``. Both
+    cookies are signed by this server and already carry that id, so the
+    answer adds only whether and when the account is deleted. Only for a
+    sign-in that would still be the account's (its token current; a bare
+    id while those are accepted, utils/session_tokens): one ended by Sign
+    out everywhere gets the plain 401. Ids and a date only.
+    """
+    from backend.utils import session_tokens
+    value = session.get("_user_id")
+    parsed = session_tokens.parse(value)
+    if parsed is None:
+        return None
+    user_id = parsed[0]
+    user = db.session.get(User, user_id)
+    if user is not None and user.deleted_at is None:
+        return None
+    if user is not None and session_tokens.user_for(value) is None:
+        return None
+    from backend.utils.timefmt import iso_utc
+    job = deletion_job(user_id) if user is not None else None
+    return {
+        "code": DELETED_ACCOUNT_CODE,
+        "user_id": user_id,
+        "delete_on": iso_utc(job.scheduled_for) if job else None,
+        "restorable": user is not None and not _deletion_started(user_id),
+    }
+
+
+def unauthorized_answer():
+    """flask-login's 401 for an /api request without a working sign-in
+    (backend/__init__.py), with ``refused_sign_in`` when it applies."""
+    return jsonify({"error": "Unauthorized", **(refused_sign_in() or {})}), 401
 
 
 # ── Who may be deleted ──────────────────────────────────────────────────
@@ -403,7 +455,13 @@ def restore_account(user):
     cancel is a conditional update on the job's status, so a restore and
     the beat's claim have one winner. If the deletion replaced a "Delete
     all my content", the writing that request hid is shown again too
-    (restoring cancels both)."""
+    (restoring cancels both).
+
+    The sign-ins the account had before its deletion stay ended: its
+    session token is replaced (utils/session_tokens), so only the browser
+    that restores it, which signs in afterwards, is signed in. An admin's
+    Undo (``undo_admin_deletion``) puts the account back as it was,
+    sign-ins included."""
     if user.deleted_at is None:
         return True
     # A "Delete all my content" this deletion replaced is cancelled with
@@ -416,6 +474,8 @@ def restore_account(user):
         db.session.rollback()
         return False
     user.deleted_at = None
+    from backend.utils.session_tokens import rotate
+    rotate(user, commit=False)
     # An "alpha" account that was waiting to be deleted when the alpha free
     # month was given gets the same month now (#438).
     from backend.utils.subscriptions import convert_if_alpha
@@ -509,13 +569,15 @@ def deletion_job(user_id):
 
 def restore_offer(user):
     """What the restore page shows for a deleted account in its grace
-    period: the username, when it is deleted, and whether it can still
-    be restored."""
+    period: the username and id, when it is deleted, and whether it can
+    still be restored."""
     from backend.models import UserDataPurgeHidden
     from backend.utils.timefmt import iso_utc
     job = deletion_job(user.id)
     return {
         "username": user.username,
+        # The iPhone keeps unsent audio under the account id (#777).
+        "user_id": user.id,
         "delete_on": iso_utc(job.scheduled_for) if job else None,
         "restorable": not _deletion_started(user.id),
         # The deletion replaced a "Delete all my content" whose writing is
@@ -701,6 +763,28 @@ def delete_identity(user_id, *, notify=True, reserve_handles=True):
          Invite.target_x_id: None},
         synchronize_session=False)
 
+    # First letters (experiment): an invitation is the founder's record
+    # (states and his letter); it stays, without the account, closed
+    # first so that nobody ever accepts it again. A cohort whose founder
+    # deletes the account stays without its owner.
+    from backend.models import Cohort, CohortInvitation
+    from backend.utils.cohort import close_for_deleted_account
+    # Its reading record goes with the account it was made for or bound
+    # to (utils/letter_tracking).
+    from backend.utils.letter_tracking import delete_for_account
+    counts["letter_event"] += delete_for_account(U, user.twitter_id)
+    counts["cohort_invitation.closed"] += close_for_deleted_account(
+        U, now, x_id=user.twitter_id)
+    counts["cohort_invitation.user_id"] += CohortInvitation.query.filter(
+        CohortInvitation.user_id == U).update(
+        {CohortInvitation.user_id: None,
+         CohortInvitation.reflection_node_id: None,
+         CohortInvitation.reflection_reply_node_id: None},
+        synchronize_session=False)
+    counts["cohort.owner_user_id"] += Cohort.query.filter(
+        Cohort.owner_user_id == U).update(
+        {Cohort.owner_user_id: None}, synchronize_session=False)
+
     handles = {(user.username or "").lower()}
     handles.update(h for (h,) in db.session.query(
         UsernameHistory.old_username).filter(UsernameHistory.user_id == U))
@@ -731,7 +815,7 @@ def delete_identity(user_id, *, notify=True, reserve_handles=True):
             from backend.utils import public_cache
             paths = {"/sitemap.xml"}
             for h in handles:
-                paths.update({f"/@{h}", f"/@{h}/feed.xml"})
+                paths.update(public_cache.handle_paths(h))
             public_cache.invalidate(*paths)
         except Exception as e:  # noqa: BLE001 - the TTL bounds it
             logger.warning("account deletion of user %s: public page cache "

@@ -80,13 +80,17 @@ from backend.extensions import db
 from backend.models import (
     HIDDEN_ROW_TABLES, APICostLog, ArtifactView, Draft, ExternalAccount,
     ExternalDigestBatchJob, ExternalItem, ExternalItemEmbedding, FeedPick,
-    FeedRender, Node, NodeContextArtifact, NodeEmbedding, NodeTranscriptChunk,
+    FeedRender, FirstMessageDraft, LetterDraft, NewsRender, Node,
+    NodeContextArtifact,
+    NodeEmbedding,
+    NodeTranscriptChunk,
     NodeVersion, PollDraftBatchJob, PollResponse, PrefillBundleLoad,
     PrefillBundleNodeMap, ProfileBatchJob,
     ProfileBlockedRange, RecentContextBatchJob, ReferenceAction, ShareDraft, TTSChunk, Thread,
     User, UserArtifact, UserDataPurge, UserDataPurgeHidden, UserFeedback,
     UserNotification, UserProfile, UserPrompt, UserRecentContext, UserTodo,
 )
+from backend.utils import tool_record
 from backend.utils.hidden_rows import (
     hidden_ids, including_hidden_rows, item_read_at,
 )
@@ -836,7 +840,8 @@ def _node_batch_entries(plan=None, job_id=None):
                 *conds, Node.llm_task_status.in_(IN_FLIGHT_STATUSES),
                 Node.tool_calls_meta.like('%"_batch"%')):
             try:
-                entries = json.loads(meta) or []
+                # The column as selected is the stored value.
+                entries = json.loads(tool_record.read(meta)) or []
             except (TypeError, ValueError):
                 continue
             for m in entries:
@@ -845,6 +850,22 @@ def _node_batch_entries(plan=None, job_id=None):
                         and m.get("batch_id")):
                     out.append(m)
     return out
+
+
+def _letter_batches(user_id):
+    """The user's first-letter drafts still waiting for their batch
+    (utils/letter_drafts; one request each, on Anthropic)."""
+    return LetterDraft.query.filter(LetterDraft.user_id == user_id,
+                                    LetterDraft.batch_id.isnot(None)).all()
+
+
+def _letter_intentions_runs(user_id):
+    """The user's first-letter drafts whose intentions run has batches
+    out (utils/intentions_windows: its windows or its merge)."""
+    from backend.utils import intentions_windows
+    return [d for d in LetterDraft.query.filter(
+        LetterDraft.user_id == user_id).all()
+        if intentions_windows.batch_count(d)]
 
 
 def _strip_batch_jobs(model, belongs, dry_run, now, counts, key):
@@ -918,6 +939,12 @@ def _stop_in_flight(user_id, dry_run, plan, scope):
     counts["celery_tasks_revoked"] = len(task_ids)
     node_batches = _node_batch_entries(plan)
     counts["provider_batches_cancelled"] += len(node_batches)
+    letter_drafts = _letter_batches(user_id)
+    counts["provider_batches_cancelled"] += len(letter_drafts)
+    from backend.utils import intentions_windows
+    intentions_runs = _letter_intentions_runs(user_id)
+    counts["provider_batches_cancelled"] += sum(
+        intentions_windows.batch_count(d) for d in intentions_runs)
     response_ids = {r for (r,) in db.session.query(PollResponse.id).filter(
         scope.rows(PollResponse))}
 
@@ -958,6 +985,20 @@ def _stop_in_flight(user_id, dry_run, plan, scope):
             entry.get("provider") or "anthropic", entry["batch_id"],
             anthropic_batch_deletion.PURGE_SOURCE,
             key_type=entry.get("key_type") or "chat")
+    # A first letter's draft whose batch is still out: cancelled and
+    # registered as a Read's; the draft forgets it (the purge deletes
+    # the draft, and the sweep then deletes the batch).
+    for draft in letter_drafts:
+        _cancel_provider_batch("anthropic", draft.batch_id)
+        anthropic_batch_deletion.register(
+            "anthropic", draft.batch_id,
+            anthropic_batch_deletion.PURGE_SOURCE)
+        draft.batch_id = None
+        draft.state = "failed"
+    # A draft's intentions run with batches out: cancelled and dropped the
+    # same way (an OpenAI batch's files deleted); the step forgets them.
+    for draft in intentions_runs:
+        intentions_windows.withdraw(draft)
 
     lock_busy = False
     # The pipelines whose collectors save per-user results under a lock.
@@ -1029,6 +1070,13 @@ _USER_TABLES = (
     # deleting it is a separate command (docs/PREFILL-BUNDLES.md).
     (PrefillBundleNodeMap, "prefill_bundle_node_map"),
     (PrefillBundleLoad, "prefill_bundle_load"),
+    # First letters' letter screen: the drafts made from the account's
+    # public writing (the invitation itself is the founder's record and
+    # stays, account_deletion.delete_identity).
+    (LetterDraft, "letter_draft"),
+    # Its first reflection's first message, drafted for the founder from
+    # the account's profile (utils/first_reflection).
+    (FirstMessageDraft, "first_message_draft"),
 )
 
 # Columns of other users' rows that point at a deleted node and are set
@@ -1093,6 +1141,7 @@ def _count_user_data(user_id, plan, scope):
             FeedPick.node_id.in_(owned_ids), scope.rows(FeedPick),
             FeedPick.external_item_id.in_(item_ids))),
         "feed_render": _count(FeedRender, FeedRender.node_id.in_(owned_ids)),
+        "news_render": _count(NewsRender, NewsRender.node_id.in_(owned_ids)),
         "reference_action": _count(ReferenceAction, or_(
             ReferenceAction.node_id.in_(owned_ids),
             scope.rows(ReferenceAction),
@@ -1115,6 +1164,9 @@ def _count_user_data(user_id, plan, scope):
         c[key] = _count(model, scope.rows(model))
 
     user = db.session.get(User, U)
+    from backend.utils.cohort import reflection_texts_count
+    c["cohort_invitation.first_message"] = reflection_texts_count(
+        U, user.twitter_id if user else None)
     dirs, extra_files = _scope_files(scope, user)
     files = _files_in(_node_dirs(plan, plan.parents) + dirs)
     files |= {f for f in extra_files if os.path.lexists(f)}
@@ -1162,6 +1214,7 @@ def _delete_node_rows_dependents(ids, counts):
             (Thread, Thread.root_node_id, "thread"),
             (FeedPick, FeedPick.node_id, "feed_pick"),
             (FeedRender, FeedRender.node_id, "feed_render"),
+            (NewsRender, NewsRender.node_id, "news_render"),
             (ReferenceAction, ReferenceAction.node_id, "reference_action"),
     ):
         counts[key] += _delete(model, col.in_(ids))
@@ -1175,10 +1228,14 @@ def _clear_references_to(ids, plan, counts):
     through the embedding sweep)."""
     scope = plan.scope
     for model, col, key in _REF_COLUMNS:
+        values = {col: None, model.updated_at: model.updated_at}
+        if col is Draft.node_id:
+            # An edit draft's copy of the entry's text (#799) goes with
+            # the entry.
+            values[Draft.base_content] = None
         counts[key] += model.query.filter(
             col.in_(ids), scope.other_rows(model),
-        ).update({col: None, model.updated_at: model.updated_at},
-                 synchronize_session=False)
+        ).update(values, synchronize_session=False)
         # The user's own rows written since the first step of the round.
         table_key = "draft" if model is Draft else "share_draft"
         counts[table_key] += _delete(model, col.in_(ids), scope.rows(model))
@@ -1380,6 +1437,13 @@ def _purge_round(user, plan, counts, heartbeat):
         if model is ExternalAccount:
             continue
         counts[key] += _delete(model, scope.rows(model))
+    # First letters: the reflection's first message and the question it
+    # asks, kept on the founder's invitation, hold the person's
+    # information too (Peter, 2026-12-07); the thread made ahead went with
+    # the nodes above.
+    from backend.utils.cohort import forget_reflection_texts
+    counts["cohort_invitation.first_message"] += forget_reflection_texts(
+        user.id, user.twitter_id)
     db.session.commit()
     _beat(heartbeat)
 
@@ -1783,6 +1847,11 @@ def cancel_batches_read_before(user_id, job_id, cutoff):
             if _cancel_provider_batch(entry.get("provider") or "anthropic",
                                       entry["batch_id"],
                                       entry.get("key_type") or "chat") is None:
+                cancelled += 1
+        # A first letter's draft waiting for its batch: cancelled the same
+        # way; the beat still collects what ran (and logs its cost).
+        for draft in _letter_batches(user_id):
+            if _cancel_provider_batch("anthropic", draft.batch_id) is None:
                 cancelled += 1
     if cancelled:
         logger.info("content deletion of user %s: %d provider batch(es) "

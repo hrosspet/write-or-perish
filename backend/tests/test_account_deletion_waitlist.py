@@ -34,6 +34,7 @@ import flask_login as _real_flask_login  # noqa: E402
 from backend.extensions import db as _db  # noqa: E402
 from backend.models import User, UserDataPurge  # noqa: E402
 import backend.models as _real_backend_models  # noqa: E402
+from backend.tests.session_ids import account_id  # noqa: E402
 
 FRONTEND_URL = "https://loore.test"
 CONFIRM_SUBJECT = "Confirm the deletion of your Loore account"
@@ -132,7 +133,7 @@ def _anonymous(app):
 
 def _session_user_id(client):
     with client.session_transaction() as sess:
-        return sess.get("_user_id")
+        return account_id(sess.get("_user_id"))
 
 
 def _link_token(mails, subject, path):
@@ -142,7 +143,7 @@ def _link_token(mails, subject, path):
 
 def _sign_in_by_link(client, mails, email):
     """The magic-link sign-in a deleted account makes to be offered a restore."""
-    assert client.post("/auth/magic-link/send", json={"email": email}).status_code == 200
+    assert client.post("/auth/magic-link/send", buffered=True, json={"email": email}).status_code == 200
     token = _link_token(mails, SIGN_IN_SUBJECT, "/auth/magic-link/verify")
     r = client.get(f"/auth/magic-link/verify?token={token}")
     assert r.status_code == 302

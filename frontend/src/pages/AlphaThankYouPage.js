@@ -6,6 +6,8 @@ import api from "../api";
 import PrefillConsentCard from "../components/PrefillConsentCard";
 import { emailState } from "../utils/emailState";
 import DeleteAccountDialog from "../components/DeleteAccountDialog";
+import { forgetCohortOnSignOut } from "../utils/cohort";
+import InvitationForSomeoneElse from "../components/cohort/InvitationForSomeoneElse";
 
 export default function AlphaThankYouPage() {
   const { user, setUser, loading: userLoading } = useUser();
@@ -116,11 +118,16 @@ export default function AlphaThankYouPage() {
           lineHeight: 1.8, color: "var(--text-secondary)", maxWidth: 480,
           marginBottom: "3rem",
         }}>
-          Thank you for signing up for the Loore Alpha. We're letting people in
+          Thank you for signing up for the Loore Beta. We're letting people in
           gradually — to keep things intimate and to give each person the attention
           they deserve as they begin.
         </p>
       </Fade>
+
+      {/* The first cohort: sent here from a letter written for someone
+          else. Said once, over the page; no card on the page itself
+          (Peter, 2026-12-07). */}
+      <InvitationForSomeoneElse />
 
       {/* Email form for users without email */}
       {showForm && (
@@ -398,7 +405,8 @@ function AccountNotActive({ user }) {
             Manage or cancel your subscription
           </button>
         )}
-        <a href={`${process.env.REACT_APP_BACKEND_URL || ""}/auth/logout`} style={action}>
+        <a href={`${process.env.REACT_APP_BACKEND_URL || ""}/auth/logout`} style={action}
+          onClick={forgetCohortOnSignOut}>
           Sign out
         </a>
       </div>

@@ -913,6 +913,7 @@ def test_the_seeder_builds_for_a_content_deletion_not_an_account_deletion(
     monkeypatch.setattr(profile_windows, "wants_window_build", lambda u: False)
     monkeypatch.setattr(pb, "_build_next_profile_request",
                         lambda user, **k: built.append(user.id) or {
+                            "request": {"custom_id": f"c{user.id}"},
                             "meta": {"user_id": user.id}})
     monkeypatch.setattr(pb, "_submit_requests",
                         lambda reqs, keys: len(reqs))

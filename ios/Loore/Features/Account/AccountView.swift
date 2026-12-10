@@ -4,8 +4,8 @@ import SwiftUI
 /// pasted confirmation link), X, plan, the settings that save on change,
 /// Voice (M3), "Delete my account" (#269), the app version and, in Debug
 /// builds, the hidden environment switcher (long-press the version line).
-/// `anchor` is the web hash (`email`, `x`, `model`, `references`, `tweets`, `craft`,
-/// `delete-account`).
+/// `anchor` is the web hash (`email`, `x`, `model`, `glean`, `references`, `tweets`,
+/// `craft`, `delete-account`).
 struct AccountView: View {
     var anchor: String?
 
@@ -16,6 +16,12 @@ struct AccountView: View {
     @State private var showEnvironmentSwitcher = false
     @State private var connectingX = false
     @State private var pastingConfirmation = false
+
+    /// `model`: a model to show instead of a new one (tests draw a failed save).
+    init(anchor: String? = nil, model: AccountModel? = nil) {
+        self.anchor = anchor
+        _model = State(initialValue: model)
+    }
 
     static var versionText: String {
         let info = Bundle.main.infoDictionary
@@ -154,18 +160,22 @@ private struct AccountForm: View {
             selectRow("Default privacy", field: "default_privacy_level", helper: "Default visibility for new entries.",
                       options: [("private", "Private"), ("public", "Public")],
                       value: user.defaultPrivacyLevel.rawString) { .string($0) }
-            if user.externalContentAvailable {
-                AccountRow(label: "External references") {
-                    onOffSelect(field: "external_content_enabled", isOn: user.externalContentEnabled, onTitle: "On (experimental)")
-                    externalHelper
+            if model.showsGlean {
+                Group {
+                    if let choices = model.gleanSourceChoices {
+                        gleanPanel(choices)
+                    } else {
+                        gleanRow
+                    }
                 }
-                .id("references")
+                .id("glean")
             }
-            if user.shareV1Available {
-                AccountRow(label: "Public sharing",
-                           helper: "The public side of Loore: publish shares to your public page and the Commons, and respond in public threads. Experimental.") {
-                    onOffSelect(field: "public_sharing_enabled", isOn: user.publicSharingEnabled, onTitle: "On (experimental)")
-                }
+            if model.shows(.externalReferences) {
+                switchRow(.externalReferences) { externalHelper }
+                    .id("references")
+            }
+            if model.shows(.publicSharing) {
+                switchRow(.publicSharing)
             }
             selectRow("Default AI usage", field: "default_ai_usage", helper: "Controls how AI can use your new entries by default.",
                       options: [("none", "None"), ("chat", "Chat"), ("train", "Train")],
@@ -174,11 +184,8 @@ private struct AccountForm: View {
             if model.showsTweetSeed {
                 tweetSeedRow.id("tweets")
             }
-            AccountRow(labelView: AnyView(HStack(spacing: 6) { CraftIcon(size: 13); Text("Craft mode") }),
-                       helper: "Shows extra controls for people who want to steer the details: privacy and AI usage on each entry, the auto-generate switch and model picker on threads, audio upload, prompt editing and data export. Off is the simpler Loore. Menu items and controls added by craft mode carry the sliders icon.") {
-                onOffSelect(field: "craft_mode", isOn: app.capabilities.craftMode, onTitle: "On")
-            }
-            .id("craft")
+            switchRow(.craftMode)
+                .id("craft")
             AccountRow(label: "AI Preferences", helper: "Tone, style, boundaries. Updated automatically during Voice sessions.") {
                 Button { app.open(.artifacts(kind: "ai_preferences")) } label: {
                     HStack {
@@ -278,11 +285,17 @@ private struct AccountForm: View {
             FlowLayout(spacing: 4, lineSpacing: 2) {
                 Text(model.xHelper)
                 if model.showsDisconnectX {
-                    inlineAction("Disconnect X") { Task { await model.disconnectX() } }
+                    inlineAction("Disconnect X") { Task { await model.startDisconnectX() } }
                         .disabled(model.xSaving)
+                        .accessibilityIdentifier("account.disconnectX")
                 }
             }
             .helperStyle()
+        }
+        .looreDialog(isPresented: $model.disconnectXAsked) {
+            DisconnectXDialog(busy: model.xSaving,
+                              onChoose: { end in Task { await model.disconnectX(endBookmarkSync: end) } },
+                              onCancel: { model.disconnectXAsked = false })
         }
     }
 
@@ -302,6 +315,134 @@ private struct AccountForm: View {
                         placeholder: "Not answered yet")
                 .accessibilityLabel("Start from your tweets")
                 .accessibilityIdentifier("account.tweetSeed")
+        }
+    }
+
+    /// Glean (#435, web AccountPage "Glean"): the user's own switch, for accounts
+    /// inside Glean's rollout gate. Off, the app shows no Glean card, button or menu
+    /// entry and no "What Glean reads". It saves on change and says why a save
+    /// failed, as the source switches do; the label sits beside the switch.
+    private func gleanSwitch(inPanel: Bool) -> some View {
+        SettingSwitch(isOn: { model.gleanOn }, disabled: model.gleanSaving, identifier: "account.glean",
+                      inPanel: inPanel, set: { on in Task { await model.saveGlean(on: on) } }) {
+            Text("Glean")
+        }
+    }
+
+    private var gleanMessage: AccountModel.Message? {
+        model.gleanError.map { AccountModel.Message(kind: .error, text: $0) }
+    }
+
+    /// Glean without its source list (Glean off, or an account outside the sources
+    /// experiment): a plain row, like the other switches.
+    private var gleanRow: some View {
+        AccountRow(helper: AccountModel.gleanHelper, message: gleanMessage) {
+            gleanSwitch(inPanel: false)
+        }
+    }
+
+    /// Glean with "What Glean reads" (Peter, 2026-12-04, as on the web's Account
+    /// page): one setting in two parts, so both stand in one panel with the look of
+    /// the screen's input boxes. The Glean row, its failed-save line and helper; a
+    /// hairline across the panel with the caption "What Glean reads" at its left
+    /// end; then the source rows and their failed-save line. The panel's inner
+    /// inset is the one every switch outside it keeps on its right, so all the
+    /// switches stand in one column.
+    private func gleanPanel(_ choices: [GleanSourceChoice]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            gleanSwitch(inPanel: true)
+            if let gleanMessage {
+                AccountMessageLine(message: gleanMessage)
+            }
+            Text(AccountModel.gleanHelper).helperStyle()
+            HStack(spacing: 8) {
+                Text("What Glean reads")
+                    .font(LooreFont.sans(12.5, .regular))
+                    .foregroundStyle(LooreColor.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                    .accessibilityIdentifier("account.gleanSources")
+                Rectangle()
+                    .fill(LooreColor.border)
+                    .frame(height: 1)
+                    .accessibilityHidden(true)
+            }
+            .padding(.top, 10)
+            .padding(.bottom, 4)
+            gleanSourceList(choices)
+            if let error = model.gleanSourcesError {
+                AccountMessageLine(message: AccountModel.Message(kind: .error, text: error))
+            }
+        }
+        .padding(.horizontal, AccountLayout.panelInset)
+        .padding(.vertical, 12)
+        .background(LooreColor.bgInput, in: RoundedRectangle(cornerRadius: LooreRadius.control))
+        .overlay(RoundedRectangle(cornerRadius: LooreRadius.control).strokeBorder(LooreColor.border))
+        .accessibilityElement(children: .contain)
+        .padding(.bottom, 20)
+    }
+
+    /// An on/off setting other than Glean (External references, Public sharing,
+    /// Craft mode): the Glean row's layout, with the setting's failed-save line under
+    /// the switch, then `footer` and the web's helper text.
+    private func switchRow<Footer: View>(_ setting: AccountModel.Switch,
+                                         @ViewBuilder footer: @escaping () -> Footer) -> some View {
+        AccountRow(helper: setting.helper,
+                   message: model.switchError(setting).map { AccountModel.Message(kind: .error, text: $0) }) {
+            SettingSwitch(isOn: { model.isOn(setting) }, disabled: model.isSaving(setting.field),
+                          identifier: setting.identifier,
+                          set: { on in Task { await model.saveSwitch(setting, on: on) } }) {
+                HStack(spacing: 6) {
+                    if setting == .craftMode { CraftIcon(size: 13) }
+                    Text(setting.name)
+                }
+            }
+        } footer: {
+            footer()
+        }
+    }
+
+    private func switchRow(_ setting: AccountModel.Switch) -> some View {
+        switchRow(setting) { EmptyView() }
+    }
+
+    /// "What Glean reads" (NEWS_GLEAN_V1, web AccountPage), inside the Glean panel:
+    /// a switch per source, each with what it is. Off, a source is absent from every
+    /// Glean menu. One Loore cannot offer yet is dimmed, with the server's reason.
+    /// The last one on stays on while Glean is on (the server refuses an empty
+    /// list); its line, under it, points to the Glean switch above.
+    private func gleanSourceList(_ choices: [GleanSourceChoice]) -> some View {
+        let saving = model.gleanSaving
+        return VStack(alignment: .leading, spacing: 10) {
+            ForEach(choices, id: \.key) { choice in
+                let last = model.isLastGleanSource(choice)
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(isOn: Binding(get: { choice.ticked }, set: { on in
+                        guard on != choice.ticked else { return }
+                        Task { await model.saveGleanSources(switching: choice.key, on: on) }
+                    })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(choice.name)
+                                .font(LooreFont.sans(15.2, .light))
+                                .foregroundStyle(choice.available ? LooreColor.textPrimary : LooreColor.textMuted)
+                            if let about = GleanSources.about[choice.key] {
+                                Text(about).helperStyle()
+                            }
+                        }
+                    }
+                    .toggleStyle(.loorePill)
+                    .disabled(!choice.available || saving || last)
+                    .opacity(choice.available ? 1 : 0.5)
+                    .accessibilityHint(last ? AccountModel.lastGleanSourceHint : "")
+                    .accessibilityIdentifier("account.gleanSource.\(choice.key)")
+                    if let note = choice.note {
+                        Text(note).helperStyle()
+                    }
+                    if last {
+                        Text(AccountModel.lastGleanSourceHint).helperStyle()
+                    }
+                }
+            }
         }
     }
 
@@ -326,13 +467,6 @@ private struct AccountForm: View {
         }
     }
 
-    private func onOffSelect(field: String, isOn: Bool, onTitle: String) -> some View {
-        SelectField(options: [(false, "Off"), (true, onTitle)], selection: Binding(get: { isOn }, set: { new in
-            guard new != isOn else { return }
-            Task { await model.saveField(field, .bool(new)) }
-        }), disabled: model.isSaving(field))
-    }
-
     private func inlineAction(_ title: String, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
             .buttonStyle(.plain)
@@ -341,10 +475,94 @@ private struct AccountForm: View {
     }
 }
 
+/// Disconnect X's question for an account whose X bookmarks also sync to Loore
+/// (web `DisconnectXDialog`, #494): that connection is separate and Loore can't
+/// know whether it should end too, so both choices are shown, stopping the sync
+/// first in the accent colour. `onChoose(endBookmarkSync)` disconnects; the X row
+/// says what happened. Cancel and a tap outside change nothing.
+struct DisconnectXDialog: View {
+    let busy: Bool
+    let onChoose: (Bool) -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        LooreDialogCard(title: "Disconnect X?") {
+            DialogBodyText(text: "Sign in with X will no longer open this account. You sign in with email.")
+            DialogBodyText(text: "Your X bookmarks also sync to Loore. Stop that too? Bookmarks already in Loore stay either way.")
+            VStack(spacing: 8) {
+                ChoiceButton(title: busy ? "One moment…" : "Disconnect X and stop bookmark sync",
+                             subtitle: "Loore removes all its access on X.", tone: .accent) { onChoose(true) }
+                    .disabled(busy)
+                    .opacity(busy ? 0.45 : 1)
+                    .accessibilityIdentifier("disconnectX.stopSync")
+                ChoiceButton(title: "Disconnect X, keep bookmark sync",
+                             subtitle: "New bookmarks keep arriving every night, so X still lists Loore as an app with access to your account.",
+                             tone: .primary) { onChoose(false) }
+                    .disabled(busy)
+                    .opacity(busy ? 0.45 : 1)
+                    .accessibilityIdentifier("disconnectX.keepSync")
+                ChoiceButton(title: "Cancel", action: onCancel)
+                    .accessibilityIdentifier("disconnectX.cancel")
+            }
+        }
+    }
+}
+
+private enum AccountLayout {
+    /// The Glean panel's inner inset (the select fields' 14 pt). Every switch
+    /// outside the panel keeps the same space on its right, so the switches inside
+    /// and outside stand in one column (under the selects' chevrons).
+    static let panelInset: CGFloat = 14
+}
+
+/// The switch of an on/off setting on this screen (Glean, External references,
+/// Public sharing, Craft mode): the setting's name in the row-label style on the
+/// left, the pill switch (`LoorePillToggleStyle`, as "What Glean reads") on the
+/// right, `AccountLayout.panelInset` in from the edge outside the Glean panel, so
+/// every switch sits in one column. The name wraps at large text sizes; the switch
+/// keeps its size. VoiceOver reads the name and "On" / "Off". The switch shows
+/// `isOn` (the saved value) and calls `set` only for a change.
+private struct SettingSwitch<Name: View>: View {
+    let isOn: () -> Bool
+    var disabled = false
+    let identifier: String
+    /// Inside the Glean panel, whose padding already gives the inset.
+    var inPanel = false
+    let set: (Bool) -> Void
+    @ViewBuilder var name: () -> Name
+
+    var body: some View {
+        Toggle(isOn: Binding(get: isOn, set: { on in
+            guard on != isOn() else { return }
+            set(on)
+        })) {
+            name()
+                .font(LooreFont.sans(13.6, .regular))
+                .foregroundStyle(LooreColor.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .toggleStyle(.loorePill)
+        .disabled(disabled)
+        .accessibilityIdentifier(identifier)
+        .padding(.trailing, inPanel ? 0 : AccountLayout.panelInset)
+    }
+}
+
+/// A row's message line: a failed save in the accent colour, else muted.
+private struct AccountMessageLine: View {
+    let message: AccountModel.Message
+
+    var body: some View {
+        Text(message.text)
+            .helperStyle(color: message.kind == .error ? LooreColor.accent : LooreColor.textMuted)
+            .accessibilityIdentifier("account.message")
+    }
+}
+
 /// Label, control, optional message and helper (web `rowStyle`, 1.25rem apart).
+/// Without a label the control carries its own (the on/off switches).
 private struct AccountRow<Content: View, Footer: View>: View {
     var label: String = ""
-    var labelView: AnyView?
     var helper: String?
     var message: AccountModel.Message?
     @ViewBuilder var content: () -> Content
@@ -352,16 +570,14 @@ private struct AccountRow<Content: View, Footer: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Group {
-                if let labelView { labelView } else { Text(label) }
+            if !label.isEmpty {
+                Text(label)
+                    .font(LooreFont.sans(13.6, .regular))
+                    .foregroundStyle(LooreColor.textSecondary)
             }
-            .font(LooreFont.sans(13.6, .regular))
-            .foregroundStyle(LooreColor.textSecondary)
             content()
             if let message {
-                Text(message.text)
-                    .helperStyle(color: message.kind == .error ? LooreColor.accent : LooreColor.textMuted)
-                    .accessibilityIdentifier("account.message")
+                AccountMessageLine(message: message)
             }
             footer()
             if let helper {
@@ -373,9 +589,9 @@ private struct AccountRow<Content: View, Footer: View>: View {
 }
 
 extension AccountRow where Footer == EmptyView {
-    init(label: String = "", labelView: AnyView? = nil, helper: String? = nil, message: AccountModel.Message? = nil,
+    init(label: String = "", helper: String? = nil, message: AccountModel.Message? = nil,
          @ViewBuilder content: @escaping () -> Content) {
-        self.init(label: label, labelView: labelView, helper: helper, message: message, content: content, footer: { EmptyView() })
+        self.init(label: label, helper: helper, message: message, content: content, footer: { EmptyView() })
     }
 }
 

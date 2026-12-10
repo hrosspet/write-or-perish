@@ -9,23 +9,33 @@ concurrency:
   group: vm-deploy
   cancel-in-progress: false
 
+# Read access to the repository is all any job needs: the deploy reaches
+# the VM over SSH, and the VM fetches with its own key.
+permissions:
+  contents: read
+
 jobs:
   build-frontend:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
+      # --ignore-scripts: no install script is needed. The lock has three:
+      # core-js and core-js-pure print a banner, and fsevents installs only
+      # on macOS.
       - name: Install dependencies
         working-directory: frontend
-        run: npm ci --legacy-peer-deps
+        run: npm ci --ignore-scripts --legacy-peer-deps
 
       - name: Build frontend
         working-directory: frontend
@@ -35,7 +45,7 @@ jobs:
         run: npm run build
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: frontend-build-staging
           path: frontend/build
@@ -46,7 +56,7 @@ jobs:
 
     steps:
       - name: Download frontend build
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: frontend-build-staging
           path: frontend-build
@@ -57,9 +67,11 @@ jobs:
           tar -czf ../frontend-build.tar.gz .
 
       - name: Setup SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
           mkdir -p ~/.ssh
-          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/deploy_key
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -H ${{ secrets.VM_HOST }} >> ~/.ssh/known_hosts
 
@@ -91,9 +103,49 @@ jobs:
             # Hide dev override so Docker Compose doesn't auto-load it
             mv -f docker-compose.override.yml docker-compose.override.yml.bak 2>/dev/null || true
 
-            # Build and start backend services only (backend, the Celery
-            # workers, db, redis). celery-background runs a worker only with
-            # CELERY_SPLIT_QUEUES=true in .env.staging (#379).
+            # The newest release of each image tag every deploy, instead of
+            # the copy pulled the first time: first the image-only services
+            # (db, redis, and the frontend's nginx). A failed pull (Docker
+            # Hub limits pulls per hour) does not stop the deploy: staging
+            # keeps the images it has, and the run shows a warning.
+            # < /dev/null, as for the exec calls below: this script itself
+            # arrives on stdin.
+            if ! docker compose \
+              -f docker-compose.yml \
+              -f docker-compose.prod.yml \
+              -f docker-compose.staging.yml \
+              --env-file .env.staging \
+              -p wop-staging \
+              pull db redis frontend < /dev/null; then
+              echo "::warning title=Staging images::Pulling db, redis and nginx failed; staging runs the images it had."
+            fi
+
+            # Then the backend image (backend and both Celery workers),
+            # built with --pull, which fetches the newest python base image.
+            # If that build fails, it is built once more from the base
+            # image the VM has, with a warning; if that fails too, the
+            # deploy stops, as a failed build always did.
+            if ! docker compose \
+              -f docker-compose.yml \
+              -f docker-compose.prod.yml \
+              -f docker-compose.staging.yml \
+              --env-file .env.staging \
+              -p wop-staging \
+              build --pull backend celery celery-background < /dev/null; then
+              echo "::warning title=Staging images::The backend build with --pull failed; building with the python image the VM has."
+              docker compose \
+                -f docker-compose.yml \
+                -f docker-compose.prod.yml \
+                -f docker-compose.staging.yml \
+                --env-file .env.staging \
+                -p wop-staging \
+                build backend celery celery-background < /dev/null
+            fi
+
+            # Start backend services only (backend, the Celery workers, db,
+            # redis), from the image built above (--no-build). celery-background
+            # runs a worker only with CELERY_SPLIT_QUEUES=true in .env.staging
+            # (#379).
             # --force-recreate: the rm -rf + mkdir of frontend/build-staging
             # above changes the directory inode, and the backend bind-mounts
             # that dir read-only for SSR (render_page reads index.html).
@@ -107,7 +159,7 @@ jobs:
               -f docker-compose.staging.yml \
               --env-file .env.staging \
               -p wop-staging \
-              up -d --build --force-recreate backend celery celery-background db redis
+              up -d --no-build --force-recreate backend celery celery-background db redis
 
             # Start frontend with pre-built assets (no build, just nginx + volume mount)
             # --force-recreate is required because rm -rf + mkdir above changes the

@@ -10,10 +10,15 @@ CONDA_ENV="write-or-perish"
 # The Python of the conda environment. A deploy creates the environment with
 # it only when the environment does not exist; an existing one keeps its
 # Python (the deploy warns when the two differ). Keep it equal to
-# PYTHON_VERSION in .github/workflows/deploy.yml.
-PYTHON_VERSION="3.9"
+# PYTHON_VERSION in .github/workflows/deploy.yml and to the Python the lock
+# is made for (PYTHON_VERSION in scripts/refresh_dependency_lock.sh).
+PYTHON_VERSION="3.12"
 BACKEND_DIR="$PROJECT_DIR/backend"
 LOG_FILE="$PROJECT_DIR/deployment.log"
+# The full output of the schema commands goes only here, on the VM: what
+# this script prints is the Actions log of a public repo, and a database
+# error's text can quote a row's values. Readable by its owner only.
+touch "$LOG_FILE" && chmod 600 "$LOG_FILE" || true
 
 # Color output
 GREEN='\033[0;32m'
@@ -92,10 +97,67 @@ if [ "$ENV_PYTHON" != "$PYTHON_VERSION" ]; then
     warn "Conda environment '$CONDA_ENV' runs Python $ENV_PYTHON, but PYTHON_VERSION is $PYTHON_VERSION: the environment is not recreated by a deploy"
 fi
 
-# Install/update Python dependencies
+# Install exactly the locked Python packages (backend/requirements.lock.txt,
+# written by scripts/refresh_dependency_lock.sh): --require-hashes refuses a
+# file whose hash is not in the lock, and a dependency the lock does not list.
 log "Installing Python dependencies..."
+# The Gunicorn master loads gevent, greenlet and gunicorn itself, and a
+# reload (HUP) re-forks the workers from it, so they keep the versions it
+# loaded. When the install changes one of the three, the restart step below
+# restarts in full instead of reloading. A version that cannot be read counts
+# as changed.
+master_package_versions() {
+    python - <<'PY' 2>/dev/null || true
+from importlib import metadata
+for name in ("gevent", "greenlet", "gunicorn"):
+    try:
+        print(f"{name}={metadata.version(name)}")
+    except metadata.PackageNotFoundError:
+        print(f"{name}=none")
+PY
+}
+MASTER_PACKAGES_BEFORE=$(master_package_versions)
 pip install -q --upgrade pip
-pip install -q -r "$BACKEND_DIR/requirements.txt" || error "Failed to install dependencies"
+pip install -q --require-hashes -r "$BACKEND_DIR/requirements.lock.txt" || error "Failed to install dependencies"
+MASTER_PACKAGES_AFTER=$(master_package_versions)
+MASTER_PACKAGES_CHANGED=""
+for MASTER_PKG in gevent greenlet gunicorn; do
+    PKG_BEFORE=$(echo "$MASTER_PACKAGES_BEFORE" | grep "^$MASTER_PKG=" || true)
+    PKG_AFTER=$(echo "$MASTER_PACKAGES_AFTER" | grep "^$MASTER_PKG=" || true)
+    if [ -z "$PKG_BEFORE" ] || [ -z "$PKG_AFTER" ] || [ "$PKG_BEFORE" != "$PKG_AFTER" ]; then
+        MASTER_PACKAGES_CHANGED="${MASTER_PACKAGES_CHANGED:+$MASTER_PACKAGES_CHANGED, }$MASTER_PKG"
+    fi
+done
+
+# pip never removes a package, so one that left the lock stays installed.
+# Such packages are counted here (pip, setuptools and wheel come with the
+# environment itself) and kept; their names go to deployment.log on the VM
+# only, like every other detail of the environment.
+if EXTRA_PACKAGES=$(python - "$BACKEND_DIR/requirements.lock.txt" <<'PY'
+import re
+import sys
+from importlib import metadata
+
+
+def norm(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+with open(sys.argv[1]) as lock:
+    locked = {norm(m.group(1)) for m in re.finditer(
+        r"^([A-Za-z0-9][A-Za-z0-9._-]*)==", lock.read(), re.M)}
+installed = {norm(d.metadata["Name"]) for d in metadata.distributions()
+             if d.metadata["Name"]}
+print(" ".join(sorted(installed - locked - {"pip", "setuptools", "wheel"})))
+PY
+); then
+    if [ -n "$EXTRA_PACKAGES" ]; then
+        echo "Installed but not in backend/requirements.lock.txt (kept): $EXTRA_PACKAGES" >> "$LOG_FILE"
+        warn "$(echo "$EXTRA_PACKAGES" | wc -w | tr -d ' ') installed package(s) are not in backend/requirements.lock.txt and stay installed; their names are in deployment.log on the VM"
+    fi
+else
+    warn "Could not compare the installed packages with backend/requirements.lock.txt"
+fi
 
 # Ensure git remote uses SSH (not HTTPS) for authentication
 log "Checking git remote configuration..."
@@ -106,6 +168,22 @@ if [[ "$CURRENT_REMOTE" == https://* ]]; then
     git remote set-url origin "$SSH_REMOTE"
     log "Git remote updated to: $SSH_REMOTE"
 fi
+
+# Start check, before the schema step and before anything is stopped,
+# restarted or reloaded: the app is imported once with the new code and the
+# env file the services read (backend/__init__.py loads .env.production
+# itself). An app that refuses to start (a setting missing from the env
+# file, or one with a value the app does not take) then stops the deploy here,
+# while the running processes keep serving; without this check the reload
+# below would replace them with processes that cannot start. The reason
+# stays in deployment.log on the VM; this script prints fixed lines only.
+log "Checking that the app starts with this code and .env.production..."
+START_STATUS=0
+python -c "import backend.app" >> "$LOG_FILE" 2>&1 || START_STATUS=$?
+if [ "$START_STATUS" -ne 0 ]; then
+    error "The app does not start with this code and .env.production. Nothing was stopped, restarted or reloaded; the reason is in deployment.log on the VM"
+fi
+log "The app starts"
 
 # Database migrations.
 #
@@ -133,8 +211,28 @@ export FLASK_APP="$BACKEND_DIR/app.py"
 if [ -d "migrations" ]; then
     # Auto-generate migrations if models changed (services stay up)
     log "Checking for model changes..."
-    MIGRATION_OUTPUT=$(flask db migrate -m "auto-generated migration from deployment" 2>&1) || true
-    echo "$MIGRATION_OUTPUT"
+    MIGRATE_STATUS=0
+    MIGRATION_OUTPUT=$(flask db migrate -m "auto-generated migration from deployment" 2>&1) || MIGRATE_STATUS=$?
+    # Kept on the VM only (see LOG_FILE); the lines below say what it did.
+    echo "$MIGRATION_OUTPUT" >> "$LOG_FILE"
+    if [ "$MIGRATE_STATUS" -ne 0 ]; then
+        # Without the generated migration the services below would
+        # restart on the new code against the old schema. One failure is
+        # expected and goes on: a migration that is already in
+        # migrations/versions and not applied yet (an earlier deploy
+        # stopped at its upgrade) makes `flask db migrate` refuse, and
+        # the upgrade below applies it. Any other failure ends the deploy
+        # here, before anything is stopped.
+        PENDING_CURRENT=$( (flask db current 2>/dev/null || true) | grep -oE '^[a-f0-9]+' | head -1 || true)
+        PENDING_HEAD=$( (flask db heads 2>/dev/null || true) | grep -oE '^[a-f0-9]+' | head -1 || true)
+        # (A database that cannot be reached gives no current revision:
+        # that is not this case, and ends the deploy too.)
+        if [ -n "$PENDING_CURRENT" ] && [ -n "$PENDING_HEAD" ] && [ "$PENDING_CURRENT" != "$PENDING_HEAD" ]; then
+            warn "flask db migrate exited with status $MIGRATE_STATUS while an earlier migration is not applied yet; it is applied below. Model changes of this deploy were not checked: deploy once more after this one. Its output is in deployment.log on the VM"
+        else
+            error "flask db migrate exited with status $MIGRATE_STATUS, so no migration was generated for this code. Nothing was stopped, restarted or reloaded by this deploy; its output is in deployment.log on the VM"
+        fi
+    fi
 
     if echo "$MIGRATION_OUTPUT" | grep -q "Generating"; then
         log "New migration generated, committing to git..."
@@ -162,7 +260,12 @@ if [ -d "migrations" ]; then
     if [ -n "$HEAD_REV" ] && [ "$CURRENT_REV" != "$HEAD_REV" ]; then
         log "Pending migration (${CURRENT_REV:-none} -> $HEAD_REV)"
         stop_services_for_upgrade
-        flask db upgrade || error "Database migration failed"
+        # Its output (and its error, if any) goes to LOG_FILE on the VM
+        # only; the redirect keeps the command's own exit status.
+        flask db upgrade >> "$LOG_FILE" 2>&1 \
+            || error "Database migration failed; the error is in deployment.log on the VM"
+        NEW_REV=$( (flask db current 2>/dev/null || true) | grep -oE '^[a-f0-9]+' | head -1 || true)
+        log "Database now at ${NEW_REV:-unknown}"
     else
         log "Database already at head (${HEAD_REV:-unknown}); no downtime needed"
     fi
@@ -200,6 +303,9 @@ fi
 
 # Install/update Gunicorn service
 log "Installing Gunicorn service..."
+# A changed unit file means a changed command line, which a reload (HUP)
+# does not pick up: the restart step below then restarts in full.
+GUNICORN_UNIT_CHANGED=0
 GUNICORN_SERVICE_SOURCE="$PROJECT_DIR/write-or-perish.service"
 GUNICORN_SERVICE_TARGET="/etc/systemd/system/write-or-perish.service"
 
@@ -215,6 +321,7 @@ if [ -f "$GUNICORN_SERVICE_SOURCE" ]; then
         sudo systemctl daemon-reload || error "Failed to reload systemd daemon"
 
         log "Gunicorn service file updated"
+        GUNICORN_UNIT_CHANGED=1
     else
         log "Gunicorn service file unchanged"
     fi
@@ -398,10 +505,15 @@ fi
 # master (ExecReload) — it re-forks workers on the new code while the old
 # ones drain, so nginx always has an upstream. A HUP does NOT re-read
 # EnvironmentFile, so if .env.production changed since the master started,
-# fall back to a full restart.
+# fall back to a full restart. Nor does it load packages the master has
+# already loaded (MASTER_PACKAGES_CHANGED, at the install step).
 GUNICORN_PID=$(cat "$PROJECT_DIR/gunicorn.pid" 2>/dev/null || true)
 NEED_FULL_RESTART=1
-if [ "$SERVICES_STOPPED" -eq 0 ] && [ -n "$GUNICORN_PID" ] && sudo systemctl is-active --quiet write-or-perish; then
+if [ "$GUNICORN_UNIT_CHANGED" -eq 1 ]; then
+    log "Gunicorn service file changed — full restart instead of reload"
+elif [ -n "$MASTER_PACKAGES_CHANGED" ]; then
+    log "This deploy's install changed $MASTER_PACKAGES_CHANGED (or could not read the version), which the Gunicorn master keeps over a reload — full restart instead of reload"
+elif [ "$SERVICES_STOPPED" -eq 0 ] && [ -n "$GUNICORN_PID" ] && sudo systemctl is-active --quiet write-or-perish; then
     MASTER_START=$(date -d "$(ps -o lstart= -p "$GUNICORN_PID" 2>/dev/null)" +%s 2>/dev/null || echo 0)
     ENV_MTIME=$(stat -c %Y "$PROJECT_DIR/.env.production" 2>/dev/null || echo 0)
     if [ "$MASTER_START" -gt 0 ] && [ "$ENV_MTIME" -le "$MASTER_START" ]; then

@@ -18,6 +18,8 @@ final class AccountModel {
         "linked": Message(kind: .success, text: "X connected. Sign in with X now opens this account."),
         "cancelled": Message(kind: .info, text: "X was not connected."),
         "failed": Message(kind: .error, text: "Could not read your X account. Please try again."),
+        // Started many times from this network (backend/oauth.py).
+        "wait": Message(kind: .error, text: "Connect X was started many times from this network. Please wait a few minutes, then try again."),
         "other_x": Message(kind: .error, text: "This account is already connected to a different X account."),
         "taken": Message(kind: .error, text: "That X account already signs in to another Loore account, so it can't be connected here. If that account was made by accident, write to info@loore.org and we'll remove it so you can connect X here."),
         "taken_placeholder": Message(kind: .error, text: "An account was set up for that X account, but it can't be opened now. Write to info@loore.org."),
@@ -195,19 +197,76 @@ final class AccountModel {
         await app.loadUser()
     }
 
-    func disconnectX() async {
+    // MARK: Disconnect X (#494, #815)
+
+    /// The question Disconnect X asks an account whose X bookmarks also sync to
+    /// Loore (web `DisconnectXDialog`).
+    var disconnectXAsked = false
+
+    /// "Disconnect X" (web `startDisconnectX`). Disconnecting revokes Loore's access
+    /// at X (Peter, 2026-10-09: "I explicitly asked for revoke"). The X bookmarks
+    /// connection is separate, and Loore can't know whether it should end too, so an
+    /// account that has one is asked; any other disconnects at once. Whether it has
+    /// one is read again first (`GET /api/account/data`, the web reads it when its
+    /// Account page opens): a connection made on Import or on the web since the app
+    /// loaded the user must not be kept without asking. If that read fails, the
+    /// user loaded with the app decides.
+    func startDisconnectX() async {
+        guard !xSaving else { return }
+        xSaving = true
+        xMessage = nil
+        if let status: DataDeletionStatus = try? await app.api.get(APIPath.accountData) {
+            app.applyDataDeletion(status)
+        }
+        xSaving = false
+        if user?.dataDeletion?.xConnected == true {
+            disconnectXAsked = true
+        } else {
+            await disconnectX(endBookmarkSync: false)
+        }
+    }
+
+    /// `DELETE /api/dashboard/x`, with `{"end_bookmark_sync": true}` when the user
+    /// chose to stop the bookmark sync too; no body otherwise (the web's request,
+    /// and the server keeps the connection without the flag). The question closes
+    /// either way; the X row says what happened.
+    func disconnectX(endBookmarkSync: Bool) async {
         xSaving = true
         xMessage = nil
         defer { xSaving = false }
         do {
-            let _: EmptyResponse = try await app.api.delete(APIPath.disconnectX)
-            app.markXDisconnected()
-            xMessage = Message(kind: .success, text: "X disconnected. You sign in with email.")
+            let request = endBookmarkSync
+                ? APIRequest.json(.delete, APIPath.disconnectX, .object(["end_bookmark_sync": .bool(true)]))
+                : APIRequest(.delete, APIPath.disconnectX)
+            let answer: DisconnectXAnswer = try await app.api.send(request)
+            app.markXDisconnected(bookmarkSync: answer.bookmarkSync)
+            disconnectXAsked = false
+            xMessage = Message(kind: .success, text: Self.disconnectXMessage(answer))
         } catch let error as APIError {
+            disconnectXAsked = false
             xMessage = Message(kind: .error, text: error.userMessage(fallback: "Could not disconnect X."))
         } catch {
+            disconnectXAsked = false
             xMessage = Message(kind: .error, text: "Could not disconnect X.")
         }
+    }
+
+    /// What Disconnect X did, in the web's words (`disconnectXMessage`): what became
+    /// of the bookmark sync, and whether X confirmed that Loore's access is gone;
+    /// otherwise the steps to remove Loore on X.
+    static func disconnectXMessage(_ answer: DisconnectXAnswer) -> String {
+        var parts = ["X disconnected. You sign in with email."]
+        if answer.bookmarkSync == .kept {
+            parts.append("Your X bookmarks keep syncing, so X still lists Loore as an app with access to your account.")
+            return parts.joined(separator: " ")
+        }
+        if answer.bookmarkSync == .ended {
+            parts.append("Bookmark sync has stopped; bookmarks already in Loore stay.")
+        }
+        parts.append(answer.xAccessRemoved
+            ? "Loore has removed its access on X."
+            : "X may still list Loore as an app with access to your account. To remove it: \(AccountDeletion.xRemoveAccessSteps)")
+        return parts.joined(separator: " ")
     }
 
     // MARK: Settings
@@ -220,6 +279,207 @@ final class AccountModel {
     }
 
     func isSaving(_ field: String) -> Bool { savingFields.contains(field) }
+
+    /// The line under a switch whose change did not save, when the server gives no words.
+    static let saveFailed = "Couldn't save your choice. Please try again."
+
+    // MARK: On/off settings (Peter, 2026-12-04: one switch design for every on/off)
+
+    /// The Account screen's on/off settings besides Glean, in the web's order. Each
+    /// is a pill switch like Glean's (until 2026-12-04 an Off / On select, as on the
+    /// web): the same field, saved through the same request, to the same accounts.
+    enum Switch: String, CaseIterable {
+        case externalReferences = "external_content_enabled"
+        case publicSharing = "public_sharing_enabled"
+        case craftMode = "craft_mode"
+
+        /// The field `PUT /api/dashboard/user` sends.
+        var field: String { rawValue }
+
+        /// The setting's name, the web's row label (the switch's accessibility label).
+        var name: String {
+            switch self {
+            case .externalReferences: return "External references"
+            case .publicSharing: return "Public sharing"
+            case .craftMode: return "Craft mode"
+            }
+        }
+
+        /// The web's helper text under the row, unchanged. External references' has a
+        /// link to the Import page, so the view writes it (`AccountForm.externalHelper`).
+        /// "Experimental" stays in the helper, as the web has it; the select's
+        /// "On (experimental)" option has no place on a switch.
+        var helper: String? {
+            switch self {
+            case .externalReferences:
+                return nil
+            case .publicSharing:
+                return "The public side of Loore: publish shares to your public page and the Commons, and respond in "
+                    + "public threads. Experimental. Off takes your public pieces and replies off the open web and the "
+                    + "Commons. A note set to Public stays readable by signed-in members until you set it to Private."
+            case .craftMode:
+                return "Shows extra controls for people who want to steer the details: privacy and AI usage on each "
+                    + "entry, the auto-generate switch and model picker on threads, audio upload, prompt editing and "
+                    + "data export. Off is the simpler Loore. Menu items and controls added by craft mode carry the "
+                    + "sliders icon."
+            }
+        }
+
+        /// The switch's test identifier (`account.<…>`).
+        var identifier: String {
+            switch self {
+            case .externalReferences: return "account.externalReferences"
+            case .publicSharing: return "account.publicSharing"
+            case .craftMode: return "account.craftMode"
+            }
+        }
+    }
+
+    /// Who is offered each switch (the web's flags): External references and Public
+    /// sharing where the server makes them available, Craft mode for everyone.
+    func shows(_ setting: Switch) -> Bool {
+        guard let user else { return false }
+        switch setting {
+        case .externalReferences: return user.externalContentAvailable
+        case .publicSharing: return user.shareV1Available
+        case .craftMode: return true
+        }
+    }
+
+    /// The saved value the switch shows.
+    func isOn(_ setting: Switch) -> Bool {
+        switch setting {
+        case .externalReferences: return user?.externalContentEnabled == true
+        case .publicSharing: return user?.publicSharingEnabled == true
+        case .craftMode: return app.capabilities.craftMode
+        }
+    }
+
+    /// Why a switch's last change did not save (shown under it until the next try).
+    private(set) var switchErrors: [Switch: String] = [:]
+
+    func switchError(_ setting: Switch) -> String? { switchErrors[setting] }
+
+    /// `PUT /api/dashboard/user {field: on}`, as the select sent it. The switch is
+    /// disabled while it saves and shows the saved value: the answer replaces the
+    /// user, and a refusal leaves the user as it was and says why under the switch
+    /// (the server's words, else `saveFailed`), as the Glean switch does.
+    func saveSwitch(_ setting: Switch, on: Bool) async {
+        guard on != isOn(setting), !isSaving(setting.field) else { return }
+        savingFields.insert(setting.field)
+        switchErrors[setting] = nil
+        defer { savingFields.remove(setting.field) }
+        do {
+            _ = try await app.updateUser([setting.field: .bool(on)])
+        } catch let error as APIError {
+            switchErrors[setting] = error.userMessage(fallback: Self.saveFailed)
+        } catch {
+            switchErrors[setting] = Self.saveFailed
+        }
+    }
+
+    // MARK: Glean (#435, web AccountPage "Glean")
+
+    /// The Glean switch is offered inside Glean's rollout gate only
+    /// (`glean_available`), as on the web.
+    var showsGlean: Bool { user?.gleanAvailable == true }
+
+    /// The switch's value: the user's own setting as the server sends it
+    /// (`glean_enabled`, their choice or the default from their X data).
+    var gleanOn: Bool { user?.gleanEnabled == true }
+
+    /// Why turning Glean on or off did not save.
+    var gleanError: String?
+
+    /// The web's helper text under the Glean row.
+    static let gleanHelper = "When you ask, Loore reads the day's tweets in the Community Archive "
+        + "against what you said and shows you the few worth your time. "
+        + "With Glean off, Loore shows no Glean card or button."
+
+    static let gleanSaveFailed = saveFailed
+
+    /// The Glean switch or a source switch is saving: every Glean switch waits, so
+    /// an earlier answer cannot undo a later change.
+    var gleanSaving: Bool { isSaving("glean_enabled") || isSaving("glean_sources") }
+
+    /// `PUT /api/dashboard/user {glean_enabled}`, saved on change as the source
+    /// switches are. The answer replaces the user, so the home cards, the Glean
+    /// buttons and menu entries, Voice and "What Glean reads" follow at once. A
+    /// refusal shows the server's words and the switch keeps the saved value.
+    func saveGlean(on: Bool) async {
+        guard showsGlean, on != gleanOn, !gleanSaving else { return }
+        savingFields.insert("glean_enabled")
+        gleanError = nil
+        gleanSourcesError = nil
+        defer { savingFields.remove("glean_enabled") }
+        do {
+            _ = try await app.updateUser(["glean_enabled": .bool(on)])
+        } catch let error as APIError {
+            gleanError = error.userMessage(fallback: Self.gleanSaveFailed)
+        } catch {
+            gleanError = Self.gleanSaveFailed
+        }
+    }
+
+    // MARK: What Glean reads (NEWS_GLEAN_V1, web AccountPage)
+
+    /// A switch per source, in the server's order; only inside the experiment
+    /// (the server sends `glean_source_choices` there) and while Glean is on. A
+    /// source the app does not know gets no switch.
+    var gleanSourceChoices: [GleanSourceChoice]? {
+        let known = allGleanSourceChoices?.filter { GleanSources.order.contains($0.key) } ?? []
+        return known.isEmpty ? nil : known
+    }
+
+    /// Every source the server listed, those the app does not know included: a
+    /// save sends all the ticked ones, so it never switches off a source the app
+    /// cannot show, and the last-source lock counts them as the server does.
+    private var allGleanSourceChoices: [GleanSourceChoice]? {
+        guard let user, user.gleanEnabled, let choices = user.gleanSourceChoices else { return nil }
+        let keyed = choices.filter { !$0.key.isEmpty }
+        return keyed.isEmpty ? nil : keyed
+    }
+
+    /// Whether `choice`'s switch is locked on (`isLastSource` over every listed source).
+    func isLastGleanSource(_ choice: GleanSourceChoice) -> Bool {
+        Self.isLastSource(choice, in: allGleanSourceChoices ?? [])
+    }
+
+    /// Why a choice did not save (the server refuses a list that leaves no source on).
+    var gleanSourcesError: String?
+
+    /// The web's words; the Glean switch is just above the list.
+    static let lastGleanSourceHint = "At least one source stays on while Glean is on. "
+        + "To stop gleaning, turn Glean off."
+
+    /// The sources that stay on when `key` is switched `on` or off (what is sent).
+    static func tickedSources(_ choices: [GleanSourceChoice], switching key: String, on: Bool) -> [String] {
+        choices.filter { $0.key == key ? on : $0.ticked }.map(\.key)
+    }
+
+    /// The last source Loore can offer that is on stays on while Glean is on: Glean
+    /// with nothing to glean is Glean off (the server's rule, `parse_ticked`).
+    static func isLastSource(_ choice: GleanSourceChoice, in choices: [GleanSourceChoice]) -> Bool {
+        choice.ticked && choice.available && choices.filter { $0.ticked && $0.available }.count == 1
+    }
+
+    /// `PUT /api/dashboard/user {glean_sources: [...]}`; the answer replaces the
+    /// user, so every Glean control follows. A refusal shows the server's words.
+    func saveGleanSources(switching key: String, on: Bool) async {
+        guard let choices = allGleanSourceChoices, !gleanSaving else { return }
+        let ticked = Self.tickedSources(choices, switching: key, on: on)
+        savingFields.insert("glean_sources")
+        gleanSourcesError = nil
+        gleanError = nil
+        defer { savingFields.remove("glean_sources") }
+        do {
+            _ = try await app.updateUser(["glean_sources": .array(ticked.map(JSONValue.string))])
+        } catch let error as APIError {
+            gleanSourcesError = error.userMessage(fallback: Self.gleanSaveFailed)
+        } catch {
+            gleanSourcesError = Self.gleanSaveFailed
+        }
+    }
 
     // MARK: Start from your tweets (#662)
 

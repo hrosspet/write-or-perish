@@ -19,6 +19,9 @@ from flask import current_app
 
 from backend.utils import soft_limit
 from backend.utils.llm_batch import BatchItemPolicyBlocked, is_policy_block
+from backend.utils.one_shot_cache import (
+    CACHE_BREAKPOINT_KEY, EXPLICIT_CACHE_OPTIONS, ONE_SHOT_CACHE_OPTIONS,
+    takes_prompt_cache_options)
 from backend.utils.refusal_backoff import report_policy_block
 from backend.utils.safety_identifier import openai_safety_identifier
 
@@ -47,6 +50,7 @@ TRUNCATED_STOP_REASONS = frozenset({"max_tokens",
 # items (responses_input). The Batch API path (utils/llm_batch) carries
 # none: only a Read goes through a batch, and a Read is never agentic.
 TOOL_BLOCK_TYPES = frozenset({"tool_use", "tool_result"})
+
 
 
 def block_text(block):
@@ -113,14 +117,44 @@ def responses_input(messages):
                     "output": block_text(block),
                 })
             else:
-                texts.append({
+                part = {
                     "type": block_type,
                     "text": (block["text"]
                              if isinstance(block, dict) and "text" in block
                              else str(block)),
-                })
+                }
+                # An explicit prompt-cache breakpoint (GPT-5.6 and later):
+                # only the callers that ask for one (the news glean's
+                # scoring calls) put it on a block, and only for a model
+                # that takes it.
+                if (isinstance(block, dict)
+                        and block.get(CACHE_BREAKPOINT_KEY)):
+                    part[CACHE_BREAKPOINT_KEY] = dict(
+                        block[CACHE_BREAKPOINT_KEY])
+                texts.append(part)
         _flush()
     return items
+
+
+def _without_cache_breakpoints(messages):
+    """*messages* with no CACHE_BREAKPOINT_KEY on any block (the same
+    list when none has one): a request that does not ask for explicit
+    cache mode never sends a breakpoint."""
+    def marked(msg):
+        content = msg.get("content")
+        return isinstance(content, list) and any(
+            isinstance(b, dict) and CACHE_BREAKPOINT_KEY in b
+            for b in content)
+    if not any(marked(m) for m in messages or []):
+        return messages
+    out = []
+    for msg in messages:
+        if marked(msg):
+            msg = dict(msg, content=[
+                {k: v for k, v in b.items() if k != CACHE_BREAKPOINT_KEY}
+                if isinstance(b, dict) else b for b in msg["content"]])
+        out.append(msg)
+    return out
 
 
 def _input_item_chars(item):
@@ -561,8 +595,17 @@ class StreamListener:
         return True
 
 
+class CallDeadlinePassed(Exception):
+    """A call given a deadline (get_completion's *deadline*) was still
+    streaming when it passed: it stops at its next stream event."""
+
+
+def _past(deadline):
+    return deadline is not None and time.monotonic() >= deadline
+
+
 def _retry_mid_stream(call, provider, listener=None, model=None,
-                      api_key=None):
+                      api_key=None, deadline=None):
     """Run ``call`` (one streamed request, collected to its final result),
     retrying mid-stream failures per STREAM_RETRY_DELAYS. Request-level
     errors are left to the SDK's own retries so the two don't stack. A
@@ -572,7 +615,8 @@ def _retry_mid_stream(call, provider, listener=None, model=None,
     ProviderAccountError at once, reported to the admin (*model*, the
     API model id, and the role of *api_key* go in the report). A retry
     restarts the reply, so a *listener* is asked first
-    (StreamListener.on_restart)."""
+    (StreamListener.on_restart). With a *deadline* (time.monotonic())
+    no retry starts, or waits, past it."""
     for retry_delay in (*STREAM_RETRY_DELAYS, None):
         try:
             return call()
@@ -583,7 +627,9 @@ def _retry_mid_stream(call, provider, listener=None, model=None,
                 raise ProviderUnavailableError(provider) from e
             if not _retryable_stream_error(e):
                 raise
-            if retry_delay is None:
+            if retry_delay is None or (
+                    deadline is not None
+                    and time.monotonic() + retry_delay >= deadline):
                 raise ProviderUnavailableError(provider) from e
             if listener is not None and not listener.on_restart():
                 logger.warning(
@@ -596,7 +642,7 @@ def _retry_mid_stream(call, provider, listener=None, model=None,
             time.sleep(retry_delay)
 
 
-def _openai_final_response(client, kwargs, listener=None):
+def _openai_final_response(client, kwargs, listener=None, deadline=None):
     """Send a Responses API call as a stream and return its final Response
     — the same object a non-streamed create() returns, carried by the
     terminal event. Streaming keeps data flowing on a long generation
@@ -604,6 +650,8 @@ def _openai_final_response(client, kwargs, listener=None):
     the text and tool-call starts as they arrive (#367)."""
     with client.responses.create(**kwargs, stream=True) as stream:
         for event in stream:
+            if _past(deadline):
+                raise CallDeadlinePassed()
             if listener is not None:
                 if event.type == "response.output_text.delta":
                     listener.on_text(event.delta)
@@ -664,7 +712,8 @@ def model_input_cap(model_cfg, max_output_tokens=None, price_tier=True):
       window whatever you request, so a 1.05M-window model takes 922k);
     - ``long_context_threshold``, the pricing tier above which the whole
       request is repriced (OpenAI: 272k input → ×2 input, ×1.5 output).
-      The profile pipeline never plans a prompt across it (#259).
+      The profile pipeline never plans a prompt across it (#259), nor
+      does a Glean (#733: ca_feed.glean_prompt_budget).
       ``price_tier=False`` leaves it out, for a job that reads the whole
       archive in one call (intentions).
     """
@@ -718,6 +767,15 @@ class PromptTooLongError(Exception):
         )
 
 
+def _timeout_kwargs(request_timeout):
+    """SDK client options for a request that must end within
+    *request_timeout* seconds: that timeout and no SDK retries. Nothing
+    without one."""
+    if not request_timeout:
+        return {}
+    return {"timeout": float(request_timeout), "max_retries": 0}
+
+
 class LLMProvider:
     """Unified interface for multiple LLM providers"""
 
@@ -730,7 +788,12 @@ class LLMProvider:
                        listener: StreamListener = None,
                        output_schema_name: str = None,
                        user_id: int = None,
-                       reasoning_effort: str = None) -> dict:
+                       reasoning_effort: str = None,
+                       one_shot: bool = False,
+                       request_timeout: float = None,
+                       explicit_cache: bool = False,
+                       deadline: float = None,
+                       effort: str = None) -> dict:
         """
         Generate a completion using the specified model.
 
@@ -757,6 +820,34 @@ class LLMProvider:
             user_id: The Loore user the call is made for. OpenAI calls
                 carry its safety identifier (utils/safety_identifier.py);
                 None sends the system one.
+            one_shot: True for a request no later request starts with
+                the same prefix (a digest, a profile build, ...): it asks
+                OpenAI for no prompt cache, so it pays no cache write
+                (#803, utils/one_shot_cache.py). Sent only to models that
+                take the option; ignored for every other model and for
+                Anthropic. A conversation turn never sets it.
+            request_timeout: Optional seconds the provider's SDK may take
+                for the request, with no SDK retries (the news glean's
+                scoring calls end by their deadline). None keeps the SDK's
+                own timeout and retries.
+            deadline: Optional time.monotonic() value the call must not
+                outlast: no mid-stream retry starts or waits past it, and a
+                stream still running stops (CallDeadlinePassed) at its first
+                event after it. A stall in between ends at the per-read
+                *request_timeout*.
+            effort: Optional effort for a model that takes one: Anthropic's
+                output_config.effort, OpenAI's reasoning.effort (when
+                *reasoning_effort* is not given). Both count their thinking
+                or reasoning against *max_tokens*. The caller reads which
+                value a model takes from its SUPPORTED_MODELS entry
+                ("lowest_effort").
+            explicit_cache: True for a request whose messages mark where
+                its shared prefix ends (CACHE_BREAKPOINT_KEY on a text
+                block): it asks OpenAI for explicit cache mode, so only
+                that prefix is written and the next calls read it (the
+                news glean's scoring calls). Sent only to models that take
+                prompt_cache_options; for any other model, and for
+                Anthropic, the markers are dropped.
 
         Returns:
             Dict with:
@@ -783,6 +874,9 @@ class LLMProvider:
         else:
             max_tokens = min(max_tokens, model_max, DEFAULT_MAX_OUTPUT_TOKENS)
 
+        explicit = explicit_cache and takes_prompt_cache_options(config)
+        if not explicit:
+            messages = _without_cache_breakpoints(messages)
         if provider == "openai":
             if not config.get("cache_diagnostics"):
                 cache_comparison_response_id = None
@@ -793,12 +887,18 @@ class LLMProvider:
                 output_schema=output_schema,
                 cache_comparison_response_id=cache_comparison_response_id,
                 listener=listener, output_schema_name=output_schema_name,
-                user_id=user_id, reasoning_effort=reasoning_effort)
+                user_id=user_id,
+                reasoning_effort=reasoning_effort or effort,
+                no_prompt_cache=(one_shot
+                                 and takes_prompt_cache_options(config)),
+                request_timeout=request_timeout,
+                explicit_cache=explicit, deadline=deadline)
         elif provider == "anthropic":
             return LLMProvider._call_anthropic(
                 api_model, messages, api_keys["anthropic"], max_tokens,
                 tools=tools, output_schema=output_schema,
-                listener=listener)
+                listener=listener, request_timeout=request_timeout,
+                deadline=deadline, effort=effort)
         else:
             raise ValueError(f"Unknown provider: {provider}")
 
@@ -812,7 +912,11 @@ class LLMProvider:
                      listener: StreamListener = None,
                      output_schema_name: str = None,
                      user_id: int = None,
-                     reasoning_effort: str = None) -> dict:
+                     reasoning_effort: str = None,
+                     no_prompt_cache: bool = False,
+                     request_timeout: float = None,
+                     explicit_cache: bool = False,
+                     deadline: float = None) -> dict:
         """
         Call OpenAI via the Responses API (/v1/responses).
 
@@ -834,6 +938,8 @@ class LLMProvider:
             user_id: the Loore user the call is for: the request carries
                 its safety identifier, and a content-policy block is
                 reported under it
+            no_prompt_cache: a one-shot request asks for no prompt cache
+                (#803); the caller has checked the model takes the option
 
         Returns:
             Dict with content, total_tokens, and tool_calls
@@ -884,12 +990,21 @@ class LLMProvider:
                 "name": output_schema_name or "feed_reply",
                 "schema": output_schema, "strict": True}}
 
-        # #348: Prompt Cache Diagnostics. The SDK pin (<3) has no typed
-        # parameter, so it goes in the request body as is; the verdict
-        # comes back as an untyped field on the response.
+        # prompt_cache_options: the SDK pin (<3) has no typed parameter,
+        # so it goes in the request body as is. #803: a one-shot request
+        # asks for no cache (explicit mode, no breakpoints). #348: Prompt
+        # Cache Diagnostics; the verdict comes back as an untyped field on
+        # the response. A call without either sends no such field.
+        cache_options = {}
+        if no_prompt_cache:
+            cache_options.update(ONE_SHOT_CACHE_OPTIONS)
+        elif explicit_cache:
+            cache_options.update(EXPLICIT_CACHE_OPTIONS)
         if cache_comparison_response_id:
-            kwargs["extra_body"] = {"prompt_cache_options": {
-                "comparison_response_id": cache_comparison_response_id}}
+            cache_options["comparison_response_id"] = \
+                cache_comparison_response_id
+        if cache_options:
+            kwargs["extra_body"] = {"prompt_cache_options": cache_options}
 
         def _send():
             # The HTTP client is ours, so we close it: the SDK closes only
@@ -899,10 +1014,19 @@ class LLMProvider:
                     transport=httpx.HTTPTransport(
                         socket_options=_keepalive_socket_options())
             ) as http_client:
-                client = OpenAI(api_key=api_key, http_client=http_client)
+                client = OpenAI(api_key=api_key, http_client=http_client,
+                                **_timeout_kwargs(request_timeout))
+                # A call without a deadline is collected as before.
+                def collect():
+                    if deadline is None:
+                        return _openai_final_response(client, kwargs,
+                                                      listener)
+                    return _openai_final_response(client, kwargs, listener,
+                                                  deadline=deadline)
                 return _retry_mid_stream(
-                    lambda: _openai_final_response(client, kwargs, listener),
-                    "OpenAI", listener, model=model, api_key=api_key)
+                    collect,
+                    "OpenAI", listener, model=model, api_key=api_key,
+                    deadline=deadline)
 
         # A request error arrives as a 400 before the stream starts, or
         # after it as an error the SDK raises or a response.failed event
@@ -913,16 +1037,19 @@ class LLMProvider:
             except (openai.APIError, OpenAIStreamError) as e:
                 if not _openai_request_error(e):
                     raise
-                # Analytics must never cost a turn: if OpenAI rejects the
-                # option itself, send the call again without it.
+                # Analytics must never cost a turn, nor the cache saving a
+                # job: if OpenAI rejects the option itself, send the call
+                # again without it.
                 about = f"{getattr(e, 'param', None) or ''} {e}"
                 if ("extra_body" not in kwargs
                         or not ("prompt_cache" in about
                                 or "comparison_response" in about)):
                     raise
-                logger.warning(
+                # A one-shot request then pays the cache write again: an
+                # error, so it shows (#803).
+                (logger.error if no_prompt_cache else logger.warning)(
                     "OpenAI rejected prompt_cache_options (model=%s); "
-                    "retrying without cache diagnostics: %s", model, e)
+                    "retrying without them: %s", model, e)
                 kwargs.pop("extra_body")
                 response = _send()
         except (openai.APIError, OpenAIStreamError) as e:
@@ -999,8 +1126,10 @@ class LLMProvider:
         }
         # Whether the comparison actually went out (it is dropped on the
         # retry above), so a row never claims a baseline it did not send.
-        result["cache_comparison_sent"] = "extra_body" in kwargs
-        if "extra_body" in kwargs:
+        comparison_sent = bool(cache_comparison_response_id) \
+            and "extra_body" in kwargs
+        result["cache_comparison_sent"] = comparison_sent
+        if comparison_sent:
             diagnostics = _cache_diagnostics(response)
             if diagnostics:
                 result["cache_diagnostics"] = diagnostics
@@ -1143,7 +1272,10 @@ class LLMProvider:
     def _call_anthropic(model: str, messages: list, api_key: str,
                         max_tokens: int = None, tools: list = None,
                         output_schema: dict = None,
-                        listener: StreamListener = None) -> dict:
+                        listener: StreamListener = None,
+                        request_timeout: float = None,
+                        deadline: float = None,
+                        effort: str = None) -> dict:
         """
         Call Anthropic API with the given model and messages.
 
@@ -1160,7 +1292,8 @@ class LLMProvider:
         Returns:
             Dict with content, total_tokens, and tool_calls
         """
-        client = Anthropic(api_key=api_key)
+        client = Anthropic(api_key=api_key,
+                           **_timeout_kwargs(request_timeout))
 
         system_param, anthropic_messages = \
             LLMProvider._to_anthropic_params(messages)
@@ -1184,6 +1317,8 @@ class LLMProvider:
         if output_schema:
             kwargs["output_config"] = {
                 "format": {"type": "json_schema", "schema": output_schema}}
+        if effort:
+            kwargs.setdefault("output_config", {})["effort"] = effort
 
         try:
             # Streamed, then collected into the same Message create()
@@ -1193,12 +1328,16 @@ class LLMProvider:
             # of idling toward a timeout. A listener reads it live (#367).
             def _collect():
                 with client.messages.stream(**kwargs) as stream:
-                    if listener is not None:
+                    if listener is not None or deadline is not None:
                         for event in stream:
-                            _anthropic_event_to_listener(event, listener)
+                            if _past(deadline):
+                                raise CallDeadlinePassed()
+                            if listener is not None:
+                                _anthropic_event_to_listener(event, listener)
                     return stream.get_final_message()
 
             response = _retry_mid_stream(_collect, "Anthropic", listener,
+                                         deadline=deadline,
                                          model=model, api_key=api_key)
         except anthropic.BadRequestError as e:
             error_msg = str(e)

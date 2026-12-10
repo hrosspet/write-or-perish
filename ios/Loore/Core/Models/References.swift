@@ -25,9 +25,13 @@ struct ExternalItem: Decodable, Identifiable, Equatable, Sendable {
     var content: String?
     /// Feed picks: the verdict came from another reply (#352).
     var feedbackShared: Bool
+    /// What Loore read of a glean's pick of an article (NEWS_GLEAN_V1), shown
+    /// above its text; nil for every other reference.
+    var looreRead: LooreRead?
 
     enum CodingKeys: String, CodingKey {
         case id, source, title, preview, url, feedback, content
+        case looreRead = "loore_read"
         case externalId = "external_id"
         case authorHandle = "author_handle"
         case authorName = "author_name"
@@ -85,6 +89,7 @@ struct ExternalItem: Decodable, Identifiable, Equatable, Sendable {
         lastSurfacedAt = c.tolerant(.lastSurfacedAt)
         content = c.tolerant(.content)
         feedbackShared = c.tolerant(.feedbackShared, default: false)
+        looreRead = c.tolerant(.looreRead)
     }
 }
 

@@ -71,6 +71,10 @@ TASK_QUEUES = {
     # The carry into the new month (#594): hourly, a no-op after the
     # month's first run but for new accounts.
     "backend.tasks.spend_monitor.roll_carries": _B,
+    "backend.tasks.spend_monitor.check_trials": _B,
+    # Hourly: subscriptions whose stored period has ended or whose
+    # renewal payment failed, read again from Stripe (utils/period_reread).
+    "backend.tasks.spend_monitor.reread_periods": _B,
 
     # Profiles, recent context, intentions, digests, poll drafts.
     "backend.tasks.exports.update_user_profile": _B,
@@ -125,6 +129,29 @@ TASK_QUEUES = {
     "backend.tasks.anthropic_batch_deletion.sweep_anthropic_batches": _B,
     # An unused invite's end (#439).
     "backend.tasks.invites.expire_invites": _B,
+    # First letters (experiment): the founder's notice about someone who
+    # came through an invitation's link (nobody waits for it).
+    "backend.tasks.cohort_notices.notify_came_through": _B,
+    # First letters' letter screen: a draft's request (input assembled
+    # from the Community Archive, one batch submitted) and the beat that
+    # collects it and moves the steps on.
+    "backend.tasks.letter_drafts.generate_letter_draft": _B,
+    "backend.tasks.letter_drafts.poll_letter_drafts": _B,
+    # First letters' first message: the founder's "Draft it" (he waits for
+    # it) and the one a person waits for at their first reflection.
+    "backend.tasks.first_reflection.draft_first_message": _I,
+    "backend.tasks.first_reflection.draft_opening": _I,
+    # Its intentions, read in windows (#846): the task that renders and
+    # sends the windows of one run.
+    "backend.tasks.intentions_windows.render_intentions_windows": _B,
+    # The news collector (NEWS_GLEAN_V1, experimental): a GET per feed.
+    "backend.tasks.news.fetch_news_feeds": _B,
+    # The Sentinel monitor's digest (the World risks glean): two GETs.
+    "backend.tasks.news.fetch_sentinel_digest": _B,
+    # The Glean menu's tweet count: one scan of the cached export.
+    "backend.tasks.news.count_people_day": _B,
+    # Daily: the locked packages looked up in the OSV advisory database.
+    "backend.tasks.dependency_check.check_dependencies": _B,
 }
 
 # The queues each worker reads while the split is on.

@@ -71,6 +71,17 @@ celery.conf.update(
             'task': 'backend.tasks.disk_monitor.check_disk_usage',
             'schedule': 3600.0,  # every hour
         },
+        # The server's locked Python packages looked up in the OSV
+        # advisory database (backend/utils/dependency_check.py): an email
+        # to the admin when the findings change, and once a week while
+        # any remain; the results never go to GitHub. Production only;
+        # DEPENDENCY_CHECK_ENABLED=false turns it off. A fixed time
+        # (#614); 04:13 UTC is away from the other fixed times and the
+        # :00, :07, :22, :37 and :43 hourly jobs.
+        'check-dependency-advisories': {
+            'task': 'backend.tasks.dependency_check.check_dependencies',
+            'schedule': schedules.crontab(hour=4, minute=13),  # daily, 04:13 UTC
+        },
         # A daily job gets a fixed time, never an interval: deploy.sh
         # deletes beat's schedule file, so an interval's countdown starts
         # over on every deploy and the job only runs after 24 h without
@@ -130,6 +141,25 @@ celery.conf.update(
         'roll-spend-carry': {
             'task': 'backend.tasks.spend_monitor.roll_carries',
             'schedule': schedules.crontab(minute=7),  # hourly, at :07 UTC
+        },
+        # The day's count of trials started by accounts not prepared in
+        # advance, with an email to the admin above
+        # OUTSIDE_TRIALS_EMAIL_PER_DAY (utils/trial_alerts). A fixed minute,
+        # so a deploy does not put the check off. Nothing while payments
+        # are off.
+        'check-trials-started': {
+            'task': 'backend.tasks.spend_monitor.check_trials',
+            'schedule': schedules.crontab(minute=22),  # hourly, at :22 UTC
+        },
+        # A subscription whose stored period has ended, or whose renewal
+        # payment failed, is read again from Stripe and settled as its
+        # event would be (utils/period_reread): a renewal whose event is
+        # late still starts the next period, and a late payment whose
+        # events were lost still gives access again. A fixed minute, so a
+        # deploy does not put the run off. Nothing while payments are off.
+        'reread-ended-periods': {
+            'task': 'backend.tasks.spend_monitor.reread_periods',
+            'schedule': schedules.crontab(minute=37),  # hourly, at :37 UTC
         },
         # Poll drafts ride the Batch API (#207); no-op when none pending.
         'collect-poll-draft-batches': {
@@ -231,6 +261,26 @@ celery.conf.update(
             'task': 'backend.tasks.invites.expire_invites',
             'schedule': 3600.0,  # hourly
         },
+        # The news collector (NEWS_GLEAN_V1, experimental): reads the
+        # public feeds in backend/news_feeds.py and stores new articles
+        # for the news glean. Returns at once while the switch is off.
+        'fetch-news-feeds': {
+            'task': 'backend.tasks.news.fetch_news_feeds',
+            'schedule': 1800.0,  # every 30 minutes
+        },
+        # The Sentinel monitor's digest (NEWS_GLEAN_V1, the World risks
+        # glean): twice a day; nothing without a stored sign-in.
+        'fetch-sentinel-digest': {
+            'task': 'backend.tasks.news.fetch_sentinel_digest',
+            'schedule': schedules.crontab(hour='7,19', minute=23),
+        },
+        # First letters' letter screen (COHORT_V1): collects the letter
+        # drafts' batches and moves their steps on. Returns at once while
+        # the flag is off; one query when no draft is at work.
+        'poll-letter-drafts': {
+            'task': 'backend.tasks.letter_drafts.poll_letter_drafts',
+            'schedule': 60.0,  # every minute
+        },
     },
 )
 
@@ -293,3 +343,9 @@ from backend.tasks import prefill_bundles  # noqa: F401
 from backend.tasks import unclaimed_accounts  # noqa: F401
 from backend.tasks import anthropic_batch_deletion  # noqa: F401
 from backend.tasks import invites  # noqa: F401
+from backend.tasks import news  # noqa: F401
+from backend.tasks import dependency_check  # noqa: F401
+from backend.tasks import cohort_notices  # noqa: F401
+from backend.tasks import letter_drafts  # noqa: F401
+from backend.tasks import first_reflection  # noqa: F401
+from backend.tasks import intentions_windows  # noqa: F401

@@ -66,8 +66,8 @@ from backend.extensions import db
 from backend.utils.prompts import get_user_prompt_record
 from backend.utils.llm_nodes import (
     REPLY_NOT_QUEUED_MESSAGE, AIUsageRefused, ai_usage_refused_response,
-    create_llm_placeholder, enqueue_reply_job, is_read_model, reply_refusal,
-    resolve_read_model,
+    create_llm_placeholder, current_read_model, enqueue_reply_job,
+    is_read_model, reply_refusal, resolve_read_model,
 )
 from backend.utils.placeholders import (
     UserExportValidationError, ca_tweets_allowed, ca_tweets_denied_message,
@@ -109,6 +109,9 @@ def _resolve_model(anchor_node):
             return resolve_read_model(anchor_node, user=current_user)[0], None
         except GleanModelUnavailable as e:
             return None, (jsonify({"error": str(e)}), 400)
+    # A retired read model (a picker opened before it was retired) runs
+    # as the one named to replace it (GPT-6 Sol → GPT-6.2 Sol).
+    model_id = current_read_model(model_id) or model_id
     if not is_read_model(model_id):
         names = [cfg.get("display_name", key)
                  for key, cfg in current_app.config["SUPPORTED_MODELS"].items()
@@ -275,6 +278,134 @@ def _glean_again(node, model_id):
             node.id, model_id, current_user.id,
             ai_usage=FEED_AI_USAGE,
             meta=[{"name": READ_FURTHER_MARKER}],
+        )
+    except (UserExportValidationError, GleanModelUnavailable) as e:
+        db.session.rollback()
+        return jsonify({"error": str(e)}), 400
+    except AIUsageRefused as e:
+        db.session.rollback()
+        return ai_usage_refused_response(e)
+    db.session.commit()
+    return jsonify({"llm_node_id": llm_node.id, "task_id": task_id}), 202
+
+
+@read_bp.route("/sources", methods=["GET"])
+@login_required
+def glean_sources_route():
+    """The Glean menu's rows (NEWS_GLEAN_V1): each source the user has
+    enabled, by name, with what a glean of it would read ("635 articles,
+    last day"). Without the experiment the one row is People."""
+    from backend.utils import glean_sources
+    rows = []
+    for key in glean_sources.enabled(current_user):
+        try:
+            line = glean_sources.waiting(key, user=current_user)
+        except Exception:  # noqa: BLE001 - a count is optional
+            current_app.logger.warning("glean sources: no count for %s", key)
+            line = ""
+        rows.append({"key": key, "name": glean_sources.NAMES[key],
+                     "waiting": line})
+    return jsonify({"sources": rows,
+                    "selected": glean_sources.selected(current_user)}), 200
+
+
+@read_bp.route("/news/from-node/<int:node_id>", methods=["POST"])
+@login_required
+def start_news_from_node(node_id):
+    """Glean news (NEWS_GLEAN_V1, experimental; utils/news_glean.py): the
+    'read_news' prompt under *node_id* and the reply under it, so the last
+    day of news articles is read against the conversation above, the
+    profile and the intentions. Inside a thread that already has the
+    user's news prompt it gleans again instead: a read turn under the node
+    (NEWS_FURTHER_MARKER), no second prompt. Live, on the model a Glean
+    would use (the request's, for a user who may choose one; else the
+    glean model set for the user's provider). 404 while the switch is
+    off; admins only while the experiment runs."""
+    return _news_like_from_node(node_id, "news")
+
+
+@read_bp.route("/world-risks/from-node/<int:node_id>", methods=["POST"])
+@login_required
+def start_world_risks_from_node(node_id):
+    """Glean World risks (NEWS_GLEAN_V1, experimental; utils/world_risks):
+    the 'read_world_risks' prompt under *node_id* and the reply under it,
+    so the Sentinel monitor's newest digest is read against the
+    conversation above, the profile and the intentions; inside a thread
+    that has the user's World risks prompt, a read turn under the node
+    (WORLD_RISKS_FURTHER_MARKER). As Glean news, and only while a Sentinel
+    sign-in is stored."""
+    return _news_like_from_node(node_id, "world_risks")
+
+
+def _news_like_from_node(node_id, source):
+    """The news and World risks gleans' start (see the two routes)."""
+    from backend.utils import news_glean, world_risks
+    if not news_glean.news_glean_on():
+        return jsonify({"error": "Not found"}), 404
+    held = _on_hold_response()
+    if held is not None:
+        return held
+    if source == "world_risks":
+        key = world_risks.PROMPT_KEY
+        if not world_risks.available(current_user):
+            return jsonify({"error": world_risks.DENIED_MESSAGE}), 403
+    else:
+        key = news_glean.NEWS_PROMPT_KEY
+        if not news_glean.news_glean_available(current_user):
+            return jsonify({"error": news_glean.NEWS_DENIED_MESSAGE}), 403
+    # Glean's own switch, as the People route checks it, and the source's
+    # tick on the Account page (utils/glean_sources).
+    from backend.utils import glean_sources
+    from backend.utils.glean import glean_enabled
+    if not glean_enabled(current_user):
+        return jsonify({
+            "error": "Glean is off for your account. You can turn it on "
+                     "in Account settings.",
+        }), 403
+    if source not in glean_sources.enabled(current_user):
+        return jsonify({
+            "error": f"{glean_sources.NAMES[source]} is not among your "
+                     "Glean sources. You can tick it in Account settings.",
+        }), 403
+    node = Node.query.get(node_id)
+    if node is None or node.deleted_at is not None:
+        return jsonify({"error": "Node not found"}), 404
+    if node.human_owner_id != current_user.id:
+        return jsonify({"error": "Unauthorized"}), 403
+    # A failed reply is never read: one asked for under a failed reply
+    # starts from its parent, as Glean does.
+    parent = node.parent
+    if ((node.node_type == "llm" or node.llm_model)
+            and node.llm_task_status == "failed" and parent is not None
+            and parent.deleted_at is None
+            and parent.human_owner_id == current_user.id):
+        node = parent
+    refused = reply_refusal(node, current_user.id)
+    if refused is not None:
+        return ai_usage_refused_response(refused)
+    model_id, err = _resolve_model(node)
+    if err:
+        return err
+    if news_glean.own_news_prompt_above(node, current_user, key=key):
+        return _glean_news_again(node, model_id, source)
+    return _start(key, node, model_id)
+
+
+def _glean_news_again(node, model_id, source="news"):
+    """Glean news (or World risks) again: a read turn under *node* in a
+    thread that has the user's prompt of that source, marked so the task
+    reads that source and lists what the thread's earlier gleans of it
+    did not."""
+    from backend.utils.glean import GleanModelUnavailable
+    from backend.utils.news_glean import (
+        NEWS_FURTHER_MARKER, WORLD_RISKS_FURTHER_MARKER)
+    marker = (WORLD_RISKS_FURTHER_MARKER if source == "world_risks"
+              else NEWS_FURTHER_MARKER)
+    try:
+        llm_node, task_id = create_llm_placeholder(
+            node.id, model_id, current_user.id,
+            ai_usage=FEED_AI_USAGE,
+            meta=[{"name": marker}],
         )
     except (UserExportValidationError, GleanModelUnavailable) as e:
         db.session.rollback()

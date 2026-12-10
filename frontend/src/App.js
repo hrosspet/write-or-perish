@@ -11,6 +11,7 @@ import TermsModal from "./components/TermsModal";
 import SubscribePage from "./pages/SubscribePage";
 import InvitePage from "./pages/InvitePage";
 import InviteMismatchPage from "./pages/InviteMismatchPage";
+import SwitchAccountPage from "./pages/SwitchAccountPage";
 import { notLetIn } from "./utils/subscription";
 import AdminPanel from "./components/AdminPanel";
 import NodeDetailWrapper from "./components/NodeDetailWrapper";
@@ -18,7 +19,7 @@ import NodeOpeningSpinner from "./components/NodeOpeningSpinner";
 import useNodePrefetch from "./hooks/useNodePrefetch";
 import LoginPage from "./components/LoginPage";
 import ProtectedRoute from "./components/ProtectedRoute";
-import PendingDestination, { useRememberArrival } from "./components/PendingDestination";
+import PendingDestination, { ForgetArrivalHere, useRememberArrival } from "./components/PendingDestination";
 import VisionPage from "./pages/VisionPage";
 import WhyLoorePage from "./pages/WhyLoorePage";
 import HowToPage from "./pages/HowToPage";
@@ -45,6 +46,8 @@ import CommonsPage from "./pages/CommonsPage";
 import PublicThreadPage from "./pages/PublicThreadPage";
 import ProfileGenerationWatcher from "./components/ProfileGenerationWatcher";
 import UpdatesModal from "./components/UpdatesModal";
+import InvitationPage from "./pages/InvitationPage";
+import CohortProfileBanner from "./components/cohort/CohortProfileBanner";
 import BothProvidersDialog from "./components/BothProvidersDialog";
 import PromptsPage from "./pages/PromptsPage";
 import PromptDetailPage from "./pages/PromptDetailPage";
@@ -101,7 +104,7 @@ function NodeRoute() {
 // app keeps from it, instead of an error. A sign-in's destination is
 // dropped there (#704).
 function WaitingScreen() {
-  return <Navigate to="/alpha-thank-you" replace />;
+  return <Navigate to="/beta-thank-you" replace />;
 }
 
 // Legacy /dashboard/<username> links (old public dashboard, now deleted)
@@ -131,7 +134,7 @@ function RootRoute() {
   const { user, loading } = useUser();
   if (loading) return null;
   if (!user) return <Navigate to="/landing" replace />;
-  if (!user.approved) return <Navigate to="/alpha-thank-you" replace />;
+  if (!user.approved) return <Navigate to="/beta-thank-you" replace />;
   return <HomePage />;
 }
 
@@ -204,6 +207,21 @@ function App() {
     return () => window.removeEventListener('keydown', handleSearchShortcut);
   }, []);
 
+  // A letter's page (first letters, /invitation/<code>): a public page of
+  // its own, without the navigation bar or anything of the app around it,
+  // for everyone (signed out, not let in yet, or let in).
+  if (pathname.startsWith('/invitation/')) {
+    return (
+      <>
+        <ForgetArrivalHere />
+        <Routes>
+          <Route path="/invitation/:code" element={<InvitationPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </>
+    );
+  }
+
   if (noSubscription) {
     return (
       <>
@@ -221,6 +239,8 @@ function App() {
           <Route path="/account-restore" element={<AccountRestorePage />} />
           {/* Connect X found the account prepared for this person (#714). */}
           <Route path="/prepared-account" element={<PreparedAccountPage />} />
+          {/* A sign-in link opened while signed in to another account (A.153). */}
+          <Route path="/switch-account" element={<SwitchAccountPage />} />
           <Route path="*" element={<SubscribePage />} />
         </Routes>
       </>
@@ -235,6 +255,8 @@ function App() {
         <SubscriptionBanner />
         <div style={{ paddingTop: "60px" }}>
         <DataDeletionBanner />
+        {/* First letters: the prepared profile, asked about once. */}
+        <CohortProfileBanner />
         {showNewEntry && (
           <NodeFormModal
             title="Write New Entry"
@@ -267,9 +289,9 @@ function App() {
           onAccepted={() => {
             setUser({ ...user, terms_up_to_date: true });
             setShowTerms(false);
-            // If user is not approved, redirect to alpha-thank-you page
+            // If user is not approved, redirect to beta-thank-you page
             if (!user.approved) {
-              navigate('/alpha-thank-you');
+              navigate('/beta-thank-you');
             }
           }}
         />
@@ -293,12 +315,19 @@ function App() {
           <Route path="/invite/:code" element={<InvitePage />} />
           {/* A sign-in as someone the invite was not made for (#439). */}
           <Route path="/invite-mismatch" element={<InviteMismatchPage />} />
+          {/* A sign-in link opened while signed in to another account
+              (A.153): asks before switching. Not ProtectedRoute: a
+              waitlisted account is asked too. */}
+          <Route path="/switch-account" element={<SwitchAccountPage />} />
           {/* Public about pages */}
           <Route path="/vision" element={<VisionPage />} />
           <Route path="/why-loore" element={<WhyLoorePage />} />
           <Route path="/how-to" element={<HowToPage />} />
           {/* Alpha thank you - public (for unapproved users) */}
-          <Route path="/alpha-thank-you" element={<AlphaThankYouPage />} />
+          <Route path="/beta-thank-you" element={<AlphaThankYouPage />} />
+          {/* The page's address until December 2026: old links and old
+              iPhone builds still open it. */}
+          <Route path="/alpha-thank-you" element={<Navigate to="/beta-thank-you" replace />} />
           {/* Confirms a new sign-in email (#260). Not ProtectedRoute: waitlisted
               (unapproved) signups confirm theirs here, and it asks for sign-in itself. */}
           <Route path="/confirm-email" element={<ConfirmEmailPage />} />

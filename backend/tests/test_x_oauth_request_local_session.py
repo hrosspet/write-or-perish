@@ -18,6 +18,7 @@ import requests
 
 from backend.tests.test_x_login_linking import (  # noqa: F401
     app, _add)
+from backend.tests.session_ids import account_id  # noqa: E402
 
 
 def _session(client):
@@ -67,8 +68,8 @@ def test_overlapping_x_logins_do_not_share_a_token(app, b_has_token):
     with patch("requests.sessions.Session.send", fake_send):
         v.get("/auth/login")
 
-    assert _session(v).get("_user_id") == str(v_user.id)
-    b_uid = _session(b).get("_user_id")
+    assert account_id(_session(v).get("_user_id")) == str(v_user.id)
+    b_uid = account_id(_session(b).get("_user_id"))
     if b_has_token:
         assert b_uid == str(b_user.id)
         assert state["calls"] == ["ACCESS-V", "ACCESS-B"]

@@ -112,10 +112,14 @@ def holds_writing(user_id):
     a prompt they saved. Hidden rows (a waiting "Delete all my content")
     and deleted entries count too. Exists checks on ids only."""
     from sqlalchemy import or_
+    from backend.utils.cohort import made_ahead_node_ids
     from backend.utils.hidden_rows import including_hidden_rows
+    # A first letters' reflection made ahead is Loore's, not theirs.
+    made_ahead = sorted(made_ahead_node_ids(user_id)) or [-1]
     checks = (
         db.session.query(Node.id).filter(or_(
-            Node.user_id == user_id, Node.human_owner_id == user_id)),
+            Node.user_id == user_id, Node.human_owner_id == user_id),
+            Node.id.notin_(made_ahead)),
         db.session.query(Draft.id).filter(Draft.user_id == user_id),
         db.session.query(ShareDraft.id).filter(ShareDraft.user_id == user_id),
         db.session.query(ExternalItem.id).filter(

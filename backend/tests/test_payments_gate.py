@@ -291,7 +291,8 @@ def test_a_lapsed_account_rejects_a_waiting_change(real_app):
 EXPECTED_OTHER_RULES = {
     ("GET", "/"), ("GET", "/@<username>"), ("GET", "/@<username>/<slug>"),
     ("GET", "/@<username>/<slug>/og.png"), ("GET", "/@<username>/feed.xml"),
-    ("GET", "/@<username>/og.png"), ("GET", "/alpha-thank-you"),
+    ("GET", "/@<username>/og.png"), ("GET", "/beta-thank-you"),
+    ("GET", "/alpha-thank-you"),
     ("GET", "/auth/login"), ("GET", "/auth/logout"),
     ("GET", "/auth/magic-link/verify"), ("POST", "/auth/magic-link/send"),
     ("GET", "/auth/twitter"), ("GET", "/auth/twitter/authorized"),
@@ -305,6 +306,13 @@ EXPECTED_OTHER_RULES = {
     ("GET", "/auth/prepared-account"),
     ("POST", "/auth/prepared-account/open"),
     ("POST", "/auth/prepared-account/stay"),
+    # A sign-in link opened while another account is signed in (A.153):
+    # asked, answered or forgotten here, by any account, as signing out.
+    ("GET", "/auth/magic-link/switch"),
+    ("POST", "/auth/magic-link/switch"),
+    ("POST", "/auth/magic-link/switch/cancel"),
+    # Sign out everywhere (A.153): open to every account, as Logout.
+    ("POST", "/auth/sign-out-everywhere"),
     ("GET", "/landing"), ("GET", "/login"), ("GET", "/node/<int:node_id>"),
     ("GET", "/ready"), ("GET", "/sitemap.xml"),
     ("GET", "/static/<path:filename>"), ("GET", "/vision"),

@@ -1,14 +1,86 @@
 # Primary domain: loore.org
+
+# Open live-update streams (/api/sse/) per client address, under the app's
+# own limit per account (backend/utils/open_streams.py). The zone's name
+# must differ from staging's: both files are loaded into one nginx.
+limit_conn_zone $binary_remote_addr zone=loore_sse_per_address:10m;
+
+# Requests per client address (limit_req in the locations below; names
+# differ from staging's, as above). Each allows a burst at once (nodelay)
+# and then the rate; over it nginx answers 429. Measured against what one
+# person's browser and iPhone send (2026-12-05):
+# - Public pages (/@..., /node/<id>, /, the marketing pages, the
+#   sitemap): one request per full page load; the app moves between pages
+#   without them. 1 a second with 30 at once lets a person open 30 tabs at
+#   a time, and a crawler or a link preview fetch a page a second.
+limit_req_zone $binary_remote_addr zone=loore_pages_per_address:10m rate=1r/s;
+# - /auth/: a sign-in with X is 4 requests, an email sign-in 2, a sign-out
+#   1. 20 a minute with 60 at once covers several attempts in a row and a
+#   few people signing in from one network.
+limit_req_zone $binary_remote_addr zone=loore_auth_per_address:10m rate=20r/m;
+# - /api/: a page load is 6 to 12 requests, a voice reply about one a
+#   second, a large audio file 40 pieces one after another, the clipper
+#   one per page saved. 10 a second is twice the most one person sends for
+#   long (a voice reply, another tab polling, the clipper, a second person
+#   at home), and 200 at once covers a browser reopening a dozen tabs of
+#   Loore and the iPhone's requests on returning to the app. Recording
+#   chunks, the webhooks, the health checks and the live streams are not
+#   counted (their locations say why).
+limit_req_zone $binary_remote_addr zone=loore_api_per_address:10m rate=10r/s;
+
+# A request that carries no sign-in at all: neither of the app's cookies
+# (Flask's "session", Flask-Login's "remember_token") nor an Authorization
+# header. The upload locations below refuse it before reading its body;
+# the app would refuse it too, after nginx had read the whole body (up to
+# 201 MB). The cookie names are the app's defaults; a test
+# (backend/tests/test_nginx_config.py) fails if the app renames them.
+map "$cookie_session$cookie_remember_token$http_authorization" $loore_no_sign_in {
+    ""      1;
+    default 0;
+}
+
+# The access log: one line per request with the address, time, method, path,
+# protocol, status, size and client. The path is written without the part
+# after the question mark, and the referring page's address is left out.
+# The names must differ from staging's, as for the zone above.
+map $request_uri $loore_request_path {
+    "~^(?<loore_path_only>[^?]*)" $loore_path_only;
+    default "";
+}
+log_format loore_no_query '$remote_addr - $remote_user [$time_local] '
+    '"$request_method $loore_request_path $server_protocol" '
+    '$status $body_bytes_sent "$http_user_agent"';
+
 server {
    server_name loore.org www.loore.org;
+   access_log /var/log/nginx/access.log loore_no_query;
    root /home/hrosspet/write-or-perish/frontend/build;
    index index.html index.htm;
 
    # Don't leak the nginx version/OS in the Server response header (#142).
    server_tokens off;
 
-   # Allow large file uploads (200MB) - server-wide setting
-   client_max_body_size 200M;
+   # Request bodies: 2 MB unless a location below allows more. The app
+   # holds each route to the same sizes and refuses a larger body itself
+   # (backend/utils/request_size.py); these keep it from reaching the app.
+   client_max_body_size 2m;
+
+   # Over a request limit (the zones above): 429, as the app answers its
+   # own limits.
+   limit_req_status 429;
+
+   # On every answer, errors included (always). A location that adds a
+   # header of its own stops inheriting these and must repeat them; none
+   # does now.
+   # - HTTPS only, for 30 days: loore.org alone, not its subdomains, and
+   #   not on the preload list (lengthening it is the owner's decision).
+   add_header Strict-Transport-Security "max-age=2592000" always;
+   add_header X-Content-Type-Options "nosniff" always;
+   add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+   # No page of Loore is shown inside another site's frame. Nothing frames
+   # it: Stripe is reached by redirect, the clipper and the iPhone app open
+   # Loore as whole pages, and the only frame Loore shows is YouTube's.
+   add_header X-Frame-Options "DENY" always;
 
    # Proxy media requests through Flask, which checks who may fetch each
    # file, decrypts .enc files and sets Cache-Control (private for files
@@ -16,6 +88,7 @@ server {
    location /media/ {
      proxy_pass http://127.0.0.1:8000;
      proxy_set_header Host $host;
+     proxy_set_header X-Forwarded-Host $host;
      proxy_set_header X-Real-IP $remote_addr;
      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
      proxy_set_header X-Forwarded-Proto $scheme;
@@ -31,9 +104,11 @@ server {
    # articles (/@user/slug), author pages (/@user), /node/<id>, the
    # sitemap, and the marketing pages. If the backend is down, these
    # degrade to the static SPA shell instead of a 502.
-   location ~ "^/(?:@|node/[0-9]+/?$)|^/(?:sitemap\.xml|landing|why-loore|vision|how-to|login|alpha-thank-you)?$" {
+   location ~ "^/(?:@|node/[0-9]+/?$)|^/(?:sitemap\.xml|landing|why-loore|vision|how-to|login|beta-thank-you|alpha-thank-you)?$" {
+       limit_req zone=loore_pages_per_address burst=30 nodelay;
        proxy_pass http://127.0.0.1:8000;
        proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-Host $host;
        proxy_set_header X-Real-IP $remote_addr;
        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
        proxy_set_header X-Forwarded-Proto $scheme;
@@ -43,8 +118,13 @@ server {
 
    # Proxy backend authentication endpoints to gunicorn.
    location /auth/ {
+       # 60 at once: a group on one network signing in together (an X
+       # sign-in is 4 requests); starting a sign-in has its own limits per
+       # address in the app.
+       limit_req zone=loore_auth_per_address burst=60 nodelay;
        proxy_pass http://127.0.0.1:8000;
        proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-Host $host;
        proxy_set_header X-Real-IP $remote_addr;
        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
        proxy_set_header X-Forwarded-Proto $scheme;
@@ -54,6 +134,7 @@ server {
    location /api/sse/ {
        proxy_pass http://127.0.0.1:8000;
        proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-Host $host;
        proxy_set_header X-Real-IP $remote_addr;
        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
        proxy_set_header X-Forwarded-Proto $scheme;
@@ -72,6 +153,11 @@ server {
 
        # Disable keepalive timeouts for long-lived connections
        keepalive_timeout 0;
+
+       # Ten busy accounts behind one address (an office, a campus, a
+       # carrier's shared address), at the app's 40 streams each.
+       limit_conn loore_sse_per_address 400;
+       limit_conn_status 429;
    }
 
    # The data export is sent while the app builds it, for minutes on a
@@ -83,11 +169,16 @@ server {
    # The read timeout is the limit between two pieces; the app keeps
    # them seconds apart.
    location = /api/export/threads {
+       limit_req zone=loore_api_per_address burst=200 nodelay;
        proxy_pass http://127.0.0.1:8000;
        proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-Host $host;
        proxy_set_header X-Real-IP $remote_addr;
        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
        proxy_set_header X-Forwarded-Proto $scheme;
+       # The app sends nosniff on the export itself (to start the
+       # download); the server block adds it to every answer.
+       proxy_hide_header X-Content-Type-Options;
        proxy_http_version 1.1;
        proxy_buffering off;
        proxy_connect_timeout 60s;
@@ -96,8 +187,10 @@ server {
    }
 
    location /api/ {
+       limit_req zone=loore_api_per_address burst=200 nodelay;
        proxy_pass http://127.0.0.1:8000;
        proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-Host $host;
        proxy_set_header X-Real-IP $remote_addr;
        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
        proxy_set_header X-Forwarded-Proto $scheme;
@@ -107,8 +200,99 @@ server {
        proxy_send_timeout 60s;
        proxy_read_timeout 60s;
 
-       # Allow large audio file uploads (200MB)
-       client_max_body_size 200M;
+       # An entry's whole text, its draft, the documents edited in place
+       # (16 MB), and the recording and upload chunks (8 MB).
+       client_max_body_size 16m;
+   }
+
+   # A recording's chunks, without a request limit: the iPhone keeps a
+   # chunk answered 429 on the phone and does not send it again, and the
+   # web stops trying after 30 seconds, so a limited chunk would leave the
+   # recording incomplete. After a lost connection both send the chunks
+   # they kept back to back. Only for a request that carries a sign-in.
+   location ~ "^/api/(?:drafts/streaming/[^/]+|nodes/[0-9]+)/audio-chunk$" {
+       default_type application/json;
+       if ($loore_no_sign_in) {
+           return 401 '{"error":"Unauthorized"}\n';
+       }
+       proxy_pass http://127.0.0.1:8000;
+       proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-Host $host;
+       proxy_set_header X-Real-IP $remote_addr;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       proxy_set_header X-Forwarded-Proto $scheme;
+       proxy_connect_timeout 60s;
+       proxy_send_timeout 60s;
+       proxy_read_timeout 60s;
+       client_max_body_size 16m;
+   }
+
+   # Stripe's and GitHub's event deliveries, without a request limit: they
+   # arrive in bursts from a few addresses and are checked by signature.
+   location /api/webhooks/ {
+       proxy_pass http://127.0.0.1:8000;
+       proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-Host $host;
+       proxy_set_header X-Real-IP $remote_addr;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       proxy_set_header X-Forwarded-Proto $scheme;
+       proxy_connect_timeout 60s;
+       proxy_send_timeout 60s;
+       proxy_read_timeout 60s;
+   }
+
+   # The uptime monitor's checks, without a request limit.
+   location ~ "^/api/(?:ready|health)$" {
+       proxy_pass http://127.0.0.1:8000;
+       proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-Host $host;
+       proxy_set_header X-Real-IP $remote_addr;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       proxy_set_header X-Forwarded-Proto $scheme;
+   }
+
+   # The markdown import's confirm posts the analyzed text back (up to
+   # 64 MB of notes with its escaping, 96 MB). Only for a request that
+   # carries a sign-in (the map $loore_no_sign_in).
+   location = /api/import/confirm {
+       limit_req zone=loore_api_per_address burst=200 nodelay;
+       default_type application/json;
+       if ($loore_no_sign_in) {
+           return 401 '{"error":"Unauthorized"}\n';
+       }
+       proxy_pass http://127.0.0.1:8000;
+       proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-Host $host;
+       proxy_set_header X-Real-IP $remote_addr;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       proxy_set_header X-Forwarded-Proto $scheme;
+       proxy_connect_timeout 60s;
+       proxy_send_timeout 60s;
+       proxy_read_timeout 60s;
+       client_max_body_size 96m;
+   }
+
+   # File uploads: an audio file for a new entry, import archives and
+   # exports, a bookmarks file (200 MB files, and the form around them).
+   # Every one needs a sign-in: a request without one is refused here,
+   # before its body is read (the map $loore_no_sign_in), with the answer
+   # the app gives it.
+   location ~ "^/api/(?:nodes/?|import/(?:twitter/|claude/|chatgpt/)?analyze|external/bookmarks/import)$" {
+       limit_req zone=loore_api_per_address burst=200 nodelay;
+       default_type application/json;
+       if ($loore_no_sign_in) {
+           return 401 '{"error":"Unauthorized"}\n';
+       }
+       proxy_pass http://127.0.0.1:8000;
+       proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-Host $host;
+       proxy_set_header X-Real-IP $remote_addr;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       proxy_set_header X-Forwarded-Proto $scheme;
+       proxy_connect_timeout 60s;
+       proxy_send_timeout 60s;
+       proxy_read_timeout 60s;
+       client_max_body_size 201m;
    }
 
     listen 443 ssl; # managed by Certbot
@@ -134,6 +318,7 @@ server {
 
    listen 80;
    server_name loore.org www.loore.org;
+   access_log /var/log/nginx/access.log loore_no_query;
     return 404; # managed by Certbot
 
 

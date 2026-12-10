@@ -126,7 +126,7 @@ class _FailingSMTP:
     def __exit__(self, *a):
         return False
 
-    def starttls(self):
+    def starttls(self, *a, **k):
         pass
 
     def login(self, *a):

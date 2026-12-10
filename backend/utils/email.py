@@ -1,5 +1,6 @@
 import re
 import smtplib
+import ssl
 import logging
 from datetime import datetime
 from html import escape
@@ -21,6 +22,18 @@ def is_valid_email(address):
         and bool(EMAIL_RE.match(address))
 
 
+def _tls_context(verify=True):
+    """The TLS context for the relay. By default the system trust store
+    and the host name (MAIL_SERVER) are checked; MAIL_TLS_VERIFY=false is
+    only for a local relay with a self-signed certificate."""
+    if verify:
+        return ssl.create_default_context()
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
+
+
 def _deliver(to_email, subject, text_body, html_body):
     """Send one multipart mail through the configured SMTP relay."""
     config = current_app.config
@@ -37,9 +50,10 @@ def _deliver(to_email, subject, text_body, html_body):
     username = config.get("MAIL_USERNAME")
     password = config.get("MAIL_PASSWORD")
     timeout = config.get("MAIL_TIMEOUT_SECONDS", 10)
+    verify = config.get("MAIL_TLS_VERIFY", True)
     with smtplib.SMTP(server, port, timeout=timeout) as smtp:
         if use_tls:
-            smtp.starttls()
+            smtp.starttls(context=_tls_context(verify))
         if username and password:
             smtp.login(username, password)
         smtp.sendmail(sender, to_email, msg.as_string())
@@ -384,6 +398,88 @@ def send_spend_alert_email(to_email, provider, spend_usd, limit_usd, threshold):
           "Failed to send spend alert email")
 
 
+def send_trials_started_email(to_email, trials, alert_above,
+                              trial_limit_usd=0, places=None, hold_from=0):
+    """Tell the admin that more accounts not prepared in advance started
+    a trial in the last 24 hours than OUTSIDE_TRIALS_EMAIL_PER_DAY
+    (utils/trial_alerts). *places*: those trials plus the new accounts let
+    in that have not started one yet; from *hold_from* places a new
+    account waits for approval. Counts only: no account is named."""
+    ceiling_line = (
+        f"Each trial can use up to ${trial_limit_usd:,.2f} of model cost "
+        f"before its first payment." if trial_limit_usd else "")
+    hold_line = (
+        f"New accounts let in or on a trial in the last 24 hours: "
+        f"{int(places)}. From {int(hold_from)}, a new account that was not "
+        f"prepared in advance waits for your approval (Users tab, "
+        f"Activate)." if hold_from and places is not None else "")
+    closing = ("Nothing was stopped or cancelled by this email. It is sent "
+               "at most once a day.")
+    lines = [
+        "Trials started",
+        "",
+        f"Trials started in the last 24 hours by accounts that were not "
+        f"prepared in advance: {trials}",
+        f"This email is sent above: {alert_above}",
+    ]
+    lines += [line for line in (ceiling_line, hold_line) if line]
+    lines += ["", closing,
+              "Review the new accounts in the admin dashboard: "
+              "https://loore.org/admin", ""]
+    text_body = "\n".join(lines)
+    paragraphs = [
+        f'<strong style="color: #c4956a;">{int(trials)}</strong> accounts '
+        f'that were not prepared in advance started a trial in the last '
+        f'24 hours\n'
+        f'      (this email is sent above '
+        f'<strong style="color: #ede8dd;">{int(alert_above)}</strong>).']
+    paragraphs += [line for line in (ceiling_line, hold_line) if line]
+    paragraphs.append(closing)
+    html_body = _card("Trials started", paragraphs,
+                      "Open admin dashboard", "https://loore.org/admin")
+    _send(to_email,
+          f"Loore: {int(trials)} trials started in the last 24 hours",
+          text_body, html_body,
+          f"Trials-started email sent ({int(trials)})",
+          "Failed to send trials-started email")
+
+
+def send_trials_hold_email(to_email, places, hold_from, trials, waiting):
+    """Tell the admin that the waiting list is in effect: a new account
+    that was not prepared in advance was held for approval, the first
+    one of this UTC day (utils/trial_alerts). Counts only: no account is
+    named."""
+    count_lines = [
+        f"New accounts let in or on a trial in the last 24 hours: "
+        f"{int(places)} (new ones wait from {int(hold_from)})",
+        f"Of them, trials started: {int(trials)}",
+        f"Accounts waiting for your approval now: {int(waiting)}",
+    ]
+    intro = ("A new account that was not prepared in advance was put on "
+             "the waiting list instead of going on to the trial. Until the "
+             "number falls below the limit, every new such account waits. "
+             "Accounts prepared in advance are let in as always.")
+    action = ("To let a waiting account in: admin dashboard, Users tab, "
+              "status \"Waiting\", Activate. It stays waiting until you do.")
+    switch = ("To stop holding new accounts: set "
+              "OUTSIDE_TRIALS_HOLD_PER_DAY=0 in the server's environment "
+              "and restart (a higher number raises the limit).")
+    closing = "This email is sent at most once a day."
+    text_body = "\n".join([
+        "The waiting list is in effect", "", intro, "", *count_lines, "",
+        action, switch, "", closing,
+        "Admin dashboard: https://loore.org/admin", ""])
+    html_body = _card(
+        "The waiting list is in effect",
+        [intro, "<br>".join(count_lines), action, switch, closing],
+        "Open admin dashboard", "https://loore.org/admin")
+    _send(to_email,
+          "Loore: new accounts are waiting for approval",
+          text_body, html_body,
+          f"Waiting-list email sent ({int(places)} places)",
+          "Failed to send waiting-list email")
+
+
 def send_disk_alert_email(to_email, percent, used_gb, total_gb, free_gb,
                           critical=False):
     """Alert the admin that the server disk is nearly full
@@ -404,6 +500,24 @@ def send_disk_alert_email(to_email, percent, used_gb, total_gb, free_gb,
           text_body, html_body,
           f"Disk alert email sent ({percent:.0f}%)",
           "Failed to send disk alert email")
+
+
+def send_dependency_advisory_email(to_email, subject, heading, paragraphs,
+                                   environment=None):
+    """Tell the admin which of the server's locked Python packages have
+    published advisories, or that the earlier ones are gone
+    (backend/utils/dependency_check.py, which writes the text: each
+    paragraph is plain text with lines separated by newlines). Package
+    names, versions and advisory ids only; no user's data."""
+    text_body = heading + "\n\n" + "\n\n".join(paragraphs) + "\n"
+    html_body = _card(
+        escape(heading),
+        [escape(p).replace("\n", "<br>") for p in paragraphs])
+    prefix = f"[{environment}] " if environment else ""
+    _send(to_email, f"{prefix}Loore: {subject}",
+          text_body, html_body,
+          "Dependency advisory email sent",
+          "Failed to send dependency advisory email")
 
 
 def send_provider_account_alert_email(to_email, provider, kind, model,
@@ -554,6 +668,51 @@ def send_admin_signup_info(user):
     _send("signup@loore.org", f"New signup: {username}", text_body, html_body,
           f"Admin signup info sent for user {user.id}",
           f"Failed to send admin signup info for user {user.id}",
+          best_effort=True)
+
+
+def _yes_no_unknown(value):
+    return "unknown" if value is None else ("yes" if value else "no")
+
+
+def send_admin_came_through_notice(x_handle, username, cohort_name,
+                                   invited_handle, in_archive, has_profile):
+    """First letters (COHORT_V1): someone signed in with X from the page of
+    an invitation made for someone else and now waits on the waiting list
+    (utils/cohort.came_through; Peter, 2026-11-30). To the address of the
+    signup notices, like them. It holds the X handle, the Loore name,
+    which invitation, and whether the handle is in the Community Archive
+    and a profile was prepared: no content the person wrote."""
+    admin_url = "https://loore.org/admin"
+    handle = f"@{x_handle}" if x_handle else "(no X handle)"
+    via = (f"the invitation for @{invited_handle} in {cohort_name}"
+           if invited_handle else f"an invitation in {cohort_name}")
+    archive = _yes_no_unknown(in_archive)
+    profile = "yes" if has_profile else "no"
+    text_body = (
+        f"Came through an invitation link\n\n"
+        f"X: {handle}\n"
+        f"Loore name: {username}\n"
+        f"Came through: {via}\n"
+        f"In the Community Archive: {archive}\n"
+        f"Profile prepared in Loore: {profile}\n\n"
+        f"The account waits on the waiting list. Admin -> Cohorts lists it, "
+        f"with Invite and Activate:\n{admin_url}\n"
+    )
+    html_body = _card(
+        "Came through an invitation link",
+        [f'<strong style="color: #ede8dd;">{escape(handle)}</strong> '
+         f"(Loore name {escape(str(username))}) signed in with X from "
+         f"{escape(via)}, and waits on the waiting list.",
+         f"In the Community Archive: {archive}",
+         f"Profile prepared in Loore: {profile}",
+         "Admin &rarr; Cohorts lists the account, with Invite and "
+         "Activate."],
+        "Open admin dashboard", admin_url)
+    _send("signup@loore.org", f"Came through an invitation link: {handle}",
+          text_body, html_body,
+          f"Came-through notice sent for user {username}",
+          f"Failed to send the came-through notice for user {username}",
           best_effort=True)
 
 

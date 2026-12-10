@@ -73,6 +73,12 @@ UPLOAD_REPLY_SKIPPED_SPEND_CAP_UNTIL_PAYMENT = (
     "Your entry is saved. Loore didn't reply because you've reached your "
     "usage limit, which lifts with your first payment."
 )
+# The same for a first-letters free period's ceiling (COHORT_V1), which no
+# payment lifts.
+UPLOAD_REPLY_SKIPPED_SPEND_CAP_FREE_PERIOD = (
+    "Your entry is saved. Loore didn't reply because you've reached the "
+    "usage limit of your free period."
+)
 # ...and whose reply AI usage refused (llm_nodes.reply_refusal).
 UPLOAD_REPLY_SKIPPED_AI_USAGE = (
     "Your entry is saved. Loore didn't reply because AI usage is set to "
@@ -86,13 +92,17 @@ def _start_upload_reply(node, tip, model_id):
     the reply was skipped: a spend-capped user, a refused placeholder, or
     any other failure. The reason is recorded on the entry, which is
     already committed and always kept."""
-    from backend.utils.spend import cap_lifts_with_payment, user_is_capped
+    from backend.utils.spend import (
+        cap_lifts_with_founder, cap_lifts_with_payment, user_is_capped)
     from backend.utils.task_warnings import record_task_warning
     if user_is_capped(node.user_id):
-        record_task_warning(
-            node, UPLOAD_REPLY_SKIPPED_SPEND_CAP_UNTIL_PAYMENT
-            if cap_lifts_with_payment(node.user_id)
-            else UPLOAD_REPLY_SKIPPED_SPEND_CAP)
+        if cap_lifts_with_payment(node.user_id):
+            text = UPLOAD_REPLY_SKIPPED_SPEND_CAP_UNTIL_PAYMENT
+        elif cap_lifts_with_founder(node.user_id):
+            text = UPLOAD_REPLY_SKIPPED_SPEND_CAP_FREE_PERIOD
+        else:
+            text = UPLOAD_REPLY_SKIPPED_SPEND_CAP
+        record_task_warning(node, text)
         return None
     # Payments on and no AI replies for this account (#438).
     from backend.utils.subscriptions import (
@@ -104,8 +114,8 @@ def _start_upload_reply(node, tip, model_id):
             record_task_warning(node, subscription_required_message(owner))
             return None
     from backend.utils.llm_nodes import (
-        AIUsageRefused, ReadOnlyModelRefused, auto_generate_refusal,
-        create_llm_placeholder,
+        AIUsageRefused, ReadOnlyModelRefused, TooManyReplies,
+        auto_generate_refusal, create_llm_placeholder,
     )
     # The entry may have been made public (or shared with circles) while
     # it was transcribed: no automatic reply there (Peter, 2026-11-12).
@@ -132,8 +142,9 @@ def _start_upload_reply(node, tip, model_id):
             message = UPLOAD_REPLY_SKIPPED_AI_USAGE
         elif isinstance(e, ReadOnlyModelRefused):
             message = f"Your entry is saved. {e.message}"
-        elif isinstance(e, ThreadTooLong):
-            # The thread's next prompt would be over the limit (#648).
+        elif isinstance(e, (ThreadTooLong, TooManyReplies)):
+            # The thread's next prompt would be over the limit (#648), or
+            # the account's replies in progress are at their bound.
             message = e.entry_message
         else:
             message = REPLY_NOT_STARTED_TEXT
@@ -410,6 +421,25 @@ def transcribe_audio(self, node_id: int, audio_file_path: str, filename: str = N
             node.transcription_status = 'completed'
             node.transcription_completed_at = datetime.utcnow()
             db.session.commit()
+            # A public upload that started a Text-mode thread gets its
+            # permalink now that its text is stored, in a transaction of
+            # its own (utils/slugs); the transcript is kept whatever
+            # happens here.
+            try:
+                from backend.utils.slugs import slug_transcribed_thread
+                if slug_transcribed_thread(node, transcript):
+                    db.session.commit()
+                    from backend.utils.public_cache import (
+                        invalidate_for_node,
+                    )
+                    invalidate_for_node(node)
+                else:
+                    db.session.rollback()
+            except Exception as e:
+                db.session.rollback()
+                logger.warning(
+                    "Node %s: no permalink given after transcription (%s)",
+                    node_id, type(e).__name__)
 
             logger.info(f"Transcription successful for node {node_id}: {len(transcript)} characters")
 

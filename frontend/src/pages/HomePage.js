@@ -2,6 +2,10 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useUser } from '../contexts/UserContext';
 import { entryQuestion } from '../utils/entryPrompt';
+import { TextIcon, VoiceIcon } from '../components/ModeIcons';
+import {
+  chosenSource, gleanSourcesOf, saveGleanSource, SOURCE_ABOUT,
+} from '../utils/gleanSources';
 
 function useOnScreen(ref, threshold = 0.1) {
   const [isVisible, setIsVisible] = useState(false);
@@ -31,27 +35,14 @@ const cards = [
     path: "/voice",
     title: "Voice",
     description: "Speak what's present.",
-    icon: (
-      <img
-        src="/loore-logo-transparent.svg"
-        alt=""
-        style={{ height: "42px", width: "auto" }}
-      />
-    ),
+    icon: <VoiceIcon />,
   },
   {
     key: "text",
     path: "/textmode",
     title: "Text",
     description: "Type what's on your mind.",
-    icon: (
-      <svg width="42" height="42" viewBox="0 0 42 42" fill="none">
-        <path d="M8 12 C8 9.8 9.8 8 12 8 L30 8 C32.2 8 34 9.8 34 12 L34 24 C34 26.2 32.2 28 30 28 L16 28 L10 33 L10 28 L12 28 C9.8 28 8 26.2 8 24 Z"
-              stroke="var(--accent)" strokeWidth="1.4" fill="none"/>
-        <line x1="14" y1="15" x2="28" y2="15" stroke="var(--accent)" strokeWidth="1.4" strokeLinecap="round"/>
-        <line x1="14" y1="20" x2="23" y2="20" stroke="var(--accent)" strokeWidth="1.4" strokeLinecap="round"/>
-      </svg>
-    ),
+    icon: <TextIcon />,
   },
 ];
 
@@ -314,6 +305,53 @@ function ModeSwitch({ title, mode, onChange }) {
   );
 }
 
+// What the Glean card gleans (NEWS_GLEAN_V1): the enabled sources as one
+// row of small words under the Voice | Text switch, the chosen one in the
+// accent. It is deliberately the lesser control, and it takes most of the
+// card's bottom padding, so the card is only a little taller for it. Choosing one
+// saves it for the user and never starts the card; the thread the card
+// starts then gleans it. Shown only with two or more sources.
+function SourceSwitch({ sources, source, onChange }) {
+  const optionRefs = useRef({});
+  const keys = sources.map((s) => s.key);
+  const at = Math.max(0, keys.indexOf(source));
+  const onKeyDown = (e) => {
+    const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const next = keys[(at + step + keys.length) % keys.length];
+    onChange(next);
+    optionRefs.current[next]?.focus();
+  };
+  return (
+    <div
+      role="radiogroup"
+      aria-label="Glean: what it reads"
+      className="home-source-row"
+      onKeyDown={onKeyDown}
+    >
+      {sources.map((s) => {
+        const checked = s.key === source;
+        return (
+          <button
+            key={s.key}
+            ref={(el) => { optionRefs.current[s.key] = el; }}
+            type="button"
+            role="radio"
+            aria-checked={checked}
+            tabIndex={checked ? 0 : -1}
+            className="home-source-option"
+            title={SOURCE_ABOUT[s.key]}
+            onClick={() => onChange(s.key)}
+          >
+            {s.name}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 // The whole card is one button laid over it, so a keyboard or a screen
 // reader meets a single "Reflect by voice" first and the switch after
 // it; the switch sits above that button. The switch is the button's
@@ -321,7 +359,7 @@ function ModeSwitch({ title, mode, onChange }) {
 // button, and moving the pointer from the button onto the switch turns
 // the glow off: the card glows only where a click starts something. The
 // glow and the lift are the Voice / Text cards' (cardSurfaceStyle).
-function ModeCard({ card, delay }) {
+function ModeCard({ card, delay, sources = [], source = null, onSourceChange }) {
   const { ref, isVisible, hasAnimated } = useCardReveal(delay);
   const navigate = useNavigate();
   const [hovered, setHovered] = useState(false);
@@ -342,7 +380,7 @@ function ModeCard({ card, delay }) {
       aria-labelledby={titleId}
       style={{
         ...cardSurfaceStyle({ isVisible, hasAnimated, hovered, delay }),
-        padding: "2.2rem 1.6rem 1.9rem",
+        padding: sources.length > 1 ? "2.2rem 1.6rem 0.75rem" : "2.2rem 1.6rem 1.9rem",
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
@@ -378,6 +416,9 @@ function ModeCard({ card, delay }) {
       <div style={{ marginTop: "8px" }}>
         <ModeSwitch title={card.title} mode={mode} onChange={choose} />
       </div>
+      {sources.length > 1 && (
+        <SourceSwitch sources={sources} source={source} onChange={onSourceChange} />
+      )}
     </div>
   );
 }
@@ -387,14 +428,24 @@ export default function HomePage() {
   const questionRef = useRef(null);
   const greetingVisible = useOnScreen(greetingRef);
   const questionVisible = useOnScreen(questionRef);
-  const { user } = useUser();
+  const { user, setUser } = useUser();
 
   // Glean (#435 gate and the user's own switch): the cards by purpose.
   // Without it, today's home page. The admin-only Read card that started
   // a read with no reflection is gone; /read/start stays for experiments.
   // Share stays exactly as today for everyone (Peter): the same card, on
   // its own row under the purpose cards, at their width.
-  const gleans = !!user?.glean_enabled;
+  // With Glean's sources (NEWS_GLEAN_V1) the user gleans while one is
+  // enabled; without them this is glean_enabled, as before.
+  const gleanSources = gleanSourcesOf(user);
+  const gleans = gleanSources.length > 0;
+  const [pickedSource, setPickedSource] = useState(null);
+  const gleanSource = pickedSource && gleanSources.some((s) => s.key === pickedSource)
+    ? pickedSource : chosenSource(user, gleanSources);
+  const chooseSource = (key) => {
+    setPickedSource(key);
+    saveGleanSource(key, setUser);
+  };
   const shares = !!user?.share_v1_enabled;
   const displayCards = gleans
     ? purposeCards
@@ -449,7 +500,14 @@ export default function HomePage() {
         // one card wide and centered; one column on a phone (index.css).
         <div className="home-mode-grid">
           {displayCards.map((card, i) => (
-            <ModeCard key={card.key} card={card} delay={400 + i * 120} />
+            <ModeCard
+              key={card.key}
+              card={card}
+              delay={400 + i * 120}
+              {...(card.key === 'glean' ? {
+                sources: gleanSources, source: gleanSource, onSourceChange: chooseSource,
+              } : {})}
+            />
           ))}
           {shares && (
             <div className="home-mode-grid-share">
