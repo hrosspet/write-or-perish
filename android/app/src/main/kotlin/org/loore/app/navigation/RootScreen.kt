@@ -36,7 +36,9 @@ import org.loore.app.feature.gates.WaitlistScreen
 import org.loore.app.feature.updates.UpdatesSheet
 import org.loore.core.feature.UpdatesModel
 import org.loore.app.feature.signin.SignInScreen
+import org.loore.app.feature.web.WebFlowSheet
 import org.loore.app.state.AppContainer
+import org.loore.core.auth.WebFlow
 import org.loore.core.nav.WebPresentation
 import org.loore.core.state.Gates
 import org.loore.core.state.Phase
@@ -63,6 +65,8 @@ fun RootScreen(container: AppContainer) {
 
     LaunchedEffect(web) {
         val presentation = web ?: return@LaunchedEffect
+        // A signed-in page stays presented (a rotation shows it again) until Done.
+        if (presentation.kind == WebPresentation.Kind.AUTHENTICATED) return@LaunchedEffect
         openOutside(context, presentation, c)
         app.router.webShown()
     }
@@ -103,6 +107,12 @@ fun RootScreen(container: AppContainer) {
                 .navigationBarsPadding()
                 .padding(bottom = if (screen == Screen.TABS) 88.dp else 24.dp),
         )
+        // Admin: the web page with the app's sign-in, in the cookie web view (§3.5).
+        val page = web?.takeIf { it.kind == WebPresentation.Kind.AUTHENTICATED }
+        if (page != null && screen == Screen.TABS) {
+            val flow = remember(page) { WebFlow.sessionPage(page.url, page.title) }
+            WebFlowSheet(app, flow, onLanding = { _, _ -> }, onClose = app.router::webShown)
+        }
     }
     }
 }
@@ -112,11 +122,12 @@ fun RootScreen(container: AppContainer) {
  * cookies), `mailto:` with the mail app. A browser that cannot be found is
  * left alone.
  */
-private fun openOutside(context: Context, presentation: WebPresentation, colors: LooreColors) {
+internal fun openOutside(context: Context, presentation: WebPresentation, colors: LooreColors) {
     val uri = presentation.url.toUri()
     try {
         when (presentation.kind) {
             WebPresentation.Kind.SYSTEM -> context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            // AUTHENTICATED shows in the cookie web view (RootScreen); never here with the sign-in.
             WebPresentation.Kind.BROWSER, WebPresentation.Kind.AUTHENTICATED -> {
                 val params = CustomTabColorSchemeParams.Builder().setToolbarColor(colors.bgSurface.toArgb()).build()
                 CustomTabsIntent.Builder().setDefaultColorSchemeParams(params).setShowTitle(true).build().launchUrl(context, uri)

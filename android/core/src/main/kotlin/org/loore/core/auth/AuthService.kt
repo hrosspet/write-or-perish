@@ -211,10 +211,19 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
         signInFailed()
     }
 
+    /**
+     * Sign in with X: the web view's cookie header for the backend
+     * (`CookieManager.getCookie`, names and values only). Its `session` and
+     * `remember_token` become the app's sign-in; the store dates it now + 30
+     * days, as no expiry is known (§3.5).
+     */
+    fun adoptWebLoginCookieHeader(header: String?) =
+        adoptWebLoginCookies(WebLoginRouting.authCookies(header, vault.host, environment.usesHttps))
+
     /** Copies the auth cookies a web sign-in collected into the jar (Sign in with X). */
     fun adoptWebLoginCookies(cookies: List<Cookie>) {
         val auth = CookieVault.authCookies(cookies, vault.host)
-        if (auth.isEmpty()) throw AuthFailure("Sign in with X did not finish. Please try again.")
+        if (auth.isEmpty()) throw AuthFailure(WebLoginRouting.DID_NOT_FINISH)
         beginSignIn(fresh = true)
         auth.forEach(api.cookieJar::set)
         attempting = false

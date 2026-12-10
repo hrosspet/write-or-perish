@@ -123,6 +123,11 @@ class SessionModels(val app: AppState) {
     }
 
     fun close() {
+        // A web flow still open (a sign-out under the Admin page) ends with its web view.
+        for (model in kept.values) {
+            if (model is AutoCloseable) runCatching { model.close() }
+        }
+        kept.clear()
         prefetch.reset()
         scope.cancel()
         titleScope.cancel()

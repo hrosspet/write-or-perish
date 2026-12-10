@@ -126,7 +126,8 @@ class ImportReferencesTest : StubbedAppTest() {
         val model = model()
         val file = """[{"id":"1","text":"a"},{"id":"2","text":"b"}]""".toByteArray()
         model.importBookmarks({ ByteArrayInputStream(file) }, "bookmarks.json")
-        assertTrue(eventually { model.state.value.importMessage != null })
+        // The message shows before the counts are read again; busy ends after that (found flaky in CI).
+        assertTrue(eventually { model.state.value.importMessage != null && !model.state.value.busy })
         assertEquals("Imported 2 bookmarks (1 already known).", model.state.value.importMessage)
         assertEquals(2, body("POST /api/external/bookmarks/import")?.get("bookmarks")?.jsonArray?.size)
         assertTrue(workRoot.listFiles().isNullOrEmpty())

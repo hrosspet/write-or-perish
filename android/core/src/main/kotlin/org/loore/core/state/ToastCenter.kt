@@ -73,4 +73,11 @@ class AppSignals {
     fun postTodoChanged() = todoChanged.update { it + 1 }
     fun postArtifactsChanged() = artifactsChanged.update { it + 1 }
     fun postReferencesChanged() = referencesChanged.update { it + 1 }
+
+    /**
+     * Disconnect X may have ended the X bookmarks connection (#815): Import's
+     * X Bookmarks card reads its status again.
+     */
+    val xBookmarksChanged = MutableStateFlow(0)
+    fun postXBookmarksChanged() = xBookmarksChanged.update { it + 1 }
 }

@@ -28,7 +28,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -54,8 +53,6 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.loore.app.designsystem.ButtonKind
@@ -66,13 +63,13 @@ import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreTextField
 import org.loore.app.designsystem.LooreType
 import org.loore.app.state.rememberKept
+import org.loore.app.state.rememberKeptState
+import kotlinx.coroutines.flow.drop
 import org.loore.core.feature.ImportFiles
 import org.loore.core.feature.ImportKind
 import org.loore.core.feature.ImportModel
 import org.loore.core.feature.ImportReferencesModel
 import org.loore.core.nav.AppRoute
-import org.loore.core.nav.WebPresentation
-import org.loore.core.net.ApiPath
 import org.loore.core.state.AppState
 import java.io.File
 import java.io.IOException
@@ -232,22 +229,23 @@ fun ExternalImportSection(app: AppState, modifier: Modifier = Modifier, onXCardP
     val model = rememberKept("import/references") { scope -> ImportReferencesModel(app, scope, workRoot) }
     val s by model.state.collectAsState()
     val user by app.user.collectAsState()
-    // Connect X opens a page outside the app: the card reads its status again on the way back.
-    var connectingX by rememberSaveable { mutableStateOf(false) }
-    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && connectingX) {
+    // Connect X: the signed-in web view (§3.5); its first frontend landing ends it and the card reads its status again.
+    var connectingX by rememberKeptState("import/connectingX") { false }
+    if (connectingX) {
+        org.loore.app.feature.web.XBookmarksConnectSheet(
+            app,
+            onLanding = {
                 connectingX = false
                 model.launchRefresh()
-            }
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
+            },
+            onClose = { connectingX = false },
+        )
     }
     LaunchedEffect(model) {
         model.refresh()
         model.refreshTokens()
+        // Disconnect X on Account changes the card (#815).
+        app.signals.xBookmarksChanged.drop(1).collect { model.refresh() }
     }
     val jsonPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -256,8 +254,6 @@ fun ExternalImportSection(app: AppState, modifier: Modifier = Modifier, onXCardP
     }
     fun connectX() {
         connectingX = true
-        // The signed-in web view comes with Sign in with X; until then this opens the route as Admin does.
-        app.router.presentedWeb.value = WebPresentation(app.environment.url(ApiPath.TWITTER_CONNECT), WebPresentation.Kind.AUTHENTICATED, "Connect X")
     }
     Column(modifier.fillMaxWidth()) {
         Text("Import References", style = LooreType.serif(22.4f), color = c.textPrimary,
