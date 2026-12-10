@@ -2443,6 +2443,29 @@ class ApiToken(db.Model):
         return self.revoked_at is None
 
 
+class ClipperConnectCode(db.Model):
+    """A one-time code of the Chrome clipper's Connect step (A.175,
+    backend/utils/clipper_connect.py).
+
+    The signed-in person presses Connect on /clipper/connect; the page gets
+    the code and hands it to the extension's script in the same tab, and
+    the extension trades it for an ordinary clipper token together with
+    the secret whose S256 hash is ``challenge``. Only the code's sha256 is
+    stored. A code works once, until ``expires_at``, and only with that
+    secret; the first try uses it up, right or wrong.
+    """
+    __tablename__ = "clipper_connect_code"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, index=True)
+    code_hash = db.Column(db.String(64), nullable=False, unique=True)
+    challenge = db.Column(db.String(64), nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    expires_at = db.Column(db.DateTime, nullable=False, index=True)
+    used_at = db.Column(db.DateTime, nullable=True)
+
+
 class ExternalItemEmbedding(db.Model):
     """Embedding for an ExternalItem (mirrors NodeEmbedding, #155)."""
     __tablename__ = "external_item_embedding"
