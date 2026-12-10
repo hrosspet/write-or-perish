@@ -6,8 +6,16 @@ import { FaEllipsisV } from 'react-icons/fa';
 // 32 px tap target, and the menu opens below it, right-aligned. `style`
 // adds to the wrapper's style (e.g. marginLeft: 'auto' to push it to the
 // end of the row).
-function BubbleKebabMenu({ visible, items, onFocus, onBlur, inline = false, style }) {
+//
+// `onOpenChange(open)`: called when the menu opens or closes, so a host that
+// is itself a stacking context (Bubble, via its hover transform) can raise
+// itself above its later siblings while the menu is open.
+function BubbleKebabMenu({ visible, items, onFocus, onBlur, onOpenChange, inline = false, style }) {
   const [showMenu, setShowMenu] = useState(false);
+  useEffect(() => {
+    if (onOpenChange) onOpenChange(showMenu);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showMenu]);
   // When the dropdown would clip the viewport's right edge (narrow
   // screens), flip it to open leftward of the kebab instead. Reset on
   // each open so a viewport resize while the menu is closed is picked

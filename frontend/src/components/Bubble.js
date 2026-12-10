@@ -79,6 +79,7 @@ const Bubble = ({
 
   const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const hoverHideTimerRef = useRef(null);
 
   const cancelHoverHide = () => {
@@ -148,6 +149,10 @@ const Bubble = ({
     width: "calc(100% - 30px)",
     transition: "border-color 0.3s ease, box-shadow 0.3s ease, transform 0.3s ease",
     position: "relative",
+    // The hover transform makes the card a stacking context, which traps the
+    // kebab's z-index inside it; while its menu is open the card itself must
+    // outrank the later sibling cards the menu overlaps.
+    zIndex: menuOpen ? 10 : undefined,
   };
 
   const tagStyle = {
@@ -200,6 +205,7 @@ const Bubble = ({
         <BubbleKebabMenu
           visible={kebabVisible}
           items={actions}
+          onOpenChange={setMenuOpen}
           onFocus={() => { cancelHoverHide(); setHovered(true); }}
           onBlur={() => scheduleHoverHide()}
         />
