@@ -187,6 +187,16 @@ class ApiClientTest {
     @After
     fun close() = backend.close()
 
+    /** Review B7: a request that changes something is never sent again by OkHttp's connection retry. */
+    @Test
+    fun requestsThatChangeSomethingAreNotRetriedSilently() {
+        for (method in listOf("POST", "PUT", "PATCH", "DELETE")) {
+            assertEquals(method, false, backend.client.clientFor(ApiRequest(method, "/api/nodes/")).retryOnConnectionFailure)
+        }
+        assertEquals(true, backend.client.clientFor(ApiRequest("GET", "/api/log")).retryOnConnectionFailure)
+        assertEquals(false, backend.client.clientFor(ApiRequest("POST", "/api/x", timeoutSeconds = 300)).retryOnConnectionFailure)
+    }
+
     @Test
     fun standardHeadersAndCanonicalUrl() = runBlocking {
         backend.enqueue(backend.json(200, """{"timezone":"Europe/Prague"}"""))

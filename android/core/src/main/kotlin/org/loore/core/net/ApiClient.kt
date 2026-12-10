@@ -110,14 +110,22 @@ class ApiClient(
         return r.build()
     }
 
-    private fun clientFor(request: ApiRequest): OkHttpClient {
+    /**
+     * The client for [request]: its timeout, and for a request that changes
+     * something (POST, PUT, PATCH, DELETE) no silent retry on a failed
+     * connection, which could send it twice (review B7; URLSession does not
+     * repeat them either).
+     */
+    fun clientFor(request: ApiRequest): OkHttpClient {
         val seconds = request.timeoutSeconds ?: if (request.isPoll) POLL_TIMEOUT else DEFAULT_TIMEOUT
-        if (seconds == DEFAULT_TIMEOUT) return http
-        return clientsByTimeout.getOrPut(seconds) {
+        val retries = request.method !in NON_IDEMPOTENT
+        if (seconds == DEFAULT_TIMEOUT && retries) return http
+        return clientsByTimeout.getOrPut(seconds * 2 + if (retries) 0 else 1) {
             http.newBuilder()
                 .connectTimeout(seconds, TimeUnit.SECONDS)
                 .readTimeout(seconds, TimeUnit.SECONDS)
                 .writeTimeout(seconds, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(retries)
                 .build()
         }
     }
@@ -229,6 +237,7 @@ class ApiClient(
         const val CLIENT_HEADER = "X-Loore-Client"
         const val CLIENT_NAME = "android"
         private val BODY_METHODS = setOf("POST", "PUT", "PATCH")
+        private val NON_IDEMPOTENT = setOf("POST", "PUT", "PATCH", "DELETE")
 
         /** Redirects are followed only for `/api/` paths; `/auth/` ones come back to the caller. */
         fun shouldFollowRedirect(path: String): Boolean = path.startsWith("/api/")
