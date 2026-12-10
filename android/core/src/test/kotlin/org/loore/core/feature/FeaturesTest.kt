@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -39,14 +40,19 @@ private suspend fun eventually(condition: () -> Boolean): Boolean {
 
 /** Port of `NodePrefetchTests`: open after arrival or after the wait, never on a screen that changed. */
 class NodePrefetchTest {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // One thread, as the app runs it on the main thread (a pool raced its state).
+    private val main = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val scope = CoroutineScope(SupervisorJob() + main)
     private val node = NodeDetail.parse(fixture("node_detail.json"))
 
     @After
-    fun tearDown() = scope.cancel()
+    fun tearDown() {
+        scope.cancel()
+        main.close()
+    }
 
     @Test
-    fun opensWhenTheNodeArrivesAndHandsItOver() = runBlocking {
+    fun opensWhenTheNodeArrivesAndHandsItOver() = runBlocking(main) {
         val router = Router()
         val prefetch = NodePrefetch(scope, fetch = { node }, maxWaitMs = 5_000)
         var opened = 0
@@ -59,7 +65,7 @@ class NodePrefetchTest {
     }
 
     @Test
-    fun opensAfterTheWaitWithTheRequestStillInFlight() = runBlocking {
+    fun opensAfterTheWaitWithTheRequestStillInFlight() = runBlocking(main) {
         val gate = CompletableDeferred<NodeDetail>()
         val prefetch = NodePrefetch(scope, fetch = { gate.await() }, maxWaitMs = 50)
         var opened = 0
@@ -72,7 +78,7 @@ class NodePrefetchTest {
     }
 
     @Test
-    fun nothingOpensWhenTheScreenChanged() = runBlocking {
+    fun nothingOpensWhenTheScreenChanged() = runBlocking(main) {
         val gate = CompletableDeferred<NodeDetail>()
         val router = Router()
         val prefetch = NodePrefetch(scope, fetch = { gate.await() }, maxWaitMs = 5_000)
@@ -86,7 +92,7 @@ class NodePrefetchTest {
     }
 
     @Test
-    fun anotherNodeCancelsTheFirst() = runBlocking {
+    fun anotherNodeCancelsTheFirst() = runBlocking(main) {
         val first = CompletableDeferred<NodeDetail>()
         val prefetch = NodePrefetch(scope, fetch = { id -> if (id == 1) first.await() else node }, maxWaitMs = 5_000)
         val opened = mutableListOf<Int>()
@@ -100,7 +106,7 @@ class NodePrefetchTest {
     }
 
     @Test
-    fun aStaleHandoffIsNotUsed() = runBlocking {
+    fun aStaleHandoffIsNotUsed() = runBlocking(main) {
         var now = 0L
         val prefetch = NodePrefetch(scope, fetch = { node }, maxWaitMs = 5_000, freshForMs = 10_000, clock = { now })
         var opened = false
