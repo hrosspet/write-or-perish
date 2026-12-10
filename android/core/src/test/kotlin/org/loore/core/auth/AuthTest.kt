@@ -456,6 +456,25 @@ class AuthServiceTest {
         assertEquals("signed-in", backend.vault.load()?.cookie("session")?.value)
     }
 
+    /** Review finding 3: a cookie arriving after Logout does not store the sign-in again; the next sign-in does. */
+    @Test
+    fun aCookieArrivingAfterLogoutIsNotStored() = runBlocking {
+        backend.auth.startObservingCookies()
+        backend.auth.signOut()
+        backend.enqueue(backend.json(200, "{}", "Set-Cookie" to "remember_token=5|late; Path=/; Max-Age=2592000"))
+        backend.client.get("/api/payments") { it }
+        assertFalse("the late answer stores nothing", backend.vault.hasRecord)
+
+        backend.enqueue(
+            MockResponse().setResponseCode(302)
+                .addHeader("Location", "https://loore.org/welcome")
+                .addHeader("Set-Cookie", "session=s2; Path=/; HttpOnly")
+                .addHeader("Set-Cookie", "remember_token=5|new; Path=/; Max-Age=2592000; HttpOnly"),
+        )
+        backend.auth.verifyMagicLink("https://loore.org/auth/magic-link/verify?token=$token")
+        assertTrue("the next sign-in is stored", backend.vault.hasRecord)
+    }
+
     /** A debug session cookie signs this process in and is never stored, nor is anything collected after it. */
     @Test
     fun anInjectedSessionCookieIsNeverStored() = runBlocking {

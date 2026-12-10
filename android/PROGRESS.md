@@ -100,6 +100,7 @@ code and the iPhone app disagree on what the app does, the iPhone app wins
 | Paste | the system Paste button | a Paste button that reads the clipboard when tapped | platform (§3.4) |
 | First launch after an install | clears a Keychain record an earlier install left | nothing to clear | Android deletes the app's files with the app |
 | Dialogs (Logout, craft mode, invite question) | confirmation dialogs and the dialog card | Material alert dialogs in Loore's colours | platform |
+| A cookie set by an answer that arrives after Logout | stored: the next launch can be signed in again (unchanged in this PR) | not stored until the next sign-in begins | review of PR 876, finding 3 |
 
 ## Decisions taken while building
 

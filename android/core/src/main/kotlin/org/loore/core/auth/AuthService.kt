@@ -38,9 +38,22 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
     var storesSignIn = true
         private set
 
+    /**
+     * False from a sign-out until the next sign-in begins: an answer to a
+     * request made before the sign-out that sets a cookie must not store the
+     * sign-in again (review finding 3; the iPhone behaves as before).
+     */
+    @Volatile
+    private var capturing = true
+
     fun captureCookies() {
-        if (!storesSignIn) return
+        if (!storesSignIn || !capturing) return
         vault.capture(api.backendCookies())
+    }
+
+    /** A sign-in starts (a pasted link, a web sign-in): its cookies are stored again. */
+    private fun beginSignIn() {
+        capturing = true
     }
 
     /** Puts the stored cookies back into the jar. False when there is no valid sign-in. */
@@ -85,6 +98,7 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
      */
     suspend fun verifyMagicLink(pasted: String): String? {
         val token = MagicLink.extractToken(pasted) ?: throw AuthFailure(MagicLink.NOT_A_LINK)
+        beginSignIn()
         val request = ApiRequest(
             "GET", ApiPath.MAGIC_LINK_VERIFY, listOf("token" to token),
             accept = "text/html,application/json;q=0.9,*/*;q=0.8",
@@ -119,6 +133,7 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
 
     /** Continue without the invitation: the held sign-in finishes. Returns the landing path. */
     suspend fun continueWithoutInvite(): String? {
+        beginSignIn()
         val redirect = try {
             api.post(ApiPath.INVITE_CHOICE_CONTINUE, JsonObject(emptyMap())) { it.string("redirect") }
         } catch (e: ApiError) {
@@ -141,6 +156,7 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
     fun adoptWebLoginCookies(cookies: List<Cookie>) {
         val auth = CookieVault.authCookies(cookies, vault.host)
         if (auth.isEmpty()) throw AuthFailure("Sign in with X did not finish. Please try again.")
+        beginSignIn()
         auth.forEach(api.cookieJar::set)
         if (storesSignIn) vault.capture(auth)
     }
@@ -160,6 +176,7 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
 
     /** Forgets every credential on this device (the app also clears web view data). */
     fun clearLocalSession() {
+        capturing = false
         vault.clear()
         api.cookieJar.clear()
     }
