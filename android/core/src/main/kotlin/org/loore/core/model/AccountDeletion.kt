@@ -18,6 +18,13 @@ data class DeletedAccount(
     /** False once nothing brings the account back. */
     val restorable: Boolean,
 ) {
+    /**
+     * When this account's recordings that never reached the server leave the
+     * phone (#777): on the deletion's date while it can be restored, at once
+     * when nothing brings it back; null when the date is not known.
+     */
+    val audioRemovedAt: Instant? get() = if (restorable) deleteOn else Instant.EPOCH
+
     companion object {
         /** The 401's `code` for a sign-in whose account is deleted. */
         const val CODE = "account_deleted"
