@@ -11,11 +11,59 @@ code and the iPhone app disagree on what the app does, the iPhone app wins
 - Every change runs `.github/workflows/android.yml`: the Terms text check,
   the wrapper check, the JVM tests (`:core:test`), the Robolectric tests
   (`:app:testDebugUnitTest`), the debug build and lint.
-- **Nothing has run on an emulator or a phone yet.** The Mac this was built on
-  has no JDK or Android SDK; every build ran on GitHub's runners. The screens
-  have not been looked at: their look follows the iPhone's code (tokens,
-  sizes, paddings), not a comparison of screenshots. The device list is in
+- **One emulator run, no phone yet** (below). The look follows the iPhone's
+  code (tokens, sizes, paddings); the screens were looked at on the emulator,
+  not compared with the iPhone's side by side. The device list is in
   `README.md` ("Only a real phone can test").
+
+## First emulator run (2026-12-10)
+
+A debug build on an Android 17 (API 37) Google APIs emulator, arm64, 1080 ×
+2400, against the local Docker backend (`10.0.2.2:5010`), signed in as the
+test user (user 5). Nothing that calls a model or speech was used (the local
+backend has real provider keys): entries and replies were written with AI
+usage None.
+
+**Works:** sign-in with a pasted link; the stored sign-in across a
+force-stop and an emulator reboot; Logout (the server's logout is called,
+the stored record is deleted, a relaunch shows the sign-in screen). The Log,
+opening a thread, Back. Write New Entry (craft mode) and an inline reply,
+both Private / None: the stored rows (checked by id, metadata only) have the
+privacy and AI usage the selectors showed, no model request was made, and
+the reply's server draft is deleted after Send. A reply draft survives the
+process being ended in the background (its text; the AI usage goes back to
+the reply's default, as on the web and the iPhone: drafts keep text only).
+Typed text survives rotation, dark mode, font size 200 % and tab switches
+(the reply form, the Todo conflict question, Account's email field). Todo:
+another client's change while the editor was open gives the three choices,
+the question survives a rotation, "Show the newest list" shows the newest
+text with "Your text, not saved" below. An artifact changed by another
+client: Save is refused, the note and "Copy my text" show, the server keeps
+the other client's text. Export: the chooser offers
+`loore-export-<date>.txt`; `cacheDir/share/` is empty after the next launch.
+Light and dark, and 200 % font, on every tab.
+
+**Fixed (each with tests):**
+- Android 17 reaches a local-network address only with the runtime
+  permission `ACCESS_LOCAL_NETWORK`; without it every request of the debug
+  build to `10.0.2.2` hung ("Signing in..." forever). Debug builds declare it
+  (debug manifest only) and ask for it on the local backend. Release builds
+  never ask.
+- After Android ended the process in the background the app came back on
+  Home, not on the screen the person left (design §3.1). The tabs' stacks
+  now come back for the same account (not Voice, Glean screens, the confirm
+  pages or web pages).
+- At 200 % font the tab labels broke inside words ("Artifac / ts"). They now
+  grow up to 1.3 times and stay on one line.
+
+**Not checked on the emulator:** anything that calls a model or speech (LLM
+Response, the automatic reply, Text mode's reply, Glean, profile generation,
+TTS, search that embeds, a reply with AI usage Chat or Train); audio and
+Voice; Account's confirmation-link paste field (it shows only after a
+confirmation email is sent, and the local backend sends real mail); the
+Terms and waiting-page gates (they need the test user's state changed
+outside the app); Delete my account; TalkBack; a real phone's Keystore,
+predictive back and gesture navigation.
 
 ## M1 — Sign in and the Log (built)
 
@@ -320,8 +368,10 @@ model kept for the sign-in session (`SessionModels.keep`, `rememberKept`,
   iPhone.
 - **The tab stacks are the app's own** (`Router`, a list per tab), not
   Navigation Compose: the router is the iPhone's, ported with its tests,
-  and runs on the JVM. After the system ends the process the app starts at
-  Home (the iPhone's behaviour, not §4 row 6 yet).
+  and runs on the JVM. After the system ends the process, the Activity's
+  saved state brings the stacks back as web paths (`RouterSnapshot`, §4 row
+  6), for the same account only, without Voice, Glean screens, the confirm
+  pages or web pages.
 
 ## Known gaps (later milestones)
 
@@ -342,7 +392,6 @@ model kept for the sign-in session (`SessionModels.keep`, `rememberKept`,
   picker wants a phone to check), the waiting page's "Get notified" email
   form, the Profile's Listen (audio), the Account's X rows and the voice
   cue (need a device).
-- Restoring the tab stacks after the system ends the process (§4 row 6).
 - Reveal animations (the iPhone's fade-ins) are not ported.
 - The share of devices on Android 12 and later (§11 item 19) was not checked:
   it is read from Android Studio's distribution chart, which needs Studio.

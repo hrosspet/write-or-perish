@@ -14,8 +14,10 @@ Contents: [Requirements](#requirements) · [Gradle wrapper](#gradle-wrapper) ·
 
 ## Requirements
 
-- JDK 17 and the Android SDK (Android Studio brings both). The project
-  compiles against API 37.2 and runs on Android 12 (API 31) and later.
+- JDK 17 or later and the Android SDK (Android Studio brings both; its
+  bundled JDK 25 builds the project: `JAVA_HOME="/Applications/Android
+  Studio.app/Contents/jbr/Contents/Home"`). The project compiles against API
+  37.2 and runs on Android 12 (API 31) and later.
 - Gradle 9.9.4, pinned in `gradle/wrapper/gradle-wrapper.properties`.
 
 ## Gradle wrapper
@@ -80,6 +82,11 @@ adb shell am start -n org.loore.app/.MainActivity \
 `ios/scripts/local_backend.sh state …` switches the test user's state for the
 gates (terms out of date, unapproved, an unread notification).
 
+On Android 17 the first launch on the local backend asks to "find, connect
+to, and determine the relative position of nearby devices": that is the
+local-network permission the debug build needs to reach `10.0.2.2`. Allow it,
+or every request waits until it times out. Release builds never ask.
+
 ## Install on a phone
 
 ```sh
@@ -137,8 +144,9 @@ changes `android/**` does not deploy production (`deploy.yml` `paths-ignore`).
 
 ## Only a real phone can test
 
-None of this was checked on a device yet. The list for the first device run
-(the iPhone's list in `ios/README.md` adapted, §7 of the design):
+None of this was checked on a phone yet; what one emulator run covered is in
+`PROGRESS.md` ("First emulator run"). The list for the first device run (the
+iPhone's list in `ios/README.md` adapted, §7 of the design):
 
 - Sign in with a pasted email link; close and reopen the app (still signed
   in); Logout; sign in again after a restart of the phone (the Keystore key
