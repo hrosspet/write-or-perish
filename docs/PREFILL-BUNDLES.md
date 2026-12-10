@@ -81,19 +81,52 @@ Both unset or off: nothing reads the storage and nothing loads. Switching `PREFI
 
 `PREFILL_BUNDLE_KEY_B64`, when set, is a service-account key that the web app, both Celery workers and `prefill_bundles.py` use for the bucket instead of the machine's default credentials. The value is the base64 of the key file on one line. A value that is not such a key makes every storage call fail with an error that names the setting (the admin's Check shows it); the value itself is never logged or shown.
 
-**Staging** reads the bucket with a read-only key of its own. `<STAGING_SA>` is a new service account's email; it gets the read role on this bucket only:
+**Staging** reads the bucket with a read-only key of its own. None of the steps below shows the key: it goes from `gcloud` into staging's env file without being printed, and the key file lives only in a private temporary folder. Placeholders: `<STAGING_SA_NAME>` and `<STAGING_SA>` (the new service account's name and email), `<VM>` (the staging VM, as `ssh` reaches it) and `<STAGING_DIR>` (staging's checkout on it).
+
+The service account, with the read role on this bucket only:
 
 ```bash
 gcloud iam service-accounts create <STAGING_SA_NAME> --project=<PROJECT> \
   --display-name="Staging: read pre-fill bundles"
 gcloud storage buckets add-iam-policy-binding gs://<BUCKET> \
   --member=serviceAccount:<STAGING_SA> --role=roles/storage.objectViewer
-gcloud iam service-accounts keys create staging-bundle-key.json --iam-account=<STAGING_SA>
-base64 < staging-bundle-key.json | tr -d '\n'   # the value, on one line
-rm staging-bundle-key.json
+# Must print nothing: the account has no role on the whole project.
+gcloud projects get-iam-policy <PROJECT> --flatten="bindings[].members" \
+  --filter="bindings.members:serviceAccount:<STAGING_SA>" --format="value(bindings.role)"
 ```
 
-Put the value into `.env.staging` on the VM as `PREFILL_BUNDLE_KEY_B64=…`, beside `PREFILL_BUNDLE_LOCATION=gs://<BUCKET>` (and `PREFILL_BUNDLES_ENABLED=true` to try loads), then deploy staging again: the Compose file passes all three to the backend and both workers. Never commit the key or paste it anywhere else. To replace it, create a new key, deploy with it, then delete the old one (`gcloud iam service-accounts keys list` / `keys delete --iam-account=<STAGING_SA>`).
+The key, straight into `.env.staging` (first setup and every replacement):
+
+```bash
+# Any line already there goes first (the example file has an empty one).
+ssh <VM> "sed -i '/^PREFILL_BUNDLE_KEY_B64=/d' <STAGING_DIR>/.env.staging"
+umask 077; KEYDIR=$(mktemp -d)
+gcloud iam service-accounts keys create "$KEYDIR/key.json" --iam-account=<STAGING_SA>
+{ echo; printf 'PREFILL_BUNDLE_KEY_B64='; base64 < "$KEYDIR/key.json" | tr -d '\n'; echo; } \
+  | ssh <VM> 'cat >> <STAGING_DIR>/.env.staging && chmod 600 <STAGING_DIR>/.env.staging'
+rm -rf "$KEYDIR"
+```
+
+The leading `echo` starts a new line, in case the file's last line has no newline at its end (the key would otherwise be glued onto that line). The line must be the only `PREFILL_BUNDLE_KEY_B64=` line in the file: a later one, even an empty `PREFILL_BUNDLE_KEY_B64=`, would win. Set `PREFILL_BUNDLE_LOCATION=gs://<BUCKET>` beside it (and `PREFILL_BUNDLES_ENABLED=true` to try loads), then deploy staging again: the Compose file passes all three to the backend and both workers.
+
+Checks that print counts, never the key. On the VM, in `<STAGING_DIR>`:
+
+```bash
+grep -c '^PREFILL_BUNDLE_KEY_B64=' .env.staging          # 1
+grep '^PREFILL_BUNDLE_KEY_B64=' .env.staging | wc -c     # a few thousand; 24 means empty
+for s in backend celery celery-background; do            # after the deploy: the same number three times
+  docker compose -p wop-staging exec -T "$s" sh -c 'printenv PREFILL_BUNDLE_KEY_B64 | wc -c' < /dev/null
+done
+```
+
+To replace the key: note the old key's id, run the key step above again (it removes the old line first), deploy staging, run the checks, then delete the old key:
+
+```bash
+gcloud iam service-accounts keys list --iam-account=<STAGING_SA> --managed-by=user
+gcloud iam service-accounts keys delete <OLD_KEY_ID> --iam-account=<STAGING_SA>
+```
+
+Commands that print the key (avoid them on staging, and never paste their output): `cat` (or `less`, or `grep` without `-c`) of `.env.staging`; `docker compose ... --env-file .env.staging config`; `docker inspect` of a staging container; `printenv PREFILL_BUNDLE_KEY_B64` (or `env`) in a container without `| wc -c`. Never commit the key.
 
 **Code on the lab:** check out the branch with this code and install the requirements (`google-cloud-storage` is new). Do not run `deploy.sh` there (it generates and pushes migrations). The export reads no new tables, but the models of the newer code read every column they map: when the lab's schema is older than the code, add the missing columns first (additively, as the lab's schema sync does; never `flask db migrate`). An `export --dry-run` stops at once with "column … does not exist" when one is missing.
 
