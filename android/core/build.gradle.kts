@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.time.Duration
 
 // Plain Kotlin on the JVM: models, parsing, networking rules, the app's state
 // machines. No Android imports, so its tests run without an emulator.
@@ -38,7 +39,7 @@ tasks.withType<Test>().configureEach {
     systemProperty("loore.fixtures", sharedFixtures.asFile.absolutePath)
     inputs.dir(sharedFixtures).withPropertyName("sharedFixtures").withPathSensitivity(PathSensitivity.RELATIVE)
     // A test that waits forever fails the run in minutes, and the log names it.
-    timeout.set(java.time.Duration.ofMinutes(8))
+    timeout.set(Duration.ofMinutes(8))
     testLogging {
         events("started", "failed", "skipped")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
