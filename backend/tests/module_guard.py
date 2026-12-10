@@ -8,9 +8,10 @@ process imports, and which files come later depends on how the CI shards
 group the files (backend/scripts/ci_test_shard.py): a new test file
 could make an unrelated one fail. Refused here:
 
-- a loaded module in sys.modules replaced or removed (``flask_login``
-  replaced by a MagicMock at import made every route module imported
-  after it bind a mock ``login_required``);
+- a loaded module in sys.modules removed, or replaced by a stand-in
+  (``flask_login`` replaced by a MagicMock at import made every route
+  module imported after it bind a mock ``login_required``), or, under
+  ``backend.``, by another copy;
 - a ``backend.*`` entry added that is not an imported module (a Mock,
   or a module object made by hand);
 - a backend package's attribute set to a Mock (conftest's
@@ -90,7 +91,9 @@ def problems_since(before):
             continue
         if new is _MISSING:
             out.append("sys.modules[%r] removed" % name)
-        else:
+        elif _backend(name) or not loaded_module(new):
+            # Outside backend, a module loaded afresh under a name of the
+            # tests' own (a script run from its file) may replace another.
             out.append("sys.modules[%r] replaced by a %s"
                        % (name, _describe(new)))
     for name, new in list(now.items()):
