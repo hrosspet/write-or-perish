@@ -4009,6 +4009,11 @@ class CohortInvitation(db.Model):
     # for). Ids and times only: the founder's funnel reads the time.
     reflection_question_node_id = db.Column(db.Integer, nullable=True)
     reflection_limit_at = db.Column(db.DateTime, nullable=True)
+    # The first message that was compared with the question, matched or
+    # not (so it is read once), and the nodes whose speech failed and was
+    # asked for again before the start (once a node). Ids only.
+    reflection_opening_checked_id = db.Column(db.Integer, nullable=True)
+    reflection_speech_retried = db.Column(db.JSON, nullable=True)
     # The banner about the prepared profile is done with: the person
     # opened their profile page or dismissed it.
     profile_banner_done_at = db.Column(db.DateTime, nullable=True)
