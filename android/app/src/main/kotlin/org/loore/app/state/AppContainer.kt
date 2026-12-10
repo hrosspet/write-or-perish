@@ -102,6 +102,8 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         app.stacksBeforeProcessEnded = RouterSnapshot.decode(savedStacks)
         // Android does not say when another app has read a shared file: they go at the next launch.
         scope.launch(Dispatchers.IO) { ShareFiles.clear(File(appContext.cacheDir, ShareFiles.DIR)) }
+        // An import's copies left by a process that ended mid-import.
+        scope.launch(Dispatchers.IO) { org.loore.core.feature.ImportFiles.clear(File(appContext.cacheDir, org.loore.core.feature.ImportFiles.DIR)) }
         scope.launch {
             app.session.drop(1).collect {
                 _session.value.close()
@@ -152,6 +154,8 @@ class AppContainer(context: Context, val options: LaunchOptions) {
     private fun clearWebData() {
         // Files shared out of the last session (the export) go with it.
         ShareFiles.clear(File(appContext.cacheDir, ShareFiles.DIR))
+        // So do an import's copies (the session's scope, which ends now, stops the import itself).
+        org.loore.core.feature.ImportFiles.clear(File(appContext.cacheDir, org.loore.core.feature.ImportFiles.DIR))
         runCatching {
             CookieManager.getInstance().removeAllCookies(null)
             CookieManager.getInstance().flush()

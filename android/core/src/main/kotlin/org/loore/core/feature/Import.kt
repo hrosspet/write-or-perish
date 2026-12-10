@@ -1,0 +1,651 @@
+package org.loore.core.feature
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToStream
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.asRequestBody
+import org.loore.core.json.LooreJson
+import org.loore.core.json.int
+import org.loore.core.json.intValue
+import org.loore.core.json.obj
+import org.loore.core.json.string
+import org.loore.core.model.AIUsage
+import org.loore.core.net.ApiError
+import org.loore.core.net.ApiPath
+import org.loore.core.net.ApiRequest
+import org.loore.core.state.AppState
+import org.loore.core.text.JsText
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+
+/** The four archive importers (web `ImportData`, port of `ImportKind`). */
+enum class ImportKind(val raw: String) {
+    CLAUDE("claude"),
+    CHATGPT("chatgpt"),
+    MARKDOWN("markdown"),
+    TWITTER("twitter");
+
+    val buttonTitle: String
+        get() = when (this) {
+            CLAUDE -> "Import Claude"
+            CHATGPT -> "Import ChatGPT"
+            MARKDOWN -> "Import Markdown (e.g. Obsidian)"
+            TWITTER -> "Import Tweets"
+        }
+
+    val analyzePath: String
+        get() = when (this) {
+            CLAUDE -> ApiPath.IMPORT_CLAUDE_ANALYZE
+            CHATGPT -> ApiPath.IMPORT_CHATGPT_ANALYZE
+            MARKDOWN -> ApiPath.IMPORT_MARKDOWN_ANALYZE
+            TWITTER -> ApiPath.IMPORT_TWITTER_ANALYZE
+        }
+
+    val confirmPath: String
+        get() = when (this) {
+            CLAUDE -> ApiPath.IMPORT_CLAUDE_CONFIRM
+            CHATGPT -> ApiPath.IMPORT_CHATGPT_CONFIRM
+            MARKDOWN -> ApiPath.IMPORT_MARKDOWN_CONFIRM
+            TWITTER -> ApiPath.IMPORT_TWITTER_CONFIRM
+        }
+
+    /** The web's fallback analyze error per importer. */
+    val analyzeError: String
+        get() = when (this) {
+            CLAUDE -> "Error analyzing Claude export. Please try again."
+            CHATGPT -> "Error analyzing ChatGPT export. Please try again."
+            MARKDOWN -> "Error analyzing import file. Please try again."
+            TWITTER -> "Error analyzing Twitter export. Please try again."
+        }
+
+    val confirmError: String
+        get() = when (this) {
+            CLAUDE -> "Error importing Claude data. Please try again."
+            CHATGPT -> "Error importing ChatGPT data. Please try again."
+            MARKDOWN -> "Error importing data. Please try again."
+            TWITTER -> "Error importing Twitter data. Please try again."
+        }
+
+    /** Claude and ChatGPT: the app extracts the conversations and uploads those, not the zip. */
+    val extractsConversations: Boolean get() = this == CLAUDE || this == CHATGPT
+
+    /** "Confirm Import" / "Confirm Claude Import" / … */
+    val confirmTitle: String
+        get() = when (this) {
+            MARKDOWN -> "Confirm Import"
+            CLAUDE -> "Confirm Claude Import"
+            CHATGPT -> "Confirm ChatGPT Import"
+            TWITTER -> "Confirm Twitter Import"
+        }
+
+    companion object {
+        fun from(raw: String?): ImportKind? = entries.firstOrNull { it.raw == raw }
+    }
+}
+
+/**
+ * What an analyze call found, kept for the confirm as the web keeps it:
+ * Markdown's `files` are posted back; Twitter, Claude and ChatGPT answer with
+ * an `import_token` (the archive stays on the server and the confirm starts
+ * a background job).
+ */
+class ImportAnalysis(val kind: ImportKind, val raw: JsonObject) {
+    private fun count(key: String) = raw.int(key) ?: 0
+
+    val totalFiles: Int get() = count("total_files")
+    val totalSize: Int get() = count("total_size")
+    val totalTokens: Int get() = count("total_tokens")
+    val totalConversations: Int get() = count("total_conversations")
+    val totalMessages: Int get() = count("total_messages")
+
+    /** Server-written lines about parts of the export that were not imported. */
+    val notices: List<String>
+        get() = (raw["notices"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content } ?: emptyList()
+    val importToken: String? get() = raw.string("import_token")
+    val totalTweets: Int get() = count("total_tweets")
+    val originalCount: Int get() = count("original_count")
+    val replyCount: Int get() = count("reply_count")
+    val skippedRetweets: Int get() = count("skipped_retweets")
+    val originalTokens: Int get() = count("original_tokens")
+}
+
+/**
+ * The rebuild question after a re-import set entries already in Loore to
+ * None (#625): the profile may include them, not necessarily. The server
+ * asks it (`ask_profile_rebuild`) only when the profile in use may hold them;
+ * the texts are the web's (`ProfileRebuildQuestion.js`). Two equal answers;
+ * "Rebuild" sends the token back, "Keep" and OK without an answer send nothing.
+ */
+data class ProfileRebuildQuestion(val token: String, val entries: Int) {
+    private val many: Boolean get() = entries != 1
+    private val them: String get() = if (many) "them" else "it"
+
+    val lines: List<String>
+        get() {
+            val count = "${JsText.localeNumber(entries)} ${if (many) "entries" else "entry"}"
+            return listOf(
+                "This import set $count that ${if (many) "were" else "was"} already in Loore to None, so AI no longer reads $them.",
+                "Your current profile may still include what ${if (many) "they say" else "it says"}, if it was built while AI could read $them. " +
+                    "It may also not: for example, if you set $them to None soon after you first imported $them.",
+                "A rebuild reads your writing again from the oldest of ${if (many) "these entries" else "this entry"} on, without $them. " +
+                    "The part of your profile from before $them stays as it is.",
+            )
+        }
+
+    val savedYes: String get() = "Your profile will be rebuilt without ${if (many) "these entries" else "this entry"}."
+
+    companion object {
+        const val TITLE = "Rebuild your profile?"
+        const val YES = "Rebuild my profile"
+        const val NO = "Keep my profile as it is"
+        const val SAVED_NO = "Your profile stays as it is."
+
+        fun from(element: JsonElement?): ProfileRebuildQuestion? {
+            val o = element as? JsonObject ?: return null
+            val token = o.string("token")?.takeIf { it.isNotEmpty() } ?: return null
+            return ProfileRebuildQuestion(token, o.int("entries") ?: 0)
+        }
+    }
+}
+
+/** The "Import Finished" numbers (`created`, `skipped`, `restored`, `updated`, `empty`). */
+data class ImportResult(
+    val created: Int = 0,
+    val skipped: Int = 0,
+    val restored: Int = 0,
+    val updated: Int = 0,
+    val empty: Int = 0,
+    /** Items whose settings only their last entry took (#638), told in a note. */
+    val partlyUpdated: Int = 0,
+    /** Set when a job queued by an older app asked for Public or Circles and was imported as private (#677). */
+    val privateNote: String? = null,
+    val profileUpdateTaskId: String? = null,
+    /** ChatGPT/Claude: the numbers count messages, while the confirm dialog counted conversations. */
+    val countsMessages: Boolean = false,
+    val archiveSummary: String? = null,
+    /** `ask_profile_rebuild` (#625), or null. */
+    val rebuildQuestion: ProfileRebuildQuestion? = null,
+    /** Tweets Loore fetched through the X API that stay at Chat although the import asked for Train (#689). */
+    val keptFromTrain: Int = 0,
+) {
+    data class Stat(val label: String, val value: Int, val highlight: Boolean)
+
+    /** Imported always; Restored, Updated, Skipped and "No text" when > 0. */
+    val stats: List<Stat>
+        get() = listOf(
+            Stat("Imported", created, created > 0), Stat("Restored", restored, restored > 0), Stat("Updated", updated, updated > 0),
+            Stat("Skipped", skipped, false), Stat("No text", empty, false),
+        ).filter { it.label == "Imported" || it.value > 0 }
+            .map { if (countsMessages && it.label != "No text") it.copy(label = "Messages ${it.label.lowercase()}") else it }
+
+    val notes: List<String>
+        get() {
+            val summary = listOfNotNull(archiveSummary, keptFromTrainNote(keptFromTrain), privateNote)
+            if (created == 0 && restored == 0 && updated == 0) {
+                return summary + "Everything in this archive was already imported — nothing new was added."
+            }
+            val out = summary.toMutableList()
+            if (updated > 0) out += "Updated items were already imported; their AI-usage setting now matches this import."
+            if (partlyUpdated > 0) {
+                val one = partlyUpdated == 1
+                out += "$partlyUpdated ${if (one) "item" else "items"} could be updated only in part: " +
+                    "${if (one) "its last entry" else "the last entry of each"} now has these settings, but Loore could not " +
+                    "confirm which entries before it belong to the same document or message, so those kept their own. " +
+                    "You can change them on each entry."
+            }
+            if (skipped > 0) out += "Skipped items were already imported and left untouched."
+            if (empty > 0) out += "Posts with no text — usually media-only tweets — were not imported. There was nothing to write."
+            return out
+        }
+
+    companion object {
+        fun from(o: JsonObject) = ImportResult(
+            created = o.int("created") ?: 0,
+            skipped = o.int("skipped") ?: 0,
+            restored = o.int("restored") ?: 0,
+            updated = o.int("updated") ?: 0,
+            empty = o.int("empty") ?: 0,
+            partlyUpdated = o.int("partly_updated") ?: 0,
+            keptFromTrain = o.int("kept_from_train") ?: 0,
+            privateNote = o.string("private_note"),
+            profileUpdateTaskId = o.string("profile_update_task_id"),
+            rebuildQuestion = ProfileRebuildQuestion.from(o["ask_profile_rebuild"]),
+        )
+
+        /** The line for the X posts kept at Chat (web `keptFromTrainNote`). */
+        fun keptFromTrainNote(count: Int): String? {
+            if (count <= 0) return null
+            val posts = if (count == 1) "1 post that Loore fetched from X stays" else "${JsText.localeNumber(count)} posts that Loore fetched from X stay"
+            return "$posts at Chat. ${ThreadModel.TRAIN_REFUSED_MESSAGE}"
+        }
+    }
+}
+
+/**
+ * The import flow (port of `ImportModel.swift`): pick → copy to the cache →
+ * (extract) → analyze → confirm dialog → confirm (→ task polling for Twitter,
+ * Claude and ChatGPT) → 409 restore-or-skip → "Import Finished". Kept for the
+ * sign-in session, so a rotation or a tab switch keeps the dialog and its
+ * choices, and an upload on its way runs in the session's [scope]. Calls are
+ * expected on one thread. [workRoot] is `cacheDir/import`: every import's
+ * files live in a folder there and are deleted when it ends.
+ */
+class ImportModel(private val app: AppState, private val scope: CoroutineScope, private val workRoot: File) {
+    enum class Stage(val label: String) {
+        /** The picked file is copied into the cache (Android only). */
+        READING("Reading…"),
+        EXTRACTING("Extracting…"),
+        ANALYZING("Analyzing…"),
+        IMPORTING("Importing…"),
+    }
+
+    data class Progress(val done: Int, val total: Int)
+
+    /** The answer to the result's rebuild question (#625). */
+    sealed interface RebuildAnswer {
+        data object Sending : RebuildAnswer
+        data object Rebuilding : RebuildAnswer
+        data object Kept : RebuildAnswer
+        /** The server started nothing (answered already, or the profile is being updated or changed since) and says why. */
+        data class Skipped(val message: String) : RebuildAnswer
+        data class Failed(val message: String) : RebuildAnswer
+    }
+
+    data class State(
+        val stage: Stage? = null,
+        val error: String? = null,
+        val analysis: ImportAnalysis? = null,
+        val importType: String = "separate_nodes",
+        val dateOrdering: String = "modified",
+        val includeReplies: Boolean = false,
+        /** Starts at the account's AI usage setting (#593), again each time a dialog opens; the value shown is the value sent. */
+        val aiUsage: AIUsage = AIUsage.OFF,
+        val progress: Progress? = null,
+        /** `409 deleted_content_matches`: the count to show; the retry repeats the confirm. */
+        val deletedMatches: Int? = null,
+        val result: ImportResult? = null,
+        val rebuildAnswer: RebuildAnswer? = null,
+        /** A queued background import is being polled: the dialog can be closed meanwhile. */
+        val pollingTask: Boolean = false,
+    ) {
+        val busy: Boolean get() = stage != null
+    }
+
+    private val _state = MutableStateFlow(State(aiUsage = accountAIUsage))
+    val state: StateFlow<State> = _state.asStateFlow()
+
+    /** The importer whose file picker is open; read once when the picker answers. */
+    var picking: ImportKind? = null
+        private set
+
+    /** Polling cadence and the stall limit (tests shorten them). */
+    var pollIntervalMillis: Long = 1_500
+    var stallLimitMillis: Long = TASK_STALL_LIMIT_MILLIS
+    private var pollGeneration = 0
+
+    /** The account's AI usage setting; None while the account isn't known. */
+    private val accountAIUsage: AIUsage get() = app.user.value?.defaultAIUsage ?: AIUsage.OFF
+
+    /** Runs [block] in the session's scope (an upload is not cut off when the page goes). */
+    fun launch(block: suspend ImportModel.() -> Unit): Job = scope.launch { block() }
+
+    // Pick and analyze
+
+    fun openPicker(kind: ImportKind) {
+        picking = kind
+    }
+
+    /** The picker answered: the importer it was opened for, once; null when nothing was picked. */
+    fun pickerFinished(picked: Boolean): ImportKind? {
+        val kind = picking
+        picking = null
+        return if (picked) kind else null
+    }
+
+    /**
+     * The picked file ([open] reads it, [displayName] is its name): copied
+     * to the cache, then for Claude and ChatGPT the conversations extracted,
+     * then `POST …/analyze` (multipart, 300 s). The work folder goes when
+     * this ends, however it ends.
+     */
+    suspend fun picked(open: () -> InputStream, displayName: String?, kind: ImportKind) {
+        if (_state.value.busy) return
+        _state.update { it.copy(error = null, stage = Stage.READING) }
+        val directory = try {
+            withContext(Dispatchers.IO) { ImportFiles.workDirectory(workRoot) }
+        } catch (e: IOException) {
+            fail(kind.analyzeError)
+            return
+        }
+        try {
+            analyze(open, displayName, kind, directory)
+        } finally {
+            withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { directory.deleteRecursively() }
+        }
+    }
+
+    private suspend fun analyze(open: () -> InputStream, displayName: String?, kind: ImportKind, directory: File) {
+        val name = ImportFiles.safeName(displayName)
+        val copy = try {
+            withContext(Dispatchers.IO) {
+                val job = coroutineContext[Job]
+                // What is uploaded as it is stops copying past the limit.
+                ImportFiles.copyPicked(open(), directory, name, if (kind.extractsConversations) null else ImportFiles.UPLOAD_LIMIT) { job?.ensureActive() }
+            }
+        } catch (e: ImportFiles.FailureException) {
+            fail(ImportFiles.message(e.failure, kind))
+            return
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            fail(kind.analyzeError)
+            return
+        }
+        var parts: List<Pair<String, File>> = listOf(name to copy)
+        var field = "zip_file"
+        var mime = "application/zip"
+        if (kind.extractsConversations) {
+            _state.update { it.copy(stage = Stage.EXTRACTING) }
+            val extracted = try {
+                withContext(Dispatchers.IO) {
+                    val job = coroutineContext[Job]
+                    val out = File(directory, "extracted").apply { mkdirs() }
+                    ImportFiles.extractConversations(copy, out, includeExtras = kind == ImportKind.CHATGPT, onChunk = { job?.ensureActive() })
+                        .also { copy.delete() }
+                }
+            } catch (e: ImportFiles.FailureException) {
+                fail(ImportFiles.message(e.failure, kind))
+                return
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                fail(ImportFiles.message(ImportFiles.Failure.UNREADABLE_ZIP, kind))
+                return
+            }
+            parts = extracted.map { it.name to it }
+            field = "conversations_file"
+            mime = "application/json"
+        }
+        // The limit applies to the whole request: all shards together.
+        if (ImportFiles.totalSize(parts.map { it.second }) > ImportFiles.UPLOAD_LIMIT) {
+            fail(ImportFiles.message(ImportFiles.Failure.TOO_LARGE, kind))
+            return
+        }
+        _state.update { it.copy(stage = Stage.ANALYZING) }
+        try {
+            val body = ImportFiles.multipartBody(field, mime, parts)
+            val response = app.api.upload(ApiRequest("POST", kind.analyzePath, timeoutSeconds = ANALYZE_TIMEOUT), body)
+            val raw = app.api.decode(response.body, kind.analyzePath) { it }
+            opened(ImportAnalysis(kind, raw))
+        } catch (e: ApiError) {
+            fail(analyzeMessage(e, kind))
+        }
+    }
+
+    /** The confirm dialog opens on [analysis]: separate entries, and the account's AI usage again (#593). */
+    internal fun opened(analysis: ImportAnalysis) =
+        _state.update { it.copy(analysis = analysis, importType = "separate_nodes", aiUsage = accountAIUsage, stage = null) }
+
+    /** ChatGPT's richer analyze errors; the others use the server text or a fallback. */
+    fun analyzeMessage(error: ApiError, kind: ImportKind): String {
+        val body = error.body
+        if (kind == ImportKind.CHATGPT) {
+            val main = body?.error
+            val details = body?.details
+            if (main != null && details != null) return "$main: $details"
+            (main ?: details)?.let { return it }
+            val status = error.status
+            if (status != null) {
+                if (status == 413) return "conversations.json is too large to upload. Please contact support."
+                return "Error analyzing ChatGPT export (HTTP $status). Please try again."
+            }
+            return "Error analyzing ChatGPT export. The request did not reach the server — check your connection."
+        }
+        return error.serverMessage ?: kind.analyzeError
+    }
+
+    // The confirm dialog's choices
+
+    fun setImportType(value: String) = _state.update { if (it.busy) it else it.copy(importType = value) }
+    fun setDateOrdering(value: String) = _state.update { if (it.busy) it else it.copy(dateOrdering = value) }
+    fun setIncludeReplies(value: Boolean) = _state.update { if (it.busy) it else it.copy(includeReplies = value) }
+    fun setAIUsage(value: AIUsage) = _state.update { if (it.busy) it else it.copy(aiUsage = value) }
+
+    fun cancel() = _state.update { if (it.busy) it else it.copy(analysis = null) }
+
+    /** The confirm body the web sends for this importer. Privacy is always private (#677). */
+    fun confirmBody(analysis: ImportAnalysis, onDeleted: String?): JsonObject {
+        val s = _state.value
+        return buildJsonObject {
+            put("privacy_level", "private")
+            put("ai_usage", s.aiUsage.raw)
+            when (analysis.kind) {
+                ImportKind.CLAUDE, ImportKind.CHATGPT -> put("import_token", analysis.importToken ?: "")
+                ImportKind.MARKDOWN -> {
+                    put("files", analysis.raw["files"] ?: JsonArray(emptyList()))
+                    put("import_type", s.importType)
+                    put("date_ordering", s.dateOrdering)
+                }
+                ImportKind.TWITTER -> {
+                    put("import_token", analysis.importToken ?: "")
+                    put("import_type", s.importType)
+                    put("include_replies", s.includeReplies)
+                }
+            }
+            if (onDeleted != null) put("on_deleted", onDeleted)
+        }
+    }
+
+    /**
+     * "Confirm Import": `POST …/confirm` (90 s). The body goes through a file
+     * (Markdown's files come back in it) and is uploaded from it.
+     */
+    suspend fun confirm(onDeleted: String? = null) {
+        val analysis = _state.value.analysis ?: return
+        if (_state.value.busy) return
+        _state.update { it.copy(stage = Stage.IMPORTING, progress = null, error = null) }
+        val body = confirmBody(analysis, onDeleted)
+        val request = ApiRequest("POST", analysis.kind.confirmPath, contentType = "application/json", timeoutSeconds = CONFIRM_TIMEOUT)
+        try {
+            val response = send(request, body)
+            val answer = runCatching { LooreJson.parseObject(response.body) }.getOrDefault(JsonObject(emptyMap()))
+            val taskId = answer.string("task_id")
+            if (analysis.kind != ImportKind.MARKDOWN && taskId != null) {
+                // Twitter, Claude, ChatGPT: the confirm queued a job (a second
+                // confirm of a running Claude/ChatGPT import answers with its id).
+                _state.update { it.copy(progress = Progress(0, answer.int("total") ?: 0)) }
+                pollTask(taskId, analysis.kind)
+            } else {
+                finish(ImportResult.from(answer))
+            }
+        } catch (e: ApiError) {
+            if (e.status == 409 && e.body?.error == "deleted_content_matches") {
+                _state.update { it.copy(deletedMatches = e.body?.extra?.get("deleted_matches")?.intValue ?: 0, stage = null) }
+                return
+            }
+            if (e.status == 504 || e.status == 502 || isTimeout(e)) {
+                fail(TIMEOUT_MESSAGE)
+            } else {
+                fail(e.serverMessage ?: analysis.kind.confirmError)
+            }
+        } catch (e: IOException) {
+            fail(analysis.kind.confirmError)
+        }
+    }
+
+    /** The confirm's body written to a file in its own work folder and uploaded from it; the folder goes with the answer. */
+    private suspend fun send(request: ApiRequest, body: JsonObject): org.loore.core.net.ApiResponse {
+        val directory = runCatching { withContext(Dispatchers.IO) { ImportFiles.workDirectory(workRoot) } }.getOrNull()
+            ?: return app.api.execute(request.copy(body = body.toString().toByteArray(Charsets.UTF_8)))
+        try {
+            val file = File(directory, "confirm.json")
+            withContext(Dispatchers.IO) { writeJson(body, file) }
+            return app.api.upload(request, file.asRequestBody("application/json".toMediaType()))
+        } finally {
+            withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { directory.deleteRecursively() }
+        }
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    private fun writeJson(body: JsonObject, file: File) {
+        file.outputStream().buffered().use { LooreJson.parser.encodeToStream(JsonElement.serializer(), body, it) }
+    }
+
+    /** A confirm that outlived the connection's window: OkHttp's timeouts, as `NSURLErrorTimedOut` on the iPhone. */
+    private fun isTimeout(e: ApiError): Boolean {
+        if (e !is ApiError.Transport) return false
+        val text = e.description.lowercase()
+        return text.contains("timeout") || text.contains("timed out")
+    }
+
+    /**
+     * `GET /api/import/status/<task>` every 1.5 s, until the task ends, the
+     * person closes the dialog ([closeWhilePolling]), or nothing changes for
+     * [stallLimitMillis].
+     */
+    private suspend fun pollTask(taskId: String, kind: ImportKind) {
+        pollGeneration += 1
+        val generation = pollGeneration
+        _state.update { it.copy(pollingTask = true) }
+        try {
+            var lastChange = System.currentTimeMillis()
+            var lastSeen: String? = null
+            while (true) {
+                val status = try {
+                    app.api.get(ApiPath.importStatus(taskId), poll = true) { it }
+                } catch (e: ApiError) {
+                    if (generation == pollGeneration) fail(LOST_TRACK_MESSAGE)
+                    return
+                }
+                if (generation != pollGeneration) return
+                when (status.string("status")) {
+                    "completed" -> {
+                        finish(ImportResult.from(status.obj("result") ?: JsonObject(emptyMap())))
+                        return
+                    }
+                    "failed" -> {
+                        fail(status.string("error") ?: kind.confirmError)
+                        return
+                    }
+                    "running" -> _state.update {
+                        it.copy(progress = Progress(status.int("done") ?: 0, status.int("total") ?: it.progress?.total ?: 0))
+                    }
+                }
+                val seen = "${status.string("status") ?: ""}|${status.int("done") ?: -1}"
+                if (seen != lastSeen) {
+                    lastSeen = seen
+                    lastChange = System.currentTimeMillis()
+                } else if (System.currentTimeMillis() - lastChange >= stallLimitMillis) {
+                    fail(LOST_TRACK_MESSAGE)
+                    return
+                }
+                delay(pollIntervalMillis)
+                if (generation != pollGeneration) return
+            }
+        } finally {
+            if (generation == pollGeneration) _state.update { it.copy(pollingTask = false) }
+        }
+    }
+
+    /**
+     * Close on the confirm dialog while a background import is polled: the
+     * import keeps running on the server; the app stops watching it.
+     */
+    fun closeWhilePolling() {
+        if (!_state.value.pollingTask) return
+        pollGeneration += 1
+        _state.update { it.copy(pollingTask = false, analysis = null, stage = null, progress = null, error = null) }
+        app.toasts.show(CONTINUES_MESSAGE)
+    }
+
+    /** "Restore deleted content" / "Keep it deleted": retry with `on_deleted`; null cancels. */
+    suspend fun resolveDeleted(choice: String?) {
+        _state.update { it.copy(deletedMatches = null) }
+        if (choice == null) return
+        confirm(onDeleted = choice)
+    }
+
+    /** The rebuild question's answer (#625): a yes posts the token, a no sends nothing. */
+    suspend fun answerRebuild(rebuild: Boolean) {
+        val question = _state.value.result?.rebuildQuestion ?: return
+        if (_state.value.rebuildAnswer == RebuildAnswer.Sending) return
+        if (!rebuild) {
+            _state.update { it.copy(rebuildAnswer = RebuildAnswer.Kept) }
+            return
+        }
+        _state.update { it.copy(rebuildAnswer = RebuildAnswer.Sending) }
+        val answer = try {
+            val o = app.api.post(ApiPath.IMPORT_PROFILE_REBUILD, buildJsonObject { put("token", question.token) }) { it }
+            val message = o.string("message")
+            if (o.string("status") == "skipped" && message != null) RebuildAnswer.Skipped(message) else RebuildAnswer.Rebuilding
+        } catch (e: ApiError) {
+            RebuildAnswer.Failed(e.serverMessage ?: "Couldn't start the rebuild. Please try again.")
+        }
+        _state.update { it.copy(rebuildAnswer = answer) }
+    }
+
+    private fun finish(outcome: ImportResult) {
+        var result = outcome
+        val analysis = _state.value.analysis
+        if (analysis != null && analysis.kind.extractsConversations && analysis.totalConversations > 0) {
+            val conversations = analysis.totalConversations
+            result = result.copy(
+                countsMessages = true,
+                archiveSummary = "These numbers count messages. Your archive has ${JsText.localeNumber(conversations)} conversation${if (conversations == 1) "" else "s"}" +
+                    if (analysis.totalMessages > 0) " with ${JsText.localeNumber(analysis.totalMessages)} messages." else ".",
+            )
+        }
+        _state.update { it.copy(analysis = null, stage = null, progress = null, error = null, rebuildAnswer = null, result = result) }
+    }
+
+    private fun fail(message: String) = _state.update { it.copy(error = message, stage = null, progress = null) }
+
+    /**
+     * OK on "Import Finished": the web reloads the page; the app reads the
+     * user again (which starts the profile watcher when a build was handed off).
+     */
+    suspend fun acknowledgeResult() {
+        val started = _state.value.result?.profileUpdateTaskId != null
+        _state.update { it.copy(result = null, rebuildAnswer = null) }
+        app.signals.postLogChanged()
+        app.loadUser()
+        if (started) app.profileWatcher.start()
+    }
+
+    companion object {
+        const val ANALYZE_TIMEOUT = 300L
+        const val CONFIRM_TIMEOUT = 90L
+
+        /** A confirm that outlives nginx's 60 s window (design doc §10). */
+        const val TIMEOUT_MESSAGE = "The import took longer than the connection allows. It may still finish on the server: " +
+            "check your Log in a few minutes before importing again (a repeat skips what already arrived)."
+        const val LOST_TRACK_MESSAGE = "Lost track of the import — check your Log to see whether it finished."
+        const val CONTINUES_MESSAGE = "The import continues in the background. Check your Log in a few minutes."
+
+        /** Imports are always private (#677): no choice, this line in its place. Same wording as the web. */
+        const val PRIVACY_NOTE = "Imported entries are private. You can share or publish the ones you choose afterwards."
+
+        /**
+         * A background import (Twitter, Claude, ChatGPT) whose status shows no
+         * progress for this long stops being polled (the web polls until the
+         * page is reloaded). The iPhone's heuristic, not the web's or the backend's.
+         */
+        const val TASK_STALL_LIMIT_MILLIS = 10L * 60 * 1000
+    }
+}

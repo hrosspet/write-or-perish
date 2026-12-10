@@ -257,6 +257,108 @@ wrapper jar; backups leave the web views' store out.
   limited to that folder; the folder is emptied at launch and at sign-out.
 - **Share** and **Commons** (approved accounts with sharing on).
 
+## Import (built)
+
+Port of the iPhone's `Features/Import/` (§3.31), opened by
+`AppRoute.ImportData` (More → Import data, Welcome's "Import data", links to
+`/import` and `/import#x-bookmarks`, which scrolls to the X card after 0.5 s).
+Logic in `:core` (`feature/Import.kt`, `ImportFiles.kt`,
+`ImportReferences.kt`), screens in `:app` (`feature/importdata/`). Tests:
+`ImportTest` and `ImportReferencesTest` (48, the iPhone's `ImportTests`,
+`ImportPrivacyTests` and `ClipperTokenCopyTests` cases plus the Android file
+handling), `ImportScreensTest` (9, Robolectric).
+
+- **Archives:** Claude, ChatGPT, Markdown, Tweets; the Storage Access
+  Framework picker (`OpenDocument`) offers zips. The picked file is copied to
+  `cacheDir/import/import-<uuid>/` in 1 MB chunks ("Reading…"); Claude and
+  ChatGPT then extract `conversations.json` / `conversations-N.json` (ChatGPT
+  also `sectioned_conversations.json` and `group_chats.json`), else the
+  largest `.json` whose first byte is `[` and last `]`, with
+  `java.util.zip.ZipFile` from the copy ("Extracting…"); Markdown and Tweets
+  send the zip as `zip_file`, Claude and ChatGPT the extracted files as
+  `conversations_file`, as `multipart/form-data` streamed from the files
+  (OkHttp `MultipartBody` of `asRequestBody` parts, 300 s). Over 200 MB:
+  "This file is larger than 200 MB, …" (ChatGPT: the iPhone's
+  conversations.json message).
+- **Confirm dialog:** the counts and notices, Include replies, separate
+  entries or one thread, date ordering, the privacy line in place of the
+  privacy choice (#677: always `private`), AI usage starting at the account's
+  setting each time (#593) and sent as shown. `POST …/confirm` (90 s) with
+  its JSON written to a file and uploaded from it (Markdown's files come back
+  in it); 409 `deleted_content_matches` → Restore / Keep it deleted / Cancel
+  import; 502, 504 or a timeout → the "check your Log" message; a `task_id`
+  → `GET /api/import/status/<id>` every 1.5 s, "Lost track …" after 10 min
+  without progress; Close while it is polled → "The import continues in the
+  background …". Import Finished: the counts (messages for Claude and
+  ChatGPT, with the archive's line), the notes (#638, #689, #677), the rebuild
+  question (#625; Keep sends nothing); OK reads the user again, tells the Log
+  and starts the profile watcher when a build was handed off.
+- **Import References:** counts and "View references"; Community Archive
+  (the trimmed handle, then the counts every 5 s, 12 times); the X card's
+  four states, Sync bookmarks (status every 3 s, up to 20 times), Connect /
+  Reconnect X; bookmarks JSON (craft mode, or without direct sync): copied to
+  the cache, read, a bare array sent as `{bookmarks: […]}`; the Chrome
+  clipper card (External references on): install steps with
+  `chrome://extensions` copied on a tap, the tokens with Revoke, Create token
+  and the one-time token dialog (no Back or outside close).
+
+**Decisions:**
+- The import's model is kept for the sign-in session (`rememberKept`): a
+  rotation or a tab switch keeps the dialog, its choices and the progress; an
+  upload or a poll goes on while the page is closed and shows its dialog when
+  the page opens again. Sign-out cancels it. The work folders are deleted when
+  each step ends, at launch and at sign-out.
+- A Markdown or Tweets copy stops as soon as it passes 200 MB (the same
+  message, without copying a larger file whole first). Claude's and ChatGPT's
+  zips are copied whole (only what is extracted counts), and extraction stops
+  as soon as everything extracted passes 200 MB; when the fallback's only
+  array is too large, the message is "too large", not "not found".
+- "Reading…" is a stage of its own while the copy runs (the iPhone reads the
+  file in place and has none).
+- The confirm dialog and the deleted-content question do not close with
+  Back or a tap outside (the analysis would be lost; the iPhone's dialog has
+  no backdrop close either). Import Finished closes with a tap outside, as OK.
+- An OkHttp timeout (the transport error's text says "timeout" or "timed
+  out") counts as the iPhone's `NSURLErrorTimedOut`.
+- The picker offers `application/zip`, `application/x-zip-compressed` and
+  `application/x-zip`; bookmarks `application/json`. The importer whose
+  picker is open is also saved in the screen's state, so a pick that returns
+  after Android ended the process still knows its importer.
+- **Clipper token copy:** the clip is marked sensitive
+  (`ClipDescription.EXTRA_IS_SENSITIVE`) and labelled; 5 minutes later it is
+  taken off the clipboard if it is still the token (label and timestamp); a
+  clip copied after it is left alone. Android lets an app read the clipboard
+  only while it is in front, so when Loore is in the background then, the
+  check runs when Loore comes back. The line after the tap says "Copied.
+  Loore takes it off the clipboard after 5 minutes." (iPhone: "It stays on
+  the clipboard for 5 minutes."; Android has no clip expiry and no
+  Universal Clipboard).
+- **Connect X** sets `WebPresentation(<backend>/api/external/twitter/connect,
+  AUTHENTICATED, "Connect X")`, which today opens in Custom Tabs without the
+  app's sign-in, as Admin does; it needs the cookie web view (Sign in with X's
+  work) to connect. The X card reads its status again when the app comes back.
+- No `xBookmarksChanged` signal: the iPhone's Account posts it after
+  Disconnect X, which Android does not have yet; the card reads its status
+  each time the page opens.
+- The result's `ask_both_providers` is not shown (the iPhone does not show it
+  either).
+
+**Needs an emulator or a phone:** the picker with a file in Downloads and
+one in Drive (the copy), a real export of each kind against a stub or a test
+account (see below), a large archive (time, memory, the cache's free space),
+rotation and Back during an upload, a pick returning after the process was
+ended, Close while a background import is polled, the clipboard preview
+hiding the token (Android 13 and later), the 5-minute removal in front and
+in the background, the anchor scroll from `/import#x-bookmarks`, TalkBack on
+the dialogs, the largest font. Connect X waits for the cookie web view.
+**Paid calls** (read in the backend, nothing was sent to it): the analyze
+routes parse and stash the upload and start no task. A confirm can start
+profile work (`_profile_after_import`: the profile update or the Batch seed
+for accounts that build profiles, when the import adds writing AI may read),
+and "Rebuild my profile" starts a rebuild. Community Archive fetch and Sync
+bookmarks start fetch tasks; new references are embedded by the periodic
+sweep. All tests here run against a stub server on 127.0.0.1.
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |

@@ -274,11 +274,15 @@ fun PrivacySelector(
     enabled: Boolean = true,
     lockPrivacy: Boolean = false,
     trainRefused: Boolean = false,
+    /** Imports are always private (#677): no choice and no label, this line in its place. */
+    privacyNote: String? = null,
 ) {
     val c = Loore.colors
     Column(Modifier.padding(top = 12.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("PRIVACY LEVEL", style = LooreType.eyebrow, color = c.textMuted)
-        if (lockPrivacy) {
+        if (privacyNote == null) Text("PRIVACY LEVEL", style = LooreType.eyebrow, color = c.textMuted)
+        if (privacyNote != null) {
+            Text(privacyNote, style = LooreType.sans(12.5f), color = c.textMuted, modifier = Modifier.testTag("privacy.note"))
+        } else if (lockPrivacy) {
             Text("Public — inherited from the thread.", style = LooreType.sans(13.6f), color = c.textSecondary,
                 modifier = Modifier.testTag("privacy.locked"))
         } else {
