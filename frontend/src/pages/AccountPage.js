@@ -986,7 +986,10 @@ export default function AccountPage() {
             Let Loore also search your saved external references (imported
             tweets, bookmarks and clipped web pages) during conversations,
             and quote what it finds. Your own archive is always searchable;
-            this switch only adds references. Add bookmarks or set up
+            this switch only adds references. When it is off, the Chrome
+            clipper does not save pages, and Loore does not index your
+            saved references or read them for its nightly digest; they stay
+            on your References page. Add bookmarks or set up
             the Chrome clipper on the{" "}
             <Link to="/references#sources" style={{ color: "var(--accent)" }}>
               References page

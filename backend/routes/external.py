@@ -1052,6 +1052,10 @@ def clip():
     Body: {url, content, title?, author?, posted_at?, author_protected?}.
     The caller (the Chrome clipper) sends the page's text; how it is
     stored is save_clip's, shared with "Save a link" (save_link).
+
+    A request made with a token is answered here only while the account
+    has "External references" on (token_or_login_required gives the 403
+    otherwise). A request made with the session is not checked.
     """
     data = request.get_json(silent=True) or {}
     url = (data.get("url") or "").strip()

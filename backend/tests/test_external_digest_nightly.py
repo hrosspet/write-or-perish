@@ -125,7 +125,8 @@ def app(monkeypatch):
     with _app.app_context():
         _db.create_all()
         # In use: an account nobody used for a month is paused (#647).
-        user = User(username="tester", last_seen_at=datetime.utcnow())
+        user = User(username="tester", last_seen_at=datetime.utcnow(),
+                    external_content_enabled=True)
         _db.session.add(user)
         _db.session.commit()
         yield _app
@@ -376,15 +377,17 @@ def test_nightly_sweep_submits_one_batch_request_per_stale_user_in_their_night(
     night_user = User.query.first()
     night_user.timezone = night_tz
     seen = datetime.utcnow()
-    day_user = User(username="daytime", timezone=day_tz, last_seen_at=seen)
+    day_user = User(username="daytime", timezone=day_tz, last_seen_at=seen,
+                    external_content_enabled=True)
     current_user_ = User(username="unchanged", timezone=night_tz,
-                         last_seen_at=seen)
+                         last_seen_at=seen, external_content_enabled=True)
     quiet_user = User(username="no-references", timezone=night_tz,
-                      last_seen_at=seen)
+                      last_seen_at=seen, external_content_enabled=True)
     in_flight_user = User(username="already-submitted", timezone=night_tz,
-                          last_seen_at=seen)
+                          last_seen_at=seen, external_content_enabled=True)
     oai_user = User(username="openai-user", timezone=night_tz,
-                    preferred_model="gpt-6-astra", last_seen_at=seen)
+                    preferred_model="gpt-6-astra", last_seen_at=seen,
+                    external_content_enabled=True)
     _db.session.add_all([day_user, current_user_, quiet_user,
                          in_flight_user, oai_user])
     _db.session.commit()
@@ -461,6 +464,45 @@ def test_account_opted_out_of_ai_gets_no_digest(app, monkeypatch):
     assert _digest.rebuild_external_digest(
         _FakeSelf(), user.id, force=True) == {"status": "ai_opt_out"}
     assert calls == []
+
+
+def test_references_off_no_digest_the_last_one_is_kept_and_on_resumes(
+        app, monkeypatch):
+    """With "External references" off neither the nightly sweep nor a
+    manual rebuild reads the account's references. The last digest stays
+    as it is. Turned on again, the account is due that night."""
+    user = User.query.first()
+    user.timezone = _tz_at_hour(_digest.NIGHTLY_DIGEST_LOCAL_HOUR)
+    user.external_content_enabled = False
+    _db.session.commit()
+    old = _mk_digest(user.id, created_at=datetime.utcnow()
+                     - timedelta(days=2))
+    _mk_item(user.id, "clip")
+    submitted = _stub_batch_submit(monkeypatch)
+    calls = _stub_llm(monkeypatch)
+    rendered = []
+    real_render = _digest._render_digest_prompt
+    monkeypatch.setattr(_digest, "_render_digest_prompt",
+                        lambda uid: rendered.append(uid) or real_render(uid))
+
+    assert _digest._due_accounts(datetime.utcnow()) == []
+    assert _digest.sweep_external_digests() == {"status": "ok",
+                                                "submitted": 0}
+    assert submitted == []
+    assert _digest.rebuild_external_digest(
+        _FakeSelf(), user.id, force=True) == {"status": "references_off"}
+    assert calls == [] and rendered == []
+    digests = UserArtifact.query.filter_by(
+        user_id=user.id, kind=_digest.DIGEST_KIND).all()
+    assert [d.id for d in digests] == [old.id]
+    assert digests[0].get_content() == "# Topics"
+
+    user.external_content_enabled = True
+    _db.session.commit()
+    assert [u.id for u in _digest._due_accounts(datetime.utcnow())] == [
+        user.id]
+    assert _digest.sweep_external_digests()["submitted"] == 1
+    assert rendered == [user.id]
 
 
 def test_payments_on_an_account_without_the_paid_set_gets_no_digest(
@@ -780,7 +822,7 @@ def test_collector_saves_and_costs_an_expired_batchs_finished_items(
     and returns them in its output file: saved, with a cost row on the
     user at batch price. The one that never ran stays stale, unbilled."""
     done = User.query.first()
-    late = User(username="late")
+    late = User(username="late", external_content_enabled=True)
     _db.session.add(late)
     _db.session.commit()
     corpus_at = datetime.utcnow()
@@ -1210,7 +1252,8 @@ def test_no_digest_for_an_account_nobody_used_for_a_month(app, monkeypatch):
     away.timezone = night_tz
     away.last_seen_at = now - timedelta(days=40)
     never = User(username="prefilled", timezone=night_tz,
-                 prefilled_handle="prefilled")
+                 prefilled_handle="prefilled",
+                 external_content_enabled=True)
     _db.session.add(never)
     _db.session.commit()
     _mk_item(away.id, "before", fetched_at=now - timedelta(days=41))
@@ -1256,7 +1299,7 @@ def test_payments_on_the_sweep_needs_both_use_and_the_paid_set(
             ("away", now - timedelta(days=40), True),
             ("away_lapsed", now - timedelta(days=40), False)):
         user = User.query.filter_by(username=name).first() or User(
-            username=name)
+            username=name, external_content_enabled=True)
         user.timezone = night_tz
         user.last_seen_at = seen
         user.plan = "free"

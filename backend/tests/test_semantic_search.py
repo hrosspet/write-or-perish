@@ -78,7 +78,8 @@ def app():
     app = _make_app()
     with app.app_context():
         _db.create_all()
-        user = User(username="tester")
+        # With External references on: the sweep embeds their references.
+        user = User(username="tester", external_content_enabled=True)
         _db.session.add(user)
         _db.session.commit()
         yield app
@@ -172,7 +173,8 @@ def test_candidates_skip_owners_whose_account_is_none(app):
     human owner's account, not the llm-<model> author's."""
     with app.app_context():
         allowed = User.query.first()
-        opted_out = User(username="optedout", default_ai_usage="none")
+        opted_out = User(username="optedout", default_ai_usage="none",
+                         external_content_enabled=True)
         llm = User(username="llm-x", twitter_id="llm-x",
                    default_ai_usage="none")
         _db.session.add_all([opted_out, llm])
@@ -519,6 +521,78 @@ def test_semantic_search_external_scope_returns_only_references(
     assert body["scope"] == "archive"
     assert [(r["id"], r.get("kind", "node")) for r in body["results"]] == [
         (node_id, "node"), (ref_id, "external")]
+
+
+def test_references_off_the_sweep_embeds_none_of_the_accounts_references(
+        app):
+    """With "External references" off nothing of the account's references
+    goes to the embedding model; its entries still do. Turned on again,
+    the references without a vector are candidates again."""
+    with app.app_context():
+        user = User.query.first()
+        user.external_content_enabled = False
+        node = _mk_node(user.id, "an entry of mine")
+        item = ExternalItem(user_id=user.id, source="web_clip",
+                            external_id="o" * 64)
+        item.set_content("a clipped page")
+        _db.session.add(item)
+        _db.session.commit()
+        assert node.id in {n.id for n, _, _, _ in _candidate_nodes(50)}
+        assert item.id not in {
+            i.id for i, _ in _candidate_external_items(50)}
+        user.external_content_enabled = True
+        _db.session.commit()
+        assert item.id in {i.id for i, _ in _candidate_external_items(50)}
+
+
+def test_references_off_the_sweep_keeps_the_vectors_made_before(
+        app, monkeypatch):
+    """The sweep deletes no reference vector of an account with External
+    references off, and sends none of its references."""
+    with app.app_context():
+        user = User.query.first()
+        kept = _mk_reference(user.id, "indexed while on", [1.0, 0.0])
+        user.external_content_enabled = False
+        later = ExternalItem(user_id=user.id, source="web_clip",
+                             external_id="l" * 64)
+        later.set_content("saved while off")
+        _db.session.add(later)
+        _db.session.commit()
+        sent = []
+
+        def embed(texts, key, **kw):
+            sent.append(list(texts))
+            return [[0.0, 1.0] for _ in texts]
+        monkeypatch.setitem(_sweep.__globals__, "embed_texts", embed)
+        result = _sweep(50)
+        assert result["status"] == "ok"
+        assert result["external_embedded"] == 0
+        assert sent == []
+        rows = ExternalItemEmbedding.query.filter_by(user_id=user.id).all()
+        assert [r.item_id for r in rows] == [kept.id]
+
+
+def test_references_off_the_references_page_search_still_finds_them(
+        app, client, monkeypatch):
+    """The person's own search on the References page (scope=external)
+    and the archive search are not changed by the switch: what has a
+    vector is found with External references off as with them on."""
+    with app.app_context():
+        user = User.query.first()
+        ref = _mk_reference(user.id, "a clipped guide to tomatoes",
+                            [0.9, 0.1], title="Tomato guide",
+                            url="https://e.x/t")
+        user.external_content_enabled = False
+        _db.session.commit()
+        ref_id = ref.id
+
+    _patch_query_embedding(monkeypatch, [1.0, 0.0])
+    body = client.get(
+        "/api/search/semantic?q=tomatoes&scope=external").get_json()
+    assert [r["id"] for r in body["results"]] == [ref_id]
+    body = client.get("/api/search/semantic?q=tomatoes").get_json()
+    assert ref_id in [r["id"] for r in body["results"]
+                      if r.get("kind") == "external"]
 
 
 def test_semantic_search_requires_query(app, client):

@@ -64,6 +64,15 @@ Until you connect, the popup says "Not connected yet" and the clip buttons
 are off. Pasting a token made on Loore's References page still works: Options,
 **Advanced: paste a token instead**.
 
+The clipper works only while **External references** are on in your Loore
+account (Account page); connecting turns them on. While they are off, a
+press saves nothing: the badge shows `!` and the popup says "External
+references are switched off in your Loore account. Turn them on in Account
+to save pages." Options' **Test connection** says the same. Loore then does
+not index your saved references or read them for its nightly digest; what
+you saved stays on your References page. Turned on again, the same token
+works.
+
 ## Install (unpacked)
 
 If you installed the unpacked copy earlier and then install the store copy, remove the unpacked one first: the store copy has a different extension ID, so it starts with no token (press Connect to Loore again) and cannot take the shortcuts while the unpacked copy holds them.
@@ -100,6 +109,10 @@ stored truncated, say), the stored text is replaced with the fuller one.
   It cannot read a single entry or the text of a reference; Loore answers it
   with what the extension shows: whether the page was new, your username and
   the number of clipped pages. Revoke it any time on the References page.
+- Loore answers the token only while the account has External references
+  on. While they are off, every request made with it gets 403 with the code
+  `external_references_off` and nothing is stored (`answers.js` holds the
+  sentence the extension shows for it).
 - An account can save 500 new pages a day through the clipper; saving a page
   again is not counted.
 - Only the token's hash is stored server-side.

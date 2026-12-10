@@ -15,7 +15,7 @@
 // one-time code the page gives it after the person presses Connect, and
 // trades the code and its own secret for the token.
 
-importScripts('instances.js', 'connect.js');
+importScripts('instances.js', 'connect.js', 'answers.js');
 
 const DEFAULTS = { baseUrl: LooreInstances.PRODUCTION, token: '' };
 const BADGE_MS = 1800;
@@ -126,8 +126,15 @@ async function clip(tab, closeAfter) {
     return;
   }
   if (!res.ok) {
-    let detail = '';
-    try { detail = (await res.json()).error || ''; } catch (e) { /* not JSON */ }
+    let body = null;
+    try { body = await res.json(); } catch (e) { /* not JSON */ }
+    // A refusal Loore names (External references off): its own sentence.
+    const known = LooreAnswers.refusal(res.status, body);
+    if (known) {
+      await fail(known, { url: page.url, code: body.code });
+      return;
+    }
+    const detail = (body && body.error) || '';
     await fail(`Loore answered ${res.status}${detail ? `: ${detail}` : ''}.`, { url: page.url });
     return;
   }

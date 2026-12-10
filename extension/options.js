@@ -90,7 +90,12 @@ async function test() {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (res.status === 401) { show('Token rejected. Press Connect to Loore, or create a new token on the References page.', 'err'); return; }
-    if (!res.ok) { show(`Loore answered ${res.status}.`, 'err'); return; }
+    if (!res.ok) {
+      let body = null;
+      try { body = await res.json(); } catch (e) { /* not JSON */ }
+      show(LooreAnswers.refusal(res.status, body) || `Loore answered ${res.status}.`, 'err');
+      return;
+    }
     const d = await res.json();
     const clips = (d.counts && d.counts.web_clip) || 0;
     await chrome.storage.local.set({ account: { username: d.username, baseUrl: instance.url, at: Date.now() } });

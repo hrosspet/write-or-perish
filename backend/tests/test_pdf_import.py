@@ -589,6 +589,9 @@ def test_confirm_requires_whose_writing(client):
 
 
 def test_someone_elses_writing_saved_as_reference(client):
+    # With "External references" off (the default): the Import page's PDF
+    # card saves a reference whatever the switch says.
+    assert User.query.one().external_content_enabled is False
     f = _analyze(client, "2101.00001v2.pdf", _paper()).get_json()["files"][0]
     assert f["reference"] == {
         "title": "A Study of Things", "author": "Jane Doe",

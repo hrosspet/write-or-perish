@@ -165,6 +165,9 @@ test('External references on: a plain Connect that turns nothing on', async () =
   mockPost.mockResolvedValue({ data: { code: CODE } });
   renderPage({ external_content_enabled: true });
   expect(screen.queryByText(/Connecting also turns on External references/)).toBeNull();
+  // It saves only while the switch is on: the page says so.
+  expect(screen.getByText(/save the pages you choose to your references while External references are on/))
+    .toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
   await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/external/clipper/connect',
     { challenge: CHALLENGE, turn_on_external_references: false }));
