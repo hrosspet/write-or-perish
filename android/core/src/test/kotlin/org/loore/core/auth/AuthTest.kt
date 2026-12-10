@@ -577,6 +577,33 @@ class AuthServiceTest {
         assertFalse(backend.vault.hasRecord)
     }
 
+    /**
+     * Review 3, finding 7: a stored record this launch could not read (kept by
+     * the store for a later launch) survives a failed sign-in attempt; nothing
+     * is stored while an attempt is on its way.
+     */
+    @Test
+    fun aFailedAttemptLeavesTheStoredRecordAlone() = runBlocking {
+        backend.auth.startObservingCookies()
+        // A record an earlier launch stored.
+        backend.vault.capture(
+            listOf(Cookie.Builder().name("remember_token").value("5|kept").hostOnlyDomain("127.0.0.1").path("/").build()),
+        )
+        assertTrue(backend.vault.hasRecord)
+        backend.enqueue(
+            MockResponse().setResponseCode(302).addHeader("Location", "https://loore.org/login?error=link_expired")
+                .addHeader("Set-Cookie", "session=flash; Path=/; HttpOnly"),
+        )
+        try {
+            backend.auth.verifyMagicLink(token)
+            fail()
+        } catch (e: AuthFailure) {
+            // expected
+        }
+        assertEquals("the kept record stays as it was", "5|kept", backend.vault.load()?.cookie("remember_token")?.value)
+        assertFalse(backend.vault.load()?.cookies.orEmpty().any { it.name == "session" })
+    }
+
     /** A debug session cookie signs this process in and is never stored, nor is anything collected after it. */
     @Test
     fun anInjectedSessionCookieIsNeverStored() = runBlocking {

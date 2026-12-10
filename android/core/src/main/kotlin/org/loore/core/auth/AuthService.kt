@@ -55,26 +55,46 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
     private fun isBackendAuthCookie(cookie: Cookie): Boolean =
         cookie.name in CookieVault.AUTH_COOKIE_NAMES && CookieVault.appliesTo(cookie, vault.host)
 
+    /**
+     * True while a sign-in attempt is on its way: its cookies stay in the jar
+     * and are stored only when it succeeds (review 3, finding 7). So a failed
+     * attempt never touches the stored record, which may be one an earlier
+     * launch could not read (keystore trouble) and kept for a later one.
+     */
+    @Volatile
+    private var attempting = false
+
     fun captureCookies() {
-        if (!storesSignIn || !capturing) return
+        if (!storesSignIn || !capturing || attempting) return
         vault.capture(api.backendCookies())
     }
 
     /**
-     * A sign-in starts: its cookies are taken and stored again. A pasted link
-     * or a web sign-in starts from an empty jar ([fresh]); the invite choice
-     * keeps the held sign-in the link's answer set.
+     * A sign-in starts: its cookies are taken (and stored once it succeeds). A
+     * pasted link or a web sign-in starts from an empty jar ([fresh]); the
+     * invite choice keeps the held sign-in the link's answer set.
      */
     private fun beginSignIn(fresh: Boolean) {
         if (fresh) api.cookieJar.clear()
         capturing = true
+        attempting = true
     }
 
-    /** A sign-in attempt failed: back to signed out, without any sign-in cookie it collected. */
+    /** The attempt succeeded: its cookies are stored now. */
+    private fun signInSucceeded() {
+        attempting = false
+        captureCookies()
+    }
+
+    /**
+     * A sign-in attempt failed: back to signed out, without any sign-in cookie
+     * it collected. Nothing was stored during the attempt, so the stored
+     * record stays as it was.
+     */
     private fun signInFailed() {
+        attempting = false
         capturing = false
         api.cookieJar.removeAll(::isBackendAuthCookie)
-        vault.clear()
     }
 
     /** Puts the stored cookies back into the jar. False when there is no valid sign-in. */
@@ -145,10 +165,10 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
         val location = response.header("Location")
         return when (val outcome = MagicLink.outcome(response.status, location)) {
             MagicLink.VerifyOutcome.Success -> {
-                captureCookies()
                 if (!hasAuthCookies) {
                     throw AuthFailure("Loore accepted the link but the sign-in cookie didn't arrive. Please try again.")
                 }
+                signInSucceeded()
                 MagicLink.landingPath(location)
             }
             is MagicLink.VerifyOutcome.Failure -> {
@@ -174,10 +194,10 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
                 if (e.isOffline) throw AuthFailure("Couldn't reach Loore. Check your connection and try again.")
                 throw AuthFailure(e.userMessage("This sign-in has expired. Please sign in again."))
             }
-            captureCookies()
             if (!hasAuthCookies) {
                 throw AuthFailure("Loore accepted the link but the sign-in cookie didn't arrive. Please try again.")
             }
+            signInSucceeded()
             return MagicLink.landingPath(redirect)
         } catch (e: Throwable) {
             signInFailed()
@@ -197,6 +217,7 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
         if (auth.isEmpty()) throw AuthFailure("Sign in with X did not finish. Please try again.")
         beginSignIn(fresh = true)
         auth.forEach(api.cookieJar::set)
+        attempting = false
         if (storesSignIn) vault.capture(auth)
     }
 
