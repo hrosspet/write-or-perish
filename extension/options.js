@@ -43,9 +43,11 @@ async function test() {
   if (!(await save())) return;
   const { baseUrl, token } = await chrome.storage.local.get(DEFAULTS);
   if (!token) { show('Paste a token first.', 'err'); return; }
+  const instance = LooreInstances.find(baseUrl);
   show('Checking…');
   try {
-    const res = await fetch(`${baseUrl}/api/external/clip/status`, {
+    const res = await fetch(`${instance.url}/api/external/clip/status`, {
+      redirect: 'error',
       headers: { Authorization: `Bearer ${token}` },
     });
     if (res.status === 401) { show('Token rejected. Create a new one on the Import page.', 'err'); return; }

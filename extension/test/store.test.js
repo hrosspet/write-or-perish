@@ -49,6 +49,18 @@ test('find accepts a known address (trailing slash too) and nothing else', () =>
   assert.strictEqual(Instances.find(undefined), null);
 });
 
+test('every request to Loore refuses redirects and uses an allowed instance url', () => {
+  for (const f of ['background.js', 'options.js']) {
+    const src = fs.readFileSync(path.join(root, f), 'utf8');
+    const calls = src.split('fetch(').slice(1);
+    assert.ok(calls.length >= 1, f);
+    for (const c of calls) {
+      assert.match(c.slice(0, 200), /^`\$\{instance\.url\}\//, f);
+      assert.match(c.slice(0, 400), /redirect: 'error'/, f);
+    }
+  }
+});
+
 test('no extension page loads a script from another origin', () => {
   for (const f of fs.readdirSync(root).filter((n) => n.endsWith('.html'))) {
     const html = fs.readFileSync(path.join(root, f), 'utf8');

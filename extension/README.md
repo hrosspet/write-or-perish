@@ -53,6 +53,8 @@ popup says "Not connected to Loore yet" and the buttons are off.
 
 ## Install (unpacked)
 
+If you installed the unpacked copy earlier and then install the store copy, remove the unpacked one first: the store copy has a different extension ID, so it starts with no token (paste it again) and cannot take the shortcuts while the unpacked copy holds them.
+
 1. Open `chrome://extensions`, turn on **Developer mode**, click **Load
    unpacked**, and choose this `extension/` folder.
 2. In Loore, open **Import** and under **Chrome clipper** click **Create

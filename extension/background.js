@@ -102,6 +102,7 @@ async function clip(tab, closeAfter) {
   try {
     res = await fetch(`${instance.url}/api/external/clip`, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,

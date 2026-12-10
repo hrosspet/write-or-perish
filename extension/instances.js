@@ -6,7 +6,7 @@
 // to send anything to an address that is not in this list.
 //
 // Loaded by the service worker (importScripts) and the options page
-// (<script>); also required by extension/test/instances.test.js.
+// (<script>); also required by extension/test/store.test.js.
 var LooreInstances = (function () {
   var PRODUCTION = 'https://loore.org';
   var LIST = [
