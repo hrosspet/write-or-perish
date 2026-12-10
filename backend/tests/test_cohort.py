@@ -2670,25 +2670,24 @@ def _saved_reference(app, how, mara, monkeypatch):
         return
     # The bookmarks upload and the Community Archive fetch write through
     # tasks/external_sync, which imports the Celery app.
-    monkeypatch.setitem(sys.modules, "backend.celery_app", MagicMock())
-    sys.modules.pop("backend.tasks.external_sync", None)
-    try:
-        if how == "bookmarks_upload":
-            r = _client(app, "mara").post(
-                "/api/external/bookmarks/import",
-                json=[{"id": "77", "text": "a bookmarked post",
-                       "author": "someone"}])
-            assert r.status_code == 200 and r.get_json()["created"] == 1
-        else:
-            # The fetch's task stores what the archive answered.
-            from backend.tasks import external_sync
-            created, _ = external_sync._upsert_items(
-                mara.id, external_sync.SOURCE_COMMUNITY_ARCHIVE,
-                [{"external_id": "88", "content": "an archived post",
-                  "author_handle": "someone"}])
-            assert created == 1
-    finally:
-        sys.modules.pop("backend.tasks.external_sync", None)
+    # Both come back when the test ends (module_stubs).
+    from backend.tests.module_stubs import forget_module, stub_module
+    stub_module(monkeypatch, "backend.celery_app", MagicMock())
+    forget_module(monkeypatch, "backend.tasks.external_sync")
+    if how == "bookmarks_upload":
+        r = _client(app, "mara").post(
+            "/api/external/bookmarks/import",
+            json=[{"id": "77", "text": "a bookmarked post",
+                   "author": "someone"}])
+        assert r.status_code == 200 and r.get_json()["created"] == 1
+    else:
+        # The fetch's task stores what the archive answered.
+        from backend.tasks import external_sync
+        created, _ = external_sync._upsert_items(
+            mara.id, external_sync.SOURCE_COMMUNITY_ARCHIVE,
+            [{"external_id": "88", "content": "an archived post",
+              "author_handle": "someone"}])
+        assert created == 1
 
 
 @pytest.mark.parametrize("how", [
