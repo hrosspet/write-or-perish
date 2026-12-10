@@ -171,6 +171,8 @@ def test_one_unreadable_reference_does_not_stop_reference_embedding(
     _, synced = embed
     one = _user("one")
     two = _user("two")
+    # References are embedded only with External references on.
+    one.external_content_enabled = two.external_content_enabled = True
     older = _reference(two, "saved before", url="https://example.com/0")
     bad = _reference(one, raw=UNREADABLE, url="https://example.com/x")
     newer = _reference(two, "saved after", url="https://example.com/1")

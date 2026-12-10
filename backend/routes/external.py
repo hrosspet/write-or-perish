@@ -1048,6 +1048,10 @@ def clip():
     long, otherwise the stored text is replaced. The X bookmark sync stores the API's truncated `text` for
     long posts; the extension reads the full rendered post, and the
     reference should hold the fuller of the two.
+
+    A request made with a token is answered here only while the account
+    has "External references" on (token_or_login_required gives the 403
+    otherwise). A request made with the session is not checked.
     """
     from backend.utils.node_split import NODE_CHAR_CAP
     data = request.get_json(silent=True) or {}

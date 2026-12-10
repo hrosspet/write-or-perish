@@ -12,6 +12,13 @@ Design:
   the username and the number of clipped pages.
 - ``token_or_login_required`` accepts a valid bearer token OR a normal
   session, so the same route serves the extension and the web app.
+- A token works only while its account has "External references" on
+  (Account page, User.external_content_enabled). With them off, every
+  request made with a token gets REFERENCES_OFF_MESSAGE (code
+  REFERENCES_OFF_CODE) and nothing is stored. Every token scope saves
+  references, so the check is made here, once, for every scope; a scope
+  added later gets it too. A request made with the session is not
+  checked here: the web app's own buttons decide for themselves.
 """
 import secrets
 from datetime import datetime, timedelta
@@ -30,6 +37,14 @@ KNOWN_SCOPES = (SCOPE_EXTERNAL_WRITE,)
 # token list; a write per request would be pure churn during a clipping
 # session.
 LAST_USED_WRITE_INTERVAL = timedelta(minutes=5)
+# The answer to a request made with a token while the account has
+# "External references" off. The code is the one the clipper's Connect
+# routes give for the same setting; the extension shows its own copy of
+# these words for it.
+REFERENCES_OFF_CODE = "external_references_off"
+REFERENCES_OFF_MESSAGE = (
+    "External references are switched off in your Loore account. Turn "
+    "them on in Account to save pages.")
 
 
 def generate_api_token():
@@ -76,6 +91,15 @@ def resolve_api_token(plaintext, scope):
     return row
 
 
+def refuse_references_off(user):
+    """The 403 for a request made with a token of an account whose
+    "External references" are off, else None."""
+    if user is not None and user.external_content_enabled:
+        return None
+    return jsonify({"code": REFERENCES_OFF_CODE,
+                    "error": REFERENCES_OFF_MESSAGE}), 403
+
+
 def token_or_login_required(scope):
     """Decorator: authenticate via bearer token (with ``scope``) or the
     session. Sets ``g.api_user`` to the resolved user either way and
@@ -101,6 +125,11 @@ def token_or_login_required(scope):
                 # token's account.
                 from backend.utils.subscriptions import refuse_not_let_in
                 refused = refuse_not_let_in(row.user)
+                if refused is not None:
+                    return refused
+                # Every scope saves references: none while the account
+                # has them off. Nothing below runs, so nothing is stored.
+                refused = refuse_references_off(row.user)
                 if refused is not None:
                     return refused
                 g.api_user = row.user
