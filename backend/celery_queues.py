@@ -88,7 +88,6 @@ TASK_QUEUES = {
     "backend.tasks.recent_context.check_pending_recent_context_updates": _B,
     "backend.tasks.recent_context.collect_recent_context_batches": _B,
     "backend.tasks.recent_context.generate_recent_context": _B,
-    "backend.tasks.intentions.infer_intentions": _B,
     "backend.tasks.external_digest.sweep_external_digests": _B,
     "backend.tasks.external_digest.collect_external_digest_batches": _B,
     "backend.tasks.external_digest.rebuild_external_digest": _B,
@@ -141,9 +140,11 @@ TASK_QUEUES = {
     # it) and the one a person waits for at their first reflection.
     "backend.tasks.first_reflection.draft_first_message": _I,
     "backend.tasks.first_reflection.draft_opening": _I,
-    # Its intentions, read in windows (#846): the task that renders and
-    # sends the windows of one run.
+    # Intentions runs, read in windows (#846, A.167; the admin's Infer
+    # intentions and the letter screen's step 5): the task that renders
+    # and sends the windows of one run, and the beat that moves runs on.
     "backend.tasks.intentions_windows.render_intentions_windows": _B,
+    "backend.tasks.intentions_windows.poll_intentions_runs": _B,
     # The news collector (NEWS_GLEAN_V1, experimental): a GET per feed.
     "backend.tasks.news.fetch_news_feeds": _B,
     # The Sentinel monitor's digest (the World risks glean): two GETs.

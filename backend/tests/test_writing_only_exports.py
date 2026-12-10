@@ -355,16 +355,18 @@ def test_the_authored_threads_path_omits_them_too(app, kwargs):
 # ── Intentions and poll drafts ───────────────────────────────────────────
 
 def test_intentions_read_only_the_writing(app):
-    import backend.tasks.intentions as it
+    """An intentions window (A.167) is the profile's window render under
+    the window prompt: the writing only."""
+    import backend.tasks.exports as exports
+    from backend.utils import intentions_windows as iw
     alice, _base = _corpus()
-    template, budget, chronological = it._template_and_params()
 
-    messages, export, _tokens, _read = it._build_messages(
-        alice, template, budget or 100_000, chronological)
+    chunk = exports.render_profile_window(alice, 100_000, None)
+    text = iw.window_prompt(iw.prompt_text(iw.WINDOW_PROMPT_FILE_MIXED),
+                            chunk)
 
-    _assert_writing_only(export)
-    text = messages[0]["content"][0]["text"]
-    assert export in text
+    _assert_writing_only(chunk["content"])
+    assert chunk["content"] in text
     for artifact in ARTIFACT_TEXTS:
         assert artifact.split()[0] not in text
 
