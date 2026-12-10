@@ -446,10 +446,18 @@ struct ProposalCard: View {
         .padding(.top, roomy ? 32 : 12)
     }
 
+    /// Shown before "Create issue": the issue is filed in the public repository
+    /// with the person's Loore username as a label.
+    static let issuePublicNotice = "This issue will be public on GitHub and will show your Loore username. Check that the text has nothing private in it."
+
     private var issueStatusArea: some View {
         Group {
             switch issueStatus {
-            case nil: ProposalButton(title: "Create issue", action: createIssue)
+            case nil:
+                VStack(alignment: .leading, spacing: 8) {
+                    StatusText(text: Self.issuePublicNotice, color: LooreColor.textMuted)
+                    ProposalButton(title: "Create issue", action: createIssue)
+                }
             case "started": StatusText(text: "Creating issue…", color: LooreColor.textMuted)
             case "completed":
                 HStack(spacing: 0) {
