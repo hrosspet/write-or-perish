@@ -183,7 +183,7 @@ private fun BackRow(onBack: () -> Unit) {
 private fun TabRoot(tab: AppTab, container: AppContainer, models: SessionModels) {
     val app = container.app
     when (tab) {
-        AppTab.REFLECT -> PlaceholderScreen(AppRoute.Home, app.capabilities.showsCommons)
+        AppTab.REFLECT -> org.loore.app.feature.home.HomeScreen(app)
         AppTab.ARTIFACTS -> PlaceholderScreen(AppRoute.Profile, app.capabilities.showsCommons)
         AppTab.LOG -> LogScreen(app, models.log, onOpenNode = models::openThread)
         AppTab.COMMONS -> PlaceholderScreen(AppRoute.Commons, app.capabilities.showsCommons)
