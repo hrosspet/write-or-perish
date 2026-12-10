@@ -2,6 +2,7 @@ package org.loore.core
 
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.QueueDispatcher
 import org.loore.core.auth.AuthService
 import org.loore.core.auth.CookieVault
 import org.loore.core.auth.InMemorySecureStore
@@ -24,7 +25,11 @@ fun fixture(name: String): String {
 
 /** A local test server on 127.0.0.1 (never `localhost`) and a client pointed at it. */
 class TestBackend : AutoCloseable {
-    val server = MockWebServer().apply { start(InetAddress.getByName("127.0.0.1"), 0) }
+    val server = MockWebServer().apply {
+        // A request with no answer queued gets a 404 at once instead of waiting.
+        (dispatcher as? QueueDispatcher)?.setFailFast(true)
+        start(InetAddress.getByName("127.0.0.1"), 0)
+    }
     val origin: String = server.url("/").toString().trimEnd('/')
     val jar = MemoryCookieJar()
     val client = ApiClient(

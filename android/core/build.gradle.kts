@@ -21,6 +21,10 @@ dependencies {
     api(libs.kotlinx.coroutines.core)
     api(libs.kotlinx.serialization.json)
     api(libs.okhttp)
+    implementation(libs.commonmark)
+    implementation(libs.commonmark.gfm.tables)
+    implementation(libs.commonmark.gfm.strikethrough)
+    implementation(libs.commonmark.task.list.items)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
@@ -33,4 +37,10 @@ val sharedFixtures = rootProject.layout.projectDirectory.dir("../ios/LooreTests/
 tasks.withType<Test>().configureEach {
     systemProperty("loore.fixtures", sharedFixtures.asFile.absolutePath)
     inputs.dir(sharedFixtures).withPropertyName("sharedFixtures").withPathSensitivity(PathSensitivity.RELATIVE)
+    // A test that waits forever fails the run in minutes, and the log names it.
+    timeout.set(java.time.Duration.ofMinutes(8))
+    testLogging {
+        events("started", "failed", "skipped")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
 }

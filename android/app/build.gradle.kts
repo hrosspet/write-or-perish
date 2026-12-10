@@ -129,6 +129,11 @@ androidComponents {
 val sharedFixtures = rootProject.layout.projectDirectory.dir("../ios/LooreTests/Fixtures")
 tasks.withType<Test>().configureEach {
     systemProperty("loore.fixtures", sharedFixtures.asFile.absolutePath)
+    timeout.set(java.time.Duration.ofMinutes(10))
+    testLogging {
+        events("started", "failed", "skipped")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
 }
 
 dependencies {
