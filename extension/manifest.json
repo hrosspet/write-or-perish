@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Loore Clipper",
-  "version": "0.1.2",
-  "description": "Save the current tab into your Loore references with one key press, then close it.",
+  "version": "0.2.0",
+  "description": "Save the page you are reading to your own Loore account with one key press, then close the tab.",
   "permissions": ["activeTab", "scripting", "storage"],
-  "host_permissions": [
-    "https://loore.org/*",
+  "host_permissions": ["https://loore.org/*"],
+  "optional_host_permissions": [
     "https://staging.loore.org/*",
     "http://localhost:3001/*"
   ],
