@@ -30,8 +30,9 @@ and quotable in conversations, and it never enters your profile.
 
 1. Open `chrome://extensions`, turn on **Developer mode**, click **Load
    unpacked**, and choose this `extension/` folder.
-2. In Loore, open **Import** and under **Chrome clipper** click **Create
-   token**. Copy it; it is shown once.
+2. In Loore, open **References**, then **Add from other sources**, and
+   under **Chrome clipper** click **Create token**. Copy it; it is shown
+   once. (The card shows once External references is on in Account.)
 3. Click the extension's **Options** (or the puzzle-piece menu), pick the
    Loore instance, paste the token, **Test connection**.
 4. Optional: change the shortcuts at `chrome://extensions/shortcuts`.
@@ -54,7 +55,7 @@ stored truncated, say), the stored text is replaced with the fuller one.
   account and replace one saved before with a fuller copy of the same page.
   It cannot read a single entry or the text of a reference; Loore answers it
   with what the extension shows: whether the page was new, your username and
-  the number of clipped pages. Revoke it any time on the Import page.
+  the number of clipped pages. Revoke it any time on the References page.
 - An account can save 500 new pages a day through the clipper; saving a page
   again is not counted.
 - Only the token's hash is stored server-side.

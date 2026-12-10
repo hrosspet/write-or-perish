@@ -144,7 +144,7 @@ enum SessionWebFlowHosts {
     /// "Manage subscription" on the web Account page: the page Stripe gives for
     /// a billing portal session (`create_portal_session`, same file).
     static let stripeBillingPortal = "billing.stripe.com"
-    /// Connect X on the web Import page: where the backend sends the browser
+    /// Connect X on the web References page: where the backend sends the browser
     /// (`X_AUTHORIZE_URL`, backend/routes/external.py).
     static let xAuthorize = "twitter.com"
     /// Connect X: the host X itself continues the authorisation on (twitter.com

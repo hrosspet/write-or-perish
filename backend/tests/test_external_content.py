@@ -261,7 +261,8 @@ def test_twitter_reconnect_clears_disconnected_notice(app, client,
         sess["x_oauth"] = {"verifier": "v", "state": "s"}
 
     resp = client.get("/api/external/twitter/callback?state=s&code=c")
-    assert resp.status_code == 302 and "x_connect=ok" in resp.location
+    assert resp.status_code == 302
+    assert resp.location.endswith("/references?x_connect=ok")
     _db.session.expire_all()
     assert ExternalAccount.query.get(account.id).revoked_at is None
     notice = UserNotification.query.filter_by(

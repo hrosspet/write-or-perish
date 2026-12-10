@@ -9,7 +9,7 @@ function ago(ts) {
 
 async function renderLast() {
   const { last, baseUrl } = await chrome.storage.local.get({ last: null, baseUrl: 'https://loore.org' });
-  $('import').href = `${baseUrl}/import`;
+  $('import').href = `${baseUrl}/references`;
   const el = $('last');
   if (!last) { el.textContent = 'Nothing clipped yet.'; el.className = ''; return; }
   if (last.ok) {
