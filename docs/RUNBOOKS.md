@@ -1056,17 +1056,64 @@ the log as "Error in magic link send", as before.
 
 ## A dependency advisory email arrived: what to do
 
-Once a day the server looks every package of
-`backend/requirements.lock.txt` up in the OSV advisory database
-(`backend/utils/dependency_check.py`). It emails `SPEND_ALERT_EMAIL` when
-the findings change (a new advisory, or one gone), and once a week while
-any remain. Each finding names the package, the installed version, the
-advisories with links, the release that fixes them when OSV lists one, and
-the command that updates the package.
+Once a day (04:13 UTC) the server looks every package of
+`backend/requirements.lock.txt` and of `frontend/package-lock.json` (the
+deployed checkout's) up in the OSV advisory database
+(`backend/utils/dependency_check.py`, `backend/utils/npm_lock.py`). It
+emails `SPEND_ALERT_EMAIL` when the findings change (a new advisory, or one
+gone), and once a week while any remain. Each finding names the package,
+the installed version, the advisories with links, the release that fixes
+them when OSV lists one, and the command that updates the package. The
+Python packages and the web app's packages have separate sections, and
+the subject counts both ("1 of the server's Python packages and 2 of the
+web app's packages have published advisories").
 
 The findings are not published on GitHub on purpose: until the fix is
 deployed, keep the advisory out of issues, pull request text and commit
 messages.
+
+The web app's packages are looked up in two groups:
+
+- **Ships to browsers**: the packages reachable from the app's own
+  dependencies in `frontend/package.json` (`dependencies` and
+  `optionalDependencies`) through the lock's dependency graph, resolved
+  the way Node resolves them (a copy nested under a package before the top
+  one), without `react-scripts` and what only it brings in. A package that
+  both an app dependency and `react-scripts` use counts as shipping. So do
+  `webpack`, `@babel/runtime` and `regenerator-runtime`, in every installed
+  copy: the build writes their code into every bundle (`ALWAYS_SHIPPED`
+  in `backend/utils/npm_lock.py`); an advisory that matters only while
+  building one of them emails too. This group's findings are emailed
+  exactly like the Python ones; each names the app dependency it ships
+  with. Test libraries listed in `dependencies` (`@testing-library/*`)
+  count here too, although they do not reach the built app.
+- **Build tooling**: everything else in the lock: `react-scripts` and its
+  tree (compiler, bundler, test runner, dev server) and anything only
+  `devDependencies` bring in. Its advisories matter only while the app is
+  built, so they never send an email by themselves. An email that goes out
+  for another reason, and `flask dependency-check`, show them as one line:
+  "Build tooling of the web app (react-scripts and the packages only it
+  brings in; N checked): A advisories for P packages", where A counts
+  distinct advisories and P the installed package versions they affect.
+  OSV's batch answer carries no severity, so there is no count by
+  severity. `flask dependency-check --build-tooling` lists them, one line
+  per package with the advisory ids.
+
+When the build tooling line says some of its advisories are reports of a
+malicious package (OSV ids starting `MAL-`), do not wait for a routine
+update: the build runs that code on GitHub's machines and its output
+ships. Run `flask dependency-check --build-tooling` on the server to see
+which package, and remove or replace it as for a web finding below.
+
+Each part keeps its own last successful lookup. When one part's lookup
+fails (OSV unreachable, an error answer, its lock missing or unreadable),
+the other part is reported as usual; the email says that the failed part's
+lookup failed and lists its findings from the last email, which stand
+until it runs again (none of them counts as gone). When a part has not
+completed a lookup for more than 3 days, an email says since when and
+why, once a week while it stays so.
+
+### A Python package
 
 1. In a checkout of `main`, on a new branch, for each package the email
    names:
@@ -1097,7 +1144,62 @@ messages.
    without sending an email. The next daily run (04:13 UTC) sends the
    email saying the finding is gone.
 
+### A web app package that ships to browsers
+
+1. In a checkout of `main`, on a new branch, in `frontend/`, for each
+   package the email names, run the command it gives:
+   - One of the app's own dependencies (the email says so):
+
+     ```bash
+     npm install --legacy-peer-deps NAME@FIXED
+     ```
+
+     When the email says the fixed release is a new major release, read
+     its upgrade notes and try the app with it before merging.
+   - A package that ships with one of the app's dependencies:
+
+     ```bash
+     npm update --legacy-peer-deps NAME
+     ```
+
+     It moves the package to the newest release the packages that use it
+     allow. When `frontend/package-lock.json` still has the old version
+     afterwards (`npm ls NAME` shows which package holds it back), either
+     update that package, or add an override to `frontend/package.json`
+     and install again:
+
+     ```json
+     "overrides": { "NAME": "FIXED" }
+     ```
+
+     ```bash
+     npm install --legacy-peer-deps
+     ```
+
+     An override forces the release on packages that did not ask for
+     it, so prefer it for a patch or minor release. When the email says
+     the fix is a new major release, update the app dependency it names
+     to a release that uses the fixed one instead.
+2. Check that the app still installs, passes its tests and builds as CI
+   and the deploy do:
+
+   ```bash
+   npm ci --ignore-scripts --legacy-peer-deps
+   npm test -- --watchAll=false --passWithNoTests
+   npm run build
+   ```
+
+3. Commit `frontend/package.json` (if it changed) and
+   `frontend/package-lock.json`, push, and open a pull request. A plain
+   title is enough ("Update NAME to X.Y"); it need not say why.
+4. Merge it: the push to `main` deploys; the deploy workflow builds the web
+   app from the new lock, and the server's checkout gets the new lock,
+   which the next daily run reads. `flask dependency-check` on the server
+   after the deploy shows the result at once, without sending an email.
+
+### Either kind
+
 When OSV lists no fixed release yet, there is nothing to update; the
 weekly reminder comes until a fix is released or the package is replaced.
 `DEPENDENCY_CHECK_ENABLED=false` in the server's environment, then a
-restart of the Celery workers, turns the daily check off.
+restart of the Celery workers, turns the daily check off (both parts).
