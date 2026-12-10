@@ -3963,3 +3963,77 @@ def test_an_invitation_from_before_is_covered_by_the_first_sign_in(app):
     fp = _client(app, "dana").get("/api/dashboard/").get_json()[
         "user"]["free_period"]
     assert fp["state"] == "not_started"
+
+
+# Every sign-in finisher asks the rule (A.180, third round): the email
+# link (web and iPhone; the invite question's email branch finishes the
+# same way) and a restore, as the X sign-in; and an account not approved
+# yet moves at its owner's first sign-in, so a later approval finds
+# "free".
+
+def _email_sign_in_end(app, name, email):
+    """The end of an email-link sign-in to *name*'s account."""
+    from backend.routes.auth import _finish_email_sign_in
+    with app.test_request_context("/auth/magic-link/verify"):
+        _finish_email_sign_in(_user(name), email, None, None)
+
+
+def test_an_email_sign_in_to_a_prepared_account_leaves_alpha(app):
+    dana = _prepared(app)
+    dana.email = "dana@example.com"
+    _db.session.commit()
+    app.config["PAYMENTS_ENABLED"] = True
+    _email_sign_in_end(app, "dana", "dana@example.com")
+    dana = _user("dana")
+    assert dana.plan == "free" and dana.alpha_free_granted_at is None
+    # The sign-in was recorded after the move: not prepared any more.
+    from backend.utils.prepared_accounts import is_prepared
+    assert not is_prepared(dana)
+
+
+def test_an_email_sign_in_with_payments_off_moves_nothing(app):
+    dana = _prepared(app)
+    dana.email = "dana@example.com"
+    _db.session.commit()
+    _email_sign_in_end(app, "dana", "dana@example.com")
+    assert _user("dana").plan == "alpha"
+
+
+def test_a_restore_sign_in_to_a_prepared_account_leaves_alpha(
+        app, monkeypatch):
+    import time
+    from flask import session
+    from backend.routes import account_deletion as acc
+    dana = _prepared(app)
+    dana.deleted_at = datetime.utcnow()
+    _db.session.commit()
+    app.config["PAYMENTS_ENABLED"] = True
+
+    def restore_account(user):
+        user.deleted_at = None
+        _db.session.commit()
+        return True
+    monkeypatch.setattr(acc, "restore_account", restore_account)
+    with app.test_request_context("/api/account/restore", method="POST"):
+        session[acc.RESTORE_SESSION_KEY] = {"user_id": dana.id,
+                                            "at": time.time()}
+        response = acc.restore()
+        assert response[1] == 200
+    assert _user("dana").plan == "free"
+
+
+def test_a_prepared_account_approved_after_its_first_sign_in_is_free(app):
+    """Not approved yet when its owner first signs in: it moves then, and
+    the admin's approval later finds "free" (no alpha month)."""
+    from backend.utils.subscriptions import convert_if_alpha
+    app.config["PAYMENTS_ENABLED"] = True
+    _alpha_month_running()
+    _prepared(app, approved=False)
+    _x_sign_in_end(app, "dana")
+    dana = _user("dana")
+    assert dana.plan == "free"
+    dana.approved = True
+    convert_if_alpha(dana)
+    _db.session.commit()
+    dana = _user("dana")
+    assert dana.plan == "free" and dana.alpha_free_granted_at is None

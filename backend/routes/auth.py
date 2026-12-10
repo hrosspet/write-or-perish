@@ -539,9 +539,8 @@ def _finish_x_sign_in(user, new_account, invite, username):
     # payments were off, with payments on now: it leaves "alpha" before
     # its access is computed (#849, A.180; before the sign-in is recorded,
     # which ends "nobody has signed in").
-    from backend.utils.prepared_accounts import leave_alpha
-    if leave_alpha(user):
-        db.session.commit()
+    from backend.utils.prepared_accounts import leave_alpha_at_sign_in
+    leave_alpha_at_sign_in(user)
     login_user(user, remember=True)
     # Record the sign-in itself, not only the app requests that follow:
     # "has anyone ever signed into this account" (a placeholder has not)
@@ -745,6 +744,10 @@ def _finish_email_sign_in(user, email, next_url, invite):
 
     # Who invited this account (#439); approval is untouched.
     referrals.redeem_invite(user, invite, new_account, email=email)
+    # A prepared account opened by email: as at the X sign-in (#849,
+    # A.180), before the sign-in is recorded.
+    from backend.utils.prepared_accounts import leave_alpha_at_sign_in
+    leave_alpha_at_sign_in(user)
     login_user(user, remember=True)
     # Record the sign-in itself, as the X sign-in does: whether anyone ever
     # signed in decides whether a pre-filled account is deleted after its
