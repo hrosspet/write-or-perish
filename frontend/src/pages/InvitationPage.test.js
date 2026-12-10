@@ -28,7 +28,9 @@ jest.mock('../contexts/UserContext', () => ({
 import React from 'react';
 import { render, screen, act, fireEvent, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import InvitationPage, { INVITATION_TEXT, coverLine, deleteBody } from './InvitationPage';
+import InvitationPage, {
+  INVITATION_TEXT, coverLine, deleteBody, deleteNotAtOnce,
+} from './InvitationPage';
 import { setLetterTransport } from '../components/cohort/letterTracking';
 import {
   LETTER_MIN_MS, PRIVATE_MIN_MS, letterShown, markLetterShown, pendingCohortCode,
@@ -96,6 +98,7 @@ beforeEach(() => {
   window.location = {
     set href(v) { assigned = v; },
     get href() { return assigned || `http://localhost/invitation/${CODE}`; },
+    assign(v) { assigned = v; },
     search: '', pathname: `/invitation/${CODE}`, hash: '', origin: 'http://localhost',
   };
   window.matchMedia = undefined;
@@ -481,7 +484,8 @@ test('a refused start shows the server\'s sentence under the cards', async () =>
 test('Not for me declines, asks nothing more, and forgets a kept code', async () => {
   accepted();
   window.localStorage.setItem('loore:cohortInvitation', JSON.stringify({ code: CODE, at: Date.now() }));
-  routes.post[`/invitation/${CODE}/decline`] = { state: 'declined' };
+  // An account with something of her own: the account's own deletion.
+  routes.post[`/invitation/${CODE}/decline`] = { state: 'declined', delete_at_once: false };
   await renderPage();
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Not for me' }));
@@ -501,7 +505,127 @@ test('Not for me declines, asks nothing more, and forgets a kept code', async ()
     fireEvent.click(screen.getByRole('button', { name: INVITATION_TEXT.deleteConfirm }));
   });
   expect(mockPost).toHaveBeenCalledWith('/account/delete', { confirm: 'mara' });
+  expect(mockPost).not.toHaveBeenCalledWith(`/invitation/${CODE}/delete-account`, expect.anything());
   expect(screen.getByText(INVITATION_TEXT.deleteLinkSent)).toBeInTheDocument();
+});
+
+// ── Deleting at once (Peter, 2026-12-08) ────────────────────────────────
+
+const AT_ONCE_URL = `/invitation/${CODE}/delete-account`;
+
+async function pressDelete() {
+  fireEvent.click(screen.getByRole('button', { name: INVITATION_TEXT.deleteButton }));
+}
+
+test('right after Not for me, an account holding nothing of her own is deleted at once, after the warning', async () => {
+  accepted();
+  routes.post[`/invitation/${CODE}/decline`] = { state: 'declined', delete_at_once: true };
+  routes.post[AT_ONCE_URL] = { status: 'deleting' };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Not for me' }));
+  });
+  await pressDelete();
+  // The second press's warning: now, for good, cannot be undone.
+  const dialog = screen.getByRole('dialog');
+  expect(within(dialog).getByText(INVITATION_TEXT.deleteAtOnceBody)).toBeInTheDocument();
+  expect(INVITATION_TEXT.deleteAtOnceBody).toMatch(/This cannot be undone\./);
+  expect(within(dialog).queryByText(deleteBody(30))).toBeNull();
+  expect(mockPost).not.toHaveBeenCalledWith(AT_ONCE_URL, expect.anything());
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole('button', { name: INVITATION_TEXT.deleteAtOnceConfirm }));
+  });
+  expect(mockPost).toHaveBeenCalledWith(AT_ONCE_URL, { confirm: 'mara' });
+  expect(mockPost).not.toHaveBeenCalledWith('/account/delete', expect.anything());
+  expect(assigned).toBe('/account-deleted?now=1');
+});
+
+test('a declined invitation opened again: the viewer says whether the button deletes at once', async () => {
+  accepted();
+  routes.get[`/invitation/${CODE}`] = {
+    cohort: OPEN.cohort, founder: 'Peter', state: 'declined',
+    viewer: { invited: true, founder: false, let_in: true, on_waitlist: false, delete_at_once: true },
+  };
+  routes.post[AT_ONCE_URL] = { status: 'deleting' };
+  await renderPage();
+  expect(screen.getByText(INVITATION_TEXT.declined)).toBeInTheDocument();
+  await pressDelete();
+  expect(screen.getByText(INVITATION_TEXT.deleteAtOnceBody)).toBeInTheDocument();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: INVITATION_TEXT.deleteAtOnceConfirm }));
+  });
+  expect(mockPost).toHaveBeenCalledWith(AT_ONCE_URL, { confirm: 'mara' });
+  expect(assigned).toBe('/account-deleted?now=1');
+});
+
+test('a declined invitation of an account with something of her own: the deletion with its days', async () => {
+  accepted();
+  routes.get[`/invitation/${CODE}`] = {
+    cohort: OPEN.cohort, founder: 'Peter', state: 'declined',
+    viewer: { invited: true, founder: false, let_in: true, on_waitlist: false, delete_at_once: false },
+  };
+  routes.post['/account/delete'] = { status: 'scheduled', delete_on: '2027-01-07T12:00:00Z' };
+  await renderPage();
+  await pressDelete();
+  expect(screen.getByText(deleteBody(30))).toBeInTheDocument();
+  expect(screen.queryByText(INVITATION_TEXT.deleteAtOnceBody)).toBeNull();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: INVITATION_TEXT.deleteConfirm }));
+  });
+  expect(mockPost).toHaveBeenCalledWith('/account/delete', { confirm: 'mara' });
+  expect(mockPost).not.toHaveBeenCalledWith(AT_ONCE_URL, expect.anything());
+  expect(assigned).toBe(`/account-deleted?on=${encodeURIComponent('2027-01-07T12:00:00Z')}`);
+});
+
+test('when the server no longer deletes at once, nothing is deleted and the next press is the deletion with its days', async () => {
+  accepted();
+  routes.post[`/invitation/${CODE}/decline`] = { state: 'declined', delete_at_once: true };
+  routes.post[AT_ONCE_URL] = {
+    response: { status: 409, data: { error: 'This account holds something of your own, so it is deleted with days to undo it.', code: 'cohort_delete_not_at_once' } },
+  };
+  routes.post['/account/delete'] = { status: 'confirm_email' };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Not for me' }));
+  });
+  await pressDelete();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: INVITATION_TEXT.deleteAtOnceConfirm }));
+  });
+  expect(mockPost).toHaveBeenCalledWith(AT_ONCE_URL, { confirm: 'mara' });
+  expect(assigned).toBeNull();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('status')).toHaveTextContent(deleteNotAtOnce(30));
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(mockPost).not.toHaveBeenCalledWith('/account/delete', expect.anything());
+  // The next press: the dialog with the days, then the account's own
+  // deletion.
+  await pressDelete();
+  expect(screen.getByText(deleteBody(30))).toBeInTheDocument();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: INVITATION_TEXT.deleteConfirm }));
+  });
+  expect(mockPost).toHaveBeenCalledWith('/account/delete', { confirm: 'mara' });
+  expect(screen.getByText(INVITATION_TEXT.deleteLinkSent)).toBeInTheDocument();
+});
+
+test('a refused deletion at once says why and deletes nothing', async () => {
+  accepted();
+  routes.post[`/invitation/${CODE}/decline`] = { state: 'declined', delete_at_once: true };
+  routes.post[AT_ONCE_URL] = {
+    response: { status: 409, data: { error: 'This is the last admin account. Make another account an admin first.', code: 'last_admin' } },
+  };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Not for me' }));
+  });
+  await pressDelete();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: INVITATION_TEXT.deleteAtOnceConfirm }));
+  });
+  expect(screen.getByRole('alert')).toHaveTextContent('This is the last admin account.');
+  expect(assigned).toBeNull();
+  expect(mockPost).not.toHaveBeenCalledWith('/account/delete', expect.anything());
 });
 
 test('a refused decline shows the server\'s sentence', async () => {
@@ -542,7 +666,7 @@ test('accepted, the founder: its state is in Admin', async () => {
     viewer: { invited: false, founder: true, let_in: true, on_waitlist: false },
   };
   await renderPage();
-  expect(screen.getByRole('link', { name: INVITATION_TEXT.founderAdmin })).toHaveAttribute('href', '/admin');
+  expect(screen.getByRole('link', { name: INVITATION_TEXT.founderAdmin })).toHaveAttribute('href', '/admin/cohorts');
 });
 
 test('an unknown code says the link leads nowhere', async () => {

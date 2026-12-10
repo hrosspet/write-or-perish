@@ -281,6 +281,14 @@ celery.conf.update(
             'task': 'backend.tasks.letter_drafts.poll_letter_drafts',
             'schedule': 60.0,  # every minute
         },
+        # Intentions runs (A.167: the admin's Infer intentions and the
+        # letter screen's step 5): collects their window batches, sends
+        # the merge, collects it and saves the list. Not behind COHORT_V1;
+        # one indexed query when no run is under way.
+        'poll-intentions-runs': {
+            'task': 'backend.tasks.intentions_windows.poll_intentions_runs',
+            'schedule': 60.0,  # every minute
+        },
     },
 )
 

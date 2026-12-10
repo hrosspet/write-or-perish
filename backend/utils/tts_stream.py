@@ -43,17 +43,23 @@ class NodeDeleted(Exception):
 
 
 class OpenAITTSAudio:
-    """The real audio side: OpenAI TTS to MP3, pydub for durations and
-    the joined file. Swapped for a fake in tests."""
+    """The real audio side: the speech engine TTS_ENGINE names
+    (tasks/tts.open_speech_engine, #848) to MP3, pydub for durations and
+    the joined file. ``synthesize`` also records what the part cost, as
+    it is made (#526): the engine does, for every reading it paid for.
+    Swapped for a fake in tests."""
 
-    def __init__(self, api_key):
-        from openai import OpenAI
-        self._client = OpenAI(api_key=api_key)
+    def __init__(self, api_key, user_id=None):
+        from backend.tasks.tts import open_speech_engine
+        self._engine = open_speech_engine(api_key, user_id)
 
     def synthesize(self, text, path, section_end, mark=None):
-        from backend.tasks.tts import synthesize_to_file
-        return synthesize_to_file(self._client, text, path, section_end,
-                                  mark=mark)
+        return self._engine.synthesize(text, path, section_end=section_end,
+                                       mark=mark)
+
+    def close(self):
+        """The turn is over: the engine's connection goes."""
+        self._engine.close()
 
     @staticmethod
     def duration(segment):
@@ -156,9 +162,12 @@ class VoiceTTSStream:
         self.cv = threading.Condition()
         self._nodes = deque()
         self._by_id = {}
-        self._schedule = SpeechSchedule()
         self._turn_closed = False
         self._thread = None
+        # The size rule follows the engine's timing (#848).
+        from backend.utils.audio_processing import speech_rates
+        self._schedule = SpeechSchedule(
+            speech_rates(app.config.get("TTS_ENGINE")))
         if threaded:
             self._thread = threading.Thread(
                 target=self._run_in_app, daemon=True,
@@ -198,7 +207,10 @@ class VoiceTTSStream:
             self._turn_closed = True
             self.cv.notify_all()
         if self._thread is None:
-            self._run()
+            try:
+                self._run()
+            finally:
+                self._close_audio()
             return
         self._thread.join(FINISH_TIMEOUT_SECS)
         if self._thread.is_alive():
@@ -214,7 +226,19 @@ class VoiceTTSStream:
                 logger.exception("Voice TTS worker crashed")
                 self._fail_open_nodes()
             finally:
+                self._close_audio()
                 db.session.remove()
+
+    def _close_audio(self):
+        """The audio side's connection, if it keeps one, goes with the
+        turn (fakes in tests have no close)."""
+        close = getattr(self._audio, "close", None)
+        if close is not None:
+            try:
+                close()
+            except Exception:  # noqa: BLE001 - the turn is over anyway
+                logger.warning("Voice TTS: closing the speech engine failed",
+                               exc_info=True)
 
     def _next_job(self):
         """Under the lock: the next thing to do, waiting until there is
@@ -282,7 +306,7 @@ class VoiceTTSStream:
                 self._mark_failed(speech.node_id)
 
     def _speak(self, speech, index, chunk):
-        from backend.tasks.tts import log_tts_cost, tts_chunk_digest
+        from backend.tasks.tts import tts_chunk_digest
         # #371: the first chunk of each node is timed (the first node's is
         # the turn's first audio).
         mark = None
@@ -309,13 +333,13 @@ class VoiceTTSStream:
         target_dir = self._audio_root / speech.dir_rel
         target_dir.mkdir(parents=True, exist_ok=True)
         path = target_dir / f"tts_chunk_{index}.mp3"
+        # The chunk is billed as it is made, whatever then happens to the
+        # node or the turn (deleted, failed, a crashed worker): the
+        # engine commits each cost row before it returns, so nothing
+        # after this can roll it back (#526, #848).
         segment = self._audio.synthesize(chunk.text, path, chunk.section_end,
                                          mark=mark)
         duration = self._audio.duration(segment)
-        # The chunk is billed now, whatever then happens to the node or
-        # the turn (deleted, failed, a crashed worker): its cost row is
-        # committed before anything else can fail or roll back (#526).
-        log_tts_cost(self._user_id, duration)
         encrypt_file(str(path))
         row.audio_url = self._media_url(speech, path.name)
         row.duration = duration

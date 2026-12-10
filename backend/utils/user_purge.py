@@ -80,7 +80,8 @@ from backend.extensions import db
 from backend.models import (
     HIDDEN_ROW_TABLES, APICostLog, ArtifactView, Draft, ExternalAccount,
     ExternalDigestBatchJob, ExternalItem, ExternalItemEmbedding, FeedPick,
-    FeedRender, FirstMessageDraft, LetterDraft, NewsRender, Node,
+    FeedRender, FirstMessageDraft, IntentionsRun, LetterDraft, NewsRender,
+    Node,
     NodeContextArtifact,
     NodeEmbedding,
     NodeTranscriptChunk,
@@ -104,6 +105,7 @@ _DATED_USER_TABLES = {
     UserNotification: UserNotification.created_at,
     ArtifactView: ArtifactView.viewed_at,
     ProfileBlockedRange: ProfileBlockedRange.created_at,
+    IntentionsRun: IntentionsRun.started_at,
 }
 
 # ── Heuristics (see the PR for why each value) ──────────────────────────
@@ -787,26 +789,70 @@ def _batch_keys(key_type="chat"):
         current_app.config)
 
 
-def _cancel_provider_batch(provider_key, batch_id, key_type="chat"):
+def _cancel_provider_batch(provider_key, batch_id, key_type="chat",
+                           keep_results=False, where="user purge"):
     """Best-effort provider cancel of a batch that carries only this
     user's requests. Returns None, or the error class name. Nothing
     reads the batch again, so an OpenAI batch's files (the user's
-    requests and what came back) are deleted too (#667)."""
+    requests and what came back) are deleted too (#667). With
+    ``keep_results`` the batch's collector still reads it (to log the
+    cost of what ran): only the input file goes now, and the collector
+    deletes the output and error files once it has read them. ``where``:
+    the caller, for the log."""
     from backend.utils import llm_batch
     try:
         keys = _batch_keys(key_type)
         if provider_key == "anthropic":
             llm_batch.anthropic_batch_cancel_one(keys.get("anthropic"), batch_id)
         elif provider_key.startswith("openai"):
-            llm_batch.openai_batch_cancel_one(keys.get("openai"), batch_id,
-                                              delete_files=True)
+            llm_batch.openai_batch_cancel_one(
+                keys.get("openai"), batch_id,
+                delete_files="input" if keep_results else True)
         else:
             return "UnknownProvider"
         return None
     except Exception as e:  # noqa: BLE001 - a cancel never blocks the purge
-        logger.warning("user purge: provider cancel of batch %s failed (%s)",
+        logger.warning("%s: provider cancel of batch %s failed (%s)", where,
                        batch_id, type(e).__name__)
         return type(e).__name__
+
+
+# The key an item of a batch job gets when Loore asks the provider to
+# cancel the job's batch while its collector will still read it: the
+# time of the request. A job whose items carry it is not asked again, and
+# its collector counts an item that never ran as dropped, not as a
+# provider failure.
+CANCEL_MARK = "cancel_requested_at"
+
+
+def cancel_requested(job):
+    """Whether Loore asked the provider to cancel this job's batch."""
+    return any(isinstance(i, dict) and i.get(CANCEL_MARK)
+               for i in job.items or [])
+
+
+def cancel_job_once(model, job, where="user purge"):
+    """Ask the provider to cancel a pending job's batch, once: its items
+    record the request (CANCEL_MARK) before the provider is asked, and a
+    job that carries it is not asked again, so a second request never
+    reaches a batch that has ended and is waiting for its collector. The
+    collector reads what ran before the cancel landed, logs its cost and
+    drops it, then deletes the batch (an OpenAI batch keeps its output
+    and error files until then; its input file goes now). The mark is a
+    conditional update on the job still being pending. Commits. Returns
+    True when the provider was asked now and accepted."""
+    if cancel_requested(job):
+        return False
+    marked = [dict(i, **{CANCEL_MARK: _now().isoformat()})
+              if isinstance(i, dict) else i for i in job.items or []]
+    n = model.query.filter(model.id == job.id,
+                           model.status == "pending").update(
+        {model.items: marked}, synchronize_session=False)
+    db.session.commit()
+    if n != 1:
+        return False
+    return _cancel_provider_batch(job.provider_key, job.batch_id,
+                                  keep_results=True, where=where) is None
 
 
 @contextmanager
@@ -859,13 +905,24 @@ def _letter_batches(user_id):
                                     LetterDraft.batch_id.isnot(None)).all()
 
 
-def _letter_intentions_runs(user_id):
-    """The user's first-letter drafts whose intentions run has batches
-    out (utils/intentions_windows: its windows or its merge)."""
+def _intentions_runs(user_id):
+    """The user's intentions runs under way or with batches out
+    (utils/intentions_windows: their windows or their merge)."""
     from backend.utils import intentions_windows
+    return [r for r in IntentionsRun.query.filter(
+        IntentionsRun.user_id == user_id).order_by(IntentionsRun.id).all()
+        if r.state == intentions_windows.RUNNING
+        or intentions_windows.batch_count(r)]
+
+
+def _letter_intentions_steps(user_id):
+    """The user's first-letter drafts whose step 5 still holds batches of
+    a run read in windows before A.167 (its work was on the draft)."""
+    from backend.utils import intentions_windows as iw
     return [d for d in LetterDraft.query.filter(
         LetterDraft.user_id == user_id).all()
-        if intentions_windows.batch_count(d)]
+        if iw.legacy_step((d.steps or {}).get(iw.STEP))
+        and iw.batches_of((d.steps or {}).get(iw.STEP) or {})]
 
 
 def _strip_batch_jobs(model, belongs, dry_run, now, counts, key):
@@ -942,9 +999,18 @@ def _stop_in_flight(user_id, dry_run, plan, scope):
     letter_drafts = _letter_batches(user_id)
     counts["provider_batches_cancelled"] += len(letter_drafts)
     from backend.utils import intentions_windows
-    intentions_runs = _letter_intentions_runs(user_id)
+    # A content deletion's purge stops the runs that read the writing
+    # before the request (a run not yet reading counts from its start).
+    intentions_runs = [r for r in _intentions_runs(user_id)
+                       if scope.read_before({"read_at": (
+                           (r.details or {}).get("read_at")
+                           or (r.started_at.isoformat() if r.started_at
+                               else None))})]
+    legacy_steps = _letter_intentions_steps(user_id)
     counts["provider_batches_cancelled"] += sum(
-        intentions_windows.batch_count(d) for d in intentions_runs)
+        intentions_windows.batch_count(r) for r in intentions_runs) + sum(
+        len(intentions_windows.batches_of(d.steps[intentions_windows.STEP]))
+        for d in legacy_steps)
     response_ids = {r for (r,) in db.session.query(PollResponse.id).filter(
         scope.rows(PollResponse))}
 
@@ -995,10 +1061,14 @@ def _stop_in_flight(user_id, dry_run, plan, scope):
             anthropic_batch_deletion.PURGE_SOURCE)
         draft.batch_id = None
         draft.state = "failed"
-    # A draft's intentions run with batches out: cancelled and dropped the
-    # same way (an OpenAI batch's files deleted); the step forgets them.
-    for draft in intentions_runs:
-        intentions_windows.withdraw(draft)
+    # An intentions run under way or with batches out: cancelled and
+    # dropped the same way (an OpenAI batch's files deleted); the run
+    # forgets them and ends. A letter draft's step from before A.167 the
+    # same way.
+    for run in intentions_runs:
+        intentions_windows.withdraw(run, out="drop")
+    for draft in legacy_steps:
+        intentions_windows.withdraw_draft(draft)
 
     lock_busy = False
     # The pipelines whose collectors save per-user results under a lock.
@@ -1077,6 +1147,10 @@ _USER_TABLES = (
     # Its first reflection's first message, drafted for the founder from
     # the account's profile (utils/first_reflection).
     (FirstMessageDraft, "first_message_draft"),
+    # The account's intentions runs (utils/intentions_windows, A.167):
+    # ids, dates, counts, model ids and sentences; their batches were
+    # withdrawn by stop_in_flight.
+    (IntentionsRun, "intentions_run"),
 )
 
 # Columns of other users' rows that point at a deleted node and are set
@@ -1820,9 +1894,12 @@ def cancel_batches_read_before(user_id, job_id, cutoff):
     the user's work read after the cutoff) is left to run: the
     collectors drop the user's old items from it and log their cost.
 
-    The job rows are not changed: a provider cancel can land after some
+    The job rows stay pending: a provider cancel can land after some
     requests ran, and those are billed, so the collector still collects
-    the job and drops each result with its cost row. The Reads (Glean)
+    the job and drops each result with its cost row. Each job's batch is
+    asked once (``cancel_job_once``: its items record the request, and a
+    second request skips it), and an OpenAI batch keeps its output and
+    error files for the collector. The Reads (Glean)
     on the user's nodes that wait in a provider batch are cancelled the
     same way; their nodes were hidden, so the collect drops them too.
     Nothing is cancelled once the request was restored. Returns how many
@@ -1839,10 +1916,12 @@ def cancel_batches_read_before(user_id, job_id, cutoff):
                                                   scope):
             for job in model.query.filter_by(status="pending").all():
                 items = [i for i in (job.items or []) if isinstance(i, dict)]
-                if items and all(belongs(i, job) for i in items):
-                    if _cancel_provider_batch(job.provider_key,
-                                              job.batch_id) is None:
-                        cancelled += 1
+                # Once per batch (a second request finds it marked), and
+                # its results kept for the collector to cost.
+                if (items and all(belongs(i, job) for i in items)
+                        and cancel_job_once(model, job,
+                                            where="content deletion")):
+                    cancelled += 1
         for entry in _node_batch_entries(job_id=job_id):
             if _cancel_provider_batch(entry.get("provider") or "anthropic",
                                       entry["batch_id"],
@@ -1853,6 +1932,17 @@ def cancel_batches_read_before(user_id, job_id, cutoff):
         for draft in _letter_batches(user_id):
             if _cancel_provider_batch("anthropic", draft.batch_id) is None:
                 cancelled += 1
+        # An intentions run that read the writing before the request: each
+        # batch it has out asked to cancel once, its results kept for the
+        # cost rows (intentions_windows.cancel_for_deletion, as
+        # cancel_job_once); the beat's next look ends the run, collects
+        # what ran, logs its cost and saves nothing over the deletion.
+        from backend.utils import intentions_windows
+        for run in _intentions_runs(user_id):
+            read_at = item_read_at(run.details or {})
+            if read_at is None or read_at > cutoff:
+                continue
+            cancelled += intentions_windows.cancel_for_deletion(run)
     if cancelled:
         logger.info("content deletion of user %s: %d provider batch(es) "
                     "asked to cancel", user_id, cancelled)
@@ -2187,13 +2277,27 @@ def dispatch_due_jobs(dispatch, now=None):
 
 
 def start_job_now(job, dispatch):
-    """Claim and dispatch *job* at once (a job due now, e.g. one created
-    from a shell with ``scope="all"``). False when another runner holds
-    it."""
+    """Claim and dispatch *job* at once (a job due now: one created from a
+    shell with ``scope="all"``, or the delete button under a declined
+    invitation, routes/cohort.py). False when another runner holds it.
+    When the dispatch raises, the claim is marked stale (no heartbeat) so
+    that the next beat claims the job again within a minute, not after
+    PURGE_STALE_AFTER; the job stays "running", so the deletion is still
+    taken as started. Then raises."""
     token = str(uuid.uuid4())
     if not claim_job(job.id, token):
         return False
-    dispatch(job.id, token)
+    try:
+        dispatch(job.id, token)
+    except Exception:
+        db.session.rollback()
+        UserDataPurge.query.filter(
+            UserDataPurge.id == job.id, UserDataPurge.task_id == token,
+            UserDataPurge.runner_started_at.is_(None),
+        ).update({UserDataPurge.heartbeat_at: None},
+                 synchronize_session=False)
+        db.session.commit()
+        raise
     return True
 
 

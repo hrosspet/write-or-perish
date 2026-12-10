@@ -36,7 +36,7 @@ from datetime import datetime, timedelta, timezone
 from itertools import islice
 
 from celery.utils.log import get_task_logger
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 
 from backend.celery_app import celery, flask_app
 from backend.config import Config
@@ -171,11 +171,20 @@ The corpus:
 """
 
 
+def _in_corpus():
+    """The references the digest reads: saved ones (never a glean's
+    unsaved pick, #352) that hold text. A link Save a link kept without
+    its text is not in the corpus: it is not counted in the header and
+    does not make the digest due."""
+    # Empty text is stored as it is, never encrypted.
+    return and_(ExternalItem.saved(), ExternalItem.content != "")
+
+
 def _newest_item_at(user_id):
     # Saved references only: a Read pick nobody saved is not in the
     # corpus, and a day's picks must not make the digest stale (#352).
     return db.session.query(func.max(ExternalItem.fetched_at)).filter(
-        ExternalItem.user_id == user_id, ExternalItem.saved()).scalar()
+        ExternalItem.user_id == user_id, _in_corpus()).scalar()
 
 
 def _digest_built_at(user_id):
@@ -336,7 +345,7 @@ def _key_group_size(room, listed, listed_tokens):
 
 def _render_digest_prompt(user_id):
     """The digest prompt over the user's current list (a Rendered), or
-    None when they have no saved references.
+    None when they have no saved references with text (or none listed).
 
     Lines are added newest-saved first (``_newest_first``) while the
     request stays within DIGEST_MAX_PROMPT_TOKENS, each counted with one
@@ -347,7 +356,7 @@ def _render_digest_prompt(user_id):
     that did not fit, nothing further — the one place that reads the
     corpus."""
     total = ExternalItem.query.filter(
-        ExternalItem.user_id == user_id, ExternalItem.saved()).count()
+        ExternalItem.user_id == user_id, _in_corpus()).count()
     if not total:
         return None
 
@@ -358,7 +367,7 @@ def _render_digest_prompt(user_id):
     cut = False
     rows = db.session.execute(
         select(ExternalItem).where(
-            ExternalItem.user_id == user_id, ExternalItem.saved())
+            ExternalItem.user_id == user_id, _in_corpus())
         .order_by(*_newest_first())
         .execution_options(yield_per=RENDER_ROWS_PER_FETCH))
     try:
@@ -383,6 +392,10 @@ def _render_digest_prompt(user_id):
         # Closed here, before any commit: on Postgres the rows stream
         # through a server-side cursor that a commit would invalidate.
         rows.close()
+    if not lines:
+        # Nothing to list (every text was blank): no request over an
+        # empty corpus.
+        return None
 
     if cut or len(lines) < total:
         header = HEADER_CUT.format(total=total, listed=len(lines),
@@ -580,7 +593,7 @@ def _staleness():
     newest_by_user = dict(
         db.session.query(
             ExternalItem.user_id, func.max(ExternalItem.fetched_at)
-        ).filter(ExternalItem.saved())
+        ).filter(_in_corpus())
         .group_by(ExternalItem.user_id).all()
     )
     built_by_user = dict(
@@ -633,7 +646,7 @@ def _changed_by(user_id, built, at):
     """Whether the user had saved a reference newer than their digest
     (built at *built*, or never) by *at*: the account was due then."""
     query = db.session.query(ExternalItem.id).filter(
-        ExternalItem.user_id == user_id, ExternalItem.saved(),
+        ExternalItem.user_id == user_id, _in_corpus(),
         ExternalItem.fetched_at <= at)
     if built is not None:
         query = query.filter(ExternalItem.fetched_at > built)
@@ -749,6 +762,29 @@ def _prepare(user, supported, refused=()):
                        describe_exception(e))
         return None
     if rendered is None:
+        return None
+    # The account read again just before its request goes out: the due
+    # check read every account when the run began, and the accounts
+    # before this one were rendered and sent since (profile_windows
+    # .reading_refused: deleted or on hold, AI usage None, or a "Delete
+    # all my content" requested since the read; a run that began after
+    # one goes on, #590), and its digest's provider by the digest's own
+    # rule (``_digest_provider``: the yes to both providers, else the
+    # provider of its saved model, both read now), which may have changed
+    # while the list was rendered. It is not sent; nothing is written for
+    # it, and it stays due.
+    from types import SimpleNamespace
+    from backend.tasks.profile_windows import _account_now, reading_refused
+    row = _account_now(user.id)
+    why = reading_refused(user, corpus_at, row=row)
+    if why is None:
+        now = _digest_model_id(SimpleNamespace(
+            id=user.id, preferred_model=row.preferred_model))
+        if (supported.get(now) or {}).get("provider") \
+                != model_cfg["provider"]:
+            why = "its digest's provider changed while its list was read"
+    if why is not None:
+        logger.info("Digest for user %s not sent: %s", user.id, why)
         return None
     _note_cut(user, rendered)
     custom_id = _custom_id(user.id)
@@ -1019,10 +1055,15 @@ def _job_outcome(job, listed, keys):
     shows as still running costs no call of its own; an ended one is
     read from the listing's object (its results still fetched); one the
     listing does not show is retrieved on its own, as before."""
+    from backend.utils.user_purge import cancel_requested
     batch = listed.get(job.batch_id)
     if batch is not None and not batch_ended(job.provider_key, batch):
         return {}, {job.provider_key: job.batch_id}
     known = {"known": {job.batch_id: batch}} if batch is not None else {}
+    if cancel_requested(job):
+        # A batch Loore asked to cancel ends with requests that never
+        # ran: expected, so not logged as an error.
+        known["cancelled"] = {job.batch_id}
     try:
         results, still_pending, _ = batch_check_and_collect(
             {job.provider_key: job.batch_id}, keys, **known)
@@ -1037,7 +1078,10 @@ def _job_outcome(job, listed, keys):
 
 def _collect_digest_batches():
     """Core of the collector (plain function so tests can call it
-    without the Celery machinery)."""
+    without the Celery machinery). An item of a batch Loore asked to
+    cancel (user_purge.CANCEL_MARK) that has no result never ran: no
+    failure is logged for it."""
+    from backend.utils.user_purge import CANCEL_MARK
     now = datetime.utcnow()
     jobs = ExternalDigestBatchJob.query.filter_by(status="pending").all()
     settled = _settled_submitting(now)
@@ -1102,6 +1146,14 @@ def _collect_digest_batches():
                 _log_empty_digest_cost(
                     item["user_id"], item["model_id"], result, batch=True)
             user = User.query.get(item["user_id"]) if digest_text else None
+            if result is None and item.get(CANCEL_MARK):
+                # Loore cancelled the batch before the item ran (its
+                # account's writing could no longer be read): no failure.
+                logger.info(
+                    "External-digest item %s of batch %s never ran: the "
+                    "batch was cancelled by Loore", item["custom_id"],
+                    job.batch_id)
+                continue
             if user is None:
                 logger.warning(
                     "External-digest item %s of batch %s yielded no "

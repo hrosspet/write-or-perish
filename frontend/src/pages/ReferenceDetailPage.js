@@ -34,6 +34,11 @@ const SOURCE_GLYPH = {
   page: FiFileText,
 };
 
+// Shown in place of the text of a reference that has none (a link Save a
+// link kept when Loore could not read the page).
+export const TEXT_MISSING_NOTE = 'Loore could not read this page.';
+export const TWEET_TEXT_MISSING_NOTE = 'Loore could not read this tweet.';
+
 // The SpeakerIcon button at the end of the byline: a larger tap target
 // than the glyph (10 px above and below, 8 px each side). The wrapper's
 // negative margins (.ref-card-listen) take the padding back out of the
@@ -311,7 +316,8 @@ function ReferenceDetailPage() {
         </span>
         <Byline
           item={item}
-          listen={canListen && (
+          // Nothing to listen to while the reference has no text.
+          listen={canListen && !!(item.content || '').trim() && (
             <SpeakerIcon
               itemId={item.id}
               content={item.title ? `# ${item.title}\n${item.content || ''}` : item.content}
@@ -363,6 +369,25 @@ function ReferenceDetailPage() {
               </div>
             )}
           </>
+        ) : !body.trim() ? (
+          // A link saved without its text (Save a link: Loore could not
+          // read the page). The person can paste the text in.
+          <p className="ref-card-missing" data-testid="reference-text-missing" style={{
+            fontFamily: 'var(--sans)', fontSize: '0.9rem', fontWeight: 300,
+            lineHeight: 1.6, color: 'var(--text-muted)', margin: '10px 0',
+          }}>
+            {referenceKind(item) === 'tweet' ? TWEET_TEXT_MISSING_NOTE : TEXT_MISSING_NOTE}{' '}
+            <button
+              type="button"
+              onClick={() => setEditing(true)}
+              style={{
+                background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+                font: 'inherit', color: 'var(--accent)', textDecoration: 'underline',
+              }}
+            >
+              Paste the text
+            </button>
+          </p>
         ) : (
           <div className="ref-card-text" data-testid="reference-text">
             <MarkdownBody>{body}</MarkdownBody>

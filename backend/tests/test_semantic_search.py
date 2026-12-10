@@ -233,6 +233,23 @@ def test_candidates_skip_a_user_whose_account_is_on_hold(app):
         assert item.id in {i.id for i, _ in _candidate_external_items(50)}
 
 
+def test_a_reference_saved_without_text_is_no_candidate(app):
+    """Save a link keeps a page Loore could not read with no text. It has
+    nothing to embed, and left in it would come back at the head of every
+    sweep; once the person pastes its text it is embedded."""
+    with app.app_context():
+        user = User.query.first()
+        empty = ExternalItem(user_id=user.id, source="web_clip",
+                             external_id="e" * 64, title="A page")
+        empty.set_content("")
+        _db.session.add(empty)
+        _db.session.commit()
+        assert empty.id not in {i.id for i, _ in _candidate_external_items(50)}
+        empty.set_content("The text the person pasted.")
+        _db.session.commit()
+        assert empty.id in {i.id for i, _ in _candidate_external_items(50)}
+
+
 def test_candidates_skip_a_blocked_account_while_payments_are_on(app):
     """#697: nothing new is embedded for an account the admin blocked
     (deactivated) while payments are on, whatever its paid set; unblocked,

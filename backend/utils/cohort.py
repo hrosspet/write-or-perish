@@ -828,6 +828,169 @@ def thread_path(root_id, user_id):
 
 # ── A deleted account ───────────────────────────────────────────────────
 
+# What the rows of every column naming an account (a foreign key into
+# user) are to the delete button under a declined invitation
+# (holds_own_things; Peter, 2026-12-08: at once only when the account
+# holds nothing of the person's own):
+#   OWN       the person's own: any row of theirs counts (own_rows).
+#   RULE      the person's own or prepared, told apart by a rule of the
+#             row: entries, their versions and the profile and artifact
+#             versions (letter_drafts._writing_of_a_person: not a
+#             pre-filled tweet, not the thread made ahead before they
+#             opened it, a version a person wrote, any artifact but the
+#             intentions); prompts (_own_prompt: not Loore's).
+#   PREPARED  written by preparing the account (a bundle load, the letter
+#             screen, the first message) or made by a model from its
+#             entries.
+#   RECORD    records about the account: costs, limits, reads,
+#             notifications, a rename, the founder's invitation, a
+#             referral that names it as the one invited.
+# Every such column must be here (tests/test_cohort.py fails otherwise),
+# so a table added later is classified when it is added. Not foreign
+# keys, so not here: user_data_purge (an active job refuses the deletion
+# at once, may_delete_at_once), sign_in_link and poll.audience_user_ids
+# (records). The user row's own payment columns: _paid_on_record.
+OWN, RULE, PREPARED, RECORD = "own", "rule", "prepared", "record"
+ACCOUNT_COLUMNS = {
+    "api_token.user_id": OWN,
+    "checkout_session.user_id": OWN,
+    "cohort.owner_user_id": OWN,
+    "discount_code.created_by_id": OWN,
+    "discount_code_attempt.user_id": OWN,
+    "discount_redemption.user_id": OWN,
+    "draft.user_id": OWN,
+    "external_account.user_id": OWN,
+    # Saved references: a clip, an uploaded PDF, imported or synced
+    # bookmarks, a Community Archive fetch, a Glean pick. Preparing an
+    # account writes none.
+    "external_item.user_id": OWN,
+    "external_item_embedding.user_id": OWN,
+    "feed_pick.user_id": OWN,
+    "invite.inviter_id": OWN,
+    "node.pinned_by": OWN,
+    "poll.created_by": OWN,
+    "poll_response.user_id": OWN,
+    # Read marks, opens and verdicts on references.
+    "reference_action.user_id": OWN,
+    "referral.inviter_id": OWN,
+    "share_draft.user_id": OWN,
+    "trial_card.user_id": OWN,
+    "user_feedback.user_id": OWN,
+    "user_todo.user_id": OWN,
+    "node.user_id": RULE,
+    "node.human_owner_id": RULE,
+    "user_artifact.user_id": RULE,
+    "user_profile.user_id": RULE,
+    "user_prompt.user_id": RULE,
+    "first_message_draft.user_id": PREPARED,
+    "letter_draft.user_id": PREPARED,
+    "node_embedding.user_id": PREPARED,
+    "prefill_bundle_load.user_id": PREPARED,
+    "prefill_bundle_node_map.user_id": PREPARED,
+    "profile_blocked_range.user_id": PREPARED,
+    "user_recent_context.user_id": PREPARED,
+    "api_cost_log.user_id": RECORD,
+    "artifact_view.user_id": RECORD,
+    "billing_request.user_id": RECORD,
+    "changelog_read_state.user_id": RECORD,
+    "cohort_invitation.user_id": RECORD,
+    # An intentions run an admin or the letter screen started (A.167):
+    # ids, dates, counts, model ids and sentences; its list is a version
+    # of the intentions artifact (user_artifact above).
+    "intentions_run.user_id": RECORD,
+    "referral.friend_id": RECORD,
+    "user_notification.user_id": RECORD,
+    "username_history.user_id": RECORD,
+}
+
+
+def _paid_on_record(user):
+    """A payment on the user row: a Stripe customer or subscription, in
+    any state (ended ones included)."""
+    return bool(user.stripe_customer_id or user.stripe_subscription_id
+                or (user.subscription_status or "none") != "none")
+
+
+def own_rows(user_id, first=True):
+    """The OWN columns of ACCOUNT_COLUMNS with a row of *user_id*, as
+    "table.column"; with *first*, the first one found only. Exists checks
+    on ids; the caller decides about hidden rows."""
+    found = []
+    for key, kind in ACCOUNT_COLUMNS.items():
+        if kind != OWN:
+            continue
+        table, column = key.split(".")
+        col = db.metadata.tables[table].c[column]
+        if db.session.query(col).filter(col == user_id).first() is not None:
+            found.append(key)
+            if first:
+                break
+    return found
+
+
+def _own_prompt(user_id):
+    from backend.models import UserPrompt
+    return db.session.query(UserPrompt.id).filter(
+        UserPrompt.user_id == user_id,
+        UserPrompt.generated_by.notin_(LOORE_PROMPT_WRITERS),
+    ).first() is not None
+
+
+def holds_own_things(user):
+    """Whether *user*'s account holds anything of the person's own, beyond
+    what Loore prepared for the letter from their public tweets (the
+    profile, the intentions, the tweets, a thread made ahead that they
+    never answered, which "Not for me" removes), by ACCOUNT_COLUMNS: an
+    entry they wrote, recorded or edited (deleted ones included; the
+    nodes of a thread made ahead count once they opened it), a profile or
+    intentions version they wrote, any other artifact, a prompt of their
+    own, any row of an OWN table (a draft, a to-do list, a saved
+    reference, a read mark or verdict, an API token, feedback, a poll
+    answer, a connected X, a payment, an invite they sent...), or a
+    payment on the user row. Rows a waiting "Delete all my content" hides
+    count too (they are still the person's, and restorable). Metadata
+    only: ids, provenance and the columns that say who made a row;
+    nothing is decrypted or read. The delete button under a declined
+    invitation deletes at once only without any (Peter, 2026-12-08)."""
+    from backend.utils import letter_drafts as ld
+    from backend.utils.hidden_rows import including_hidden_rows
+    with including_hidden_rows():
+        return bool(
+            _paid_on_record(user)
+            or own_rows(user.id)
+            or _own_prompt(user.id)
+            or ld._writing_of_a_person(user.id, made_ahead_node_ids(user)))
+
+
+def declined_by(inv, user):
+    """*inv* is declined and is *user*'s own: the X account it was made
+    for, or the account that accepted it. An invitation without a handle
+    (local testing only) counts only for the account that accepted it,
+    not for anyone at its link."""
+    return (inv is not None and user is not None
+            and inv.declined_at is not None
+            and invitation_is_for(inv, user)
+            and (bool(inv.x_handle) or inv.user_id == user.id))
+
+
+def may_delete_at_once(inv, user):
+    """The page's delete button under a declined invitation deletes the
+    account at once, with no days to undo it (Peter, 2026-12-08): the
+    invitation is declined and the account's own (declined_by), the
+    account has no email address (as the Account page's deletion, an
+    account with one confirms from an emailed link, so it gets that
+    deletion), no deletion of its data waits or runs (a waiting "Delete
+    all my content" can still be undone; the Account page's deletion
+    takes it over with its days, and refuses while one runs), and it
+    holds nothing of the person's own (holds_own_things). Asked again by
+    the route at the press."""
+    from backend.utils.user_purge import active_job
+    return (declined_by(inv, user)
+            and not user.email
+            and active_job(user.id) is None
+            and not holds_own_things(user))
+
+
 def close_for_deleted_account(user_id, now=None, x_id=None):
     """The account bound to these invitations, or the account they were
     made for (its X id), is being deleted
@@ -865,6 +1028,9 @@ def close_for_deleted_account(user_id, now=None, x_id=None):
 # The prompt versions a first reflection made ahead saves in the person's
 # account (reflection_prompt_version): Loore's, never a person's.
 LOORE_PROMPT_WRITER = "cohort"
+# Every prompt version that is Loore's in any account: a job's copy of the
+# file defaults, and the first reflection made ahead.
+LOORE_PROMPT_WRITERS = ("default", LOORE_PROMPT_WRITER)
 
 
 def made_ahead_node_ids(user):

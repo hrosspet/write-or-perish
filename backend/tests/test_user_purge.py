@@ -127,7 +127,7 @@ def stubs(monkeypatch, tmp_path):
     monkeypatch.setattr(up, "_running_tasks",
                         lambda ids: [t for t in ids if t in s.running])
 
-    def cancel(provider_key, batch_id, key_type="chat"):
+    def cancel(provider_key, batch_id, key_type="chat", **_kw):
         s.cancelled.append(batch_id)
         return None
     monkeypatch.setattr(up, "_cancel_provider_batch", cancel)

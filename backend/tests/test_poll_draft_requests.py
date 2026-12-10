@@ -225,3 +225,37 @@ def test_a_draft_request_that_cannot_be_queued_leaves_the_answer_open(
     monkeypatch.setattr(pipeline, "submit_poll_draft", queued)
     assert _draft(client, poll).status_code == 202
     assert len(submitted) == 1
+
+
+def test_a_draft_whose_batch_loore_cancelled_is_no_failure(
+        setup, client, pipeline, monkeypatch, caplog):  # noqa: F811
+    """A batch Loore asked to cancel (its items carry the cancel mark,
+    user_purge.cancel_job_once, after "Delete all my content" hid the
+    answer): its end is not logged as an error and the draft that never
+    ran logs no warning; the answer can be written or asked for again."""
+    import logging
+    from backend.utils.user_purge import CANCEL_MARK
+    user, poll, submitted, _results = setup
+    assert _draft(client, poll).status_code == 202
+    [job] = PollDraftBatchJob.query.all()
+    job.items = [dict(i, **{CANCEL_MARK: "2026-12-09T00:00:00"})
+                 for i in job.items]
+    _db.session.commit()
+    asked = []
+
+    def collect(batch_ids, keys, **kw):
+        asked.append(kw)
+        return {}, {}, None
+    monkeypatch.setattr(pipeline, "batch_check_and_collect", collect)
+
+    with caplog.at_level(logging.INFO, logger=pipeline.logger.name):
+        pipeline._collect_poll_draft_batches()
+    _db.session.expire_all()
+
+    assert asked == [{"cancelled": {job.batch_id}}]
+    assert not [r for r in caplog.records
+                if r.name == pipeline.logger.name
+                and r.levelno >= logging.WARNING]
+    resp = PollResponse.query.filter_by(poll_id=poll.id).one()
+    assert resp.status == "draft_failed"
+    assert APICostLog.query.filter_by(request_type="poll_draft").count() == 0

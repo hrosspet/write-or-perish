@@ -164,14 +164,15 @@ Then the button **"Write Profile"**, which opens an empty editor.
   - Indent 24 px per depth.
   - iOS: hover does not exist. Show "+" as a swipe action or context-menu item ("Add item below").
 
-**Toggle (`utils/markdown.js` `useCheckboxToggle`):**
-- Key the item by `stripInlineMarkdown(item.text).trim()`. This strips `![alt](u)`→alt, `[t](u)`→t, `**b**`, `__b__`, `~~s~~`, `` `c` ``, `*i*`, `_i_`.
-- `toggleCheckbox` rewrites **every** line whose stripped label equals the key: `- [ ]` ↔ `- [x]`, indent and raw label kept.
+**Toggle (`utils/markdown.js` `toggleCheckbox`, since 2026-12-08):**
+- An item names its line by three things (`checklistLines`): its **key**, `stripInlineMarkdown(label).trim()` (strips `![alt](u)`→alt, `[t](u)`→t, `**b**`, `__b__`, `~~s~~`, `` `c` ``, `*i*`, `_i_`); its **occurrence**, how many checklist lines (`^(\s*)- \[([ xX])\]\s+(.+)`) above it have the same key (0 for the first); and the **count** of lines with that key. `parseTodoSections` gives every checkbox item these from its line number. Lines inside code fences count too, on both sides.
+- `toggleCheckbox(content, key, checked, occurrence, count)` rewrites **only** the `occurrence`-th line with that key: `- [ ]` ↔ `- [x]` set to the opposite of what the row showed, indent and raw label kept. Nothing changes when the text has no such line or another number of lines with the key (lines with that text added or removed since). Before 2026-12-08 every line with the key was rewritten (four "Done." rows ticked together); that rule remains only for a caller with no occurrence.
 - Optimistic, then `PATCH`. On failure, revert and toast `Couldn't save change — reverted ({reason})`.
 
-**Per-row add (`useTaskInsert` → `insertItemAfter`):**
-- Find the first line matching `^(\s*)([-*])\s+(\[[ xX]\]\s+)?(.*)$` whose stripped label equals the key.
+**Per-row add (`insertItemAfter`):**
+- With an occurrence (Todo rows, checklist rows in entries and artifacts): the line `toggleCheckbox` would change for the same key, occurrence and count. Without one (proposal rows): the first line matching `^(\s*)([-*])\s+(\[[ xX]\]\s+)?(.*)$` whose stripped label equals the key.
 - Insert `{indent}{bullet} {"[ ] " if the matched line had a checkbox}{text}` after that line's deeper-indented subtree.
+- The open "+" input is keyed by occurrence and key, so of equal rows only the tapped one opens it.
 - Optimistic `PATCH`. On failure, revert and toast `Couldn't add task — reverted ({reason})`.
 
 **`appendItemToSection` (quick-add):**
@@ -229,6 +230,7 @@ Then the button **"Write Profile"**, which opens an empty editor.
 
 **Display:**
 - `content` non-empty: `intentions` → IntentionsView; anything else → MarkdownBody.
+- Checklists (A.39): when the artifact has a version (`created_at`), MarkdownBody gets `onCheckboxToggle` and `onAddTask`, so its checklist rows have the entry's tick and row "+" (section 1.3's naming of a row by key, occurrence and count). Each tick or added item is shown at once and saved with `PATCH /api/artifacts/<kind> {content, base_content}` (`useChecklistEdits`): in place on the user's own unpinned latest version, else a new user version; the answer's `id`, `generated_by` and `created_at` replace the row's (the text stays the page's), and a new `id` refetches the version count. A 409 `content_changed` undoes the waiting edits and toasts `NEWER_ARTIFACT_MESSAGE`. iOS: the same since A.164 (`ArtifactsStore`, `ContentEditQueue`).
 - Empty:
   - An optional kind intro. intentions: "Intentions are your longer-running aspirations — the communication layer between your conscious goals and your subconscious orientation: directional rather than specific, quietly shaping which opportunities you notice and reach for." ai_preferences: "AI Interaction Preferences are your standing notes on how the AI should work with you — tone, style, boundaries, topics to leave alone — written by you or noted by the AI when you express one, and honored in every conversation." external_digest: "The Saved References Digest is a compact topic map of the tweets and bookmarks you saved elsewhere and imported into Loore — the AI reads it to judge whether your references hold something relevant before searching them, and it rebuilds itself after each import."
   - Then "Nothing here yet. The AI fills this in during Voice and Text sessions,⏎or write your own."
@@ -377,6 +379,7 @@ Saved external content: web clips (Chrome clipper), X bookmarks, Community Archi
 ### 4.1 References list — `/references`
 - `GET /api/external/items?sort=saved&page=N&per_page=20` → `{items, total, has_more, counts:{source:n}}`. `sort=saved` = most recently saved first. Only saved items; read picks are excluded.
 - **Header:** H2 "References" with an accent rule the width of the title, and a search icon (aria "Search your references", title "Search your references (⌘K)"). The search opens SearchModal with scope `external`.
+- **Save a link (A.162, `components/SaveLinkField.js`):** under the header, also with no references, a field "Paste a link" and a **Save** button (Enter or ⌘/Ctrl+Enter saves). `POST /api/external/save-link {url}` → 201 `{created:true, id, source, title, truncated, text_missing, reason?, item}` or 200 `{created:false, updated, …}`; 400 `{error, code}` (`not_a_link`, `too_long`, `credentials`, `not_public`), 429 (`too_many_saves` 60 an hour, `too_many_clips` 500 a day shared with the clipper, `save_in_progress` while another save of the account reads), 503 `busy`. States: "Saving…" on the button with the field disabled; saved → the item at the top of the list and the toast "Saved", or with `text_missing` the toast "Saved the link. Loore could not read this page; open it to paste the text." ("this tweet" for a tweet); saved before → its card is scrolled to (if listed) or its page opened, with the toast "Already in your references", or "Saved. The text is in now." when this save filled the text in, or "Already in your references. Loore still could not read this page; open it to paste the text." when it is still missing; a refusal → the server's sentence under the field until the link changes. A line "For tweets, bookmarking on X also works: bookmarks come in every night." when `GET /api/external/twitter/status` says connected and not revoked. A link shared into the installed web app (`share_target`: `/references?save=…&text=…&title=…`) only fills the field. iOS: `SaveLink.swift`, the same words, with the system `PasteButton` (reads the clipboard only on the tap).
 - **Cards:** Bubble with `asCardNode(item)`; footer = ReferenceFooter; tag = `Read · {source label}` if `read_at`, else the source label.
 - **Kebab:** "Open source" (if `url`; opens a new tab → iOS `SFSafariViewController`/`openURL`) and "Delete".
 - **Pagination:** the same as Log, but page-number based. "Load more..." / "Loading more...".
@@ -389,6 +392,7 @@ Saved external content: web clips (Chrome clipper), X bookmarks, Community Archi
 
 ### 4.2 Reference detail — `/references/:id`
 - **Load:** `GET /api/external/items/<id>` → item + `content`. 404 → "This reference does not exist or was deleted."; other errors → "Error loading reference."; while loading, "Loading...".
+- **No text** (a link Save a link kept when Loore could not read the page; `content` empty, not a video): in place of the text "Loore could not read this page." and a link-button **Paste the text** that opens the Edit form; no speaker.
 - **Layout:**
   - Heading row: H2 "Reference" and a link "All references".
   - The card (option A, Peter 2026-10-13; `.ref-card` in index.css): a full 1px `--border-hover` border, radius 12, `--bg-card`, no accent rail; the kebab outside on the right (iOS: inside, beside the source line). Every kind of reference uses it.
@@ -853,6 +857,8 @@ Tabs: **Users**, **Activity**, **Feedback**, **Polls**.
   - `stripInlineMarkdown` reduces `[t](u)` to `t`.
   - A link-bearing todo item toggles when keyed by its stripped label.
   - `insertItemAfter` places the new item below a link-bearing item.
+  - Equal labels: ticking the 2nd of four changes only that line; unticking the 3rd of four ticked; each line keeps its own state; different indents and headings; labels differing only in inline markdown; a line with other text added above still names the same line, one with the same text added above (or removed) changes nothing; a `- [ ]` line in a code fence is counted and never rewritten; "+" under one of equal rows.
+- **`pages/TodoPage.equalItems.test.js`**: of three equal items only the clicked one is ticked, unticked and saved; "+" on the last opens one input and adds below it.
 - **`utils/references.test.js`**
   - `youtubeVideo` reads watch URLs, youtu.be, shorts, live, and embed paths, carries `t=`/`start=` over, and is null for channels, playlists, other sites, tweets, and bad ids.
   - `sourceLabel` returns "Video" for a YouTube clip and "Page" for other clips.

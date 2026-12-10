@@ -215,7 +215,12 @@ def _candidate_external_items(limit):
                 ~kept_from_embeddings_clause(),
                 *_paid_features_filter(),
                 # A Read pick nobody saved is not a reference (#352).
-                ExternalItem.saved())
+                ExternalItem.saved(),
+                # A link saved without its text (Save a link, a page
+                # Loore could not read) has nothing to embed; left in, it
+                # would come back in every sweep ahead of older rows.
+                # Empty text is stored as it is, never encrypted.
+                ExternalItem.content != "")
         .order_by(ExternalItem.id.desc())
         .limit(limit)
         .all()

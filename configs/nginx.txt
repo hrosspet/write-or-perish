@@ -102,9 +102,12 @@ server {
    # Server-rendered public pages (SEO/no-JS pass): Flask injects the
    # article content and per-route metadata into the SPA shell for
    # articles (/@user/slug), author pages (/@user), /node/<id>, the
-   # sitemap, and the marketing pages. If the backend is down, these
-   # degrade to the static SPA shell instead of a 502.
-   location ~ "^/(?:@|node/[0-9]+/?$)|^/(?:sitemap\.xml|landing|why-loore|vision|how-to|login|beta-thank-you|alpha-thank-you)?$" {
+   # sitemap, and the marketing pages. A letter's link
+   # (/invitation/<code>) gets the SPA shell with the letter's own
+   # preview tags while it is open, else the shell unchanged. If the
+   # backend is down, these degrade to the static SPA shell instead of a
+   # 502.
+   location ~ "^/(?:@|node/[0-9]+/?$|invitation/[A-Za-z0-9_-]+$)|^/(?:sitemap\.xml|landing|why-loore|vision|how-to|login|beta-thank-you|alpha-thank-you)?$" {
        limit_req zone=loore_pages_per_address burst=30 nodelay;
        proxy_pass http://127.0.0.1:8000;
        proxy_set_header Host $host;

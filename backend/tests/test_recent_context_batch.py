@@ -1235,3 +1235,247 @@ def test_a_policy_blocked_item_stops_the_user_for_good(
     _new_profile(user)
     assert _check(rc)["submitted"] == 0
     assert len(world["submitted"]) == 1
+
+
+# ── each account read again before its token count and its submission ──
+# A pass builds every due account's request (its export, its token count)
+# and submits them all at its end: minutes in a large pass. The account is
+# read again before its token count, and every account again right before
+# the submission: a request whose account's writing may no longer be read
+# (a deletion requested since it read, the account deleted or on hold, AI
+# usage None), whose account's model is now another provider's, or one of
+# whose entries changed after it read them, is not submitted, and the
+# account stays due for a later pass. Each change is written as another
+# request would write it (Core statements, so the pass's loaded User
+# objects still hold the values it began with).
+
+def _content_deletion(user):
+    now = datetime.utcnow()
+    from backend.models import UserDataPurge
+    _db.session.execute(UserDataPurge.__table__.insert().values(
+        user_id=user.id, source="self", scope="hidden", status="scheduled",
+        requested_at=now, first_requested_at=now,
+        scheduled_for=now + timedelta(days=30), delete_account=False))
+
+
+def _account_deletion(user):
+    now = datetime.utcnow()
+    from backend.models import UserDataPurge
+    _db.session.execute(UserDataPurge.__table__.insert().values(
+        user_id=user.id, source="self", scope="all", status="scheduled",
+        requested_at=now, scheduled_for=now + timedelta(days=30),
+        delete_account=True))
+    _db.session.execute(User.__table__.update()
+                        .where(User.__table__.c.id == user.id)
+                        .values(deleted_at=now))
+
+
+def _ai_usage_none(user):
+    _db.session.execute(User.__table__.update()
+                        .where(User.__table__.c.id == user.id)
+                        .values(default_ai_usage="none"))
+
+
+def _openai_model(user):
+    _db.session.execute(User.__table__.update()
+                        .where(User.__table__.c.id == user.id)
+                        .values(preferred_model=OPENAI_MODEL))
+
+
+_CHANGES = {"content deletion": _content_deletion,
+            "account deletion": _account_deletion,
+            "AI usage None": _ai_usage_none,
+            "provider": _openai_model}
+
+
+def _named_exports(world, monkeypatch, node_ids=None, after=None):
+    """The export carries the account's name (and, from ``node_ids``, the
+    rows it read); ``after``: {user id: action}, run once right after that
+    account's export was read. Returns the token counts' texts."""
+    import backend.routes.export_data as ed
+    after = dict(after or {})
+
+    def export(user, **kw):
+        world["exports"].append(kw)
+        budget = kw.get("max_tokens")
+        out = {"content": f"writing of {user.username}"
+               + ("" if budget is None else f" within {budget}"),
+               "token_count": 12_000 if budget is None else budget,
+               "latest_node_created_at": NEW_CUTOFF,
+               "node_ids": set((node_ids or {}).get(user.id, ()))}
+        action = after.pop(user.id, None)
+        if action:
+            action()
+        return out
+    monkeypatch.setattr(ed, "build_user_export_content", export)
+    counted = []
+
+    def count(msgs):
+        counted.append(msgs[0]["content"][0]["text"])
+        return 5_000
+    world["count"] = count
+    return counted
+
+
+def _submitted_users(world):
+    return [r["user_id"] for batch in world["submitted"]
+            for reqs in batch.values() for r in reqs]
+
+
+@pytest.mark.parametrize("change", sorted(_CHANGES))
+def test_a_change_after_an_account_was_built_drops_its_request(
+        app, rc, world, monkeypatch, change):
+    """The first account's request is built; its account changes while
+    the second account's is built: the first is not submitted, the second
+    is, and the first stays due (no job). After a change of provider the
+    next check sends it on the provider the person chose."""
+    first, second = _user("first"), _user("second")
+    _named_exports(world, monkeypatch,
+                   after={second.id: lambda: _CHANGES[change](first)})
+
+    assert _check(rc)["submitted"] == 1
+    assert _submitted_users(world) == [second.id]
+    assert _job_for(first) == []
+
+    if change == "provider":
+        world["submitted"].clear()
+        assert _check(rc)["submitted"] == 1
+        [req] = world["submitted"][0]["openai"]
+        assert (req["user_id"], req["model_id"]) == (first.id, OPENAI_MODEL)
+
+
+@pytest.mark.parametrize("change", sorted(_CHANGES))
+def test_the_account_is_read_again_before_its_token_count(
+        app, rc, world, monkeypatch, change):
+    """The change lands while the account's own export is read: its
+    writing is not counted at the provider and no request is built."""
+    user = _user("changing")
+    counted = _named_exports(world, monkeypatch,
+                             after={user.id: lambda: _CHANGES[change](user)})
+
+    assert _check(rc)["submitted"] == 0
+    assert not any("writing of changing" in t for t in counted)
+    assert world["submitted"] == [] or _submitted_users(world) == []
+
+
+def _entry(user, text="an entry"):
+    node = Node(user_id=user.id, human_owner_id=user.id, node_type="user",
+                privacy_level="private", ai_usage="chat",
+                created_at=datetime(2025, 5, 1), token_count=20_000)
+    node.set_content(text)
+    _db.session.add(node)
+    _db.session.commit()
+    return node
+
+
+@pytest.mark.parametrize("how", ["AI usage None", "deleted"])
+def test_an_entry_changed_after_it_was_read_drops_the_request(
+        app, rc, world, monkeypatch, how):
+    """An entry the first account's request read is marked None (or
+    deleted) while the second account's request is built: the first is
+    not submitted."""
+    first, second = _user("first"), _user("second")
+    entry = _entry(first)
+    values = ({"ai_usage": "none"} if how == "AI usage None"
+              else {"deleted_at": datetime.utcnow() + timedelta(seconds=1)})
+
+    def change():
+        _db.session.execute(Node.__table__.update()
+                            .where(Node.__table__.c.id == entry.id)
+                            .values(**values))
+    _named_exports(world, monkeypatch, node_ids={first.id: [entry.id]},
+                   after={second.id: change})
+
+    assert _check(rc)["submitted"] == 1
+    assert _submitted_users(world) == [second.id]
+
+
+def test_an_ordinary_check_submits_the_same_requests_as_before(
+        app, rc, world, monkeypatch):
+    """No account changes: the same token counts and the same requests,
+    in the same order, as with the accounts not read again (the check
+    before). The same two accounts' writing in both runs."""
+    import backend.tasks.profile_windows as pw
+
+    def run(tag):
+        a = _user(f"{tag}-a")
+        b = _user(f"{tag}-b", preferred_model=OPENAI_MODEL)
+        ids = {a.id: [_entry(a).id], b.id: [_entry(b).id]}
+        world["submitted"].clear()
+        counted = _named_exports(world, monkeypatch, node_ids=ids)
+        assert _check(rc)["submitted"] == 2
+        requests = [(p, dict(r, user_id=None,
+                             custom_id=r["custom_id"].rsplit("_", 1)[0]))
+                    for batch in world["submitted"]
+                    for p, reqs in batch.items() for r in reqs]
+        norm = (lambda s: s.replace(f"{tag}-", "X-"))
+        return ([norm(t) for t in counted],
+                [(p, norm(repr(sorted(r.items())))) for p, r in requests])
+
+    now = run("now")
+    for name in ("_account_refuses", "_still_sendable"):
+        if hasattr(rc, name):
+            monkeypatch.setattr(
+                rc, name, (lambda *a, **k: None) if name == "_account_refuses"
+                else (lambda built: built))
+    monkeypatch.setattr(pw, "changed_windows",
+                        lambda user_id, windows: [False] * len(windows))
+    before = run("before")
+    assert now[1] and now == before
+
+
+# ── a batch Loore cancelled ──────────────────────────────────────────────
+
+def test_an_item_of_a_batch_loore_cancelled_is_not_a_failure(
+        app, rc, world, monkeypatch):
+    """A batch Loore asked to cancel (its items carry the cancel mark,
+    user_purge.cancel_job_once): an item that never ran is skipped, not
+    failed, so it counts for no backoff, and the batch's end is not
+    logged as an error."""
+    from backend.utils import refusal_backoff
+    from backend.utils.user_purge import CANCEL_MARK
+    user = _user("cancelled")
+    assert _check(rc)["submitted"] == 1
+    [job] = _job_for(user)
+    job.items = [dict(i, **{CANCEL_MARK: datetime.utcnow().isoformat()})
+                 for i in job.items]
+    _db.session.commit()
+    asked = []
+
+    def collect(batch_ids, api_keys, **kw):
+        asked.append(kw)
+        return {}, {}, {}
+    monkeypatch.setattr(rc, "batch_check_and_collect", collect)
+    rc._collect_recent_context_batches()
+
+    [job] = _job_for(user)
+    assert job.items[0]["outcome"] == "skipped"
+    assert asked == [{"cancelled": {job.batch_id}}]
+    assert refusal_backoff.recent_context_batch_failures_since(
+        user.id, None) == ([], [])
+
+
+@pytest.mark.parametrize("how", ["AI usage None", "deleted"])
+def test_an_entry_changed_before_its_token_count_is_not_counted(
+        app, rc, world, monkeypatch, how):
+    """An entry the account's own export read is marked None (or deleted)
+    right after that export was read: its writing is not counted at the
+    provider (a count is a send) and no request is built; the account
+    stays due."""
+    user = _user("entrychange")
+    entry = _entry(user, "SECRET ENTRY")
+
+    def change():
+        values = ({"ai_usage": "none"} if how == "AI usage None"
+                  else {"deleted_at": datetime.utcnow()
+                        + timedelta(seconds=1)})
+        _db.session.execute(Node.__table__.update()
+                            .where(Node.__table__.c.id == entry.id)
+                            .values(**values))
+    counted = _named_exports(world, monkeypatch,
+                             node_ids={user.id: [entry.id]},
+                             after={user.id: change})
+
+    assert _check(rc)["submitted"] == 0
+    assert not any("writing of entrychange" in t for t in counted)
+    assert _job_for(user) == []

@@ -16,7 +16,8 @@ in the storage and run wherever the storage's write access is.
     python backend/scripts/prefill_bundles.py status [--x-id ID]
 
 The location is PREFILL_BUNDLE_LOCATION (or --location): gs://<bucket>[/<prefix>]
-or a local directory.
+or a local directory. A bucket is reached with PREFILL_BUNDLE_KEY_B64 when it
+is set, else with the machine's default credentials.
 
 export: skips an account that must not leave the lab (the reason is
 counted, and the summary says what each reason means and what would
@@ -58,7 +59,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 def _storage(location):
     from flask import current_app
     from backend.utils.bundle_storage import storage_for
-    storage = storage_for(location or current_app.config.get("PREFILL_BUNDLE_LOCATION"))
+    storage = storage_for(location or current_app.config.get("PREFILL_BUNDLE_LOCATION"),
+                          key_b64=current_app.config.get("PREFILL_BUNDLE_KEY_B64"))
     if storage is None:
         sys.exit("No storage location: set PREFILL_BUNDLE_LOCATION or pass --location.")
     return storage
