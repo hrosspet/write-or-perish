@@ -4084,6 +4084,10 @@ from backend.utils.hidden_rows import install as _install_hidden_rows  # noqa: E
 
 _install_hidden_rows()
 
+from backend.utils.feedback_notice import install as _install_feedback_notice  # noqa: E402
+
+_install_feedback_notice()
+
 
 class LetterEvent(db.Model):
     """First letters' reading record (experiment, COHORT_V1;
