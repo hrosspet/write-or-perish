@@ -131,7 +131,9 @@ How the token reaches the extension without copying (`connect.js`,
    to its own window; the script passes it to the service worker.
 4. The service worker sends the code and the verifier to
    `/api/external/clipper/exchange` and stores the token it gets back. If it
-   held a token for the same Loore, Loore revokes that one.
+   held a token for the same Loore that an earlier Connect made, Loore
+   revokes that one; a token created on the Import page and pasted is never
+   revoked by Connect.
 
 Why nobody else gets a token this way:
 

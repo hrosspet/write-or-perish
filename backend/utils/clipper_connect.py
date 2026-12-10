@@ -79,6 +79,12 @@ def valid_verifier(value):
     return isinstance(value, str) and bool(_VERIFIER.match(value))
 
 
+def well_formed(code, verifier):
+    """Whether a code and a verifier have the shape the extension sends."""
+    return (isinstance(code, str) and bool(_B64URL_43.match(code))
+            and valid_verifier(verifier))
+
+
 def challenge_of(verifier):
     """The S256 challenge of *verifier*: base64url(sha256), no padding."""
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
@@ -114,8 +120,7 @@ def take_code(code, verifier, now=None):
     racing with the same code can mark it used (one UPDATE ... WHERE
     used_at IS NULL)."""
     from backend.models import ClipperConnectCode
-    if not (isinstance(code, str) and _B64URL_43.match(code)
-            and valid_verifier(verifier)):
+    if not well_formed(code, verifier):
         return None
     now = now or datetime.utcnow()
     row = ClipperConnectCode.query.filter_by(

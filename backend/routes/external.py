@@ -1323,13 +1323,22 @@ def clipper_exchange():
     verifier only it holds, for a clipper token. No session and no
     token: the code and the verifier are the proof. Body {code, verifier,
     replaces?}; ``replaces`` is the extension's earlier token, revoked
-    here when it belongs to the same account, so connecting again does
-    not leave the old one in the list."""
+    here when Connect made it for the same account, so connecting again
+    does not leave the old one in the list. A token the person created on
+    the Import page and pasted is never revoked here."""
     from backend.models import User
     from backend.utils import clipper_connect as connect
     from backend.utils import send_limits
     from backend.utils.approval import counts_as_approved
     from backend.utils.subscriptions import refuse_not_let_in
+    # The request's format is checked before a try is counted: only a
+    # JSON body with a well-formed code and verifier counts against the
+    # client's limit.
+    data = request.get_json(silent=True) if request.is_json else None
+    if not (isinstance(data, dict)
+            and connect.well_formed(data.get("code"), data.get("verifier"))):
+        return _no_store(jsonify({"code": "invalid_code",
+                                  "error": CONNECT_EXPIRED_MESSAGE}), 400)
     if send_limits.claim(
             "clipper-exchange", "client",
             send_limits.client_bucket(request.remote_addr),
@@ -1337,7 +1346,6 @@ def clipper_exchange():
         return _no_store(jsonify({"code": "too_many_tries", "error": (
             "Too many tries. Please wait a few minutes and press Connect "
             "to Loore again.")}), 429)
-    data = request.get_json(silent=True) or {}
     row = connect.take_code(data.get("code"), data.get("verifier"))
     if row is None:
         return _no_store(jsonify({"code": "invalid_code",
@@ -1362,7 +1370,8 @@ def clipper_exchange():
     if isinstance(replaces, str) and replaces:
         old = ApiToken.query.filter_by(
             user_id=user.id, token_hash=hash_token(replaces),
-            scope=SCOPE_EXTERNAL_WRITE, revoked_at=None).first()
+            scope=SCOPE_EXTERNAL_WRITE, revoked_at=None,
+            made_by_connect=True).first()
     active = ApiToken.query.filter_by(user_id=user.id, revoked_at=None).count()
     if active - (1 if old else 0) >= MAX_TOKENS_PER_USER:
         return _too_many_tokens()
@@ -1373,7 +1382,7 @@ def clipper_exchange():
     db.session.add(ApiToken(
         user_id=user.id, name=name, prefix=prefix,
         token_hash=hash_token(plaintext), scope=SCOPE_EXTERNAL_WRITE,
-        created_at=now,
+        created_at=now, made_by_connect=True,
     ))
     db.session.commit()
     return _no_store(jsonify({

@@ -17,12 +17,16 @@ its verifier for an ordinary clipper token (POST
   code, a GET with the code in the address, an account that is not let
   in, deleted, or whose switch was turned off meanwhile, a session
   without a code, too many tokens;
-- the limits per account and per client;
+- connecting again replaces the extension's earlier token only when
+  Connect made it, never a token made on the Import page and pasted;
+- the limits per account and per client (the exchange checks the
+  request's format before counting a try);
 - only the code's hash is stored, and answers holding a code or a token
   are not cached.
 """
 import base64
 import hashlib
+import json
 from datetime import datetime, timedelta
 
 import pytest
@@ -102,6 +106,7 @@ def test_connect_then_exchange_gives_an_ordinary_clipper_token(app, client):
     row = ApiToken.query.one()
     assert row.scope == "external:write" and row.name == data["name"]
     assert data["token"] not in row.token_hash
+    assert row.made_by_connect is True
     # Listed where tokens are listed today, and revocable there.
     listed = client.get("/api/external/tokens").get_json()["tokens"]
     assert [t["name"] for t in listed] == [data["name"]]
@@ -332,6 +337,18 @@ def test_connecting_again_replaces_the_extensions_own_token(app, client):
                        headers=headers).status_code == 200
 
 
+def test_a_token_made_on_the_import_page_is_never_replaced(app, client):
+    _approve()
+    pasted = client.post("/api/external/tokens", json={}).get_json()["token"]
+    assert ApiToken.query.one().made_by_connect is False
+    res = _exchange(app, _code(client), replaces=pasted)
+    assert res.status_code == 201, res.get_json()
+    assert len(_tokens()) == 2
+    headers = {"Authorization": f"Bearer {pasted}"}
+    assert _no_session(app, "get", "/api/external/clip/status",
+                       headers=headers).status_code == 200
+
+
 def test_replacing_works_at_the_cap(app, client):
     _approve()
     old = _fill_tokens(client, external.MAX_TOKENS_PER_USER - 1)
@@ -355,9 +372,10 @@ def test_another_accounts_token_is_not_replaced(app, client):
     db.session.add(other)
     db.session.commit()
     plain, prefix = generate_api_token()
+    # Made by Connect too: only the account tells it apart.
     db.session.add(ApiToken(user_id=other.id, name="theirs", prefix=prefix,
                             token_hash=hash_token(plain),
-                            scope="external:write"))
+                            scope="external:write", made_by_connect=True))
     db.session.commit()
     res = _exchange(app, _code(client), replaces=plain)
     assert res.status_code == 201
@@ -382,9 +400,27 @@ def test_exchanges_per_client_are_limited(app, client):
     _approve()
     assert connect.EXCHANGE_LIMITS == ((15 * 60, 60), (24 * 3600, 200))
     code = _code(client)
-    for _ in range(connect.EXCHANGE_LIMITS[0][1]):
-        _refused(_no_session(app, "post", EXCHANGE, json={}))
+    # Well-formed tries with codes that do not exist.
+    for n in range(connect.EXCHANGE_LIMITS[0][1]):
+        _refused(_exchange(app, _verifier(100 + n)))
     res = _exchange(app, code)
     assert res.status_code == 429
     assert res.get_json()["code"] == "too_many_tries"
     assert _tokens() == []
+
+
+def test_only_well_formed_tries_count_against_the_limit(app, client):
+    """The exchange checks the request's format before counting a try."""
+    _approve()
+    most = connect.EXCHANGE_LIMITS[0][1]
+    good = {"code": "c" * 43, "verifier": RFC_VERIFIER}
+    for _ in range(most + 5):
+        _refused(_no_session(app, "post", EXCHANGE, data=json.dumps(good),
+                             content_type="text/plain"))
+        _refused(_no_session(app, "post", EXCHANGE, data=good))
+        _refused(_no_session(app, "post", EXCHANGE, json={}))
+        _refused(_no_session(app, "post", EXCHANGE,
+                             json={"code": "short", "verifier": RFC_VERIFIER}))
+        _refused(_no_session(app, "post", EXCHANGE, json=["not", "an", "object"]))
+    res = _exchange(app, _code(client))
+    assert res.status_code == 201, res.get_json()

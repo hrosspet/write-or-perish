@@ -103,7 +103,7 @@ Do not tick: personally identifiable information, health, financial and payment,
 
 Things a reviewer may ask, with the true answer (checked against `backend/routes/external.py`, `backend/models.py`, `backend/tasks/external_digest.py` and `backend/tasks/embeddings.py`):
 - Where does the data go? To the user's own Loore account (loore.org, hosted on Google Cloud). The saved text is encrypted at rest; the page's address, title and author name are stored unencrypted so the list can be shown. Saved pages are not shown to other users and are not sold or used for advertising.
-- Which AI providers see saved pages, and when? A clipper token exists only when the account has "External references" on, so this applies to every clipper user. Only if the account's AI setting is not None (with None, no job sends anything to a model or an embeddings service):
+- Which AI providers see saved pages, and when? A clipper token can be created, and Connect works, only while the account has "External references" on, so this applies to every clipper user. Only if the account's AI setting is not None (with None, no job sends anything to a model or an embeddings service):
   1. Embeddings: the page text is sent to OpenAI's embeddings model (text-embedding-3-small) so it can be searched.
   2. Nightly digest: each saved page's title and the first 280 characters of its text are sent to the AI provider of the account's model (OpenAI, or Anthropic for an account that keeps to Anthropic) to build a topic map of the user's references.
   3. Conversations: the chat model the user picked (Anthropic or OpenAI) can search the saved pages and reads in full the ones it quotes.

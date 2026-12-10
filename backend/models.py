@@ -2435,6 +2435,11 @@ class ApiToken(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     last_used_at = db.Column(db.DateTime, nullable=True)
     revoked_at = db.Column(db.DateTime, nullable=True)
+    # Made by the clipper's Connect step (A.175), not on the Import page.
+    # Connecting again replaces only such a token; one the person created
+    # and pasted is never revoked by it.
+    made_by_connect = db.Column(db.Boolean, nullable=False, default=False,
+                                server_default=db.text("false"))
 
     user = db.relationship("User", backref="api_tokens")
 
