@@ -30,11 +30,20 @@ jobs:
             frontend:
               - 'frontend/**'
 
+  # The backend tests run as five parallel jobs, each a fifth of the test
+  # files by weight (backend/scripts/ci_test_shard.py). Each job runs
+  # as the one job did: from the repository root, with the same
+  # environment. A new test file falls into one shard by itself.
   test-backend:
+    name: test-backend (${{ matrix.shard }}/5)
     needs: changes
     if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
 
     steps:
       - name: Checkout code
@@ -79,16 +88,18 @@ jobs:
           # installs, and the test tools (backend/requirements-dev.txt)
           pip install --require-hashes -r backend/requirements-dev.lock.txt
 
+      # Once, in shard 1 only: the other shards would repeat it.
       - name: Lint with flake8
+        if: matrix.shard == 1
         run: |
           # Stop the build if there are Python syntax errors or undefined names
           flake8 backend --count --select=E9,F63,F7,F82 --show-source --statistics
           # Exit-zero treats all errors as warnings
           flake8 backend --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
 
-      - name: Run backend tests
+      - name: Run backend tests (shard ${{ matrix.shard }} of 5)
         run: |
-          pytest backend/tests
+          pytest $(python backend/scripts/ci_test_shard.py ${{ matrix.shard }} 5)
 
   test-frontend:
     needs: changes
