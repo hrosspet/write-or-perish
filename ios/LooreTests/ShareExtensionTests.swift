@@ -355,6 +355,33 @@ final class ShareSignInTests: XCTestCase {
         XCTAssertEqual(held.expiresAt, ISO8601DateFormatter().date(from: "2027-01-09T12:00:00Z"))
     }
 
+    /// A sign-in from before A.171 gets its sign-in id in the session cookie
+    /// of the token's answer: the Keychain copy must keep it, or the next
+    /// launch signs out without the id.
+    func testTheSessionCookieOfTheAnswerReachesTheVault() async throws {
+        let vault = CookieVault(store: InMemorySecureStore(), environment: .production)
+        let auth = AuthService(api: api, vault: vault)
+        auth.startObservingCookies()
+        let old = try XCTUnwrap(StoredCookie(name: "session", value: "without-id", domain: "loore.org",
+                                             isSecure: true).makeCookie(sessionOnly: true))
+        api.cookieStorage.setCookie(old)
+        vault.capture(from: [old])
+        // Flask's session cookie names no domain: it replaces the one held.
+        let header = "session=with-id; Path=/; HttpOnly; Secure"
+        let jar = api.cookieStorage
+        StubURLProtocol.install { request in
+            // URLSession stores a real answer's cookies in the jar; a stubbed protocol's it does not.
+            HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": header], for: request.url!).forEach(jar.setCookie)
+            return .json(201, self.issued, headers: ["Set-Cookie": header])
+        }
+        await signIn.ensure(api: api, account: 5)
+        for _ in 0..<40 where vault.load()?.cookie(named: "session")?.value != "with-id" {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertEqual(vault.load()?.cookie(named: "session")?.value, "with-id")
+        XCTAssertEqual(storage.credential?.token, "loore_new")
+    }
+
     func testItDoesNotAskAgainWhileOneIsHeld() async {
         storage.save(credential())
         StubURLProtocol.install { _ in .json(201, self.issued) }

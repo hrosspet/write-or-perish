@@ -96,6 +96,10 @@ final class ShareSignIn {
         let answer: ShareTokenAnswer
         do {
             let (data, response) = try await api.session.data(for: request)
+            // A sign-in from before A.171 gets its sign-in id in a new session
+            // cookie with this answer: the Keychain copy keeps it, as after
+            // any answer that sets a cookie (the client's own path does this).
+            if let http = response as? HTTPURLResponse { api.noteSetCookie(http) }
             guard let http = response as? HTTPURLResponse, http.statusCode == 201 else {
                 log.info("share token not issued: status \((response as? HTTPURLResponse)?.statusCode ?? -1)")
                 return
