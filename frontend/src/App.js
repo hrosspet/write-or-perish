@@ -193,10 +193,13 @@ function App() {
     setShowSearch(true);
   };
 
-  // Cmd+K / Ctrl+K to open search
+  // Cmd+K / Ctrl+K to open search, on every system (utils/searchShortcut
+  // names the one the viewer presses). With Caps Lock on, the key arrives
+  // as "K"; Shift+K stays free.
   useEffect(() => {
     const handleSearchShortcut = (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey
+          && typeof e.key === 'string' && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchScope(window.location.pathname.startsWith('/references')
           ? 'external' : 'archive');

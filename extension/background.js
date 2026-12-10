@@ -95,7 +95,7 @@ async function clip(tab, closeAfter) {
     return;
   }
   if (res.status === 401) {
-    await fail('Loore rejected the token — create a new one on the Import page.', { url: page.url });
+    await fail('Loore rejected the token — create a new one on the References page.', { url: page.url });
     chrome.runtime.openOptionsPage();
     return;
   }

@@ -166,8 +166,10 @@ def _fetch_community_archive(user_id, username, max_items):
             "created": created, "skipped": skipped}
 
 
-# Import page anchor of the X Bookmarks card (ExternalImport.js).
-X_RECONNECT_LINK = "/import#x-bookmarks"
+# References page anchor of the X Bookmarks card (ExternalImport.js, under
+# "Add from other sources"; on the Import page until 2026-12-10, whose
+# old /import#x-bookmarks links the web and the iPhone app send here).
+X_RECONNECT_LINK = "/references#x-bookmarks"
 
 
 def _oauth_error(exc):
@@ -232,14 +234,14 @@ def _grant_is_dead(code, error, description):
 def _mark_revoked(account, why):
     """X rejected the account's tokens — user revoked the app, or the
     rotating refresh-token family died. Park the account (nightly sync
-    skips it; the import page shows a reconnect state) instead of
+    skips it; the References page shows a reconnect state) instead of
     retrying forever."""
     account.revoked_at = datetime.utcnow()
     db.session.commit()
     logger.warning("X account for user %s marked revoked (%s)",
                    account.user_id, why)
     # The nightly sync fails silently otherwise — the user only learns
-    # bookmarks stopped arriving if they happen to open the import page.
+    # bookmarks stopped arriving if they happen to open References.
     # notify_user commits (and rolls back on failure), hence AFTER the
     # revoked_at commit above. The reconnect callback marks it read.
     notify_user(
@@ -249,7 +251,7 @@ def _mark_revoked(account, why):
         body=("X stopped accepting Loore's access"
               + (f" to @{account.handle}" if account.handle else "")
               + ". Your nightly bookmark sync is paused until you "
-              "reconnect on the Import page."),
+              "reconnect on the References page."),
         link=X_RECONNECT_LINK,
     )
     return {"status": "revoked"}
@@ -547,7 +549,7 @@ def _sync_due(account, in_use, now):
         paused_at = account.sync_paused_at
         account.sync_paused_at = None
         db.session.commit()
-        # A sync that finished since the pause began (the Import page's
+        # A sync that finished since the pause began (the References page's
         # "Sync now") has already caught up; the nightly rule goes on.
         if (account.last_synced_at is None
                 or account.last_synced_at < paused_at):

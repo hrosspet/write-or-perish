@@ -1,5 +1,6 @@
 import React from "react";
 import { Link } from "react-router-dom";
+import { searchShortcut } from "../utils/searchShortcut";
 
 // The person's two records, always in this order so the names keep their
 // places when moving between the pages: the Log (what they wrote) and
@@ -31,6 +32,7 @@ const nameStyle = {
  */
 export default function RecordsHeader({ current, onSearchClick }) {
   const here = RECORDS.find((r) => r.key === current) || RECORDS[0];
+  const shortcut = searchShortcut();
   return (
     // The rule hangs below the title (absolutely placed), so the row's
     // height is the title's own and the search button centres on it;
@@ -73,7 +75,7 @@ export default function RecordsHeader({ current, onSearchClick }) {
             type="button"
             onClick={onSearchClick}
             aria-label={here.search}
-            title={`${here.search} (⌘K)`}
+            title={shortcut ? `${here.search} (${shortcut})` : here.search}
             style={{
               background: "none",
               border: "none",

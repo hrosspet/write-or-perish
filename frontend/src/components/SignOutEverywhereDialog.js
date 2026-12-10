@@ -89,7 +89,7 @@ function SignOutEverywhereDialog({ open, busy, error, onConfirm, onClose }) {
         </p>
         <p style={bodyStyle}>
           The Chrome clipper's token keeps working. You can revoke it on the
-          Import page.
+          References page.
         </p>
         {error && (
           <p role="status" style={{ ...bodyStyle, color: "var(--error)" }}>{error}</p>

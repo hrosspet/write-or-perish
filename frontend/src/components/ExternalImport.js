@@ -2,13 +2,20 @@ import React, { useEffect, useRef, useState } from 'react';
 import api from '../api';
 import { useUser } from '../contexts/UserContext';
 import NewTokenDialog from './NewTokenDialog';
+import PdfReferenceUpload from './PdfReferenceUpload';
 import { Link, useLocation } from 'react-router-dom';
 
 /**
- * References import (#155 / Download substrate): Community Archive
- * tweets + X bookmarks + web clips from the Chrome clipper (#232).
- * Imported items become semantically searchable (Cmd+K → Semantic)
- * alongside your own entries — and never enter the profile.
+ * "Add from other sources" on the References page (#155 / Download
+ * substrate): what someone else wrote, saved as references: Community
+ * Archive tweets, X bookmarks, a PDF by someone else, and web clips from
+ * the Chrome clipper (#232). References are searchable next to the
+ * person's own entries and never enter the profile. Until 2026-12-10 this
+ * stood on the Import page, which now takes the person's own writing only.
+ *
+ * `onItemsChanged` runs when new references may have arrived (a fetch or
+ * sync that added some, a bookmarks file, a PDF), so the list can show
+ * them; `onAlreadySaved(null, {id})` when a PDF was saved before.
  */
 
 const cardStyle = {
@@ -72,10 +79,13 @@ const tokenRowStyle = {
   borderTop: '1px solid var(--border)',
 };
 
-export default function ExternalImport() {
+// How many references the account holds, from /external/items' counts.
+const totalOf = (counts) => Object.values(counts || {})
+  .reduce((sum, n) => sum + (Number(n) || 0), 0);
+
+export default function ExternalImport({ onItemsChanged, onAlreadySaved }) {
   const { user } = useUser();
   const location = useLocation();
-  const [counts, setCounts] = useState({});
   const [caUsername, setCaUsername] = useState('');
   const [caStatus, setCaStatus] = useState(null);
   const [xStatus, setXStatus] = useState(null);
@@ -90,6 +100,18 @@ export default function ExternalImport() {
   const [addressCopied, setAddressCopied] = useState(false);
   const fileRef = useRef(null);
   const pollRef = useRef(null);
+  // The count of references last seen; a change means new ones arrived
+  // (a background fetch or sync), so the list on the page is refreshed.
+  const totalRef = useRef(null);
+  const changedRef = useRef(onItemsChanged);
+  changedRef.current = onItemsChanged;
+  const itemsChanged = () => { if (changedRef.current) changedRef.current(); };
+
+  const noteCounts = (counts) => {
+    const total = totalOf(counts);
+    if (totalRef.current !== null && total !== totalRef.current) itemsChanged();
+    totalRef.current = total;
+  };
 
   const refresh = async () => {
     try {
@@ -97,9 +119,9 @@ export default function ExternalImport() {
         api.get('/external/items', { params: { per_page: 1 } }),
         api.get('/external/twitter/status'),
       ]);
-      setCounts(itemsRes.data.counts || {});
+      noteCounts(itemsRes.data.counts);
       setXStatus(xRes.data);
-    } catch (e) { /* page still works without counts */ }
+    } catch (e) { /* the cards still work without the status */ }
   };
 
   const refreshTokens = async () => {
@@ -109,20 +131,28 @@ export default function ExternalImport() {
     } catch (e) { /* card still renders */ }
   };
 
+  // Once, when the cards open. refresh reads only refs, setters and api,
+  // so the first call's copy is as good as any later one's.
   useEffect(() => {
     refresh();
     refreshTokens();
     return () => pollRef.current && clearInterval(pollRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // The "X disconnected" notice links to /import#x-bookmarks. React Router
-  // doesn't scroll to hashes on SPA navigation, and the card only takes
-  // its final height once the status has loaded — so re-run on xStatus.
+  // The "X disconnected" notice links to /references#x-bookmarks, and X's
+  // connect comes back to /references?x_connect=…; the Account page and
+  // the clipper link to #sources and #clipper. React Router doesn't
+  // scroll to hashes on SPA navigation, and the X card only takes its
+  // final height once the status has loaded — so re-run on xStatus.
+  const target = location.hash
+    ? location.hash.slice(1)
+    : (new URLSearchParams(location.search).has('x_connect') ? 'x-bookmarks' : '');
   useEffect(() => {
-    if (!location.hash) return;
-    const el = document.getElementById(location.hash.slice(1));
-    if (el) el.scrollIntoView({ block: 'start' });
-  }, [location.hash, xStatus]);
+    if (!target) return;
+    const el = document.getElementById(target);
+    if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start' });
+  }, [target, xStatus]);
 
   const createToken = async () => {
     setBusy(true);
@@ -181,7 +211,8 @@ export default function ExternalImport() {
       await api.post('/external/community-archive/fetch', {
         username: caUsername.trim(),
       });
-      setCaStatus('Fetching in the background — counts update below.');
+      setCaStatus('Fetching in the background. The tweets appear in your '
+        + 'references below as they arrive.');
       pollCounts();
     } catch (e) {
       setCaStatus(e.response?.data?.error || 'Fetch failed.');
@@ -235,7 +266,7 @@ export default function ExternalImport() {
           api.get('/external/items', { params: { per_page: 1 } }),
           api.get('/external/twitter/status'),
         ]);
-        setCounts(itemsRes.data.counts || {});
+        noteCounts(itemsRes.data.counts);
         setXStatus(xRes.data);
         if (xRes.data.last_synced_at
             && xRes.data.last_synced_at !== baselineSynced) {
@@ -264,40 +295,15 @@ export default function ExternalImport() {
   };
 
   return (
-    <div style={{ marginTop: '32px' }}>
-      <h2 style={{
-        fontFamily: 'var(--serif)', fontWeight: 300, fontSize: '1.5rem',
-        color: 'var(--text-primary)', margin: '0 0 4px 0',
-      }}>
-        Import References
-      </h2>
-      <p style={helpStyle}>
-        Content you've saved elsewhere, made searchable next to your own
-        writing (Cmd+K → Semantic).
-        {(counts.community_archive || counts.twitter_bookmark || counts.web_clip || counts.document) ? (
-          <> Imported so far:{' '}
-            {[
-              counts.community_archive && `${counts.community_archive} archive tweets`,
-              counts.twitter_bookmark && `${counts.twitter_bookmark} bookmarks`,
-              counts.web_clip && `${counts.web_clip} clipped pages`,
-              counts.document && `${counts.document} uploaded documents`,
-            ].filter(Boolean).join(' · ')}.
-          </>
-        ) : null}
-      </p>
-      {(counts.community_archive || counts.twitter_bookmark || counts.web_clip || counts.document) ? (
-        <Link to="/references" style={{ textDecoration: 'none' }}>
-          <button style={{ ...ghostButtonStyle, marginBottom: '16px' }}>
-            View references
-          </button>
-        </Link>
-      ) : null}
-
+    <div>
       <div style={cardStyle}>
         <h3 style={titleStyle}>Community Archive</h3>
         <p style={helpStyle}>
-          Fetch tweets from the open Community Archive — any account that
-          donated its archive. Try your own handle or someone you follow.
+          Save someone's tweets from the open Community Archive, which holds
+          the tweets of every account that donated its archive. They are
+          saved as references. To bring in your own tweets as your writing,
+          use Import Tweets on the{' '}
+          <Link to="/import" style={{ color: 'var(--accent)' }}>Import page</Link>.
         </p>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           <input
@@ -348,9 +354,9 @@ export default function ExternalImport() {
         ) : xStatus && xStatus.configured ? (
           <>
             <p style={helpStyle}>
-              Connect your X account to pull in your bookmarks. X's API
-              serves roughly the 100 most recent; after that, new bookmarks
-              sync in nightly.
+              Connect your X account to save your X bookmarks here as
+              references. X's API serves roughly the 100 most recent; after
+              that, new bookmarks sync in nightly.
             </p>
             <a href={`${process.env.REACT_APP_BACKEND_URL}/api/external/twitter/connect`}>
               <button style={buttonStyle}>Connect X</button>
@@ -396,10 +402,24 @@ export default function ExternalImport() {
         )}
       </div>
 
+      <div id="pdf" style={{ ...cardStyle, scrollMarginTop: '72px' }}>
+        <h3 style={titleStyle}>A PDF by someone else</h3>
+        <p style={helpStyle}>
+          Save a PDF someone else wrote, such as a paper or a book, as a
+          reference: you can search it and listen to it chapter by chapter,
+          and it stays out of your profile. A PDF you wrote belongs on the{' '}
+          <Link to="/import" style={{ color: 'var(--accent)' }}>Import page</Link>.
+        </p>
+        <PdfReferenceUpload
+          onSaved={itemsChanged}
+          onAlreadySaved={(id) => onAlreadySaved && onAlreadySaved(null, { id })}
+        />
+      </div>
+
       {/* Rides the external-content opt-in (Account, shipped off): the
           clipper only makes sense once Loore searches references. */}
       {user && user.external_content_enabled && (
-      <div style={cardStyle}>
+      <div id="clipper" style={{ ...cardStyle, scrollMarginTop: '72px' }}>
         <h3 style={titleStyle}>Chrome clipper</h3>
         <p style={helpStyle}>
           Save any open tab into your references with one key press. The

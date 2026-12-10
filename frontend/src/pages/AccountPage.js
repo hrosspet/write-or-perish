@@ -986,10 +986,10 @@ export default function AccountPage() {
             Let Loore also search your saved external references (imported
             tweets, bookmarks and clipped web pages) during conversations,
             and quote what it finds. Your own archive is always searchable;
-            this switch only adds references. Import bookmarks or set up
+            this switch only adds references. Add bookmarks or set up
             the Chrome clipper on the{" "}
-            <Link to="/import" style={{ color: "var(--accent)" }}>
-              Import page
+            <Link to="/references#sources" style={{ color: "var(--accent)" }}>
+              References page
             </Link>. Experimental.
           </div>
         </div>

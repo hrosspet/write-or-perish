@@ -1,0 +1,120 @@
+// "Add from other sources" on the References page (on the Import page until
+// 2026-12-10, Peter: the Import page takes the person's own writing only).
+// Each card says what it saves is a reference and points own writing to the
+// Import page; the Chrome clipper keeps its gate (External references on);
+// new references from a background fetch reach the list on the page.
+jest.mock('../api', () => ({
+  __esModule: true,
+  default: { get: jest.fn(), post: jest.fn(), delete: jest.fn() },
+}));
+let mockUser = { id: 1 };
+jest.mock('../contexts/UserContext', () => ({ useUser: () => ({ user: mockUser }) }));
+jest.mock('../contexts/ToastContext', () => ({ useToast: () => ({ addToast: jest.fn() }) }));
+
+import React from 'react';
+import { render, screen, within, fireEvent, waitFor, act } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import api from '../api';
+import ExternalImport from './ExternalImport';
+
+let total = 0;
+beforeEach(() => {
+  mockUser = { id: 1 };
+  total = 0;
+  api.get.mockReset();
+  api.post.mockReset();
+  api.get.mockImplementation((path) => {
+    if (path === '/external/items') {
+      return Promise.resolve({ data: { items: [], counts: { community_archive: total } } });
+    }
+    if (path === '/external/tokens') return Promise.resolve({ data: { tokens: [] } });
+    return Promise.resolve({ data: { configured: true, connected: false } });
+  });
+  Element.prototype.scrollIntoView = jest.fn();
+});
+
+function renderSources(entry = '/references', props = {}) {
+  return render(
+    <MemoryRouter initialEntries={[entry]}>
+      <ExternalImport {...props} />
+    </MemoryRouter>,
+  );
+}
+
+const card = (title) => screen.getByRole('heading', { level: 3, name: title }).parentElement;
+
+test('the Community Archive saves someone\'s tweets as references; own tweets go to Import', async () => {
+  renderSources();
+  const ca = card('Community Archive');
+  expect(ca).toHaveTextContent(
+    "Save someone's tweets from the open Community Archive, which holds the tweets of every account "
+    + 'that donated its archive. They are saved as references. To bring in your own tweets as your '
+    + 'writing, use Import Tweets on the Import page.',
+  );
+  expect(within(ca).getByRole('link', { name: 'Import page' })).toHaveAttribute('href', '/import');
+  expect(await screen.findByRole('button', { name: 'Connect X' })).toBeInTheDocument();
+  // Nothing of the old Import page section: its title, counts, shortcut
+  expect(screen.queryByText('Import References')).toBeNull();
+  expect(screen.queryByText(/Cmd\+K/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'View references' })).toBeNull();
+});
+
+test('the X card says bookmarks are saved as references', async () => {
+  renderSources();
+  const x = await waitFor(() => card('X Bookmarks'));
+  expect(x).toHaveAttribute('id', 'x-bookmarks');
+  expect(await within(x).findByText(/save your X bookmarks here as\s+references/)).toBeInTheDocument();
+});
+
+test('a PDF by someone else has its own card; a PDF the person wrote goes to Import', () => {
+  renderSources();
+  const pdf = card('A PDF by someone else');
+  expect(pdf).toHaveAttribute('id', 'pdf');
+  expect(pdf).toHaveTextContent('A PDF you wrote belongs on the Import page.');
+  expect(within(pdf).getByRole('link', { name: 'Import page' })).toHaveAttribute('href', '/import');
+  expect(within(pdf).getByLabelText('Choose a PDF')).toHaveAttribute('accept', '.pdf,application/pdf');
+});
+
+test('the Chrome clipper shows only with External references on, as before', async () => {
+  const { unmount } = renderSources();
+  await screen.findByRole('button', { name: 'Connect X' });
+  expect(screen.queryByRole('heading', { name: 'Chrome clipper' })).toBeNull();
+  unmount();
+  mockUser = { id: 1, external_content_enabled: true };
+  renderSources();
+  expect(card('Chrome clipper')).toHaveAttribute('id', 'clipper');
+  expect(screen.getByRole('button', { name: 'Create token' })).toBeInTheDocument();
+});
+
+test('a link to a card scrolls to it', async () => {
+  renderSources('/references#x-bookmarks');
+  await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
+  expect(Element.prototype.scrollIntoView.mock.instances[0]).toHaveAttribute('id', 'x-bookmarks');
+});
+
+test('X connect coming back scrolls to the X card', async () => {
+  renderSources('/references?x_connect=ok');
+  await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
+  expect(Element.prototype.scrollIntoView.mock.instances[0]).toHaveAttribute('id', 'x-bookmarks');
+});
+
+test('tweets from a Community Archive fetch reach the list as they arrive', async () => {
+  jest.useFakeTimers();
+  const onItemsChanged = jest.fn();
+  api.post.mockResolvedValue({ data: { task_id: 't', status: 'pending' } });
+  renderSources('/references', { onItemsChanged });
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.change(screen.getByPlaceholderText('@username'), { target: { value: '@someone' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Fetch tweets' }));
+  expect(await screen.findByText(/The tweets appear in your references below/)).toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledWith('/external/community-archive/fetch', { username: '@someone' });
+
+  // No new tweets yet: nothing to show
+  await act(async () => { jest.advanceTimersByTime(5000); });
+  expect(onItemsChanged).not.toHaveBeenCalled();
+  // Twelve tweets arrived
+  total = 12;
+  await act(async () => { jest.advanceTimersByTime(5000); });
+  await waitFor(() => expect(onItemsChanged).toHaveBeenCalledTimes(1));
+  jest.useRealTimers();
+});

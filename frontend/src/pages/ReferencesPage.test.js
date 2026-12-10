@@ -1,7 +1,10 @@
 // The References page: its header names the Log beside it (RecordsHeader),
-// also while the cards load, and its empty state says what references
-// are and where they come from, with a link to the Import page. Under
-// the header, the "Paste a link" field (SaveLinkField), also when empty.
+// also while the cards load. Under it, what a reference is, with a link to
+// the Import page for the person's own writing (Peter, 2026-12-10), then
+// the "Paste a link" field (SaveLinkField), then "Add from other sources"
+// (ExternalImport, on the Import page until 2026-12-10): open when there
+// are no references yet or a link asks for one of its cards, closed
+// otherwise.
 jest.mock('../api', () => ({
   get: jest.fn(), post: jest.fn(), delete: jest.fn(), put: jest.fn(),
 }));
@@ -19,6 +22,16 @@ jest.mock('../components/Bubble', () => ({
 }));
 jest.mock('../components/ReferenceFooter', () => () => null);
 jest.mock('../components/DeleteConfirmDialog', () => () => null);
+// The sources are tested in ExternalImport.test.js; here they only have to
+// appear, and say when new references arrived.
+jest.mock('../components/ExternalImport', () => ({
+  __esModule: true,
+  default: ({ onItemsChanged }) => (
+    <div data-testid="sources">
+      <button type="button" onClick={onItemsChanged}>new references</button>
+    </div>
+  ),
+}));
 
 import React from 'react';
 import { render, screen, within, fireEvent, waitFor } from '@testing-library/react';
@@ -26,22 +39,38 @@ import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import api from '../api';
 import ReferencesPage from './ReferencesPage';
 
+let platformSpy;
 beforeEach(() => {
   mockUser = { id: 1, approved: true };
   api.get.mockReset();
   api.post.mockReset();
   mockToast.mockReset();
+  platformSpy = jest.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
 });
+afterEach(() => platformSpy.mockRestore());
 
-describe('the header and the empty page', () => {
-  function renderPage() {
-    return render(
-      <MemoryRouter initialEntries={['/references']}>
-        <ReferencesPage onSearchClick={jest.fn()} />
-      </MemoryRouter>,
-    );
-  }
+const INTRO = 'A reference is something written by someone else that you save here, such as a web page, '
+  + 'a tweet or a PDF. You can read and search it next to your own writing (⌘K), and it stays out '
+  + 'of your profile. For your own writing, use the Import page.';
 
+function listOf(items) {
+  api.get.mockImplementation((path) => (path === '/external/items'
+    ? Promise.resolve({ data: { items, has_more: false } })
+    : Promise.resolve({ data: { connected: false } })));
+}
+
+function renderPage(entry = '/references') {
+  return render(
+    <MemoryRouter initialEntries={[entry]}>
+      <ReferencesPage onSearchClick={jest.fn()} />
+    </MemoryRouter>,
+  );
+}
+
+const toggle = () => screen.getByRole('button', { name: 'Add from other sources' });
+const page7 = { id: 7, source: 'web_clip', content: 'A page', url: 'https://example.com/a' };
+
+describe('the header, what references are, and the sources', () => {
   test('the header shows while the references load', () => {
     api.get.mockReturnValue(new Promise(() => {}));
     renderPage();
@@ -60,37 +89,73 @@ describe('the header and the empty page', () => {
     console.error.mockRestore();
   });
 
-  test('with references: the cards under the header', async () => {
-    api.get.mockResolvedValue({ data: {
-      items: [{ id: 7, source: 'web_clip', content: 'A page', url: 'https://example.com/a' }],
-      has_more: false,
-    } });
+  test('with references: what a reference is, the cards, the sources closed', async () => {
+    listOf([page7]);
     renderPage();
     expect(await screen.findByTestId('card')).toHaveTextContent('7');
-    expect(screen.getByRole('heading', { level: 2, name: 'References' })).toBeInTheDocument();
-    expect(screen.queryByText(/References are what you save/)).toBeNull();
+    const intro = screen.getByTestId('references-intro');
+    expect(intro).toHaveTextContent(INTRO);
+    expect(within(intro).getByRole('link', { name: 'Import page' })).toHaveAttribute('href', '/import');
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('sources')).toBeNull();
+    fireEvent.click(toggle());
+    expect(toggle()).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('sources')).toBeInTheDocument();
+    fireEvent.click(toggle());
+    expect(screen.queryByTestId('sources')).toBeNull();
   });
 
-  test('empty: what references are and how to add them, with a link to Import', async () => {
-    api.get.mockResolvedValue({ data: { items: [], has_more: false } });
+  test('empty: what a reference is, and the sources open', async () => {
+    listOf([]);
     renderPage();
-    const text = await screen.findByText(/References are what you save from elsewhere/);
-    expect(text).toHaveTextContent(
-      'References are what you save from elsewhere: you can read and search them next to your own writing, '
-      + 'and they stay out of your profile. On the Import page you can add tweets from the Community Archive, '
-      + 'your X bookmarks and PDFs written by someone else.',
-    );
-    expect(within(text).getByRole('link', { name: 'Import page' })).toHaveAttribute('href', '/import');
+    expect(await screen.findByTestId('sources')).toBeInTheDocument();
+    expect(toggle()).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('references-intro')).toHaveTextContent(INTRO);
+    expect(screen.queryByTestId('card')).toBeNull();
   });
 
-  test('empty, with external references on: the Chrome clipper is named too', async () => {
-    mockUser = { id: 1, approved: true, external_content_enabled: true };
-    api.get.mockResolvedValue({ data: { items: [], has_more: false } });
+  test('the shortcut is the viewer\'s own: Ctrl+K off Apple systems', async () => {
+    platformSpy.mockReturnValue('Win32');
+    listOf([page7]);
     renderPage();
-    const text = await screen.findByText(/References are what you save from elsewhere/);
-    expect(text).toHaveTextContent(
-      'your X bookmarks and PDFs written by someone else, and set up the Chrome clipper for web pages.',
-    );
+    expect(await screen.findByTestId('references-intro'))
+      .toHaveTextContent('next to your own writing (Ctrl+K), and it stays out');
+  });
+
+  test('on a touch device without a keyboard the search icon is named', async () => {
+    const before = window.matchMedia;
+    window.matchMedia = jest.fn().mockReturnValue({ matches: true });
+    listOf([page7]);
+    renderPage();
+    expect(await screen.findByTestId('references-intro'))
+      .toHaveTextContent('next to your own writing (the search icon above), and it stays out');
+    window.matchMedia = before;
+  });
+
+  test.each([
+    '/references#x-bookmarks',
+    '/references#sources',
+    '/references#clipper',
+    '/references#pdf',
+    '/references?x_connect=ok',
+  ])('%s opens the sources, also with references', async (entry) => {
+    listOf([page7]);
+    renderPage(entry);
+    await screen.findByTestId('card');
+    expect(screen.getByTestId('sources')).toBeInTheDocument();
+    expect(toggle()).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  test('new references from a source come in above the list', async () => {
+    listOf([page7]);
+    renderPage('/references#sources');
+    await screen.findByTestId('card');
+    listOf([{ id: 8, source: 'community_archive', content: 'A tweet' }, page7]);
+    fireEvent.click(screen.getByRole('button', { name: 'new references' }));
+    await waitFor(() => expect(screen.getAllByTestId('card')).toHaveLength(2));
+    expect(screen.getAllByTestId('card')[0]).toHaveTextContent('8');
+    // Refreshed without the loading state: the sources stayed open
+    expect(screen.getByTestId('sources')).toBeInTheDocument();
   });
 });
 
@@ -106,12 +171,7 @@ describe('Save a link on the page', () => {
   }
 
   function show(entry = '/references', items = [old]) {
-    api.get.mockImplementation((path) => {
-      if (path === '/external/items') {
-        return Promise.resolve({ data: { items, has_more: false } });
-      }
-      return Promise.resolve({ data: { connected: false } });
-    });
+    listOf(items);
     return render(
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
@@ -129,14 +189,15 @@ describe('Save a link on the page', () => {
     Element.prototype.scrollIntoView = jest.fn();
   });
 
-  test('the field sits under the header, also with no references yet', async () => {
+  test('the field sits under what references are, the sources under it', async () => {
     show('/references', []);
     const input = await screen.findByRole('textbox', { name: 'Paste a link' });
     const nav = screen.getByRole('navigation', { name: 'Your records' });
-    // The header first, then the field, then what references are.
-    expect(nav.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const text = screen.getByText(/References are what you save from elsewhere/);
-    expect(input.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const intro = screen.getByTestId('references-intro');
+    // The header, what references are, the field, then the sources.
+    expect(nav.compareDocumentPosition(intro) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(intro.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(input.compareDocumentPosition(toggle()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   test('a saved link appears at the top of the list', async () => {
@@ -147,6 +208,16 @@ describe('Save a link on the page', () => {
     fireEvent.submit(screen.getByTestId('save-link'));
     await waitFor(() => expect(screen.getAllByTestId('card')[0]).toHaveTextContent('The new essay'));
     expect(screen.getAllByTestId('card')).toHaveLength(2);
+  });
+
+  test('a first save on an empty page keeps the sources open', async () => {
+    api.post.mockResolvedValue({ data: { created: true, id: 9, text_missing: false, item: fresh } });
+    show('/references', []);
+    await screen.findByTestId('sources');
+    fireEvent.change(field(), { target: { value: LINK } });
+    fireEvent.submit(screen.getByTestId('save-link'));
+    await waitFor(() => expect(screen.getAllByTestId('card')).toHaveLength(1));
+    expect(screen.getByTestId('sources')).toBeInTheDocument();
   });
 
   test('a link already in the list scrolls to its card', async () => {
