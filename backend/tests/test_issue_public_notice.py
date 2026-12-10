@@ -7,8 +7,6 @@ show the person's Loore username, and to file only after that is heard.
 """
 import os
 
-from backend.tasks.llm_completion import VOICE_TOOLS
-
 _PROMPTS = os.path.join(os.path.dirname(__file__), "..", "prompts")
 NOTICE = ("This issue will be public on GitHub and will show your Loore "
           "username. Check that the text has nothing private in it.")
@@ -20,6 +18,11 @@ def _read(name):
 
 
 def test_tool_description_requires_the_notice_before_filing():
+    # Imported here, not at collection: llm_completion loads the Celery app
+    # and every task module with it, and test files collected later import
+    # some of those modules afresh (conftest imports the Celery app once
+    # collection ends; backend/tests/module_guard.py).
+    from backend.tasks.llm_completion import VOICE_TOOLS
     tool = next(t for t in VOICE_TOOLS if t["name"] == "apply_github_issue")
     text = tool["description"]
     assert "public on GitHub" in text
