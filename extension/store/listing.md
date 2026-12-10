@@ -2,7 +2,7 @@
 
 Texts to paste into the developer dashboard. Each section names the
 dashboard field it belongs to. Everything here describes what the code in
-`extension/` does at version 0.2.0; if the code changes, change this file
+`extension/` does at version 0.3.0; if the code changes, change this file
 in the same commit.
 
 ## Store listing tab
@@ -38,10 +38,10 @@ What is saved
 - Text is capped at 100,000 characters per page.
 
 What is sent, and when
-Only when you press a shortcut or button, the extension sends the page's address, title, author and date (when the page gives them) and readable text, any text you selected, and for x.com posts the protected-account flag, to your Loore account at loore.org. The Options page's "Test connection" button sends one request to check the token. Nothing is sent to anyone else by the extension. It does not run on pages by itself, does not watch which pages you visit and keeps no history of them.
+Only when you press a shortcut or button, the extension sends the page's address, title, author and date (when the page gives them) and readable text, any text you selected, and for x.com posts the protected-account flag, to your Loore account at loore.org. The Options page's "Test connection" button sends one request to check the token, and connecting the extension sends one request that trades a one-time code for the token. Nothing is sent to anyone else by the extension. It does not run on pages by itself, does not watch which pages you visit and keeps no history of them.
 
 What you need
-A Loore account (https://loore.org). In Loore, turn on external references in your account settings, open Import, and under "Chrome clipper" create a token. Paste it into the extension's Options. The token can add a page to your account, replace a saved page's text with a longer copy of the same page, and read your username and the number of pages you have clipped. It cannot read your entries or the saved text. You can revoke it on the Import page at any time.
+A Loore account (https://loore.org). Click the extension's button and press "Connect to Loore": Loore opens in a new tab, where you sign in if needed, read what connecting does, and press Connect. The extension then has its own token; nothing is copied. (You can also create a token on Loore's Import page and paste it in the extension's Options, under Advanced.) The token can add a page to your account, replace a saved page's text with a longer copy of the same page, and read your username and the number of pages you have clipped. It cannot read your entries or the saved text. You can revoke it on the Import page at any time.
 
 Saved pages are references in Loore: searchable and quotable in your conversations, kept separate from what you write, and never part of your profile. Because they are searchable, Loore's AI reads them: your account's AI provider reads the start of each saved page every night to keep a topic digest, and reads in full the pages it finds and quotes in a conversation; an embeddings provider (OpenAI) indexes them for search. If your account's AI setting is None, none of this happens. Nothing is sold or used for advertising.
 ```
@@ -69,15 +69,15 @@ Save the web page in the current tab as a reference in the user's own Loore acco
   ```
 - `scripting`:
   ```
-  Used once per press, with the tab activeTab granted: chrome.scripting.executeScript injects the extension's own bundled page reader (Mozilla Readability and Turndown, both included in the package) to extract the page's main text as Markdown. No other use.
+  Two uses. (1) Once per press, with the tab activeTab granted: chrome.scripting.executeScript injects the extension's own bundled page reader (Mozilla Readability and Turndown, both included in the package) to extract the page's main text as Markdown. (2) When the user connects the extension to their Loore account: on Loore's own connect page (https://loore.org/clipper/connect), in the tab the extension opened for it, a small bundled script passes the page a one-time challenge and receives the one-time code the page gives after the user presses Connect. It runs on no other page. No other use.
   ```
 - `storage`:
   ```
-  chrome.storage.local keeps, on this device only, the user's Loore access token, the chosen Loore address and the result of the last save, so the popup can show it.
+  chrome.storage.local keeps, on this device only, the user's Loore access token, the chosen Loore address, the Loore username the extension connected as and the result of the last save, so the popup can show it. While the user connects the extension (at most 15 minutes), chrome.storage.session keeps a one-time secret in memory.
   ```
 - Host permission `https://loore.org/*`:
   ```
-  The extension sends the saved page to the user's Loore account at https://loore.org/api/external/clip, and checks the connection at /api/external/clip/status, with the user's token; the second is sent only when the user presses "Test connection" in Options. loore.org is the only address it contacts in a normal install.
+  The extension sends the saved page to the user's Loore account at https://loore.org/api/external/clip, and checks the connection at /api/external/clip/status, with the user's token; the second is sent only when the user presses "Test connection" in Options. To connect without copying a token, it opens Loore's page https://loore.org/clipper/connect, runs its connect script there (see scripting), and trades the one-time code for the token at /api/external/clipper/exchange. loore.org is the only address it contacts in a normal install. Its requests never carry the browser's Loore cookies.
   ```
 - Optional host permissions `https://staging.loore.org/*` and `http://localhost:3001/*`:
   ```
@@ -86,13 +86,13 @@ Save the web page in the current tab as a reference in the user's own Loore acco
 
 **Remote code:**
 ```
-No. All code is in the package, including the two bundled libraries (vendor/Readability.js, vendor/turndown.js, licences in vendor/LICENSES.md). The extension loads no script from any other origin and uses no eval. Its only network requests go to the user's Loore address: one that sends the saved page when the user presses a button, and one (the Options page's "Test connection" button) that checks the token; each receives a JSON answer. Redirects are refused.
+No. All code is in the package, including the two bundled libraries (vendor/Readability.js, vendor/turndown.js, licences in vendor/LICENSES.md). The extension loads no script from any other origin and uses no eval. Its only network requests go to the user's Loore address: one that sends the saved page when the user presses a button, one (the Options page's "Test connection" button) that checks the token, and, when the user connects the extension, one that trades a one-time code for the token; each receives a JSON answer. Redirects are refused.
 ```
 
 **Data usage: which data types are collected.** Tick, because the code sends them to Loore (the developer's server) when the user presses the button:
 - Website content (the page's readable text, title, author, date, any selected text, and for x.com posts the protected-account flag)
 - Web history (the address of the page that is saved; only for a page the user chose to save)
-- Authentication information (the user's Loore token, sent to Loore to authenticate the request)
+- Authentication information (the user's Loore token, sent to Loore to authenticate the request; when connecting, a one-time code and a one-time secret, sent once to Loore to obtain the token)
 
 Do not tick: personally identifiable information, health, financial and payment, personal communications, location, user activity (no clicks, keystrokes or scrolling are recorded). Note for Peter: Chrome's form lists these types with its own wording; if the wording differs from the above, match by meaning. A page the user saves could contain any of these (a web mail page, say); the extension does not look for them or treat them differently, so they are not ticked.
 
@@ -109,25 +109,24 @@ Things a reviewer may ask, with the true answer (checked against `backend/routes
   3. Conversations: the chat model the user picked (Anthropic or OpenAI) can search the saved pages and reads in full the ones it quotes.
   These are the uses that make a saved page searchable and quotable, which the single purpose states.
 - What can the token do? Add a page (`POST /api/external/clip`), replace a saved page's text with a longer capture of the same page (same request), and read the username and the count of clipped pages (`GET /api/external/clip/status`). It cannot read entries or the saved text.
-- Is anything sent without a press? No. The extension has no content script on any site and no background reading. Its Options page sends one request when the user presses "Test connection".
+- How does the extension get the token? The user presses "Connect to Loore" in the extension; it opens https://loore.org/clipper/connect, where the signed-in user reads what connecting does (including the AI providers above) and presses Connect. The page gives the extension a one-time code (valid two minutes, usable once), which the extension sends with a secret only it holds to `POST /api/external/clipper/exchange`; the answer holds the token. The token is never in a web address or on the page. Or the user creates a token on Loore's Import page and pastes it in Options.
+- Is anything sent without a press? No. The extension has no content script on any site and no background reading. Its Options page sends one request when the user presses "Test connection". Connecting sends one request, after the user has pressed Connect to Loore in the extension and Connect on Loore's page.
 - Does a human read it? Loore's operators commit not to decrypt user content except to meet a legal obligation or with the user's permission (Terms, section 4).
 
 **Privacy policy URL:** see "Privacy policy" below. As of this commit Loore has no public privacy-policy page: the Terms and privacy text is a dialog shown after sign-in (`frontend/src/components/TermsModal.js`). Peter needs a public URL before submitting, and the page must also carry Google's Limited Use statement, for example: "The use of information received from Loore Clipper adheres to the Chrome Web Store User Data Policy, including the Limited Use requirements."
 
 ## Test instructions tab
 
-The extension needs a Loore account, and a token only exists for an account with external references turned on. Give the reviewer a dedicated test account (never Peter's own):
+The extension needs a Loore account. Give the reviewer a dedicated test account (never Peter's own):
 
 ```
 The extension saves the current page to the user's Loore account, so it needs a Loore account.
 1. Sign in at https://loore.org with: <TEST ACCOUNT: Peter fills in — a sign-in route a reviewer can use without an email inbox>
-2. Account page -> turn on "External references".
-3. Import page -> under "Chrome clipper", click "Create token" and copy it.
-4. Click the extension's toolbar button -> Options -> paste the token -> "Test connection". It should say "Connected as <username>".
-5. Open any article, press Alt+Shift+K (or the toolbar button -> "Clip & keep"). The badge shows a check mark and the popup says "Saved page ...".
-6. The page now appears under References in Loore.
+2. Click the extension's toolbar button -> "Connect to Loore". A loore.org tab opens and names the account. Press "Turn on External references and connect" (or "Connect"). The page says "The Loore Clipper is connected" and the popup's buttons turn on.
+3. Open any article, press Alt+Shift+K (or the toolbar button -> "Clip & keep"). The badge shows a check mark and the popup says "Saved page ...".
+4. The page now appears under References in Loore, and the extension's token is listed on Loore's Import page as "Chrome clipper, connected <date>".
 ```
-Peter: Loore sign-in is by email link or Sign in with X; decide which route the reviewer gets, and check the Account setting name above against the live page before pasting.
+Peter: Loore sign-in is by email link or Sign in with X; decide which route the reviewer gets, and check the button names above against the live page before pasting.
 
 ## Privacy policy
 
@@ -135,7 +134,7 @@ Whether Loore's current text covers the clipper: **no.** The Terms dialog (secti
 
 Proposed paragraph for the privacy section of the Terms, and for the public page the store links to (a proposal only; the legal pages are Peter's):
 
-> **Chrome clipper.** If you use the Loore Clipper browser extension, then when you press its button or shortcut it sends the page you are on (its address, title, author and date when the page gives them, its readable text, any text you selected, and for x.com posts whether the author's account is protected) to your Loore account, together with a token you created on the Import page. The extension's Options page also sends one request to check the token when you press "Test connection". It does this only when you press, reads no other page and keeps no history of your browsing. A saved page is a reference in your account, shown only to you. Its text is encrypted at rest; its address, title and author name are stored unencrypted. Unless your account's AI setting is None, saved pages are used in these ways: an embeddings provider (OpenAI) indexes the text so it can be searched; each night the title and the first 280 characters of every saved page are sent to the AI provider of your account's model (OpenAI or Anthropic) to keep a topic digest; and in a conversation the chat model you chose (Anthropic or OpenAI) can search your saved pages and reads in full the ones it quotes. Saved pages are not sold, not used for advertising, and not used for anything else. The token can add a page to your account, replace a saved page's text with a longer copy of the same page, and read your username and the number of pages you have clipped; it can be revoked on the Import page. Uninstalling the extension stops everything it does; the references you saved stay in your account until you delete them.
+> **Chrome clipper.** If you use the Loore Clipper browser extension, then when you press its button or shortcut it sends the page you are on (its address, title, author and date when the page gives them, its readable text, any text you selected, and for x.com posts whether the author's account is protected) to your Loore account, together with the token Loore gave the extension when you connected it (or one you created on the Import page). The extension's Options page also sends one request to check the token when you press "Test connection". It does this only when you press, reads no other page and keeps no history of your browsing. A saved page is a reference in your account, shown only to you. Its text is encrypted at rest; its address, title and author name are stored unencrypted. Unless your account's AI setting is None, saved pages are used in these ways: an embeddings provider (OpenAI) indexes the text so it can be searched; each night the title and the first 280 characters of every saved page are sent to the AI provider of your account's model (OpenAI or Anthropic) to keep a topic digest; and in a conversation the chat model you chose (Anthropic or OpenAI) can search your saved pages and reads in full the ones it quotes. Saved pages are not sold, not used for advertising, and not used for anything else. The token can add a page to your account, replace a saved page's text with a longer copy of the same page, and read your username and the number of pages you have clipped; it can be revoked on the Import page. Uninstalling the extension stops everything it does; the references you saved stay in your account until you delete them.
 >
 > The use of information received from Loore Clipper adheres to the Chrome Web Store User Data Policy, including the Limited Use requirements.
 
