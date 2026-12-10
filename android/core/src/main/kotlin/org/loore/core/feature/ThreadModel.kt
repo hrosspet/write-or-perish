@@ -118,6 +118,19 @@ class ThreadModel(
         app.prefs.setBool(PrefKey.AUTO_GENERATE, on)
     }
 
+    /** Write tool calls waiting for the person's approval in this thread (2026-11-12). */
+    val approvals = ToolApprovalsModel(app.api, nodeId, scope).also { model ->
+        model.onApproved = { item ->
+            // What the call wrote shows where it lives.
+            if (item.isArtifactWrite) app.signals.postArtifactsChanged()
+            if (item.tool == "apply_todo_changes") app.signals.postTodoChanged()
+        }
+        // The reply's Actions taken (and what it changed) are new.
+        model.onGroupDone = { scope.launch { reload() } }
+    }
+
+    /** The approval dialog opens by itself on the page's first load only. */
+    private var firstLoadDone = false
     private var started = false
     private var awaitHandled = false
     private var loadJob: Job? = null
@@ -307,6 +320,8 @@ class ThreadModel(
             }
             setNode(fetched)
             _state.update { it.copy(pageError = null, loading = false) }
+            approvals.update(ToolApproval.list(fetched.pendingApprovals), autoOpen = !firstLoadDone)
+            firstLoadDone = true
             resumePendingIfNeeded()
         } catch (e: ApiError) {
             if (e.isCancelled) return
@@ -444,6 +459,7 @@ class ThreadModel(
         streamJob?.cancel()
         streamJob = null
         _state.update { it.copy(llmTaskNodeId = null) }
+        approvals.stop()
     }
 
     /** Completion, failure or cancellation of the tracked reply. */
@@ -470,6 +486,8 @@ class ThreadModel(
                     }
                     streamJob?.cancel()
                     streamJob = null
+                    // Its write tool calls were kept while it was written: ask now.
+                    scope.launch { approvals.refresh(autoOpen = true) }
                 } else {
                     openThread(completedId, null)
                 }

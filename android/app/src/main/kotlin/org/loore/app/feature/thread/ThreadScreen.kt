@@ -153,8 +153,8 @@ private fun ThreadContent(
     val user by app.user.collectAsState()
     val craftMode = app.capabilities.craftMode
     val autoGenerate by model.autoGenerate.collectAsState()
-    // Header, ancestors, then the focal card at this index.
-    val focalIndex = 1 + node.ancestors.size
+    // Header, ancestors and the approvals line, then the focal card at this index.
+    val focalIndex = 2 + node.ancestors.size
     LaunchedEffect(node.id) {
         if (scrolledToFocal || node.ancestors.isEmpty()) return@LaunchedEffect
         scrolledToFocal = true
@@ -178,6 +178,7 @@ private fun ThreadContent(
                 )
             }
         }
+        item(key = "approvals") { ToolApprovalsLine(model.approvals) }
         item(key = "focal") {
             Column(Modifier.widthIn(max = 760.dp)) {
                 HairlineDivider(Modifier.padding(top = if (node.ancestors.isEmpty()) 0.dp else 2.dp))
@@ -428,6 +429,7 @@ private fun ReplyRow(model: ThreadModel, row: ChildRow, openNode: (Int) -> Unit,
 @Composable
 private fun ThreadSheets(model: ThreadModel, app: AppState, models: SessionModels, state: ThreadModel.State) {
     val craftMode = app.capabilities.craftMode
+    ToolApprovalDialog(model.approvals, models.scope)
     state.replyTarget?.let { target ->
         NodeFormSheet(
             title = "Reply",
