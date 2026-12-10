@@ -193,6 +193,18 @@ None of this was checked on a device yet. The list for the first device run
 - Welcome (`state` helpers or `/welcome`), the prefill consent card on an X
   sign-in, Confirm email from a pasted link, Share (draft, publish, revoke)
   and the Commons with pull to refresh.
+- Rotation and tab switches: type in the Todo editor, an artifact's form,
+  the new-artifact form, Profile's editor, a prompt, Share's form, Account's
+  username and email fields, Delete my account's username, a poll answer and
+  the Log's search; rotate the phone, switch dark mode, change the font size,
+  and switch tabs and back: the text is still there.
+- Markdown: a bare `https://loore.org/node/<id>` link shows the node's
+  title; an image under `/media/` loads; an outside image shows "Image from
+  <host>" and loads only when tapped; a code block's Copy; selecting across
+  two paragraphs and copying.
+- A reference card in a reply (owner): ⊕/⊖, Mark as read, Twitter ↗ marks
+  it read, the card opens the reference page; on a gleaning's pick the
+  verdict pair opening into two and the bookmark.
 - Later milestones add the recording, Voice and lock-screen items (§7).
 
 ## Fonts
