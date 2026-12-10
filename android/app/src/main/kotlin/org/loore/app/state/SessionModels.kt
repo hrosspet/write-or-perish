@@ -51,6 +51,9 @@ class SessionModels(val app: AppState) {
     /** Server-sent events (a reply being written). */
     val sse = SseClient(app.api)
 
+    /** The models, fetched once per session (the pickers). */
+    val modelCatalog = org.loore.core.feature.ModelCatalog(app.api)
+
     /** The model of the thread page at [index] of [tab]'s stack: one per page, kept while the page is on the stack. */
     fun thread(tab: AppTab, index: Int, route: AppRoute.Thread): ThreadModel = threads.getOrPut("${tab.name}/$index/${route.id}") {
         ThreadModel(route.id, route.awaitLLM, app, prefetch, scope, sse)

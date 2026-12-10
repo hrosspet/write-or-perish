@@ -182,7 +182,7 @@ private fun ThreadContent(
             Column(Modifier.widthIn(max = 760.dp)) {
                 HairlineDivider(Modifier.padding(top = if (node.ancestors.isEmpty()) 0.dp else 2.dp))
                 FocalSection(model, node, state, onLink)
-                ReplyActions(model, state, craftMode, autoGenerate)
+                ReplyActions(model, models, node, state, craftMode, autoGenerate)
                 ThreadLengthNotice(model)
                 if (user != null && !model.isLLMPending) {
                     val key = models.pageFormKey(page.tab, page.index, node.id, "inline/$craftMode")
@@ -346,15 +346,30 @@ private fun PendingReply(model: ThreadModel, state: ThreadModel.State) {
 
 /** The AI reply row: LLM Response for its owner, or what the pending reply is doing. */
 @Composable
-private fun ReplyActions(model: ThreadModel, state: ThreadModel.State, craftMode: Boolean, autoGenerate: Boolean) {
+private fun ReplyActions(
+    model: ThreadModel,
+    models: SessionModels,
+    node: NodeDetail,
+    state: ThreadModel.State,
+    craftMode: Boolean,
+    autoGenerate: Boolean,
+) {
     val c = Loore.colors
     Row(Modifier.padding(start = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         when {
             model.isLLMPending -> Text("Generating…", style = LooreType.sans(13.6f), color = c.textMuted)
             state.llmRequesting -> Text("Waiting for AI…", style = LooreType.sans(13.6f), color = c.textMuted)
-            model.showCraftBar(craftMode, autoGenerate) ->
+            model.showCraftBar(craftMode, autoGenerate) -> {
                 LooreButton("LLM Response", model::llmResponsePressed, kind = ButtonKind.PRIMARY,
                     modifier = Modifier.testTag("thread.llmResponse"))
+                ModelPickerButton(
+                    catalog = models.modelCatalog,
+                    nodeId = node.id,
+                    selected = state.selectedModel,
+                    onSuggested = model::modelSuggested,
+                    onPick = model::modelPicked,
+                )
+            }
         }
     }
 }
