@@ -160,14 +160,39 @@ def state(user, now=None):
     return "ended"
 
 
+def free_run_used(user):
+    """The account had its free run another way: a subscription's trial
+    (used, or one that ran), an alpha tester's free month, or a paid
+    subscription. One free run per account (#849): such an account is not
+    offered a period that has not started, and its Checkout gives no
+    trial after a period it started (utils/stripe_billing)."""
+    return bool(getattr(user, "subscription_trial_used", False)
+                or getattr(user, "subscription_trial_start", None) is not None
+                or getattr(user, "is_alpha_tester", False)
+                or getattr(user, "subscription_ever_paid", False))
+
+
 def applies(user):
     """The period is what lets *user* in, so the clients show it and the
     server holds the account before its start: payments on, a period
-    offered whose offer holds, and no access of the account's own."""
+    offered whose offer holds, no access of the account's own, and, for a
+    period not started, no free run used another way (free_run_used)."""
     from backend.utils.subscriptions import payments_enabled
     if user is None or not payments_enabled():
         return False
-    return state(user) is not None and not own_access(user)
+    st = state(user)
+    if st is None or own_access(user):
+        return False
+    return not (st == "not_started" and free_run_used(user))
+
+
+def used_elsewhere(user):
+    """A period not started, which free_run_used keeps from starting (the
+    start route says so with its own code)."""
+    from backend.utils.subscriptions import payments_enabled
+    return bool(user is not None and payments_enabled()
+                and state(user) == "not_started" and not own_access(user)
+                and free_run_used(user))
 
 
 def before_start(user):
@@ -192,7 +217,11 @@ def start(user, now=None):
     """The dialog's Start: the period runs from now for its days. Once
     (a second press changes nothing). The trial's ceiling starts counting
     now (utils/spend.trial_ceiling_start), so a block an earlier ceiling
-    left is reconciled at once. Commits. Returns True when started now."""
+    left is reconciled at once. Never for an account whose free run was
+    used another way (free_run_used). Commits. Returns True when started
+    now."""
+    if free_run_used(user):
+        return False
     now = now or _now()
     started = User.query.filter(
         User.id == user.id,
@@ -455,20 +484,31 @@ def _question_reply(refl, replies):
     return None
 
 
-def reflection_usage(user, refl=None, rows=None, exclude_id=None):
+def _own_writes(rows, user):
+    """The person's own writes among *rows* (deleted ones included), in
+    the order they were made."""
+    return sorted(
+        (r for r in rows if r.node_type == "user" and r.origin is None
+         and (r.human_owner_id or r.user_id) == user.id),
+        key=lambda r: (r.created_at or datetime.min, r.id))
+
+
+def reflection_usage(user, refl=None, rows=None, exclude_id=None,
+                     before_id=None):
     """Usage of *user*'s first reflection, or None without one. Ids, times,
     statuses and durations; the replies' text only to find the question
     (_question_reply). Deleted writes count: they were made. *exclude_id*:
-    a reply left out (the one whose own run is being asked about)."""
+    a reply left out (the one whose own run is being asked about).
+    *before_id*: the usage as it stood before that node was made (ids grow
+    with time)."""
     refl = refl or first_reflection(user)
     if refl is None:
         return None
     if rows is None:
         rows = _thread_rows(refl.root_id)
-    writes = sorted(
-        (r for r in rows if r.node_type == "user" and r.origin is None
-         and (r.human_owner_id or r.user_id) == user.id),
-        key=lambda r: (r.created_at or datetime.min, r.id))
+    if before_id is not None:
+        rows = [r for r in rows if r.id < before_id]
+    writes = _own_writes(rows, user)
     replies = [r for r in rows if r.node_type == "llm"
                and r.human_owner_id == user.id and r.id != exclude_id]
     asked = _question_reply(refl, replies)
@@ -499,26 +539,37 @@ def note_limit_reached(user, refl, usage):
 
 def reply_allowed(user, parent_id, reply_id=None):
     """A reply of Loore's asked for in *user*'s first reflection, before
-    the start (utils/subscriptions.ai_replies_allowed with the thread):
-    under the root (the first message, when it is written at the press),
-    or under one of the person's writes, with at most one live reply per
-    write (a reply that failed may be asked for again; *reply_id*, the
-    reply itself when it exists already, as when its task starts, is not
-    counted). The reply to the last turn is the one that closes the
+    the start (utils/subscriptions.ai_replies_allowed with the thread).
+    Replies before the start are limited to the person's own turns: only
+    under the root (the first message, when it is written at the press)
+    or under one of the person's own writes in the thread, at most one
+    live reply under each (a reply that failed may be asked for again;
+    *reply_id*, the reply itself when it exists already, as when its task
+    starts, is not counted), and none under a write made once the limit
+    was reached. The reply to the last turn is the one that closes the
     reflection."""
     refl = first_reflection(user)
     if refl is None or not in_thread(refl, parent_id):
         return False
     parent_id = int(parent_id)
     rows = _thread_rows(refl.root_id)
+
+    def live_reply_under(pid):
+        return any(r.parent_id == pid and r.node_type == "llm"
+                   and r.llm_task_status not in _FAILED
+                   and r.id != reply_id for r in rows)
     if parent_id == refl.root_id:
-        return not any(r.parent_id == refl.root_id and r.node_type == "llm"
-                       and r.llm_task_status not in _FAILED
-                       and r.id != reply_id for r in rows)
-    usage = reflection_usage(user, refl, rows=rows, exclude_id=reply_id)
-    if usage is None or usage.replies_open >= usage.writes:
+        return not live_reply_under(parent_id)
+    if parent_id not in {w.id for w in _own_writes(rows, user)}:
         return False
-    note_limit_reached(user, refl, usage)
+    if live_reply_under(parent_id):
+        return False
+    before = reflection_usage(user, refl, rows=rows, exclude_id=reply_id,
+                              before_id=parent_id)
+    if before is None or before.reached:
+        return False
+    note_limit_reached(user, refl, reflection_usage(
+        user, refl, rows=rows, exclude_id=reply_id))
     return True
 
 

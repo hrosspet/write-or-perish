@@ -3356,9 +3356,8 @@ def test_the_period_ends_with_the_subscribe_gate_and_no_second_trial(app):
     params = checkout_session_params(_user("mara"), "standard", "price_x",
                                      app.config)
     assert "trial_period_days" not in params["subscription_data"]
-    # Ended, the account is in the subscribe gate's state "none".
     r = _start(app)
-    assert r.status_code == 402 and r.get_json()["error"] == "no_subscription"
+    assert r.status_code == 409 and r.get_json()["code"] == "free_period_ended"
     assert _background() == (False, False)
 
 
@@ -3582,6 +3581,105 @@ def test_the_founder_sees_each_persons_period_and_the_funnel(app):
     # Times and counts only: nothing of the reflection.
     assert set(row["free_period"]) == {"state", "days", "started_at",
                                        "ends_at"}
+
+
+def test_replies_before_the_start_are_limited_to_the_persons_own_turns(app):
+    """Before the start a reply is asked for only under the reflection's
+    root or one of the person's own writes in it, one live reply under
+    each, and none under a write made once the limit was reached."""
+    from backend.utils import free_period as fp
+    from backend.utils.subscriptions import ai_replies_allowed
+    _root, asked = _reflection_at_question(app)
+    opened = CohortInvitation.query.first()
+    root, opening = opened.reflection_node_id, opened.reflection_reply_node_id
+    mara = _user("mara")
+
+    def allowed(parent, reply_id=None):
+        return ai_replies_allowed(_user("mara"), parent_id=parent,
+                                  reply_id=reply_id)
+    # Under Loore's own replies (the opening, the question, a closing):
+    # never, whatever else waits for a reply.
+    w = _write(app, parent_id=asked).get_json()["id"]
+    for target in (opening, asked):
+        assert not allowed(target), target
+    # Under the root: only while it holds no live reply (the first message
+    # is there).
+    assert not allowed(root)
+    # Under her own write: once; a failed one may be asked for again.
+    assert allowed(w)
+    failed = _ai_reply(w, "", status="failed")
+    assert allowed(w)
+    live = _ai_reply(w, "An answer.")
+    assert not allowed(w)
+    # Its own run (the task's check) does not count itself.
+    assert allowed(w, reply_id=live)
+    assert failed
+    # Not in her thread, or not hers: never.
+    assert not allowed(999999)
+    ben = _user("ben")
+    ben.plan = "free"
+    _db.session.commit()
+    assert not ai_replies_allowed(_user("ben"), parent_id=w)
+    # The limit: turns 2-6, then a write made after it (as a recording
+    # under way when it was reached would leave) gets no reply.
+    tip = _turns(app, live, 5)
+    usage = fp.reflection_usage(_user("mara"))
+    assert usage.turns == 6 and usage.reached
+    late = Node(user_id=mara.id, human_owner_id=mara.id, parent_id=tip,
+                node_type="user", privacy_level="private", ai_usage="chat")
+    late.set_content("after the limit")
+    _db.session.add(late)
+    _db.session.commit()
+    assert not allowed(late.id)
+    # The sixth turn's own reply (it closes the reflection) was allowed
+    # before it existed.
+    sixth = _db.session.get(Node, tip).parent_id
+    assert allowed(sixth, reply_id=tip)
+
+
+def test_one_free_run_per_account(app):
+    """An account that had a subscription's trial (or an alpha tester's
+    month, or a payment) is not offered free days to start, and an
+    account that started its free days gets no card trial after them."""
+    from backend.utils import free_period as fp
+    for used in ({"subscription_trial_used": True},
+                 {"subscription_trial_start": datetime.utcnow()},
+                 {"subscription_ever_paid": True},
+                 {"alpha_free_granted_at": datetime.utcnow()}):
+        _db.session.rollback()
+        mara = _user("mara")
+        if mara is None:
+            _not_started(app)
+            mara = _user("mara")
+        for key in ("subscription_trial_used", "subscription_trial_start",
+                    "subscription_ever_paid", "alpha_free_granted_at"):
+            setattr(mara, key, False if key.endswith(("_used", "_paid"))
+                    else None)
+        for key, value in used.items():
+            setattr(mara, key, value)
+        _db.session.commit()
+        ch.forget_cohort_cache()
+        r = _start(app)
+        assert r.status_code == 409, used
+        assert r.get_json()["code"] == "free_period_used", used
+        assert not fp.start(_user("mara"))
+        assert _fp(app) is None, used
+        assert _user("mara").free_period_started_at is None
+    # The other way round: free days started, then no card trial.
+    mara = _user("mara")
+    for key in ("subscription_trial_used", "subscription_ever_paid"):
+        setattr(mara, key, False)
+    mara.subscription_trial_start = None
+    mara.alpha_free_granted_at = None
+    _db.session.commit()
+    ch.forget_cohort_cache()
+    assert _start(app).status_code == 200
+    from backend.utils.stripe_billing import checkout_session_params
+    app.config["SUBSCRIPTION_TRIAL_DAYS"] = 14
+    params = checkout_session_params(_user("mara"), "standard", "price_x",
+                                     app.config)
+    assert "trial_period_days" not in params["subscription_data"]
+    assert "trial_end" not in params["subscription_data"]
 
 
 def test_the_reflections_prompt_says_what_the_period_costs(app):

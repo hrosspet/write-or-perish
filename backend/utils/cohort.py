@@ -377,7 +377,11 @@ def free_cap_message(user):
 # The routes an account reaches before it has accepted its invitation,
 # whatever its subscription or approval (the subscription gate and the
 # approval gate ask these while COHORT_V1 is on).
-_OPEN_EXACT = {("POST", "/api/cohort/claim"), ("GET", "/api/cohort/me")}
+_OPEN_EXACT = {("POST", "/api/cohort/claim"), ("GET", "/api/cohort/me"),
+               # The free period's own routes (#849): they answer for
+               # themselves (a period ended, or none to start).
+               ("GET", "/api/free-period"),
+               ("POST", "/api/free-period/start")}
 _PUBLIC_PREFIXES = ("/api/invitation/",)
 
 

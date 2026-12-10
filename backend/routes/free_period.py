@@ -15,6 +15,8 @@ from backend.utils import free_period as fp
 free_period_bp = Blueprint("free_period_bp", __name__)
 
 NONE_MESSAGE = "This account has no free period to start."
+USED_MESSAGE = ("This account has had its free days already, so there is "
+                "no free period to start.")
 
 
 @free_period_bp.before_request
@@ -72,11 +74,18 @@ def start_free_period():
     period as it is (``started`` false). 409 ``free_period_none`` for an
     account the period does not apply to (no period offered, its
     invitation closed or declined, access of its own, payments off), 409
-    ``free_period_ended`` once it has ended. A JSON body, so another site
+    ``free_period_used`` for one that had its free run another way (one
+    per account: a subscription's trial, an alpha tester's month, a
+    payment), 409 ``free_period_ended`` once it has ended. A JSON body, so
+    another site
     can't make a signed-in browser send it."""
     if not request.is_json:
         return jsonify({"error": "JSON body required"}), 400
     user = current_user._get_current_object()
+    if fp.used_elsewhere(user):
+        # One free run per account (fp.free_run_used).
+        return jsonify({"error": USED_MESSAGE,
+                        "code": "free_period_used"}), 409
     if not fp.applies(user):
         return jsonify({"error": NONE_MESSAGE,
                         "code": "free_period_none"}), 409
