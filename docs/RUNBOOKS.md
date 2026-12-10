@@ -1000,11 +1000,14 @@ The web app's packages are looked up in two groups:
   `optionalDependencies`) through the lock's dependency graph, resolved
   the way Node resolves them (a copy nested under a package before the top
   one), without `react-scripts` and what only it brings in. A package that
-  both an app dependency and `react-scripts` use counts as shipping. Its
-  findings are emailed exactly like the Python ones; each names the app
-  dependency it ships with. Test libraries listed in `dependencies`
-  (`@testing-library/*`) count here too, although they do not reach the
-  built app.
+  both an app dependency and `react-scripts` use counts as shipping. So do
+  `webpack`, `@babel/runtime` and `regenerator-runtime`, in every installed
+  copy: the build writes their code into every bundle (`ALWAYS_SHIPPED`
+  in `backend/utils/npm_lock.py`); an advisory that matters only while
+  building one of them emails too. This group's findings are emailed
+  exactly like the Python ones; each names the app dependency it ships
+  with. Test libraries listed in `dependencies` (`@testing-library/*`)
+  count here too, although they do not reach the built app.
 - **Build tooling**: everything else in the lock: `react-scripts` and its
   tree (compiler, bundler, test runner, dev server) and anything only
   `devDependencies` bring in. Its advisories matter only while the app is

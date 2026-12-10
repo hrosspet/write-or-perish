@@ -531,6 +531,8 @@ def _web_update_lines(finding):
     lines = []
     if finding.via:
         lines.append(f"It ships with the app's dependency {finding.via}.")
+    elif finding.name in npm_lock.ALWAYS_SHIPPED:
+        lines.append("The build tool writes its code into every bundle.")
     if _new_major(finding):
         lines.append(f"The fix ({fixed}) is a new major release, which npm "
                      f"update does not reach: update "
@@ -771,9 +773,15 @@ def _section(part, findings, current, previous, reminder,
     else:
         paragraphs = [f"{title}, {checked}: no published advisories."]
     gone = previous - current
-    if gone:
+    # Still found, but its package now counts as build tooling.
+    moved = gone & finding_keys(part.build_hits, part.ecosystem)
+    if gone - moved:
         paragraphs.append("No longer found since the last email:\n"
-                          + "\n".join(_gone_lines(gone)))
+                          + "\n".join(_gone_lines(gone - moved)))
+    if moved:
+        paragraphs.append("Still found, but now counted as build tooling, "
+                          "which sends no email:\n"
+                          + "\n".join(_gone_lines(moved)))
     return paragraphs
 
 

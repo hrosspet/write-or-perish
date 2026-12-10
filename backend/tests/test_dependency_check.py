@@ -816,6 +816,37 @@ def test_the_real_web_lock_is_read():
     # revisited.
     assert "react-scripts" in build and "react-scripts" not in shipped
     assert len(build) > len(shipped) > 20
+    # What the build tool writes into every bundle counts as shipping, in
+    # every installed copy.
+    present = [name for name in npm_lock.ALWAYS_SHIPPED
+               if name in shipped | build]
+    assert present
+    for name in present:
+        assert name in shipped and name not in build, name
+
+
+def test_what_the_build_tool_writes_into_every_bundle_ships():
+    lock = {"lockfileVersion": 3, "packages": {
+        "": {},
+        "node_modules/react-scripts": _pkg("5.0.1", dependencies={
+            "webpack": "^5", "@babel/core": "^7"}),
+        "node_modules/webpack": _pkg("5.90.0", dependencies={
+            "terser": "^5"}),
+        "node_modules/terser": _pkg("5.30.0"),
+        "node_modules/@babel/core": _pkg("7.24.0", dependencies={
+            "@babel/runtime": "^7"}),
+        "node_modules/@babel/core/node_modules/@babel/runtime": _pkg(
+            "7.20.0"),
+        "node_modules/regenerator-runtime": _pkg("0.14.1", dev=True),
+    }}
+    web = npm_lock.parse({"dependencies": {"react-scripts": "5.0.1"}}, lock)
+    assert web.shipped == [("@babel/runtime", "7.20.0"),
+                           ("regenerator-runtime", "0.14.1"),
+                           ("webpack", "5.90.0")]
+    # Only those packages, not what they bring in.
+    assert web.build == [("@babel/core", "7.24.0"),
+                         ("react-scripts", "5.0.1"), ("terser", "5.30.0")]
+    assert ("webpack", "5.90.0") not in web.via
 
 
 @pytest.mark.parametrize("change,message", [
@@ -1058,6 +1089,48 @@ def test_the_build_tooling_line_goes_with_an_email_sent_for_another_reason(
         assert name not in body
     # Details are read for the Python finding only.
     assert len(osv.gets) == 1
+
+
+def test_a_finding_in_what_the_build_tool_writes_into_bundles_is_emailed(
+        lock):
+    web_lock = json.loads(lock["web_lock_path"].read_text())
+    web_lock["packages"]["node_modules/react-scripts"]["dependencies"][
+        "webpack"] = "^5.0.0"
+    web_lock["packages"]["node_modules/webpack"] = _pkg("5.90.0")
+    lock["web_lock_path"].write_text(json.dumps(web_lock))
+    osv = FakeOSV(npm={("webpack", "5.90.0"): ["GHSA-test-0205"]},
+                  records={"GHSA-test-0205": _npm_record(
+                      "GHSA-test-0205", "webpack", "5.94.0")})
+    send = MagicMock()
+    result = run(lock, osv, send, 1000)
+    assert result["emailed"] == "findings"
+    assert result["web"]["findings"] == 1
+    body = "\n\n".join(send.call_args.kwargs["paragraphs"])
+    assert ("webpack 5.90.0 (new since the last email)\n"
+            "- GHSA-test-0205: A web problem. Fixed in 5.94.0. "
+            "https://osv.dev/vulnerability/GHSA-test-0205\n"
+            "The build tool writes its code into every bundle.\n"
+            "Update it at once: cd frontend && npm update --legacy-peer-deps "
+            "webpack") in body
+
+
+def test_a_finding_whose_package_moves_to_the_build_tooling_is_not_gone(
+        lock):
+    osv = FakeOSV(npm={("util-x", "1.5.0"): ["GHSA-test-0202"]},
+                  records=WEB_RECORDS)
+    send = MagicMock()
+    run(lock, osv, send, 1000)
+    # The app no longer depends on app-lib: its tree is build tooling now,
+    # and the same advisory is still found there.
+    package = dict(PACKAGE_JSON, dependencies={"react-scripts": "5.0.1",
+                                               "shared-dep": "^2.0.0"},
+                   devDependencies={"app-lib": "^1.0.0"})
+    lock["web_package_path"].write_text(json.dumps(package))
+    assert run(lock, osv, send, 1000 + DAY)["emailed"] == "cleared"
+    body = "\n\n".join(send.call_args.kwargs["paragraphs"])
+    assert "No longer found" not in body
+    assert ("Still found, but now counted as build tooling, which sends no "
+            "email:\n- util-x@1.5.0 GHSA-test-0202") in body
 
 
 # --- a stored state from before the web part ----------------------------------

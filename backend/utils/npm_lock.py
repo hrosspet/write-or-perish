@@ -9,7 +9,8 @@ dependency check (backend/utils/dependency_check.py).
   dependency is resolved the way Node resolves it: from the folder of the
   package that needs it, through each enclosing ``node_modules`` folder up
   to the top one. A package reachable both from an app dependency and from
-  the build tool ships.
+  the build tool ships. So does every installed copy of a package the
+  build tool writes into every bundle (ALWAYS_SHIPPED), wherever it is.
 - Build tooling: every other package of the lock (the build tool's tree,
   devDependencies, entries marked ``dev``).
 - Left out: entries that are not registry packages: the root (the app
@@ -34,6 +35,13 @@ WEB_LOCK = REPO_DIR / "frontend" / "package-lock.json"
 # server; none of its own code ships to browsers. A package it shares
 # with an app dependency still counts as shipping.
 BUILD_TOOL_ROOTS = ("react-scripts",)
+# HEURISTIC: packages always counted as shipping, by name, although only
+# the build tool brings them in: it writes their code into every bundle
+# (the bundler's module loader and runtime, the compiler's helpers and
+# the generator runtime). Only these packages ship, not their own
+# dependencies. The cost: an advisory that matters only while building
+# one of them emails too.
+ALWAYS_SHIPPED = ("webpack", "@babel/runtime", "regenerator-runtime")
 # The app's own dependencies, the starting points of what ships.
 APP_DEPENDENCY_FIELDS = ("dependencies", "optionalDependencies")
 # The edges followed from a package. Peer dependencies are installed by
@@ -160,6 +168,8 @@ def parse(package, lock):
         if path in shipped_paths:
             shipped.add(pair)
             via.setdefault(pair, shipped_paths[path])
+        elif pair[0] in ALWAYS_SHIPPED:
+            shipped.add(pair)
     return WebLock(shipped=sorted(shipped),
                    build=sorted(everything - shipped),
                    direct=frozenset(app), via=via)
