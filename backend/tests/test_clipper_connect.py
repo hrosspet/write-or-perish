@@ -380,7 +380,7 @@ def test_codes_per_account_are_limited(app, client):
 
 def test_exchanges_per_client_are_limited(app, client):
     _approve()
-    assert connect.EXCHANGE_LIMITS == ((15 * 60, 10), (24 * 3600, 30))
+    assert connect.EXCHANGE_LIMITS == ((15 * 60, 60), (24 * 3600, 200))
     code = _code(client)
     for _ in range(connect.EXCHANGE_LIMITS[0][1]):
         _refused(_no_session(app, "post", EXCHANGE, json={}))

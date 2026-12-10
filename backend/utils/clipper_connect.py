@@ -53,10 +53,13 @@ CODE_SECONDS = 120
 # Codes one account may ask for: 10 an hour. One person connects one
 # browser, perhaps again after a failure or in a second browser.
 CONNECT_LIMITS = ((3600, 10),)
-# Exchanges one client (network address, an IPv6 /64) may try: 10 in 15
-# minutes, 30 a day. A code has 256 random bits, so guessing is hopeless
-# anyway; the limit keeps a script from making the server do the work.
-EXCHANGE_LIMITS = ((15 * 60, 10), (24 * 3600, 30))
+# Exchanges one client (network address, an IPv6 /64) may try: 60 in 15
+# minutes, 200 a day, the numbers a client gets for sign-in emails
+# (send_limits.CLIENT_PER_15_MIN, CLIENT_PER_DAY) for the same reason: a
+# workshop on one network connects its browsers together. A code has 256
+# random bits, so guessing is hopeless at any rate; the limit only keeps a
+# script from making the server do the work.
+EXCHANGE_LIMITS = ((15 * 60, 60), (24 * 3600, 200))
 
 # The name the token gets in the Import page's list.
 TOKEN_NAME = "Chrome clipper, connected {date}"
