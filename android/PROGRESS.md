@@ -132,6 +132,10 @@ wrapper jar; backups leave the web views' store out.
   the limit with "Start a new thread").
 - **The Log's menu** (Rename thread, Delete thread) and **Search** (debounce,
   Semantic / Keyword for admins, dates, "Show more", "Search needs AI").
+- **Tool approvals:** "N changes wait for your approval · Review" and
+  "Approve changes?" (opens by itself after the first load and after a reply
+  finishes; Reject / Approve per call; Later decides nothing). The artifact
+  diff shows every line; the iPhone folds unchanged runs (LineDiff, M8).
 
 ## M4 — Home (built, Text path)
 
@@ -217,8 +221,8 @@ wrapper jar; backups leave the web views' store out.
   from the writing form (the picker and the copy to cache want a phone to
   check), recovered recordings in a draft, Sign in with X, Connect X,
   Disconnect X and the other cookie web views (§3.5).
-- **CI-verifiable, not built yet (M3):** tool approvals (the dialog and the
-  approvals line), proposals (parser and card), the complete markdown
+- **CI-verifiable, not built yet (M3):** proposals (parser and card), the
+  complete markdown
   (quote cards with `resolve-quotes`, node titles, images, the autolink
   scanner, checklist toggles from the rendered text, selection across
   paragraphs), the focal card's "Actions taken" and the system prompt's
