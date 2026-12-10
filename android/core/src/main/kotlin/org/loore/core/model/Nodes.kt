@@ -24,6 +24,8 @@ data class SystemPromptFields(
     val externalContentGuidance: String? = null,
     /** `context_artifacts.prompt`: the node carries a prompt, so an edit asks "Edit prompt for this thread only?". */
     val hasPromptArtifact: Boolean = false,
+    /** `context_artifacts` as sent: the texts behind `{user_*}` placeholders. */
+    val contextArtifacts: JsonObject? = null,
 ) {
     companion object {
         fun from(o: JsonObject): SystemPromptFields {
@@ -38,6 +40,7 @@ data class SystemPromptFields(
                 shareGuidance = context?.obj("share_guidance")?.string("content"),
                 externalContentGuidance = context?.obj("external_content_guidance")?.string("content"),
                 hasPromptArtifact = context?.obj("prompt") != null,
+                contextArtifacts = context,
             )
         }
     }

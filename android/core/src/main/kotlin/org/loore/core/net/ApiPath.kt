@@ -113,6 +113,7 @@ object ApiPath {
     fun externalItem(id: Int) = "/api/external/items/$id"
     fun externalItemRead(id: Int) = "/api/external/items/$id/read"
     fun externalItemFeedback(id: Int) = "/api/external/items/$id/feedback"
+    fun externalItemSave(id: Int) = "/api/external/items/$id/save"
 
     // Proposals
     const val TODO_APPLY_DRAFT = "/api/todo/apply-draft"

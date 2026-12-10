@@ -51,6 +51,13 @@ data class QuotedExternal(
     val recommendationKind: String? = null,
     val introVerdict: String? = null,
     val saved: Boolean? = null,
+    /** The reference's owner: only they get its actions and its page. */
+    val userId: Int? = null,
+    /** The verdict shown is the one given on another reply. */
+    val feedbackShared: Boolean = false,
+    /** The verdict the model knew when it picked (`rated_before: {feedback, at}`). */
+    val ratedBeforeVerdict: String? = null,
+    val ratedBeforeAt: Instant? = null,
 ) {
     val isTweet: Boolean get() = source in TWEET_SOURCES
 
@@ -85,6 +92,10 @@ data class QuotedExternal(
             recommendationKind = o.string("recommendation_kind"),
             introVerdict = o.string("intro_verdict"),
             saved = o.bool("saved"),
+            userId = o.int("user_id"),
+            feedbackShared = o.bool("feedback_shared", false),
+            ratedBeforeVerdict = o.obj("rated_before")?.string("feedback"),
+            ratedBeforeAt = o.obj("rated_before")?.instant("at"),
         )
     }
 }

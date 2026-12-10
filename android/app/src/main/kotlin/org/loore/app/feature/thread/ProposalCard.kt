@@ -18,6 +18,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -68,16 +69,25 @@ fun ProposalCard(thread: ThreadModel, node: NodeDetail, app: AppState, models: S
     Column(Modifier.padding(top = 8.dp).fillMaxWidth().testTag("proposal"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!shareOnly && hasTodo) {
             val toggleable = canAct && model.toggleable
-            parsed.completed?.let { TodoList("Completed", ProposalParser.parseTodoItems(it), true, toggleable) { item ->
-                thread.applyContentEdit({ text -> ProposalParser.moveProposalItem(text, item, "completed", "new task", prepend = true) }) {
-                    "Couldn't save change — reverted ($it)"
+            val insert: (String, String) -> Unit = { item, newText ->
+                thread.applyContentEdit({ text -> org.loore.core.markdown.MarkdownEdits.insertItemAfter(text, item, newText) }) {
+                    "Couldn't add task — reverted ($it)"
                 }
-            } }
-            parsed.newTasks?.let { TodoList("New Tasks", ProposalParser.parseTodoItems(it), false, toggleable) { item ->
-                thread.applyContentEdit({ text -> ProposalParser.moveProposalItem(text, item, "new task", "completed") }) {
-                    "Couldn't save change — reverted ($it)"
-                }
-            } }
+            }
+            parsed.completed?.let {
+                TodoList("Completed", ProposalParser.parseTodoItems(it), true, toggleable, onToggle = { item ->
+                    thread.applyContentEdit({ text -> ProposalParser.moveProposalItem(text, item, "completed", "new task", prepend = true) }) {
+                        "Couldn't save change — reverted ($it)"
+                    }
+                }, onInsertAfter = insert)
+            }
+            parsed.newTasks?.let {
+                TodoList("New Tasks", ProposalParser.parseTodoItems(it), false, toggleable, onToggle = { item ->
+                    thread.applyContentEdit({ text -> ProposalParser.moveProposalItem(text, item, "new task", "completed") }) {
+                        "Couldn't save change — reverted ($it)"
+                    }
+                }, onInsertAfter = insert)
+            }
             parsed.priority?.let { priority ->
                 SectionLabel("Suggested priority order")
                 ProposalParser.parsePriorityItems(priority).forEachIndexed { index, item ->
@@ -186,26 +196,63 @@ private fun ProposalBox(content: @Composable () -> Unit) {
     ) { content() }
 }
 
-/** Completed or New Tasks: a tick moves an item between them (owner, before the changes are applied). */
+/**
+ * Completed or New Tasks: a tick moves an item between them; the row's "+"
+ * adds an item below it (owner, before the changes are applied).
+ */
 @Composable
-private fun TodoList(title: String, items: List<String>, completed: Boolean, toggleable: Boolean, onToggle: (String) -> Unit) {
+private fun TodoList(
+    title: String,
+    items: List<String>,
+    completed: Boolean,
+    toggleable: Boolean,
+    onToggle: (String) -> Unit,
+    onInsertAfter: (String, String) -> Unit,
+) {
     val c = Loore.colors
+    var addingKey by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    var addText by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("") }
     SectionLabel(title)
     items.forEach { item ->
-        Row(
-            Modifier.fillMaxWidth()
-                .then(if (toggleable) Modifier.clickable(role = Role.Checkbox) { onToggle(item) } else Modifier)
-                .semantics { stateDescription = if (completed) "Done" else "Not done" }
-                .padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
-                Modifier.size(16.dp).background(if (completed) c.accent else c.bgCard, RoundedCornerShape(3.dp))
-                    .border(1.dp, if (completed) c.accent else c.border, RoundedCornerShape(3.dp)),
-                contentAlignment = Alignment.Center,
-            ) { if (completed) Text("✓", style = LooreType.sans(9f, FontWeight.Bold), color = c.bgDeep) }
-            Text(item, style = LooreType.sans(14f), color = if (completed) c.textMuted else c.textPrimary)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.weight(1f)
+                    .then(if (toggleable) Modifier.clickable(role = Role.Checkbox) { onToggle(item) } else Modifier)
+                    .semantics { stateDescription = if (completed) "Done" else "Not done" }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    Modifier.size(16.dp).background(if (completed) c.accent else c.bgCard, RoundedCornerShape(3.dp))
+                        .border(1.dp, if (completed) c.accent else c.border, RoundedCornerShape(3.dp)),
+                    contentAlignment = Alignment.Center,
+                ) { if (completed) Text("✓", style = LooreType.sans(9f, FontWeight.Bold), color = c.bgDeep) }
+                Text(item, style = LooreType.sans(14f), color = if (completed) c.textMuted else c.textPrimary)
+            }
+            if (toggleable) {
+                Text(
+                    "+", style = LooreType.sans(17f), color = c.accent.copy(alpha = 0.7f),
+                    modifier = Modifier.clickable(role = Role.Button) {
+                        addText = ""
+                        addingKey = item
+                    }.semantics { androidx.compose.ui.semantics.contentDescription = "Add an item below" }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+        if (addingKey == item) {
+            org.loore.app.designsystem.LooreTextField(
+                addText, { addText = it }, placeholder = "New item…",
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = {
+                    val text = org.loore.core.text.JsText.trim(addText)
+                    if (text.isNotEmpty()) onInsertAfter(item, text)
+                    addingKey = null
+                    addText = ""
+                }),
+                modifier = Modifier.padding(start = 26.dp, bottom = 4.dp).testTag("proposal.newItem"),
+            )
         }
     }
 }

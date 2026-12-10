@@ -76,6 +76,16 @@ object GleanSources {
         else -> org.loore.core.net.ApiPath.readFromNode(nodeId)
     }
 
+    /** `recommendation_kind` of a gleaning's picks (#502): tweets, news articles, World risks items. */
+    val pickKinds = setOf("read", "news", "risk")
+
+    /** How a pick's verdicts name the picked thing, by its kind. */
+    fun pickNounForKind(kind: String?): String = when (kind) {
+        "news" -> "article"
+        "risk" -> "item"
+        else -> "tweet"
+    }
+
     /** What one pick of a gleaning of [source] is called. */
     fun pickNoun(source: String?): String = when (source) {
         NEWS -> "article"

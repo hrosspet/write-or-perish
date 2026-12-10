@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -111,6 +112,32 @@ private fun PurposeCard(app: AppState, purpose: HomePurpose) {
         Text(purpose.title, style = LooreType.cardTitle, color = c.textPrimary)
         Spacer(Modifier.height(6.dp))
         Text(purpose.description, style = LooreType.sans(14.4f), color = c.textMuted, textAlign = TextAlign.Center)
+        // The Glean card's sources, only with two or more: a tap chooses the source
+        // (remembered for the account); the card still opens Voice or Text.
+        if (purpose == HomePurpose.GLEAN) {
+            val user by app.user.collectAsState()
+            val caps = user?.let { org.loore.core.model.UserCapabilities.of(it) }
+            if (caps != null && caps.choosesGleanSource) {
+                androidx.compose.foundation.layout.FlowRow(
+                    Modifier.padding(top = 10.dp).testTag("$tag.sources"),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
+                ) {
+                    caps.gleanSources.forEach { source ->
+                        val chosen = source.key == caps.gleanSource
+                        Text(
+                            source.name,
+                            style = LooreType.sans(13.6f, FontWeight.Normal),
+                            color = if (chosen) c.accent else c.textMuted,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clickable(role = Role.Tab) { if (!chosen) app.setGleanSource(source.key) }
+                                .semantics { selected = chosen }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+        }
         Spacer(Modifier.height(16.dp))
         Row(
             Modifier.border(1.dp, c.border, RoundedCornerShape(LooreRadius.control)).padding(4.dp).testTag("$tag.mode"),

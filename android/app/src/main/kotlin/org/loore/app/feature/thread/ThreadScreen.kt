@@ -311,7 +311,17 @@ private fun FocalSection(
                 }
                 // The owner's checklists tick in place (#795).
                 val toggle: ((String, Boolean) -> Unit)? = if (model.isOwner) { label, checked -> model.toggleCheckbox(label, checked) } else null
-                androidx.compose.runtime.CompositionLocalProvider(org.loore.app.markdown.LocalTaskToggle provides toggle) {
+                // Reference cards in the text: their owner's actions, in this reply.
+                val me by app.user.collectAsState()
+                val quoteHost = androidx.compose.runtime.remember(me?.id, node.id) {
+                    org.loore.app.markdown.QuoteHost(app.api, app.toasts, me?.id, node.id) { itemId ->
+                        app.router.push(AppRoute.Reference(itemId, node.id))
+                    }
+                }
+                androidx.compose.runtime.CompositionLocalProvider(
+                    org.loore.app.markdown.LocalTaskToggle provides toggle,
+                    org.loore.app.markdown.LocalQuoteHost provides quoteHost,
+                ) {
                         if (model.isReadReply && !model.isLLMPending) GleaningHead(model, node)
                     if (model.isLLMPending) {
                         PendingReply(model, state)
@@ -335,6 +345,7 @@ private fun FocalSection(
                             shareGuidance = prompt.shareGuidance,
                             externalGuidance = prompt.externalContentGuidance,
                             quotes = state.quotes,
+                            context = prompt.contextArtifacts,
                         )
                     }
                 }
