@@ -1,4 +1,4 @@
-"""An account's intentions list, read in windows (A.157, #846; A.161).
+"""An account's intentions list, read in windows (A.157, #846; A.167).
 
 One path makes an intentions list, for every caller: the admin's "Infer
 intentions" on a user's row (routes/admin) and the letter screen's step 5
@@ -114,7 +114,7 @@ KIND = "intentions"
 WINDOW_PROMPT_FILE = "intentions_window.txt"
 MERGE_PROMPT_FILE = "intentions_merge.txt"
 # The same prompts for writing that is not tweets alone: only the
-# sentences that describe the writing differ (A.161).
+# sentences that describe the writing differ (A.167).
 WINDOW_PROMPT_FILE_MIXED = "intentions_window_mixed.txt"
 MERGE_PROMPT_FILE_MIXED = "intentions_merge_mixed.txt"
 PROMPT_FILES = {
@@ -827,7 +827,7 @@ PROVIDER_CHANGED = ("The account's model moved to another provider while "
 
 def _out_pairs(step):
     """[(provider key, batch id)] still out on a run (or a letter step
-    from before A.161): its windows' and its merge's."""
+    from before A.167): its windows' and its merge's."""
     out = [(b.get("key"), b.get("id")) for b in step.get("batches") or []
            if b.get("id")]
     merge = step.get("merge") or {}
@@ -2254,12 +2254,12 @@ def is_windows_step(step):
 
 def run_of_step(step):
     """The run a letter draft's step names, or None (a step from before
-    A.161 held its run itself)."""
+    A.167 held its run itself)."""
     return run_of((step or {}).get("run")) if is_windows_step(step) else None
 
 
 def legacy_step(step):
-    """Whether a letter step is a run read in windows from before A.161,
+    """Whether a letter step is a run read in windows from before A.167,
     which kept its work on the draft."""
     return is_windows_step(step) and not (step or {}).get("run")
 
@@ -2304,7 +2304,7 @@ def withdraw_draft(draft):
     """A letter draft deleted, or its account purged: the run its step
     names, when the draft started it, is withdrawn (``withdraw``: its
     batches cancelled and costed, then deleted); a run the draft only
-    joined (started on the Users tab) goes on. A step from before A.161
+    joined (started on the Users tab) goes on. A step from before A.167
     has its own batches dropped. A step that was running fails. Returns
     how many batches there were. The caller commits."""
     from backend.utils import letter_drafts as ld

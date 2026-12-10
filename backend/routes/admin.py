@@ -162,7 +162,7 @@ def _profile_backoff_map():
 def _intentions_status_map():
     """{user_id: {state, versions, last_created_at}} for the Users-tab
     Profile column: "generating" while an intentions run is under way
-    (IntentionsRun, A.161: ``run`` carries its phase and start) or a
+    (IntentionsRun, A.167: ``run`` carries its phase and start) or a
     kind="intentions" batch of the earlier one-call path is pending
     (``batch``); "failed" when the latest run ended without a list (a run's
     failure, with its sentence as ``error``; a batch that gave up; an
@@ -574,7 +574,7 @@ def queue_profile_build(user, force=False):
 @login_required
 @admin_required
 def infer_intentions_route(user_id):
-    """Make the account's intentions list as the profile is made (A.161,
+    """Make the account's intentions list as the profile is made (A.167,
     utils/intentions_windows): its writing, tweets and private entries,
     read in windows by the model the profile's rule chooses, then one
     merge on the account's own model with the person's own versions of

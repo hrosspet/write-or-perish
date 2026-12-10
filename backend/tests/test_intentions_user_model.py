@@ -2,7 +2,7 @@
 provider's.
 
 They were pinned to Opus 4.8 for every user, so OpenAI users' intentions
-ran on Anthropic. Now every way in (a run's merge, A.161; the poller's
+ran on Anthropic. Now every way in (a run's merge, A.167; the poller's
 collect of a batch of the earlier path; the backfill script) uses the
 model the user's other background work runs on (default_model_for,
 through tasks/intentions.model_for_user), priced at its provider's

@@ -66,10 +66,10 @@ SCRIPT_SOURCE = "backfill_intentions"
 # A first letter's draft (utils/letter_drafts): needed while a draft
 # still waits for the batch (LetterDraft.batch_id).
 LETTER_SOURCE = "letter_draft"
-# An intentions run (utils/intentions_windows, A.161): a window's or the
+# An intentions run (utils/intentions_windows, A.167): a window's or the
 # merge's batch, needed while the run is under way and names it among the
 # batches it has out. LETTER_INTENTIONS_SOURCE is what the letter
-# screen's runs registered before A.161 (#846), read the same way.
+# screen's runs registered before A.167 (#846), read the same way.
 INTENTIONS_RUN_SOURCE = "intentions_run"
 LETTER_INTENTIONS_SOURCE = "letter_intentions"
 # The batch id a profile job records for a submission that never went

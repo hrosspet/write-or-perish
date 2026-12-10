@@ -3,7 +3,7 @@ collection.
 
 Every new intentions list is made by one run that reads the account's
 writing in windows and merges their lists with the person's own versions
-(utils/intentions_windows.py, A.161): the admin's "Infer intentions" on a
+(utils/intentions_windows.py, A.167): the admin's "Infer intentions" on a
 user's row and the letter screen's step 5. This module keeps what those
 runs share with backend/scripts/backfill_intentions.py:
 
@@ -17,7 +17,7 @@ runs share with backend/scripts/backfill_intentions.py:
   moved (the user's edit wins);
 - ``_add_cost_log``, ``_refuse_empty_truncated``.
 
-Before A.161 the admin's button read the whole archive in one call
+Before A.167 the admin's button read the whole archive in one call
 (batch, or synchronous at full price), submitted as a ProfileBatchJob
 whose item is tagged kind="intentions" and collected by the profile
 poller (tasks/profile_batch.poll_profile_batches). That path is gone;
@@ -134,7 +134,7 @@ def _save(user, model_id, content, input_tokens, output_tokens, total_tokens,
     """A new version of the account's list, with its cost row. Nothing is
     saved (the cost row is) when "Delete all my content" hid the writing
     after ``read_at`` (#590), or when the person's own version moved:
-    for a run (A.161), a version of theirs saved since the merge read
+    for a run (A.167), a version of theirs saved since the merge read
     them (``own_base``, utils/intentions_versions.own_moved); for a batch
     of the earlier path, one the admin did not confirm replacing
     (``confirmed``, may_replace)."""
@@ -179,7 +179,7 @@ def _save(user, model_id, content, input_tokens, output_tokens, total_tokens,
             "llm_tokens": total_tokens, "batch": batch, "model_id": model_id}
 
 
-# ── The earlier one-call path's batches (submitted before A.161) ────────
+# ── The earlier one-call path's batches (submitted before A.167) ────────
 
 def pending_intentions_jobs(user_id):
     """Pending ProfileBatchJob rows that carry ONLY this user's intentions
@@ -301,7 +301,7 @@ def handle_failed_intentions_item(user, item, job, keys):
     """Called by the poller when a kind="intentions" item of the earlier
     path ended without a result: it gives up (shown as "failed"). It is
     not sent again: the one-call path is gone, and Infer intentions starts
-    a run read in windows instead (A.161)."""
+    a run read in windows instead (A.167)."""
     mark_intentions_item_gave_up(item, job)
     logger.warning("intentions user %s: a batch of the earlier one-call path "
                    "failed; given up (Infer intentions starts a new run)",

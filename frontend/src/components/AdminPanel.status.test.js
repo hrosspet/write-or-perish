@@ -12,7 +12,7 @@ import {
   NEW_ACCOUNT_DAYS, intentionsInFlightLabel, isNewAccount, statusLabel,
 } from './AdminPanel';
 
-test('an intentions run under way names its phase (A.161)', () => {
+test('an intentions run under way names its phase (A.167)', () => {
   expect(intentionsInFlightLabel({ state: 'generating', run: { phase: 'windows' } }))
     .toBe('⏳ intentions run · windows');
   expect(intentionsInFlightLabel({ state: 'generating', run: {} }))

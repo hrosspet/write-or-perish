@@ -1,4 +1,4 @@
-"""Intentions runs (A.161, utils/intentions_windows): the one path that
+"""Intentions runs (A.167, utils/intentions_windows): the one path that
 makes an intentions list, for the admin's "Infer intentions" and the
 letter screen's step 5, made as the profile is made.
 

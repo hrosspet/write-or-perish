@@ -13,14 +13,14 @@ An intentions version has one of three kinds of writer:
 * a conversation, through the update_artifact tool (generated_by the
   reply's model or "agentic_session", tokens_used 0).
 
-The user's edit wins (Peter, 2026-10-02). Since A.161 every new list is
+The user's edit wins (Peter, 2026-10-02). Since A.167 every new list is
 made by one run (utils/intentions_windows) that merges the person's own
 versions into it (``is_own``, at the dates they were saved), so nothing
 of theirs is replaced and nobody is asked. A version they save while the
 run's merge is out is kept, and the run's list is not saved
 (``own_base``, ``own_moved``). The confirmation below (``may_replace``)
 still guards what the earlier one-call path left: a batch submitted
-before A.161 that the poller collects, and the backfill script, which
+before A.167 that the poller collects, and the backfill script, which
 skips such an account.
 
 Reads metadata and stored ciphertext only; nothing is decrypted.
@@ -96,7 +96,7 @@ def changed_by(version):
     return "conversation"
 
 
-# ── The person's own versions (A.161) ───────────────────────────────────
+# ── The person's own versions (A.167) ───────────────────────────────────
 
 def own_versions_possible(user):
     """Whether a person or a conversation with one can have written a

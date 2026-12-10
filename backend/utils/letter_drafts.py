@@ -13,7 +13,7 @@ that survives a page reload (``LetterDraft.steps``):
 3. tweets: brings in the newest tweets (the admin's "Pre-fill from CA");
 4. profile: updates the profile (the admin's "Build profile");
 5. intentions: the same run as the admin's "Infer intentions" (utils/
-   intentions_windows, #846, A.161): the account's writing read in
+   intentions_windows, #846, A.167): the account's writing read in
    windows by the model the profile's rule chooses (GPT-6 Luna for a
    public-only account), then one merge on the account's own model; the
    step names the run and follows it. On by default in "Run steps 2-6"
@@ -813,7 +813,7 @@ def start_profile(draft, admin_id=None):
 
 def start_intentions(draft, admin_id=None):
     """Step 5: the account's intentions run, read in windows and merged
-    on the account's model (utils/intentions_windows, A.161), as the
+    on the account's model (utils/intentions_windows, A.167), as the
     admin's Infer intentions starts it, with this screen's privacy rule
     on top (the run checks source_refusal too). The step names the run;
     the beat moves the run on and the step follows it."""
@@ -979,10 +979,10 @@ RUN_ENDINGS = {
 
 
 def _refresh_intentions(draft, step, user):
-    """The run the step names (utils/intentions_windows, A.161) is moved
+    """The run the step names (utils/intentions_windows, A.167) is moved
     on by the beat alone, which makes the provider calls; the step follows
     its state: done with its note, or failed with its sentence. A step
-    read in windows from before A.161 (its work on the draft) is ended
+    read in windows from before A.167 (its work on the draft) is ended
     with its batches dropped. A run of the earliest path (one call through
     the admin's task, started before #846): done when an inferred
     intentions version was saved since the step started; failed when the

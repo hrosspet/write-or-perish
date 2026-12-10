@@ -355,7 +355,7 @@ def test_the_authored_threads_path_omits_them_too(app, kwargs):
 # ── Intentions and poll drafts ───────────────────────────────────────────
 
 def test_intentions_read_only_the_writing(app):
-    """An intentions window (A.161) is the profile's window render under
+    """An intentions window (A.167) is the profile's window render under
     the window prompt: the writing only."""
     import backend.tasks.exports as exports
     from backend.utils import intentions_windows as iw

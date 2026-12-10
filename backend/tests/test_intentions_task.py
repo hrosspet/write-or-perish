@@ -1,5 +1,5 @@
 """The intentions batches of the earlier one-call path, submitted before
-A.161: the poller still collects and saves them, gives up a failed one
+A.167: the poller still collects and saves them, gives up a failed one
 (no resubmit), and the admin's cancel cancels them. Every new list is a
 run read in windows: test_letter_drafts_intentions_runs.py. The user's
 model and provider: test_intentions_user_model.py."""
@@ -272,7 +272,7 @@ def _job_for(item):
 def test_a_failed_item_gives_up_and_nothing_is_sent_again(app, wired):  # noqa: F811
     """A batch of the earlier path that ended without a result is given
     up (the admin column shows "failed"); the one-call path is gone, so
-    nothing is resubmitted (A.161)."""
+    nothing is resubmitted (A.167)."""
     u = _make_user("erin")
     _db.session.commit()
     item = {"custom_id": f"int-u{u.id}", "user_id": u.id, "kind": "intentions",

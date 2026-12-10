@@ -673,7 +673,7 @@ export function isNewAccount(u, now = Date.now()) {
   return !Number.isNaN(made) && now - made < NEW_ACCOUNT_DAYS * 86400 * 1000;
 }
 
-// The Profile column's line for an intentions run under way (A.161): a
+// The Profile column's line for an intentions run under way (A.167): a
 // run read in windows names its phase; a batch of the earlier one-call
 // path, submitted before the deploy, is still "batch".
 export function intentionsInFlightLabel(intentions) {
@@ -828,7 +828,7 @@ function AdminPanel() {
     }
   };
 
-  // Infer intentions (A.161): one run read in windows through the Batch
+  // Infer intentions (A.167): one run read in windows through the Batch
   // API, as the profile is made; the person's own versions of the list
   // are merged in, so nothing of theirs is replaced and nothing is asked.
   // The run's state is the row's Profile column (users list).

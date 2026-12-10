@@ -859,7 +859,7 @@ class ProfileBlockedRange(db.Model):
 
 
 class IntentionsRun(db.Model):
-    """One run that makes an account's intentions list (A.161): its
+    """One run that makes an account's intentions list (A.167): its
     writing read in windows, then one merge with the person's own
     versions of the list (utils/intentions_windows.py). Started by the
     admin's "Infer intentions" on a user's row or by the letter screen's

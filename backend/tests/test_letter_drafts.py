@@ -333,7 +333,7 @@ def _intentions_stubs(patch, s):
               getattr(results, "batch_files", [])))
     patch("backend.utils.llm_batch", "drop_openai_batch",
           lambda key, batch_id: s["dropped"].append(batch_id))
-    # A run's batches cancelled and kept for their cost rows (A.161):
+    # A run's batches cancelled and kept for their cost rows (A.167):
     # the files stay until the beat has read them.
     patch("backend.utils.llm_batch", "openai_batch_cancel_one",
           lambda key, batch_id, delete_files=False: s.setdefault(
@@ -535,7 +535,7 @@ def _prepared_public(**kw):
     only (profile_providers.writing_is_public_only): its profile rows
     record pre-filled tweets as their only source and no prompt row is
     there. The profile's rule reads its intentions windows with GPT-6
-    Luna (A.161)."""
+    Luna (A.167)."""
     user = _prepared(**kw)
     UserPrompt.query.filter_by(user_id=user.id).delete()
     for p in UserProfile.query.filter_by(user_id=user.id).all():
@@ -962,7 +962,7 @@ def test_tweets_profile_and_intentions_steps(app, stubs):
         "done"
 
     d = c.post(f"{url}/steps/intentions").get_json()["draft"]
-    # Read in windows (#846): the account's run starts (A.161), the step
+    # Read in windows (#846): the account's run starts (A.167), the step
     # names it, and its task is queued.
     run_id = _db.session.get(LetterDraft, did).steps["intentions"]["run"]
     assert stubs["intentions"].items == [((run_id, 0), {})]
@@ -1611,7 +1611,7 @@ def _iw():
 
 def _start_windows(app, cid, did):
     """Step 5 started on the screen; returns the id of the run its step
-    names (A.161)."""
+    names (A.167)."""
     r = _client(app, "peter").post(f"{_base(cid)}/{did}/steps/intentions")
     assert r.status_code == 202, r.get_json()
     return _db.session.get(LetterDraft, did).steps["intentions"]["run"]
@@ -1662,7 +1662,7 @@ def test_intentions_are_read_in_windows_merged_once_and_saved(
 
     # The windows: the profile planner's equal split at GPT-6 Luna's cap,
     # in one Batch submission to OpenAI (the profile's rule for writing
-    # that is public only, A.161), one request each.
+    # that is public only, A.167), one request each.
     [sent] = stubs["window_batches"]
     assert sent["key"] == "openai:gpt-6-luna"
     reqs = sent["requests"]
@@ -1749,7 +1749,7 @@ def test_intentions_are_read_in_windows_merged_once_and_saved(
     # GPT-6 Luna, as the experiment read its windows.
     ("public_only", (40, 1000), "gpt-6-luna"),
     # Loaded from the bucket: private for the profile's model choice
-    # (#687), so its own provider's models read it (A.161): the account's
+    # (#687), so its own provider's models read it (A.167): the account's
     # chat model when it all fits one window of it, else Haiku 5.5.
     ("from_the_bucket", (40, 1000), "claude-opus-5.5"),
     ("from_the_bucket", (400, 5_000), "claude-haiku-5.5"),
@@ -1939,7 +1939,7 @@ def test_a_prepared_list_without_its_token_count_is_replaced(app, stubs,
     _windows_sent(app, cid, did, stubs)
     ld.poll()
     # Nobody ever signed in to the account, so a list there is no
-    # person's own: the merge reads the window lists alone (A.161).
+    # person's own: the merge reads the window lists alone (A.167).
     [merge] = [s for s in stubs["submitted"]
                if s["custom_id"].startswith("intm-")]
     assert not [m for m in merge["messages"] if m["content"][0][
@@ -2041,7 +2041,7 @@ def test_deleting_the_draft_withdraws_its_intentions_batches(app, stubs,
     run_id = _run(did).id
     r = _client(app, "peter").delete(f"{_base(cid)}/{did}")
     assert r.status_code == 200
-    # Cancelled and kept until what ran is costed, then deleted (A.161).
+    # Cancelled and kept until what ran is costed, then deleted (A.167).
     assert stubs["kept"] == ["winbatch_1"]
     run = _iw().run_of(run_id)
     assert run.state == "failed" and run.details["batches"] == []
@@ -2294,7 +2294,7 @@ def test_the_privacy_rule_and_models_are_checked_before_every_slice(
     assert [b["id"] for b in stubs["window_batches"]] == ["winbatch_1"]
     step = _istep(did)
     assert step["state"] == "failed" and sentence in step["error"]
-    # Cancelled and kept for its cost row, then deleted (A.161).
+    # Cancelled and kept for its cost row, then deleted (A.167).
     assert stubs["kept"] == ["winbatch_1"] and step["batches"] == []
     assert [c["id"] for c in step["closing"]] == ["winbatch_1"]
 

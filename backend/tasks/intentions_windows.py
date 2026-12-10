@@ -1,4 +1,4 @@
-"""Intentions runs (utils/intentions_windows.py, A.157, A.161): every
+"""Intentions runs (utils/intentions_windows.py, A.157, A.167): every
 intentions list is made by one run that reads the account's writing in
 windows and merges their lists with the person's own.
 

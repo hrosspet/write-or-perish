@@ -140,7 +140,7 @@ TASK_QUEUES = {
     # it) and the one a person waits for at their first reflection.
     "backend.tasks.first_reflection.draft_first_message": _I,
     "backend.tasks.first_reflection.draft_opening": _I,
-    # Intentions runs, read in windows (#846, A.161; the admin's Infer
+    # Intentions runs, read in windows (#846, A.167; the admin's Infer
     # intentions and the letter screen's step 5): the task that renders
     # and sends the windows of one run, and the beat that moves runs on.
     "backend.tasks.intentions_windows.render_intentions_windows": _B,

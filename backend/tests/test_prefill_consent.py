@@ -98,7 +98,7 @@ def _login(client, user_id):
 
 def patch_intentions_start(monkeypatch, task):
     """The admin's Infer intentions starts a run (utils/intentions_windows
-    .start_run, A.161), not a task: recorded on ``task.delay`` like the
+    .start_run, A.167), not a task: recorded on ``task.delay`` like the
     other routes' tasks, and nothing is read or sent."""
     from types import SimpleNamespace
     from backend.utils import intentions_windows as iw

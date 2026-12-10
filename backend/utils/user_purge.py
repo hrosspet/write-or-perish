@@ -917,7 +917,7 @@ def _intentions_runs(user_id):
 
 def _letter_intentions_steps(user_id):
     """The user's first-letter drafts whose step 5 still holds batches of
-    a run read in windows before A.161 (its work was on the draft)."""
+    a run read in windows before A.167 (its work was on the draft)."""
     from backend.utils import intentions_windows as iw
     return [d for d in LetterDraft.query.filter(
         LetterDraft.user_id == user_id).all()
@@ -1063,7 +1063,7 @@ def _stop_in_flight(user_id, dry_run, plan, scope):
         draft.state = "failed"
     # An intentions run under way or with batches out: cancelled and
     # dropped the same way (an OpenAI batch's files deleted); the run
-    # forgets them and ends. A letter draft's step from before A.161 the
+    # forgets them and ends. A letter draft's step from before A.167 the
     # same way.
     for run in intentions_runs:
         intentions_windows.withdraw(run, out="drop")
@@ -1147,7 +1147,7 @@ _USER_TABLES = (
     # Its first reflection's first message, drafted for the founder from
     # the account's profile (utils/first_reflection).
     (FirstMessageDraft, "first_message_draft"),
-    # The account's intentions runs (utils/intentions_windows, A.161):
+    # The account's intentions runs (utils/intentions_windows, A.167):
     # ids, dates, counts, model ids and sentences; their batches were
     # withdrawn by stop_in_flight.
     (IntentionsRun, "intentions_run"),
