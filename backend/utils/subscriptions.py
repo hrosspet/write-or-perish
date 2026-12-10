@@ -626,8 +626,27 @@ def alpha_checkout_trial_end(user, config=None, now=None):
 
 def alpha_free_month_candidates(usernames=None):
     """Accounts the free month goes to: approved, not admins, on the
-    hand-set "alpha" plan, not being deleted, not given it already.
-    *usernames* narrows the list."""
+    hand-set "alpha" plan, not being deleted, not given it already, and
+    used by someone: an account prepared ahead of its owner that nobody
+    has signed in to (utils/prepared_accounts.is_prepared) is no alpha
+    tester (#849, A.180: invited, it gets the free period instead).
+    *usernames* narrows the list. The command moves those it leaves out
+    to "free" without the month (prepared_alpha_accounts).
+    """
+    from backend.utils.prepared_accounts import is_prepared
+    return [u for u in _approved_alpha(usernames) if not is_prepared(u)]
+
+
+def prepared_alpha_accounts(usernames=None):
+    """The approved accounts on "alpha" prepared ahead of their owner that
+    nobody has signed in to (utils/prepared_accounts.is_prepared): the
+    alpha-month command moves them to "free" without the month (#849,
+    A.180), so their owner's first sign-in is not full access for good."""
+    from backend.utils.prepared_accounts import is_prepared
+    return [u for u in _approved_alpha(usernames) if is_prepared(u)]
+
+
+def _approved_alpha(usernames=None):
     from backend.models import User
     q = User.query.filter(User.approved.is_(True),
                           User.is_admin.isnot(True),
@@ -665,6 +684,12 @@ def convert_if_alpha(user, config=None, now=None):
     if (user.plan != "alpha" or not user.approved or user.is_admin
             or user.deleted_at is not None
             or user.alpha_free_granted_at is not None):
+        return False
+    # An account prepared ahead of its owner that nobody has signed in to
+    # is no alpha tester: it leaves "alpha" without the month (#849,
+    # A.180; utils/prepared_accounts.leave_alpha).
+    from backend.utils.prepared_accounts import leave_alpha
+    if leave_alpha(user, config):
         return False
     month = current_free_month()
     if month is None:

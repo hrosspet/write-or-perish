@@ -200,6 +200,12 @@ def alpha_free_month_command(start_raw, apply_, change_date, started_ok,
     click.echo(f"{len(users)} account(s) on the alpha plan get it:")
     for u in users:
         click.echo(f"  {u.username}")
+    # Accounts prepared ahead of their owner that nobody has signed in to
+    # are no alpha testers (#849, A.180): to the free plan, no month.
+    from backend.utils.subscriptions import prepared_alpha_accounts
+    prepared = prepared_alpha_accounts(usernames or None)
+    click.echo(f"{len(prepared)} prepared account(s) nobody has signed in "
+               "to move to the free plan without the month.")
     already = alpha_testers(usernames or None)
     if already:
         click.echo(f"{len(already)} account(s) have this free month "
@@ -208,8 +214,13 @@ def alpha_free_month_command(start_raw, apply_, change_date, started_ok,
         click.echo("Nothing changed. Run again with --apply.")
         return
     n = grant_alpha_free_month(users, start)
+    from backend.extensions import db
+    for u in prepared:
+        u.plan = "free"
+    db.session.commit()
     click.echo(f"Done: {n} account(s) moved to the free plan with this "
-               "free month.")
+               f"free month, {len(prepared)} prepared account(s) to the "
+               "free plan without it.")
 
 
 def _ask_stripe(user):

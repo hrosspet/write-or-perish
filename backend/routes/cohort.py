@@ -491,6 +491,11 @@ def claim():
             # with the cohort's length, started when they choose to, in the
             # dialog (utils/free_period).
             from backend.utils import free_period
+            # An account prepared while payments were off is on "alpha":
+            # it moves to "free" first, so the period applies (A.180).
+            if ch.leave_alpha_if_prepared(
+                    inv, current_user._get_current_object()):
+                db.session.commit()
             if free_period.offer(current_user._get_current_object(),
                                  free_period.SOURCE_COHORT,
                                  ch.cohort_free_days(db.session.get(
@@ -1067,7 +1072,7 @@ def create_invitation(cohort, data, payer_id):
                 cohort_id=cohort.id, x_handle=handle).first() is not None:
             return jsonify({"error": f"There is already an invitation for "
                                      f"@{handle} in this cohort."}), 409
-        _user, inv.x_id = ch.prepare_invited_account(
+        _user, inv.x_id, inv.account_prepared = ch.prepare_invited_account(
             handle, x_lookup=data.get("x_lookup") is True,
             payer_id=payer_id)
     db.session.add(inv)
