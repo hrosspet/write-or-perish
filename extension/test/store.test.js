@@ -49,7 +49,7 @@ test('find accepts a known address (trailing slash too) and nothing else', () =>
   assert.strictEqual(Instances.find(undefined), null);
 });
 
-test('every request to Loore refuses redirects and uses an allowed instance url', () => {
+test('every request to Loore refuses redirects, uses an allowed instance url and no sign-in cookie', () => {
   for (const f of ['background.js', 'options.js']) {
     const src = fs.readFileSync(path.join(root, f), 'utf8');
     const calls = src.split('fetch(').slice(1);
@@ -57,7 +57,23 @@ test('every request to Loore refuses redirects and uses an allowed instance url'
     for (const c of calls) {
       assert.match(c.slice(0, 200), /^`\$\{instance\.url\}\//, f);
       assert.match(c.slice(0, 400), /redirect: 'error'/, f);
+      // The extension never rides the browser's Loore session (A.175).
+      assert.match(c.slice(0, 400), /credentials: 'omit'/, f);
     }
+  }
+});
+
+test('Connect needs no new permission: no content script, no page may message the extension', () => {
+  for (const key of ['content_scripts', 'externally_connectable', 'web_accessible_resources']) {
+    assert.ok(!(key in manifest), key);
+  }
+  for (const p of ['tabs', 'cookies', 'webNavigation', 'webRequest']) {
+    assert.ok(!manifest.permissions.includes(p), p);
+  }
+  // Nothing listens to other extensions or to web pages.
+  for (const f of fs.readdirSync(root).filter((n) => n.endsWith('.js'))) {
+    const src = fs.readFileSync(path.join(root, f), 'utf8');
+    assert.doesNotMatch(src, /onMessageExternal|onConnectExternal/, f);
   }
 });
 
