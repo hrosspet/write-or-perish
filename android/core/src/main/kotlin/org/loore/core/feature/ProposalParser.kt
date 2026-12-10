@@ -152,7 +152,7 @@ object ProposalParser {
     private val sectionTitles = mapOf("completed" to "Completed", "new task" to "New Tasks")
 
     /** A tick or untick in the proposal card: the item moves between Completed and New Tasks, sections made as needed. */
-    fun moveProposalItem(content: String, itemText: String, from fromSection: String, to toSection: String, prepend: Boolean = false): String {
+    fun moveProposalItem(content: String, itemText: String, fromSection: String, toSection: String, prepend: Boolean = false): String {
         val lines = lines(content).toMutableList()
         data class Section(val heading: String, val start: Int, var end: Int)
         val sections = mutableListOf<Section>()
