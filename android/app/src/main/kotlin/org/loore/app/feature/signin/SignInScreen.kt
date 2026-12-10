@@ -67,19 +67,20 @@ import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreTextField
 import org.loore.app.designsystem.LooreType
 import org.loore.app.designsystem.looreCard
+import org.loore.app.feature.web.WebFlowSheet
+import org.loore.core.auth.WebFlow
 import org.loore.core.feature.SignInModel
 import org.loore.core.nav.AppRoute
 
 /**
- * Native sign-in (`SignInView.swift`; web `LoginPage.js`): the email link,
- * pasted back into the app. Steps start → email → sent → paste.
- * [xSignIn] is the "Sign in with X" part, when the app has it.
+ * Native sign-in (`SignInView.swift`; web `LoginPage.js`): "Sign in with X"
+ * in the app's web view (§3.5), and the email link, pasted back into the
+ * app. Steps start → email → sent → paste.
  */
 @Composable
 fun SignInScreen(
     model: SignInModel,
     openRoute: (AppRoute) -> Unit,
-    xSignIn: (@Composable () -> Unit)? = null,
 ) {
     val state by model.state.collectAsState()
     val c = Loore.colors
@@ -129,7 +130,7 @@ fun SignInScreen(
                     color = c.textMuted,
                     modifier = Modifier.padding(bottom = 40.dp).semantics { heading() },
                 )
-                SignInCard(model, state, xSignIn)
+                SignInCard(model, state)
                 Row(Modifier.padding(top = 28.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     AboutLink("Why Loore") { openRoute(AppRoute.WebPage("/why-loore")) }
                     AboutLink("Vision") { openRoute(AppRoute.WebPage("/vision")) }
@@ -158,6 +159,18 @@ fun SignInScreen(
             containerColor = c.bgCard,
         )
     }
+
+    if (state.xSignInOpen) {
+        // Sign in with X: fresh cookies, the first frontend page ends it (§3.5).
+        val flow = remember(model.environment) { WebFlow.xSignIn(model.environment) }
+        WebFlowSheet(
+            flow = flow,
+            environment = model.environment,
+            appCookies = { emptyList() },
+            onLanding = model::xSignInLanded,
+            onClose = model::xSignInCancelled,
+        )
+    }
 }
 
 @Composable
@@ -171,7 +184,7 @@ private fun AboutLink(title: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SignInCard(model: SignInModel, state: SignInModel.State, xSignIn: (@Composable () -> Unit)?) {
+private fun SignInCard(model: SignInModel, state: SignInModel.State) {
     val c = Loore.colors
     Column(
         Modifier
@@ -188,12 +201,27 @@ private fun SignInCard(model: SignInModel, state: SignInModel.State, xSignIn: (@
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(bottom = 32.dp),
         )
+        state.xError?.let { ErrorText(it, Modifier.padding(bottom = 16.dp)) }
         when (state.step) {
             SignInModel.Step.START, SignInModel.Step.EMAIL -> {
-                if (xSignIn != null) {
-                    xSignIn()
-                    if (state.step == SignInModel.Step.START) OrDivider()
-                }
+                SignInButton(
+                    "Sign in with X",
+                    SignInEmphasis.PRIMARY,
+                    onClick = model::startXSignIn,
+                    testTag = "signin.x",
+                    leading = {
+                        Icon(LooreGlyphs.xLogo, contentDescription = null, tint = c.textPrimary, modifier = Modifier.size(18.dp))
+                    },
+                )
+                Text(
+                    "Sign in with X makes a new account unless your X is already connected to one. To add X to an email " +
+                        "account, sign in with email, then use Connect X under Account.",
+                    style = LooreType.sans(12.5f).copy(lineHeight = 18.sp),
+                    color = c.textMuted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                )
+                if (state.step == SignInModel.Step.START) OrDivider()
                 if (state.step == SignInModel.Step.START) {
                     SignInButton(
                         "Sign in with Email",

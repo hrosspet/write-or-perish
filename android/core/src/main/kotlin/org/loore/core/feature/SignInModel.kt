@@ -9,12 +9,14 @@ import kotlinx.coroutines.launch
 import org.loore.core.auth.AuthFailure
 import org.loore.core.auth.InviteMismatch
 import org.loore.core.auth.MagicLink
+import org.loore.core.auth.WebLoginRouting
+import org.loore.core.state.AppEnvironment
 import org.loore.core.state.AppState
 
 /**
  * The sign-in screen's state (port of `SignInView.swift`'s logic): steps
  * start → email → sent → paste, the send and verify calls and their texts,
- * and the invite question (#439).
+ * the invite question (#439), and Sign in with X's outcome (§3.5).
  */
 class SignInModel(private val app: AppState, private val scope: CoroutineScope) {
     enum class Step { START, EMAIL, SENT, PASTE }
@@ -29,6 +31,10 @@ class SignInModel(private val app: AppState, private val scope: CoroutineScope) 
         val linkError: String? = null,
         /** A pasted link that came with an invite made for someone else. */
         val inviteMismatch: InviteMismatch? = null,
+        /** The Sign in with X web view is open. */
+        val xSignInOpen: Boolean = false,
+        /** Why the last Sign in with X did not sign in (shown at the top of the card). */
+        val xError: String? = null,
     ) {
         val canSend: Boolean get() = !sending && email.trim().isNotEmpty()
         val canVerify: Boolean get() = !verifying && pasted.trim().isNotEmpty()
@@ -77,6 +83,37 @@ class SignInModel(private val app: AppState, private val scope: CoroutineScope) 
                 _state.update { it.copy(linkError = e.message, verifying = false) }
             }
         }
+    }
+
+    /** The backend the web views open. */
+    val environment: AppEnvironment get() = app.environment
+
+    /** "Sign in with X": the web view opens (`WebFlow.xSignIn`). */
+    fun startXSignIn() = _state.update { it.copy(xSignInOpen = true, xError = null) }
+
+    /** Cancel in the web view: nothing changes. */
+    fun xSignInCancelled() = _state.update { it.copy(xSignInOpen = false) }
+
+    /**
+     * The web view reached its first frontend page [landing] (the iPhone's
+     * `handleXLogin`): `/login?error=<code>` says why; otherwise the backend's
+     * `session` and `remember_token` from [cookieHeader] become the app's
+     * sign-in (none → "did not finish"), and `/account-restore` gives the
+     * restore question. Any other page opens Home.
+     */
+    fun xSignInLanded(landing: String, cookieHeader: String?) {
+        _state.update { it.copy(xSignInOpen = false) }
+        WebLoginRouting.loginErrorCode(landing)?.let { code ->
+            _state.update { it.copy(xError = MagicLink.message(code)) }
+            return
+        }
+        try {
+            app.auth.adoptWebLoginCookieHeader(cookieHeader)
+        } catch (e: AuthFailure) {
+            _state.update { it.copy(xError = e.message) }
+            return
+        }
+        scope.launch { app.signInCompleted(WebLoginRouting.appLanding(landing)) }
     }
 
     /** "Sign in differently": the held sign-in is forgotten. */

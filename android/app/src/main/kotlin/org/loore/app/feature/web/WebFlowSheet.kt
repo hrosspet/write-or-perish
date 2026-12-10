@@ -1,0 +1,390 @@
+package org.loore.app.feature.web
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.MutableContextWrapper
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebStorage
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.flow.MutableStateFlow
+import okhttp3.Cookie
+import org.loore.app.designsystem.ButtonKind
+import org.loore.app.designsystem.HairlineDivider
+import org.loore.app.designsystem.Loore
+import org.loore.app.designsystem.LooreButton
+import org.loore.app.designsystem.LooreType
+import org.loore.app.navigation.openOutside
+import org.loore.app.state.LocalSessionModels
+import org.loore.core.auth.WebFlow
+import org.loore.core.auth.WebLoginRouting
+import org.loore.core.nav.WebPresentation
+import org.loore.core.state.AppEnvironment
+import org.loore.core.state.AppState
+
+/**
+ * The web views' cookie store and web storage (§3.5, §3.6). Both belong to
+ * the whole process and are kept on disk, so a flow starts from an empty
+ * store, gets the app's sign-in only when it needs it, and leaves nothing
+ * behind. Sign-out empties them too.
+ */
+object WebViewData {
+    /** Removes every cookie, then sets [cookieStrings] for [url] (in memory: they carry no expiry), then runs [then]. */
+    fun prepare(cookies: CookieManager, url: String, cookieStrings: List<String>, then: () -> Unit) {
+        cookies.removeAllCookies {
+            if (cookieStrings.isEmpty()) {
+                then()
+                return@removeAllCookies
+            }
+            var left = cookieStrings.size
+            cookieStrings.forEach { value ->
+                cookies.setCookie(url, value) {
+                    left -= 1
+                    if (left == 0) then()
+                }
+            }
+        }
+    }
+
+    /** Every cookie (the removal written to disk once done) and all web storage. */
+    fun clearAll(cookies: CookieManager = CookieManager.getInstance()) {
+        cookies.removeAllCookies { cookies.flush() }
+        WebStorage.getInstance().deleteAllData()
+    }
+}
+
+/**
+ * One web flow's web view, kept for the sign-in session under its key
+ * (`SessionModels.keep`): a rotation re-attaches the same page to the new
+ * Activity ([MutableContextWrapper]) instead of starting the flow again. It
+ * ends once: at its landing, at Cancel or Done, or when the session closes.
+ * No URL it sees is logged (they carry OAuth codes and tokens).
+ */
+class WebFlowSession(
+    val flow: WebFlow,
+    private val environment: AppEnvironment,
+    /** The app's cookies for the backend, copied in for the flows that carry the sign-in. */
+    private val appCookies: () -> List<Cookie>,
+    private val cookies: () -> CookieManager = { CookieManager.getInstance() },
+) : AutoCloseable {
+    /** A page is loading (the spinner next to the title). */
+    val loading = MutableStateFlow(true)
+
+    /** The phone has no usable web view (it is being updated, or missing). */
+    val unavailable = MutableStateFlow(false)
+
+    /** Called on the main thread with the frontend landing and, for Sign in with X, the backend's cookie header. */
+    var onLanding: (url: String, cookieHeader: String?) -> Unit = { _, _ -> }
+
+    /** A signed-in page's link to another site. */
+    var onLeave: (url: String) -> Unit = {}
+
+    /** The web view's page process ended (memory, a crash): the flow closes as Cancel would. */
+    var onGone: () -> Unit = {}
+
+    var ended = false
+        private set
+
+    private var context: MutableContextWrapper? = null
+    var webView: WebView? = null
+        private set
+
+    private val main = Handler(Looper.getMainLooper())
+
+    /** The web view for [activity], made and started on the first call. */
+    fun attach(activity: Context): View {
+        val wrapper = context?.also { it.baseContext = activity } ?: MutableContextWrapper(activity).also { context = it }
+        val view = webView ?: create(wrapper) ?: return View(activity)
+        (view.parent as? ViewGroup)?.removeView(view)
+        return view
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun create(context: Context): WebView? {
+        if (ended) return null
+        val view = try {
+            WebView(context)
+        } catch (_: RuntimeException) {
+            // The system's WebView package is missing or being updated.
+            unavailable.value = true
+            return null
+        }
+        view.settings.apply {
+            // X's pages need JavaScript; nothing of the app is exposed to it.
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            setGeolocationEnabled(false)
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            setSupportMultipleWindows(false)
+            javaScriptCanOpenWindowsAutomatically = false
+        }
+        view.webViewClient = Client()
+        // The default chrome client shows a page's alert and confirm dialogs (Admin asks before some actions).
+        view.webChromeClient = WebChromeClient()
+        webView = view
+        val seed = if (flow.carriesSignIn) WebLoginRouting.cookieStrings(appCookies()) else emptyList()
+        WebViewData.prepare(cookies(), environment.backendOrigin, seed) {
+            if (!ended) webView?.loadUrl(flow.startUrl)
+        }
+        return view
+    }
+
+    /** Back: the page's history first; false when there is none. */
+    fun goBack(): Boolean {
+        val view = webView ?: return false
+        if (ended || !view.canGoBack()) return false
+        view.goBack()
+        return true
+    }
+
+    private inner class Client : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            if (ended) return true
+            return when (val next = flow.decide(request.url.toString(), request.isForMainFrame, environment)) {
+                WebFlow.Navigation.Allow -> false
+                WebFlow.Navigation.Block -> true
+                is WebFlow.Navigation.Leave -> {
+                    onLeave(next.url)
+                    true
+                }
+                is WebFlow.Navigation.Finish -> {
+                    finish(next.url)
+                    true
+                }
+            }
+        }
+
+        override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+            loading.value = true
+        }
+
+        override fun onPageFinished(view: WebView, url: String?) {
+            loading.value = false
+        }
+
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (request.isForMainFrame) loading.value = false
+        }
+
+        /** Without this the app would end with the web view's page process. */
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            if (view === webView) {
+                close()
+                onGone()
+            }
+            return true
+        }
+    }
+
+    /**
+     * The flow reached its frontend page: Sign in with X reads the backend's
+     * cookies first (the redirect's `Set-Cookie` is in the store by now), then
+     * everything is removed.
+     */
+    private fun finish(url: String) {
+        if (ended) return
+        val header = if (flow.kind == WebFlow.Kind.X_SIGN_IN) cookies().getCookie(environment.backendOrigin) else null
+        close()
+        onLanding(url, header)
+    }
+
+    /** Ends the flow: the page stops, the cookies and storage go, the web view is destroyed. */
+    override fun close() {
+        if (ended) return
+        ended = true
+        loading.value = false
+        val view = webView
+        webView = null
+        view?.stopLoading()
+        // No web view on the phone: nothing was stored, and CookieManager would throw.
+        runCatching { WebViewData.clearAll(cookies()) }
+        if (view != null) {
+            view.clearHistory()
+            view.clearCache(true)
+            // Not inside the web view's own callback.
+            main.post {
+                (view.parent as? ViewGroup)?.removeView(view)
+                view.destroy()
+            }
+        }
+        context = null
+    }
+}
+
+/**
+ * A web flow or a signed-in page in a full-screen dialog (design §3.5; the
+ * iPhone's `WebLoginSheet`, `CookieWebFlowSheet` and the authenticated
+ * `WebPresentationView`): its title with a spinner while a page loads,
+ * Cancel on the left for a flow, Done on the right for a page. System Back
+ * goes back in the page's history, then closes as Cancel or Done.
+ *
+ * A flow calls [onLanding] once, with the frontend page it ended on and, for
+ * Sign in with X, the backend's cookie header; Cancel and Done call [onClose].
+ * The web view survives a rotation; the caller keeps whether the sheet shows.
+ */
+@Composable
+fun WebFlowSheet(
+    app: AppState,
+    flow: WebFlow,
+    onLanding: (url: String, cookieHeader: String?) -> Unit,
+    onClose: () -> Unit,
+) = WebFlowSheet(flow, app.environment, appCookies = { app.api.backendCookies() }, onLanding, onClose)
+
+/** [WebFlowSheet] with the backend and the cookies to copy in given directly (the sign-in screen has no user yet). */
+@Composable
+fun WebFlowSheet(
+    flow: WebFlow,
+    environment: AppEnvironment,
+    appCookies: () -> List<Cookie>,
+    onLanding: (url: String, cookieHeader: String?) -> Unit,
+    onClose: () -> Unit,
+) {
+    val c = Loore.colors
+    val context = LocalContext.current
+    val models = LocalSessionModels.current
+    val key = "webflow/${flow.kind.name}"
+    val session = remember(models, key) {
+        val make = { WebFlowSession(flow, environment, appCookies) }
+        when {
+            models == null -> make()
+            // An ended flow left under the key (its sheet kept showing): this is a new one.
+            models.keep(key, make).ended -> models.drop(key).let { models.keep(key, make) }
+            else -> models.keep(key, make)
+        }
+    }
+    val currentLanding by rememberUpdatedState(onLanding)
+    val currentClose by rememberUpdatedState(onClose)
+    val currentContext by rememberUpdatedState(context)
+    SideEffect {
+        session.onLanding = { url, header ->
+            models?.drop(key)
+            currentLanding(url, header)
+        }
+        session.onLeave = { url -> openOutside(currentContext, WebPresentation(url, WebPresentation.Kind.BROWSER), c) }
+        session.onGone = {
+            models?.drop(key)
+            currentClose()
+        }
+    }
+    val close = {
+        session.close()
+        models?.drop(key)
+        currentClose()
+    }
+    val loading by session.loading.collectAsState()
+    val unavailable by session.unavailable.collectAsState()
+    val isPage = flow.kind == WebFlow.Kind.SESSION_PAGE
+
+    Dialog(
+        onDismissRequest = { if (!session.goBack()) close() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false),
+    ) {
+        Column(Modifier.fillMaxSize().background(c.bgDeep).testTag("webflow")) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(c.bgSurface)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .heightIn(min = 52.dp)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (!isPage) LooreButton(flow.closeTitle, onClick = close, kind = ButtonKind.LINK, modifier = Modifier.testTag("webflow.close"))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        flow.title,
+                        style = LooreType.sans(15f),
+                        color = c.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    if (loading) CircularProgressIndicator(Modifier.size(14.dp).testTag("webflow.loading"), color = c.textMuted, strokeWidth = 1.5.dp)
+                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                    if (isPage) LooreButton(flow.closeTitle, onClick = close, kind = ButtonKind.LINK, modifier = Modifier.testTag("webflow.close"))
+                }
+            }
+            HairlineDivider()
+            Box(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().imePadding()) {
+                if (unavailable) {
+                    Text(
+                        "This phone's web view is not available right now. Please try again later.",
+                        style = LooreType.sans(14.4f),
+                        color = c.textSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    )
+                } else {
+                    AndroidView(
+                        factory = { ctx -> session.attach(ctx).also { it.setBackgroundColor(c.bgDeep.toArgb()) } },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Connect X on Import's X Bookmarks card (`ImportView.swift`): the X
+ * bookmarks connect (`<backend>/api/external/twitter/connect`) with the app's
+ * sign-in, to its first frontend page (`/import?x_connect=ok|failed`). Show it
+ * while the Import screen's kept state says so; [onLanding] gets that page's
+ * URL (the iPhone ignores it), after which the card reads
+ * `GET /api/external/twitter/status` again; [onClose] is Cancel.
+ */
+@Composable
+fun XBookmarksConnectSheet(app: AppState, onLanding: (url: String) -> Unit, onClose: () -> Unit) {
+    val flow = remember(app.environment) { WebFlow.xBookmarksConnect(app.environment) }
+    WebFlowSheet(app, flow, onLanding = { url, _ -> onLanding(url) }, onClose = onClose)
+}

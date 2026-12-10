@@ -1,0 +1,214 @@
+package org.loore.app
+
+import android.net.Uri
+import android.os.Looper
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.loore.app.designsystem.LooreTheme
+import org.loore.app.designsystem.ThemeChoice
+import org.loore.app.feature.account.AccountScreen
+import org.loore.app.feature.signin.SignInScreen
+import org.loore.app.feature.web.WebFlowSession
+import org.loore.core.auth.AuthService
+import org.loore.core.auth.CookieVault
+import org.loore.core.auth.InMemorySecureStore
+import org.loore.core.auth.StoredCookie
+import org.loore.core.auth.WebFlow
+import org.loore.core.feature.SignInModel
+import org.loore.core.json.LooreJson
+import org.loore.core.model.CurrentUser
+import org.loore.core.net.ApiClient
+import org.loore.core.state.AppEnvironment
+import org.loore.core.state.AppState
+import org.loore.core.state.InMemoryPrefs
+import org.robolectric.Shadows.shadowOf
+
+/**
+ * The web view shell of §3.5 under Robolectric: what goes into the web
+ * view's cookie store before a flow, how a flow ends, and that nothing stays
+ * behind. Robolectric's web view loads nothing, so the navigations are the
+ * ones a real page would ask about.
+ */
+@RunWith(AndroidJUnit4::class)
+class WebFlowShellTest {
+    private val prod = AppEnvironment.PRODUCTION
+    private val cookies: CookieManager get() = CookieManager.getInstance()
+    private val landings = mutableListOf<Pair<String, String?>>()
+    private val left = mutableListOf<String>()
+
+    @Before
+    fun emptyStore() = cookies.removeAllCookies(null)
+
+    @After
+    fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    private fun start(flow: WebFlow, appCookies: List<okhttp3.Cookie> = emptyList()): Pair<WebFlowSession, WebView> {
+        val session = WebFlowSession(flow, prod, appCookies = { appCookies })
+        session.onLanding = { url, header -> landings += url to header }
+        session.onLeave = { left += it }
+        val view = session.attach(ApplicationProvider.getApplicationContext()) as WebView
+        shadowOf(Looper.getMainLooper()).idle()
+        return session to view
+    }
+
+    private fun WebView.navigate(url: String, mainFrame: Boolean = true): Boolean =
+        webViewClient.shouldOverrideUrlLoading(this, request(url, mainFrame))
+
+    private fun request(url: String, mainFrame: Boolean) = object : WebResourceRequest {
+        override fun getUrl(): Uri = Uri.parse(url)
+        override fun isForMainFrame() = mainFrame
+        override fun isRedirect() = true
+        override fun hasGesture() = false
+        override fun getMethod() = "GET"
+        override fun getRequestHeaders(): Map<String, String> = emptyMap()
+    }
+
+    private val appSignIn = listOf(
+        StoredCookie("session", "app-session", "loore.org", isSecure = true).toCookie(sessionOnly = true),
+        StoredCookie("remember_token", "5|app", "loore.org", isSecure = true).toCookie(sessionOnly = true),
+    )
+
+    @Test
+    fun signInWithXStartsWithoutAnyCookieAndHandsOverTheBackendsSignIn() {
+        cookies.setCookie("https://loore.org", "session=left-from-before")
+        val (session, view) = start(WebFlow.xSignIn(prod))
+        assertNull("fresh cookies: nothing of an earlier flow", cookies.getCookie("https://loore.org"))
+        assertEquals("https://loore.org/auth/login?next=/profile", shadowOf(view).lastLoadedUrl)
+
+        assertFalse(view.navigate("https://api.twitter.com/oauth/authenticate?oauth_token=t"))
+        assertFalse(view.navigate("https://loore.org/auth/twitter/authorized?oauth_token=t&oauth_verifier=v"))
+        // The backend signs the web view in on its way to the frontend.
+        cookies.setCookie("https://loore.org", "session=s1")
+        cookies.setCookie("https://loore.org", "remember_token=5|r")
+        assertTrue("the landing is not loaded", view.navigate("https://loore.org/profile"))
+
+        val (url, header) = landings.single()
+        assertEquals("https://loore.org/profile", url)
+        assertTrue(header.orEmpty().contains("session=s1"))
+        assertTrue(header.orEmpty().contains("remember_token=5|r"))
+        assertTrue(session.ended)
+        assertNull("nothing stays in the web view", cookies.getCookie("https://loore.org"))
+        assertTrue("after the end nothing loads", view.navigate("https://loore.org/other"))
+        assertEquals(1, landings.size)
+    }
+
+    @Test
+    fun connectXCarriesTheAppsSignInAndEndsOnTheAccountPage() {
+        val (session, view) = start(WebFlow.xConnect(prod), appSignIn)
+        val seeded = cookies.getCookie("https://loore.org").orEmpty()
+        assertTrue(seeded.contains("session=app-session"))
+        assertTrue(seeded.contains("remember_token=5|app"))
+        assertEquals("https://loore.org/auth/x/connect", shadowOf(view).lastLoadedUrl)
+
+        assertFalse(view.navigate("https://x.com/i/flow/login"))
+        assertFalse("a frame is left alone", view.navigate("https://loore.org/account", mainFrame = false))
+        assertTrue(view.navigate("https://loore.org/account?x_login=linked#x"))
+        assertEquals(listOf("https://loore.org/account?x_login=linked#x" to null), landings)
+        assertTrue(session.ended)
+        assertNull(cookies.getCookie("https://loore.org"))
+    }
+
+    @Test
+    fun theSignedInPageStaysOnLooreSendsOtherSitesOutAndIsClosedByDone() {
+        val (session, view) = start(WebFlow.sessionPage("https://loore.org/admin", "Admin"), appSignIn)
+        assertEquals("https://loore.org/admin", shadowOf(view).lastLoadedUrl)
+        assertFalse(view.navigate("https://loore.org/profile"))
+        assertTrue(view.navigate("https://example.com/a"))
+        assertEquals(listOf("https://example.com/a"), left)
+        assertTrue("an app's scheme never loads", view.navigate("intent://example#Intent;end"))
+        assertTrue(landings.isEmpty())
+        assertFalse(session.ended)
+        session.close()
+        assertTrue(session.ended)
+        assertNull(cookies.getCookie("https://loore.org"))
+    }
+
+    @Test
+    fun aRotationReattachesTheSameWebView() {
+        val (session, view) = start(WebFlow.xBookmarksConnect(prod), appSignIn)
+        val again = session.attach(ApplicationProvider.getApplicationContext())
+        assertTrue("the page is not started again", again === view)
+        session.close()
+    }
+
+    @Test
+    fun theSignInScreensXButtonOpensTheWebViewAndCancelClosesIt() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val api = ApiClient(prod, originOverride = "http://127.0.0.1:9")
+        val app = AppState(api, AuthService(api, CookieVault(InMemorySecureStore(), prod)), InMemoryPrefs(), scope)
+        val model = SignInModel(app, scope)
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { SignInScreen(model, openRoute = {}) } }
+        compose.onNodeWithText("Sign in with X").assertIsDisplayed()
+        compose.onNodeWithText(
+            "Sign in with X makes a new account unless your X is already connected to one. To add X to an email " +
+                "account, sign in with email, then use Connect X under Account.",
+        ).assertIsDisplayed()
+        compose.onNodeWithTag("signin.x").performClick()
+        assertTrue(model.state.value.xSignInOpen)
+        compose.onNodeWithTag("webflow").assertIsDisplayed()
+        compose.onNodeWithTag("webflow.close").assertIsDisplayed().performClick()
+        assertFalse(model.state.value.xSignInOpen)
+
+        model.xSignInLanded("https://loore.org/login?error=x_failed", null)
+        compose.onNodeWithText("Sign in with X did not finish. Please try again.").assertIsDisplayed()
+    }
+
+    @Test
+    fun theAccountsXRowConnectsAndAsksBeforeDisconnectingAnAccountWithBookmarkSync() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        // A closed port: the bookmarks connection cannot be read again, so the loaded user decides.
+        val api = ApiClient(prod, originOverride = "http://127.0.0.1:9")
+        val app = AppState(api, AuthService(api, CookieVault(InMemorySecureStore(), prod)), InMemoryPrefs(), scope)
+        val emailOnly = CurrentUser(id = 5, username = "seowriter", approved = true, termsUpToDate = true, email = "a@example.com")
+        app.useForTesting(emailOnly)
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { AccountScreen(app, onSwitchEnvironment = null) } }
+        compose.onNodeWithTag("account.connectX").performScrollTo().performClick()
+        compose.onNodeWithTag("webflow").assertExists()
+        compose.onNode(hasText("Connect X") and isHeading()).assertExists()
+        compose.onNodeWithTag("webflow.close").performClick()
+        compose.onNodeWithTag("webflow").assertDoesNotExist()
+
+        app.useForTesting(
+            emailOnly.copy(
+                twitterLogin = true, twitterHandle = "sw",
+                dataDeletion = LooreJson.parseObject("""{"status":null,"x_connected":true}"""),
+            ),
+        )
+        compose.onNodeWithText("Connected as @sw").assertExists()
+        compose.onNodeWithTag("account.connectX").assertDoesNotExist()
+        compose.onNodeWithTag("account.disconnectX").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("disconnectX").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Disconnect X and stop bookmark sync").assertExists()
+        compose.onNodeWithText("Disconnect X, keep bookmark sync").assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithTag("disconnectX").assertDoesNotExist()
+        assertEquals("nothing was disconnected", true, app.user.value?.twitterLogin)
+    }
+
+    @get:Rule
+    val compose = createComposeRule()
+}

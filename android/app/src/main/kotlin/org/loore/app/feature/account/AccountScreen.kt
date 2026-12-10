@@ -39,8 +39,11 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 import org.loore.app.BuildConfig
 import org.loore.app.designsystem.ButtonKind
+import org.loore.app.designsystem.ChoiceButton
+import org.loore.app.designsystem.DialogBodyText
 import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreButton
+import org.loore.app.designsystem.LooreDialog
 import org.loore.app.designsystem.LooreRadius
 import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreTextField
@@ -49,6 +52,8 @@ import org.loore.app.designsystem.readableWidth
 import org.loore.app.feature.more.CraftModeDialog
 import org.loore.app.feature.more.PillSwitch
 import org.loore.app.feature.more.versionLine
+import org.loore.app.feature.web.WebFlowSheet
+import org.loore.core.auth.WebFlow
 import org.loore.core.feature.AccountModel
 import org.loore.core.nav.AppRoute
 import org.loore.core.state.AppState
@@ -133,8 +138,25 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                     }
                 }
             }
-            AccountRow("X", helper = model.xHelper) {
-                PlainField(model.xConnectedText ?: "Not connected")
+            AccountRow("X", message = state.xMessage) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val connected = model.xConnectedText
+                    if (connected != null) {
+                        PlainField(connected)
+                    } else {
+                        LooreButton("Connect X", onClick = model::connectX, kind = ButtonKind.PRIMARY, modifier = Modifier.testTag("account.connectX"))
+                    }
+                    Text(model.xHelper, style = helperStyle(), color = c.textMuted)
+                    if (model.showsDisconnectX) {
+                        LooreButton(
+                            "Disconnect X",
+                            onClick = { scope.launch { model.startDisconnectX() } },
+                            kind = ButtonKind.LINK,
+                            enabled = !state.xSaving,
+                            modifier = Modifier.testTag("account.disconnectX"),
+                        )
+                    }
+                }
             }
             AccountRow(model.planLabel) { PlainField(model.planText) }
 
@@ -242,6 +264,26 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
             )
         }
     }
+    if (state.disconnectXAsked) {
+        DisconnectXDialog(
+            busy = state.xSaving,
+            onChoose = { end -> scope.launch { model.disconnectX(endBookmarkSync = end) } },
+            onCancel = model::dismissDisconnectX,
+        )
+    }
+    if (state.connectingX) {
+        // Connect X with the app's sign-in; its first frontend page says how it went (§3.5).
+        val flow = remember(app.environment) { WebFlow.xConnect(app.environment) }
+        WebFlowSheet(
+            app,
+            flow,
+            onLanding = { url, _ ->
+                model.closeConnectX()
+                scope.launch { model.xLoginReturned(AccountModel.xConnectOutcome(url)) }
+            },
+            onClose = model::closeConnectX,
+        )
+    }
     if (craftDialog) {
         CraftModeDialog(
             onConfirm = {
@@ -255,6 +297,35 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
 }
 
 private fun helperStyle() = LooreType.sans(12.8f).copy(lineHeight = 18.sp)
+
+/**
+ * Disconnect X's question for an account whose X bookmarks also sync to
+ * Loore (`DisconnectXDialog`, web #494): that connection is separate and Loore
+ * can't know whether it should end too, so both choices are shown, stopping
+ * the sync first in the accent colour. Cancel, Back and a tap outside change
+ * nothing.
+ */
+@Composable
+fun DisconnectXDialog(busy: Boolean, onChoose: (endBookmarkSync: Boolean) -> Unit, onCancel: () -> Unit) {
+    LooreDialog("Disconnect X?", onDismiss = onCancel, tag = "disconnectX") {
+        DialogBodyText("Sign in with X will no longer open this account. You sign in with email.")
+        DialogBodyText("Your X bookmarks also sync to Loore. Stop that too? Bookmarks already in Loore stay either way.")
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChoiceButton(
+                if (busy) "One moment…" else "Disconnect X and stop bookmark sync",
+                subtitle = "Loore removes all its access on X.",
+                accent = true,
+                enabled = !busy,
+            ) { onChoose(true) }
+            ChoiceButton(
+                "Disconnect X, keep bookmark sync",
+                subtitle = "New bookmarks keep arriving every night, so X still lists Loore as an app with access to your account.",
+                enabled = !busy,
+            ) { onChoose(false) }
+            ChoiceButton("Cancel", onClick = onCancel)
+        }
+    }
+}
 
 /** An on/off setting: the switch shows the saved value; a refusal says why under it. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -284,7 +355,14 @@ private fun AccountRow(label: String, helper: String? = null, message: AccountMo
     Column(Modifier.fillMaxWidth().padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(label, style = LooreType.sans(13.6f), color = c.textSecondary)
         content()
-        message?.let { Text(it.text, style = helperStyle(), color = if (it.kind == AccountModel.Kind.ERROR) c.error else c.success) }
+        message?.let {
+            val color = when (it.kind) {
+                AccountModel.Kind.ERROR -> c.error
+                AccountModel.Kind.SUCCESS -> c.success
+                AccountModel.Kind.INFO -> c.textMuted
+            }
+            Text(it.text, style = helperStyle(), color = color, modifier = Modifier.testTag("account.message"))
+        }
         helper?.let { Text(it, style = helperStyle(), color = c.textMuted) }
     }
 }

@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.loore.core.auth.AuthService
@@ -515,6 +516,31 @@ class AppState(
             pendingEmail = state.string("pending_email"),
             pendingEmailExpired = state.bool("pending_email_expired", false),
         )
+    }
+
+    /** `GET /api/account/data`'s answer: the account's `data_deletion` as the server has it now. */
+    fun applyDataDeletion(status: JsonObject) {
+        val user = _user.value ?: return
+        _user.value = user.copy(dataDeletion = status)
+    }
+
+    /**
+     * After `DELETE /api/dashboard/x` (the web's `setUser({twitter_login:false,
+     * twitter_handle:null})` and its reload, for the fields the Account page
+     * reads): the account no longer signs in with X, and it has an X bookmarks
+     * connection only when that was kept (#494). Import's X Bookmarks card
+     * reads its status again (#815).
+     */
+    fun markXDisconnected(bookmarkSyncKept: Boolean) {
+        val user = _user.value ?: return
+        fun JsonObject.with(vararg fields: Pair<String, Boolean>) = JsonObject(this + fields.map { (k, v) -> k to JsonPrimitive(v) })
+        _user.value = user.copy(
+            twitterLogin = false,
+            twitterHandle = null,
+            accountDeletion = user.accountDeletion?.with("x_sign_in" to false, "x_sign_in_revocable" to false),
+            dataDeletion = user.dataDeletion?.with("x_connected" to bookmarkSyncKept),
+        )
+        signals.postXBookmarksChanged()
     }
 
     /** Debug builds: unit tests sign in a user without a server. */

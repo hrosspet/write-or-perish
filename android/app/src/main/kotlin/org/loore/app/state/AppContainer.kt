@@ -2,8 +2,6 @@ package org.loore.app.state
 
 import android.content.Context
 import android.os.Build
-import android.webkit.CookieManager
-import android.webkit.WebStorage
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -146,10 +144,7 @@ class AppContainer(context: Context, val options: LaunchOptions) {
     private fun clearWebData() {
         // Files shared out of the last session (the export) go with it.
         ShareFiles.clear(File(appContext.cacheDir, ShareFiles.DIR))
-        runCatching {
-            CookieManager.getInstance().removeAllCookies(null)
-            CookieManager.getInstance().flush()
-            WebStorage.getInstance().deleteAllData()
-        }
+        // The removal is written to disk once it is done (flush in its callback, not before it).
+        runCatching { org.loore.app.feature.web.WebViewData.clearAll() }
     }
 }
