@@ -58,13 +58,15 @@ fun ToolApprovalsLine(model: ToolApprovalsModel) {
 /**
  * "Approve changes?" (port of `ToolApprovalDialog`): every waiting call of one
  * reply, each with Reject and Approve, then what it changes; "Later" decides
- * nothing.
+ * nothing. With [onOpenThread] (the Voice screen) there is no "Later" and no
+ * dismissing it (no new turn starts while a call waits, Peter 2026-11-12): the
+ * way out is "Open the thread", where the calls wait as before.
  */
 @Composable
-fun ToolApprovalDialog(model: ToolApprovalsModel, scope: CoroutineScope) {
+fun ToolApprovalDialog(model: ToolApprovalsModel, scope: CoroutineScope, onOpenThread: (() -> Unit)? = null) {
     val state by model.state.collectAsState()
     val group = state.shownGroup ?: return
-    LooreDialog("Approve changes?", model::later, tag = "approvals.dialog") {
+    LooreDialog("Approve changes?", model::later, dismissible = onOpenThread == null, tag = "approvals.dialog") {
         DialogBodyText(group.reason)
         Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             group.items.forEach { item ->
@@ -73,7 +75,13 @@ fun ToolApprovalDialog(model: ToolApprovalsModel, scope: CoroutineScope) {
                 }
             }
         }
-        DialogButtons { LooreButton("Later", model::later, modifier = Modifier.testTag("approvals.later")) }
+        DialogButtons {
+            if (onOpenThread != null) {
+                LooreButton("Open the thread", onOpenThread, modifier = Modifier.testTag("approvals.openThread"))
+            } else {
+                LooreButton("Later", model::later, modifier = Modifier.testTag("approvals.later"))
+            }
+        }
     }
 }
 

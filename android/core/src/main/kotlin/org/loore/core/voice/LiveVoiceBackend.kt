@@ -47,7 +47,7 @@ class LiveVoiceBackend(
     private val sse: () -> SseClient = { SseClient(api()) },
     /** The TTS stream's reconnect and stall rules (tests shorten the reconnect delay). */
     private val sseOptions: SseClient.Options = SseClient.Options(),
-) : VoiceBackend {
+) : VoiceBackend, VoiceScreenChecks {
     override suspend fun startSession(parentId: Int?, aiUsage: String): StreamingInitResponse {
         val body = buildJsonObject {
             put("privacy_level", "private")
@@ -152,14 +152,14 @@ class LiveVoiceBackend(
     // The Voice screen's own checks (VoiceView.swift).
 
     /** `GET /api/voice/availability?parent=<id>`: null when there is no answer (not a block). */
-    suspend fun availability(threadId: Int): VoiceAvailability? = try {
+    override suspend fun availability(threadId: Int): VoiceAvailability? = try {
         api().get(ApiPath.VOICE_AVAILABILITY, listOf("parent" to "$threadId"), read = VoiceAvailability::from)
     } catch (e: ApiError) {
         null
     }
 
     /** `GET /api/drafts/interrupted`, newest first; empty when there is no answer. */
-    suspend fun interruptedDrafts(): List<InterruptedDraft> = try {
+    override suspend fun interruptedDrafts(): List<InterruptedDraft> = try {
         val response = api().execute(ApiRequest("GET", ApiPath.INTERRUPTED_DRAFTS))
         InterruptedDraft.list(response.body)
     } catch (e: CancellationException) {
