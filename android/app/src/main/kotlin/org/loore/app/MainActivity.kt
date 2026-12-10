@@ -25,7 +25,7 @@ class MainActivity : ComponentActivity() {
         // A re-created Activity (after the process ended) does not read its launch's options again.
         val container = (application as LooreApplication).container(intent, restored = savedInstanceState != null)
         askForLocalNetworkIfNeeded(container.environment)
-        container.start()
+        container.start(savedInstanceState?.getStringArrayList(SAVED_STACKS))
         setContent {
             val choice by container.theme.choice.collectAsState()
             val light = when (choice) {
@@ -53,6 +53,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** The tabs' stacks, for the Activity Android re-creates after it ended the process (§3.1). */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        (application as LooreApplication).container(null).savedStacks()?.let { outState.putStringArrayList(SAVED_STACKS, it) }
+    }
+
     /**
      * Debug builds on the local backend: Android 17 lets an app reach a
      * local-network address (the emulator's 10.0.2.2, a Mac's LAN address)
@@ -66,6 +72,8 @@ class MainActivity : ComponentActivity() {
         requestPermissions(arrayOf(LocalNetworkAccess.PERMISSION), 1)
     }
 }
+
+private const val SAVED_STACKS = "loore.stacks"
 
 /** When the debug build asks for local-network access (Android 17, API 37). */
 object LocalNetworkAccess {

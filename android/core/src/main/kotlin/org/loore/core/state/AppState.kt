@@ -16,6 +16,8 @@ import org.loore.core.json.obj
 import org.loore.core.json.string
 import org.loore.core.nav.AppRoute
 import org.loore.core.nav.Router
+import org.loore.core.nav.RouterSnapshot
+import org.loore.core.nav.restore
 import org.loore.core.model.AccountDeletion
 import org.loore.core.model.CurrentUser
 import org.loore.core.model.DashboardResponse
@@ -149,6 +151,14 @@ class AppState(
     @Volatile
     var launchRoute: String? = null
 
+    /**
+     * The stacks the Activity saved before Android ended the process (§3.1):
+     * brought back when the same account loads and can see the app; otherwise
+     * dropped. Set before [start].
+     */
+    @Volatile
+    var stacksBeforeProcessEnded: RouterSnapshot? = null
+
     private var timezoneJob: Job? = null
 
     init {
@@ -171,6 +181,7 @@ class AppState(
         if (debugSessionCookie != null) auth.injectSessionCookie(debugSessionCookie) else auth.restoreStoredCookies()
         if (!auth.hasAuthCookies) {
             DeviceChoices.signedOutAtLaunch(prefs)
+            stacksBeforeProcessEnded = null
             _phase.value = Phase.SignedOut
             return
         }
@@ -209,7 +220,17 @@ class AppState(
         if (newUser.approved && !newUser.notLetIn) profileWatcher.userLoaded(newUser)
         syncTimezoneIfNeeded()
         fetchUpdatesIfNeeded()
+        restoreStacksIfReady(newUser)
         openLandingIfReady()
+    }
+
+    /** The saved stacks come back for the account that left them, once it can see the app; any other case drops them. */
+    private fun restoreStacksIfReady(user: CurrentUser) {
+        val saved = stacksBeforeProcessEnded ?: return
+        stacksBeforeProcessEnded = null
+        if (saved.userId != user.id || !user.approved || user.notLetIn || !user.termsUpToDate) return
+        if (launchRoute != null || pendingLandingPath != null) return
+        router.restore(saved, environment, capabilities.showsCommons)
     }
 
     /** Replaces the user after `PUT /api/dashboard/user`. */
@@ -425,6 +446,7 @@ class AppState(
         ApiError.paymentsEnabled = false
         SpendCap.liftsWithPayment = false
         pendingLandingPath = null
+        stacksBeforeProcessEnded = null
         pendingUpdates.value = null
         updatesFetched = false
         timezoneJob?.cancel()

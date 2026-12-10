@@ -20,6 +20,8 @@ import org.loore.core.auth.AuthService
 import org.loore.core.auth.CookieVault
 import org.loore.core.auth.EncryptedFileStore
 import org.loore.core.feature.ShareFiles
+import org.loore.core.nav.RouterSnapshot
+import org.loore.core.nav.snapshot
 import org.loore.core.net.ApiClient
 import org.loore.core.net.MemoryCookieJar
 import org.loore.core.state.AppEnvironment
@@ -78,10 +80,22 @@ class AppContainer(context: Context, val options: LaunchOptions) {
 
     private var started = false
 
-    /** Restores the sign-in and loads the user, once per process. */
-    fun start() {
+    /** What the Activity saves of the stacks (§3.1): the signed-in account's, or nothing. */
+    fun savedStacks(): ArrayList<String>? {
+        val user = app.user.value ?: return null
+        if (app.phase.value != org.loore.core.state.Phase.SignedIn) return null
+        return app.router.snapshot(user.id).encode()
+    }
+
+    /**
+     * Restores the sign-in and loads the user, once per process. [savedStacks]:
+     * the stacks an Activity saved before Android ended the process (§3.1); a
+     * rotation's re-created Activity finds the process running and they are not read.
+     */
+    fun start(savedStacks: ArrayList<String>? = null) {
         if (started) return
         started = true
+        app.stacksBeforeProcessEnded = RouterSnapshot.decode(savedStacks)
         // Android does not say when another app has read a shared file: they go at the next launch.
         scope.launch(Dispatchers.IO) { ShareFiles.clear(File(appContext.cacheDir, ShareFiles.DIR)) }
         scope.launch {

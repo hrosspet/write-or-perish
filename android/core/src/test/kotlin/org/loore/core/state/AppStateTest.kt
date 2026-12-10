@@ -22,6 +22,9 @@ import org.loore.core.feature.SignInModel
 import org.loore.core.fixture
 import org.loore.core.model.CurrentUser
 import org.loore.core.nav.AppRoute
+import org.loore.core.nav.AppTab
+import org.loore.core.nav.Router
+import org.loore.core.nav.snapshot
 import org.loore.core.net.ApiError
 import org.loore.core.text.SpendCap
 
@@ -95,6 +98,47 @@ class AppStateTest {
         assertEquals("session=s1", request.getHeader("Cookie"))
         assertEquals(false, prefs.bool(PrefKey.CRAFT_MODE))
         assertEquals(5, prefs.int(DeviceChoices.OWNER_KEY))
+    }
+
+    private fun leftOnAThread(userId: Int) = Router().apply {
+        select(AppTab.LOG)
+        setPath(AppTab.LOG, listOf(AppRoute.Thread(202)))
+    }.snapshot(userId)
+
+    @Test
+    fun theStacksSavedBeforeTheProcessEndedComeBackForTheSameAccount() = runBlocking {
+        signInCookie()
+        serve(mapOf("/api/dashboard/" to { backend.json(200, user()) }))
+        app.stacksBeforeProcessEnded = leftOnAThread(userId = 5)
+        app.start()
+        assertEquals(Phase.SignedIn, app.phase.value)
+        assertEquals(AppTab.LOG, app.router.selectedTab.value)
+        assertEquals(listOf(AppRoute.Thread(202)), app.router.path(AppTab.LOG))
+        assertNull(app.stacksBeforeProcessEnded)
+    }
+
+    @Test
+    fun anotherAccountAGateOrNoSignInDropsTheSavedStacks() = runBlocking {
+        serve(emptyMap())
+        app.stacksBeforeProcessEnded = leftOnAThread(userId = 5)
+        app.start()
+        assertEquals(Phase.SignedOut, app.phase.value)
+        assertNull("signed out at launch: dropped", app.stacksBeforeProcessEnded)
+
+        app.stacksBeforeProcessEnded = leftOnAThread(userId = 5)
+        app.didLoad(CurrentUser(id = 6, approved = true, termsUpToDate = true))
+        assertEquals(AppTab.REFLECT, app.router.selectedTab.value)
+        assertTrue(app.router.path(AppTab.LOG).isEmpty())
+        assertNull(app.stacksBeforeProcessEnded)
+
+        app.stacksBeforeProcessEnded = leftOnAThread(userId = 5)
+        app.didLoad(CurrentUser(id = 5, approved = true, termsUpToDate = false))
+        assertTrue("the Terms screen comes first", app.router.path(AppTab.LOG).isEmpty())
+
+        app.stacksBeforeProcessEnded = leftOnAThread(userId = 5)
+        app.didLoad(CurrentUser(id = 5, approved = false, termsUpToDate = true))
+        assertTrue("the waiting page comes first", app.router.path(AppTab.LOG).isEmpty())
+        assertNull(app.stacksBeforeProcessEnded)
     }
 
     @Test
