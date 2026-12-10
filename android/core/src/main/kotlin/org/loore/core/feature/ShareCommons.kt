@@ -108,12 +108,18 @@ class ShareModel(private val api: ApiClient) {
     }
 
     /** "Publish to Loore". A 409 `quotes_not_public` comes back for the dialog (the share stays a draft). */
+    private val publishing = mutableSetOf<Int>()
+
+    /** One publish per share at a time (review 3, finding 4); the model is kept for the session. */
     suspend fun publish(id: Int): QuotesNotPublic? {
+        if (!publishing.add(id)) return null
         val refusal = try {
             api.send(ApiRequest("POST", ApiPath.sharePublish(id)))
             null
         } catch (e: ApiError) {
             QuotesNotPublic.from(e)
+        } finally {
+            publishing.remove(id)
         }
         fetch()
         return refusal

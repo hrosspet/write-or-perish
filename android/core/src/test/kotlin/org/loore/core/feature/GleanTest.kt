@@ -59,6 +59,28 @@ class GleanTest : StubbedAppTest() {
         assertNull(body("POST /api/read/from-node/10")?.get("model"))
     }
 
+    /** Review 3, finding 4: a page opened again while a gleaning is starting does not start a second (paid) one. */
+    @Test
+    fun aGleanStartingIsNotStartedAgainFromThePageOpenedAgain() = test {
+        val inFlight = LLMRequestsInFlight()
+        app.useForTesting(USER.copy(gleanEnabled = true, gleanAvailable = true))
+        backend.stub { r ->
+            when {
+                r.call == "GET /api/nodes/10" -> json(200, entry())
+                r.path.startsWith("/api/read/") -> json(202, """{"llm_node_id":30,"prompt_node_id":29}""").setHeadersDelay(400, java.util.concurrent.TimeUnit.MILLISECONDS)
+                else -> json(200, "{}")
+            }
+        }
+        val first = ThreadModel(10, null, app, prefetch, scope, inFlight = inFlight).also { it.load() }
+        first.gleanHere()
+        assertTrue(eventually { "glean/10" in inFlight.keys.value })
+        val again = ThreadModel(10, null, app, prefetch, scope, inFlight = inFlight).also { it.load() }
+        again.gleanHere()
+        assertTrue(eventually { "glean/10" !in inFlight.keys.value })
+        assertEquals(1, calls.count { it == "POST /api/read/from-node/10" })
+        assertTrue("ended: a later glean may start", inFlight.begin("glean/10"))
+    }
+
     @Test
     fun aRefusedGleanSaysWhy() = test {
         val model = loaded(entry(), glean = { json(409, """{"error":"Glean is busy."}""") })

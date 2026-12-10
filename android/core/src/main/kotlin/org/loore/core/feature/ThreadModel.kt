@@ -6,6 +6,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -64,6 +65,23 @@ class LLMRequestsInFlight {
     }
 
     fun end(nodeId: Int) = _ids.update { it - nodeId }
+
+    /**
+     * Other paid or state-changing starts, by name ("glean/<node>", "export",
+     * a proposal's accept buttons, a share's publish): one at a time across
+     * the session, also when the page is opened again (review 3, finding 4).
+     */
+    private val _keys = MutableStateFlow<Set<String>>(emptySet())
+    val keys: StateFlow<Set<String>> = _keys.asStateFlow()
+
+    /** False when [key] is already on its way. */
+    fun begin(key: String): Boolean {
+        var started = false
+        _keys.update { if (key in it) it else it + key.also { started = true } }
+        return started
+    }
+
+    fun end(key: String) = _keys.update { it - key }
 }
 
 /** A node the kebab actions act on (focal, ancestor or reply). */
@@ -681,7 +699,11 @@ class ThreadModel(
     // Glean (#435; the product name is Glean, the routes say "read")
 
     private val _readLoading = MutableStateFlow(false)
-    val readLoading: StateFlow<Boolean> = _readLoading.asStateFlow()
+
+    /** A glean of this page's node is starting, here or from this page opened earlier (review 3, finding 4). */
+    val readLoading: StateFlow<Boolean> = kotlinx.coroutines.flow.combine(_readLoading, inFlight.keys) { local, keys ->
+        local || "glean/$nodeId" in keys || "glean/$gleanTarget" in keys
+    }.stateIn(scope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(), false)
 
     /** The Glean button's own model (read models only); null until its picker fills it in. */
     val readModel = MutableStateFlow<String?>(null)
@@ -769,6 +791,9 @@ class ThreadModel(
      */
     fun glean(targetId: Int, model: String?, source: String?) {
         if (_readLoading.value || prefetch?.isPending?.value == true) return
+        // One paid gleaning per node at a time, across the session.
+        val key = "glean/$targetId"
+        if (!inFlight.begin(key)) return
         _readLoading.value = true
         scope.launch {
             try {
@@ -777,9 +802,11 @@ class ThreadModel(
                     it.int("llm_node_id") ?: it.int("prompt_node_id")
                 }
                 _readLoading.value = false
+                inFlight.end(key)
                 openId?.let { openThread(it, null) }
             } catch (e: ApiError) {
                 _readLoading.value = false
+                inFlight.end(key)
                 if (e.isSpendCap) return@launch
                 app.toasts.show(e.userMessage("Could not start the glean."), 6.0)
             }

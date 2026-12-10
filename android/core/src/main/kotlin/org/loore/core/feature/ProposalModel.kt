@@ -40,7 +40,14 @@ class ProposalModel(
     private val scope: CoroutineScope,
     private val onApplied: (String, JsonObject) -> Unit = { _, _ -> },
     private val pollMs: Long = 2_000,
+    /** The session's starts in flight: an accept is sent once, also from the page opened again (review 3, finding 4). */
+    private val inFlight: LLMRequestsInFlight? = null,
 ) {
+    private fun begin(action: String): Boolean = inFlight?.begin("proposal/$nodeId/$action") ?: true
+    private fun end(action: String) {
+        inFlight?.end("proposal/$nodeId/$action")
+    }
+
     data class State(
         val applyStatus: String? = null,
         val applyError: String? = null,
@@ -106,6 +113,7 @@ class ProposalModel(
     }
 
     fun applyTodo() {
+        if (!begin("apply")) return
         _state.update { it.copy(applyStatus = "started") }
         scope.launch {
             try {
@@ -119,6 +127,8 @@ class ProposalModel(
                 }
                 // Nothing started, so the proposal is still pending, unless the server found none (404).
                 _state.update { it.copy(applyStatus = "error", applyError = e.userMessage("Todo update failed"), canApplyAgain = e.status != 404) }
+            } finally {
+                end("apply")
             }
         }
     }
@@ -158,6 +168,7 @@ class ProposalModel(
     }
 
     fun createIssue() {
+        if (!begin("issue")) return
         _state.update { it.copy(issueStatus = "started") }
         scope.launch {
             try {
@@ -172,11 +183,14 @@ class ProposalModel(
                 })
             } catch (e: ApiError) {
                 _state.update { it.copy(issueStatus = "error", issueError = e.userMessage("Issue creation failed")) }
+            } finally {
+                end("issue")
             }
         }
     }
 
     fun sendFeedback() {
+        if (!begin("feedback")) return
         _state.update { it.copy(feedbackStatus = "started") }
         scope.launch {
             try {
@@ -188,11 +202,14 @@ class ProposalModel(
                 })
             } catch (e: ApiError) {
                 _state.update { it.copy(feedbackStatus = "error", feedbackError = e.userMessage("Feedback send failed")) }
+            } finally {
+                end("feedback")
             }
         }
     }
 
     fun saveShare(index: Int) {
+        if (!begin("share/$index")) return
         _state.update { it.copy(shareStates = it.shareStates + (index to "started")) }
         scope.launch {
             try {
@@ -210,6 +227,8 @@ class ProposalModel(
                 _state.update {
                     it.copy(shareStates = it.shareStates + (index to "error"), shareErrors = it.shareErrors + (index to e.userMessage("Saving the share failed")))
                 }
+            } finally {
+                end("share/$index")
             }
         }
     }

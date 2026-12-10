@@ -55,7 +55,7 @@ fun ProposalCard(thread: ThreadModel, node: NodeDetail, app: AppState, models: S
     val c = Loore.colors
     val canAct = thread.isOwner
     val model = remember(node.id) {
-        ProposalModel(app, node.id, models.scope, onApplied = { name, updates -> thread.updateToolMeta(name, updates) })
+        ProposalModel(app, node.id, models.scope, onApplied = { name, updates -> thread.updateToolMeta(name, updates) }, inFlight = models.llmInFlight)
     }
     DisposableEffect(model) { onDispose { model.stop() } }
     LaunchedEffect(node.toolCallsMeta) { model.readMeta(node.toolCallsMeta) }
