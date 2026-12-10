@@ -694,6 +694,21 @@ class ThreadModel(
     /** The proposal card changed the content, already saved or reverted by it. */
     fun setContent(content: String) = patchNode { it.copy(content = content) }
 
+    /** An accept in the proposal card, written into the reply's `tool_calls_meta`. */
+    fun updateToolMeta(name: String, updates: JsonObject) = patchNode { n ->
+        val meta = n.toolCallsMeta ?: return@patchNode n
+        n.copy(toolCallsMeta = meta.map { if (it.name == name) it.copy(raw = JsonObject(it.raw + updates)) else it })
+    }
+
+    /** The proposal card under the focal node: an AI reply's proposals, or the owner's share fences. */
+    val showProposal: Boolean
+        get() {
+            val node = node ?: return false
+            if (node.content.isEmpty() || isLLMPending) return false
+            if (isLLMNode) return ProposalParser.hasProposalSections(node.content)
+            return isOwner && app.user.value?.shareV1Enabled == true && ProposalParser.hasShareBlocks(node.content)
+        }
+
     // Kebab targets
 
     fun target(focal: NodeDetail) = NodeTarget(

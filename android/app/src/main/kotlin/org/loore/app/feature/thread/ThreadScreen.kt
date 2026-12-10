@@ -182,7 +182,7 @@ private fun ThreadContent(
         item(key = "focal") {
             Column(Modifier.widthIn(max = 760.dp)) {
                 HairlineDivider(Modifier.padding(top = if (node.ancestors.isEmpty()) 0.dp else 2.dp))
-                FocalSection(model, node, state, onLink)
+                FocalSection(model, node, state, onLink, app, models)
                 ReplyActions(model, models, node, state, craftMode, autoGenerate)
                 ThreadLengthNotice(model)
                 if (user != null && !model.isLLMPending) {
@@ -250,7 +250,14 @@ private fun actions(model: ThreadModel, target: NodeTarget, owned: Boolean): Lis
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun FocalSection(model: ThreadModel, node: NodeDetail, state: ThreadModel.State, onLink: (String) -> Unit) {
+private fun FocalSection(
+    model: ThreadModel,
+    node: NodeDetail,
+    state: ThreadModel.State,
+    onLink: (String) -> Unit,
+    app: AppState,
+    models: SessionModels,
+) {
     val c = Loore.colors
     val shape = RoundedCornerShape(LooreRadius.card)
     Column(Modifier.padding(start = 8.dp)) {
@@ -279,6 +286,18 @@ private fun FocalSection(model: ThreadModel, node: NodeDetail, state: ThreadMode
                 }
                 if (model.isLLMPending) {
                     PendingReply(model, state)
+                } else if (model.showProposal) {
+                    // The reply's own words around its proposal card (`splitProposalText`).
+                    val (before, after) = org.loore.core.feature.ProposalParser.splitProposalText(node.content, shareOnly = !model.isLLMNode)
+                    if (before.isNotEmpty()) {
+                        QuotedContent(content = before, style = MarkdownStyle.focal, onLink = onLink,
+                            shareGuidance = prompt.shareGuidance, externalGuidance = prompt.externalContentGuidance)
+                    }
+                    ProposalCard(model, node, app, models, onLink)
+                    if (after.isNotEmpty()) {
+                        QuotedContent(content = after, style = MarkdownStyle.focal, onLink = onLink,
+                            shareGuidance = prompt.shareGuidance, externalGuidance = prompt.externalContentGuidance)
+                    }
                 } else {
                     QuotedContent(
                         content = node.content,

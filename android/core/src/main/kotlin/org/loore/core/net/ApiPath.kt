@@ -103,6 +103,12 @@ object ApiPath {
     const val TEXTMODE_START = "/api/textmode/start"
     fun textmodeFromNode(id: Int) = "/api/textmode/from-node/$id"
 
+    // Proposals
+    const val TODO_APPLY_DRAFT = "/api/todo/apply-draft"
+    const val GITHUB_CREATE_ISSUE = "/api/github/create-issue"
+    const val FEEDBACK_SUBMIT = "/api/feedback/submit"
+    const val SHARE_SAVE_PROPOSAL = "/api/share/save-proposal"
+
     // Workspace and sharing
     const val PROFILE = "/api/profile/"
     const val TODO = "/api/todo/"
