@@ -1062,6 +1062,33 @@ def test_an_entry_only_quoted_in_a_window_and_marked_none_is_not_sent(
     assert "NEWENTRY" in second_text and "OLDQUOTED" not in second_text
 
 
+
+def test_entries_that_keep_changing_stop_the_run_with_nothing_sent(
+        app, stubs, monkeypatch):
+    """Each render's count is followed by another entry's deletion: after
+    ENTRY_RERENDERS renders again the run fails, and nothing of the slice
+    is sent."""
+    import backend.llm_providers as lp
+    user = _account("wren_kc", private=False)
+    ids = [_entry(user, f"ENTRY-{i} about the tide",
+                  datetime(2024, 1, 1 + i)).id for i in range(5)]
+    calls = []
+
+    def count_then_delete(model_id, messages, keys):
+        calls.append(model_id)
+        _change_entry(ids[len(calls) - 1], "deleted")
+        return None
+    monkeypatch.setattr(lp.LLMProvider, "count_tokens",
+                        staticmethod(count_then_delete))
+    iw = _iw()
+    run = iw.start_run(user)
+    assert iw.render(run.id, 0) == "failed"
+    run = iw.run_of(run.id)
+    _db.session.refresh(run)
+    assert len(calls) == 1 + iw.ENTRY_RERENDERS
+    assert stubs["window_batches"] == []
+    assert run.details["error"] == iw.ENTRIES_CHANGED
+
 # ── A batch Loore cancelled is no provider failure (#864) ───────────────
 
 def _cancel_asked(monkeypatch):
