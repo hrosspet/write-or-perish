@@ -16,7 +16,7 @@ The project uses GitHub Actions for CI/CD with direct deployment to production:
 
 1. **CI (`ci.yml`)** - Runs on PRs only (not on push).
 
-2. **Deploy to Production (`deploy.yml`)** - Runs ONLY on pushes to `main`, except pushes that only change `ios/**` or `docs/**` (`paths-ignore`; the iOS app ships via Xcode/TestFlight, and no server code reads `docs/`):
+2. **Deploy to Production (`deploy.yml`)** - Runs ONLY on pushes to `main`, except pushes that only change `ios/**`, `android/**` or `docs/**` (`paths-ignore`; the iOS app ships via Xcode/TestFlight, the Android app is built from the repository, and no server code reads `docs/`):
    - Runs `deploy.sh` to restart systemd services
 
 3. **Deploy to Staging (`deploy-staging.yml`)** - Runs on pushes to `staging` (+ manual dispatch):

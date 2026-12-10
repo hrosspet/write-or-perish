@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Loore mark (the ECG line of loore-logo-transparent.svg, as
+     DesignSystem/Components/Glyphs.swift LooreLogo draws it), 60 of the
+     icon's 108 dp, inside the adaptive icon's safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.1171875"
+        android:scaleY="0.1171875"
+        android:translateX="24"
+        android:translateY="24">
+        <path
+            android:pathData="M 43.9,285.3 L 117.0,285.3 L 153.6,263.3 L 182.9,299.9 L 241.4,87.8 L 307.2,424.2 L 351.1,190.2 L 380.3,285.3 L 409.6,285.3 L 468.1,285.3"
+            android:strokeColor="@color/icon_accent"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="27" />
+        <path
+            android:pathData="M 182.9,299.9 L 241.4,87.8 L 307.2,424.2 L 351.1,190.2"
+            android:strokeColor="@color/icon_accent_soft"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="41" />
+    </group>
+</vector>

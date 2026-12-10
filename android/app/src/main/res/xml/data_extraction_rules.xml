@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- noBackupFilesDir (the sign-in record, uploads, recording logs) is never
+     backed up. The recording device key, one per install, stays on this
+     phone too, so a restored phone makes its own (docs/ANDROID-APP.md §3.6). -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="loore_device.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="loore_device.xml" />
+    </device-transfer>
+</data-extraction-rules>
