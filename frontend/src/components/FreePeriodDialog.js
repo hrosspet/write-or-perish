@@ -1,0 +1,212 @@
+import React, { useEffect, useRef } from 'react';
+import { useTheme } from '../contexts/ThemeContext';
+import {
+  DIALOG_INTRO, NOT_NOW_LABEL, NOT_NOW_NOTE, NOT_NOW_NOTE_LETTER,
+  NO_PRICE_TEXT, PRICE_AFTER, PRICE_BEFORE, dialogIntroStrong, dialogTitle,
+  endDayText, priceWords, startLabel,
+} from '../utils/freePeriod';
+
+// The dialog that starts the free period (first letters, #849; Peter's
+// design of 2026-12-10). It appears the first time a person whose period
+// has not started opens anything other than their letter or their first
+// reflection (App, useFreePeriodGate), and when the server refuses a call
+// with `free_period_not_started` (api.js). "Start the N days" starts it;
+// "Not now", Escape and a click beside the card take the person back to
+// the first reflection (or the letter, before it was opened).
+//
+// Inline styles and the theme's variables, as the app's other dialogs
+// (cohortUi.ConfirmDialog, CraftModeDialog); the fade is index.css's
+// .loore-free-period-* (none with reduced motion).
+
+const overlayStyle = (light) => ({
+  position: 'fixed', inset: 0, zIndex: 1100,
+  background: light ? 'rgba(0,0,0,0.45)' : 'rgba(0,0,0,0.7)',
+  backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)',
+  display: 'flex', alignItems: 'center', justifyContent: 'center',
+  padding: '16px', boxSizing: 'border-box', overflowY: 'auto',
+});
+
+const cardStyle = {
+  position: 'relative', boxSizing: 'border-box',
+  background: 'var(--bg-card)', border: '1px solid var(--border)',
+  borderRadius: '12px', padding: 'clamp(1.5rem, 5vw, 2rem)',
+  width: '480px', maxWidth: '100%', maxHeight: 'calc(100vh - 32px)',
+  overflowY: 'auto', color: 'var(--text-primary)',
+};
+
+const titleStyle = {
+  fontFamily: 'var(--serif)', fontWeight: 400, fontSize: '1.55rem',
+  lineHeight: 1.25, margin: '0 0 0.9rem', color: 'var(--text-primary)',
+};
+
+const textStyle = {
+  fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.95rem',
+  lineHeight: 1.65, color: 'var(--text-secondary)', margin: '0 0 0.85rem',
+};
+
+const strongStyle = { fontWeight: 400, color: 'var(--text-primary)' };
+
+const marksStyle = (days) => ({
+  display: 'grid', gridTemplateColumns: `repeat(${days}, 1fr)`, gap: '5px',
+  margin: '1.3rem 0 0.45rem',
+});
+
+const markStyle = (first) => ({
+  height: '6px', borderRadius: '3px',
+  background: first ? 'var(--accent)' : 'var(--border-hover)',
+});
+
+const daysNoteStyle = {
+  display: 'flex', justifyContent: 'space-between', gap: '12px',
+  fontFamily: 'var(--sans)', fontSize: '0.78rem', color: 'var(--text-muted)',
+  marginBottom: '1.3rem',
+};
+
+const buttonsStyle = {
+  display: 'flex', gap: '0.7rem', flexWrap: 'wrap', marginTop: '1.4rem',
+};
+
+const buttonBase = {
+  fontFamily: 'var(--sans)', fontSize: '0.95rem', borderRadius: '6px',
+  padding: '12px 20px', minHeight: '46px', cursor: 'pointer',
+  flex: '1 1 180px',
+};
+
+const startStyle = {
+  ...buttonBase, background: 'var(--accent)', color: 'var(--bg-deep)',
+  border: '1px solid var(--accent)', fontWeight: 500,
+};
+
+const notNowStyle = {
+  ...buttonBase, background: 'transparent', color: 'var(--text-secondary)',
+  border: '1px solid var(--border-hover)', fontWeight: 400,
+};
+
+const smallStyle = {
+  fontFamily: 'var(--sans)', fontSize: '0.8rem', color: 'var(--text-muted)',
+  marginTop: '1rem', lineHeight: 1.55,
+};
+
+const errorStyle = {
+  fontFamily: 'var(--sans)', fontSize: '0.88rem', color: 'var(--error)',
+  margin: '0.9rem 0 0',
+};
+
+const FOCUSABLE = 'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
+export default function FreePeriodDialog({
+  freePeriod, onStart, onNotNow, busy = false, error = null,
+  reflectionOpened = true, now,
+}) {
+  const { theme } = useTheme();
+  const cardRef = useRef(null);
+  const startRef = useRef(null);
+  const days = (freePeriod && freePeriod.days) || 14;
+  const price = priceWords(freePeriod && freePeriod.price);
+
+  // Focus: the primary button when the dialog opens; back where it was
+  // when it closes. Escape is "Not now"; Tab stays inside the card.
+  useEffect(() => {
+    const before = document.activeElement;
+    if (startRef.current) startRef.current.focus();
+    return () => {
+      if (before && typeof before.focus === 'function' && document.contains(before)) {
+        try { before.focus(); } catch (e) { /* gone */ }
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (!busy) onNotNow();
+        return;
+      }
+      if (e.key !== 'Tab' || !cardRef.current) return;
+      const items = Array.from(cardRef.current.querySelectorAll(FOCUSABLE));
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      } else if (!cardRef.current.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [busy, onNotNow]);
+
+  return (
+    <div
+      className="loore-free-period-veil"
+      style={overlayStyle(theme === 'light')}
+      onClick={() => { if (!busy) onNotNow(); }}
+      data-testid="free-period-veil"
+    >
+      <div
+        ref={cardRef}
+        className="loore-free-period-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="free-period-title"
+        aria-describedby="free-period-intro"
+        style={cardStyle}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2 id="free-period-title" style={titleStyle}>{dialogTitle(days)}</h2>
+        <p id="free-period-intro" style={textStyle}>
+          {DIALOG_INTRO}
+          <strong style={strongStyle}>{dialogIntroStrong(days)}</strong>
+        </p>
+        <div style={marksStyle(days)} aria-hidden="true">
+          {Array.from({ length: days }, (_, i) => (
+            <i key={i} style={markStyle(i === 0)} />
+          ))}
+        </div>
+        <div style={daysNoteStyle}>
+          <span>Today</span>
+          <span>{`Ends ${endDayText(days, now || new Date())}`}</span>
+        </div>
+        {price ? (
+          <p style={textStyle}>
+            {PRICE_BEFORE}
+            <strong style={strongStyle}>{`${price} a month`}</strong>
+            {PRICE_AFTER}
+          </p>
+        ) : (
+          <p style={textStyle}>{NO_PRICE_TEXT}</p>
+        )}
+        <div style={buttonsStyle}>
+          <button
+            ref={startRef}
+            type="button"
+            style={{ ...startStyle, opacity: busy ? 0.7 : 1 }}
+            onClick={onStart}
+            disabled={busy}
+          >
+            {busy ? 'Starting…' : startLabel(days)}
+          </button>
+          <button
+            type="button"
+            style={notNowStyle}
+            onClick={onNotNow}
+            disabled={busy}
+          >
+            {NOT_NOW_LABEL}
+          </button>
+        </div>
+        {error && <p role="alert" style={errorStyle}>{error}</p>}
+        <div style={smallStyle}>
+          {reflectionOpened ? NOT_NOW_NOTE : NOT_NOW_NOTE_LETTER}
+        </div>
+      </div>
+    </div>
+  );
+}

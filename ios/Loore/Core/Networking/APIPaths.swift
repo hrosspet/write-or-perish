@@ -27,6 +27,8 @@ enum APIPath {
     static let emailPending = "/api/dashboard/email/pending"
     static let disconnectX = "/api/dashboard/x"
     static let termsAccept = "/api/terms/accept"
+    /// First letters (#849): the dialog's Start of the free period.
+    static let freePeriodStart = "/api/free-period/start"
     static let health = "/api/health"
 
     // MARK: Account deletion and restore (#269)
@@ -187,6 +189,8 @@ enum APIPath {
     static let bookmarksImport = "/api/external/bookmarks/import"
     static let apiTokens = "/api/external/tokens"
     static func apiToken(_ id: Int) -> String { "/api/external/tokens/\(id)" }
+    /// The share sheet's token (A.171): POST while signed in, DELETE {token} at Logout.
+    static let shareToken = "/api/external/share-token"
 
     // MARK: Import (M4)
     static let importMarkdownAnalyze = "/api/import/analyze"

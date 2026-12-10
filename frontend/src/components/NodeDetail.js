@@ -50,6 +50,7 @@ import DeleteConfirmDialog from "./DeleteConfirmDialog";
 import NotSharedNotice from "./NotSharedNotice";
 import { letterPath } from "../utils/cohort";
 import { isReflectionThread, useReflectionSignals } from "./cohort/reflectionSignals";
+import FirstReflectionClosed, { useFirstReflectionLimit } from "./FirstReflectionClosed";
 
 // First letters' private reflection (backend utils/cohort.REFLECTION_KEY):
 // a failed opening under its prompt sends the person back to their letter,
@@ -716,6 +717,11 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   const onReflectionDraft = useReflectionSignals({
     nodeId: node?.id, isReflection: isReflectionThread(node),
   });
+  // The first reflection's limit before the free period starts (#849):
+  // the reply form gives way to a button that opens the dialog. Asked
+  // again on each node of the thread (each reply moves the page on).
+  const reflectionClosed = useFirstReflectionLimit(
+    currentUser, isReflectionThread(node), node?.id);
 
   if (loading) return <div style={{ color: "var(--text-muted)", padding: "20px" }}>Loading node...</div>;
   if (notShared) return <NotSharedNotice />;
@@ -2140,6 +2146,9 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
               message={node.thread_length_message}
             />
           )}
+          {reflectionClosed ? (
+            <FirstReflectionClosed />
+          ) : (
           <NodeForm
             key={`inline-${id}`}
             parentId={parseInt(id, 10)}
@@ -2154,6 +2163,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
             onSubmitOverride={isReadReply ? submitReadReplyMessage : undefined}
             onSuccess={isReadReply ? handleReadReplySuccess : handleInlineSuccess}
           />
+          )}
         </div>
       )}
       <hr style={{ borderColor: "var(--border)" }} />

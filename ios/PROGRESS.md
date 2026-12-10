@@ -1392,3 +1392,42 @@ at desktop and phone width. No server change; on `fix/tick-one-of-equal-lines` (
   `EntryChecklistAddTests` (an entry's "+" under the second of two equal rows still
   adds below it). Seen in those renders (each row ends in the same "+" on both); not run against a backend and not on a
   phone.
+
+## Loore in the share sheet (Peter, 2026-12-10, A.171)
+
+Peter wants it for the Beta. The web has no counterpart: Android's installed web app fills the References field
+from its share target (A.162); the Chrome clipper is the desktop's. A new target, `LooreShare`
+(`ios/share-extension.yml`, included by `project.yml`), and server routes for its sign-in.
+
+- Share → Loore in Safari and in any app that shares a link (or text with a link in it). A sheet in Loore's colours
+  says "Saving to Loore…" with the site, then "Saved to References" (or "Already in your References") and closes by
+  itself after 1.4 s; Done closes it at once. A failure is "Not saved" with one sentence; signed out (no token, or
+  Loore refused it) and no subscription also offer **Open Loore**. Text without a link: "There is no web link in
+  what you shared." The system presents a share extension as a sheet of its own; the view fills it (a smaller card
+  inside it sat on the system's grey: tried and dropped).
+- A link goes to Save a link (`/api/external/save-link`). From Safari, `LoorePage.js` (the Chrome clipper's reader
+  from `extension/`, written into the extension at build time, and `LooreShare/SafariPage.js`) reads the page as the
+  person sees it, and it goes to `/api/external/clip` as the clipper sends it; no text, a 400, 413 or 5xx: its link
+  through Save a link. The page is saved under the tab's own address (Safari hands over the reader's results alone,
+  with no URL attachment: checked in the simulator; the script reads the address from `location`, which a page cannot
+  replace); the reader's own address counts only on the same site, a tweet author's lock only on X (a page may
+  replace the built-ins the reader uses).
+- Sign-in (`ShareSignIn`, `ShareCommon/ShareCredential.swift`): while signed in and approved (not blocked, let in),
+  the app asks `POST /api/external/share-token` after a sign-in, at launch and on returning to the foreground, when
+  it holds no token for this account and server or the one it holds ends within a day, and keeps it with the
+  server, the account and its end in the Keychain group `<team>.org.loore.app.share`. Logout ends it on the server
+  first (`DELETE`, waiting for a request still under way), then forgets it; a refused sign-in, a deletion and no
+  sign-in at launch forget it. A sign-out while Loore answers keeps nothing (a generation counter, and the app must
+  still be signed in as the same account on the same server). The extension removes a token Loore refuses.
+- Deviation from the request: no App Group. The Keychain group is enough to share the token (and the server it
+  belongs to), and needs nothing registered at Apple; an App Group would.
+- Checked in the iPhone 17 simulator (iOS 26.3) against a stand-in backend on 127.0.0.1: the app asked for the token
+  with its session cookie and kept it in the shared group (the cookie vault stayed in the app's own group); Safari →
+  "…" → Share showed Loore in the row of apps; the sheet in light and dark; the extension sent the page's Markdown,
+  title and author to `/clip` with the token and no cookie, under the tab's address; a refused token gave the
+  signed-out sentence, was removed, and **Open Loore** brought the app forward on its sign-in screen. Not on a phone
+  and not against the real backend (its routes are covered by `test_share_sheet_token.py`).
+- Tests: `ShareExtensionTests.swift` (the share sheet's items, the request, each sentence, the credential, one share
+  end to end, the app's side: asking, keeping, renewing, ending, forgetting, a sign-out or another account while
+  Loore answers) and `ShareSafariPageTests.swift` (Safari's page, its fallbacks, a page that lies about its address,
+  `SafariPage.js` in JavaScriptCore on a page that replaced the built-ins first).

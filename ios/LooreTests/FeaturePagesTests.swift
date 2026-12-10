@@ -215,7 +215,7 @@ final class AccountModelTests: StubbedAppTestCase {
         XCTAssertEqual(model.xMessage?.kind, .success)
         XCTAssertEqual(app.user?.dataDeletion?.xConnected, false, "the deletion dialogs' X note")
         XCTAssertEqual(app.user?.accountDeletion?.xSignIn, false)
-        XCTAssertEqual(app.signals.xBookmarksChanged, importRefreshes + 1, "Import's X Bookmarks card reads its status again")
+        XCTAssertEqual(app.signals.xBookmarksChanged, importRefreshes + 1, "References' X Bookmarks card reads its status again")
     }
 
     func testKeepingTheBookmarkSyncSendsNoFlag() async throws {

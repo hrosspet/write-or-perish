@@ -477,16 +477,12 @@ def test_backfill_script_skips_and_keeps_a_user_version(app, wired, monkeypatch,
     """backfill_intentions.py has no dialog: a user whose current version
     is their own is skipped before anything is sent, and a result that
     arrives after the user saved one is not saved (cost logged)."""
-    import importlib
-    import sys
     from unittest.mock import MagicMock
     from backend.utils.intentions_versions import KEPT_USER_EDIT_REF
     # backend.app builds the whole app at import; these checks need none of it.
-    monkeypatch.setitem(sys.modules, "backend.app", MagicMock())
-    monkeypatch.delitem(sys.modules, "backend.scripts.backfill_intentions",
-                        raising=False)
-    script = importlib.import_module("backend.scripts.backfill_intentions")
-    monkeypatch.delitem(sys.modules, "backend.scripts.backfill_intentions")
+    from backend.tests.module_stubs import import_fresh, stub_module
+    stub_module(monkeypatch, "backend.app", MagicMock())
+    script = import_fresh(monkeypatch, "backend.scripts.backfill_intentions")
 
     u = _make_user("backfilled")
     _db.session.commit()
@@ -512,15 +508,11 @@ def test_backfill_script_collect_keeps_a_batch_it_could_not_save(
     (the saved model is no longer offered) saves nothing and keeps the
     batch, so the re-run with --model that it asks for saves the result.
     The control: with --model from the start, it is saved and deleted."""
-    import importlib
-    import sys
     from unittest.mock import MagicMock
     from backend.tests import anthropic_batch_fake as fake
-    monkeypatch.setitem(sys.modules, "backend.app", MagicMock())
-    monkeypatch.delitem(sys.modules, "backend.scripts.backfill_intentions",
-                        raising=False)
-    script = importlib.import_module("backend.scripts.backfill_intentions")
-    monkeypatch.delitem(sys.modules, "backend.scripts.backfill_intentions")
+    from backend.tests.module_stubs import import_fresh, stub_module
+    stub_module(monkeypatch, "backend.app", MagicMock())
+    script = import_fresh(monkeypatch, "backend.scripts.backfill_intentions")
     monkeypatch.setitem(app.config, "ANTHROPIC_API_KEY", "k")
     monkeypatch.setattr(script, "model_for_user", MagicMock(
         side_effect=RuntimeError("Model no longer offered.")))
@@ -550,16 +542,12 @@ def test_backfill_script_collect_deletes_a_saved_anthropic_batch(
     """#693: `--collect` deletes the batch at Anthropic once its result is
     saved; a failed save keeps it for another --collect (that case is a
     control: it passes on main too)."""
-    import importlib
-    import sys
     from unittest.mock import MagicMock
     from backend.models import AnthropicBatchDeletion
     from backend.tests import anthropic_batch_fake as fake
-    monkeypatch.setitem(sys.modules, "backend.app", MagicMock())
-    monkeypatch.delitem(sys.modules, "backend.scripts.backfill_intentions",
-                        raising=False)
-    script = importlib.import_module("backend.scripts.backfill_intentions")
-    monkeypatch.delitem(sys.modules, "backend.scripts.backfill_intentions")
+    from backend.tests.module_stubs import import_fresh, stub_module
+    stub_module(monkeypatch, "backend.app", MagicMock())
+    script = import_fresh(monkeypatch, "backend.scripts.backfill_intentions")
     monkeypatch.setitem(app.config, "ANTHROPIC_API_KEY", "k")
     u = _make_user("collected")
     _db.session.commit()

@@ -12,6 +12,10 @@ enum APIEvent: Sendable, Equatable {
     /// Payments on, the account has no subscription yet (402 `no_subscription`):
     /// read the user again, which shows `NoSubscriptionView`.
     case notLetIn
+    /// First letters (#849): the account has not started its free period
+    /// (402 `free_period_not_started`): read the user again, which shows
+    /// `FreePeriodView`.
+    case freePeriodNotStarted
     case notApproved
 }
 
@@ -214,6 +218,7 @@ final class APIClient: @unchecked Sendable {
         case .subscriptionRequired(let message): emit(.subscriptionRequired(message: message))
         case .notApproved: emit(.notApproved)
         case _ where error.isNoSubscription: emit(.notLetIn)
+        case _ where error.isFreePeriodNotStarted: emit(.freePeriodNotStarted)
         default: break
         }
         throw error
@@ -330,6 +335,7 @@ final class APIClient: @unchecked Sendable {
         case .subscriptionRequired(let message): emit(.subscriptionRequired(message: message))
         case .notApproved: emit(.notApproved)
         case _ where error.isNoSubscription: emit(.notLetIn)
+        case _ where error.isFreePeriodNotStarted: emit(.freePeriodNotStarted)
         default: break
         }
         throw error
@@ -340,7 +346,8 @@ final class APIClient: @unchecked Sendable {
     /// this instead to keep the Keychain copy current.
     static let cookiesChanged = Notification.Name("org.loore.app.APIClient.cookiesChanged")
 
-    private func noteSetCookie(_ response: HTTPURLResponse) {
+    /// An answer that sets cookies: the Keychain copy follows (AuthService observes this).
+    func noteSetCookie(_ response: HTTPURLResponse) {
         guard response.value(forHTTPHeaderField: "Set-Cookie") != nil else { return }
         NotificationCenter.default.post(name: Self.cookiesChanged, object: self)
     }

@@ -90,3 +90,39 @@ def test_the_reflection_is_cached_and_warmed_without_tools(app, monkeypatch):
     marked = [m for m in call["raw"] if isinstance(m["content"], list)
               and m["content"][-1].get("cache_control")]
     assert marked, "the reflection's prompt carries a cache breakpoint"
+
+
+def test_the_first_reflections_limit_is_the_turns_last_note(
+        app, monkeypatch):
+    """Before the person starts their free period (#849), the reply in the
+    first reflection is told how many turns are left, or to close it: in
+    the turn's own notes after the mode, never in the system prompt or
+    the conversation before them, which stay byte for byte the same."""
+    from backend.utils import free_period
+    asked = []
+
+    def note(owner_id, parent_id):
+        asked.append((owner_id, parent_id))
+        return "[LIMIT NOTE]"
+    monkeypatch.setattr(free_period, "reflection_note", note)
+    alice, _system, user_node, llm_node = _reflection_chain(
+        source_mode="voice")
+    call = _reply(alice, user_node, llm_node, "voice")
+    last = call["messages"][-1]
+    assert last["text"].endswith(
+        "[Mode: Voice. The person is speaking and hears your reply "
+        "aloud.]\n[LIMIT NOTE]")
+    assert "[LIMIT NOTE]" not in "".join(
+        m["text"] for m in call["messages"][:-1])
+    assert asked == [(alice.id, user_node.id)]
+
+
+def test_a_thread_with_tools_is_never_asked_for_the_limit(app, monkeypatch):
+    from backend.utils import free_period
+    asked = []
+    monkeypatch.setattr(free_period, "reflection_note",
+                        lambda *a: asked.append(a) or "[LIMIT NOTE]")
+    alice, _system, user_node, llm_node = _build_chain("voice")
+    call = _reply(alice, user_node, llm_node, "voice")
+    assert asked == []
+    assert "[LIMIT NOTE]" not in "".join(m["text"] for m in call["messages"])

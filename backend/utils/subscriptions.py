@@ -45,7 +45,11 @@ class SubscriptionRequired(Exception):
 
     def __init__(self, user=None):
         super().__init__("subscription_required")
-        self.message = subscription_required_message(user)
+        payload = subscription_required_payload(user)
+        # "subscription_required", or, for an account whose free period
+        # has not started (#849), "free_period_not_started".
+        self.code = payload["error"]
+        self.message = payload["message"]
         # Why, for a recording kept without its reply (access ended while
         # it was recorded): the text it carries, said aloud in Voice.
         self.reason = paused_reason(user)
@@ -202,6 +206,16 @@ def refuse_not_let_in(user):
         return None
     if access_state(user) != "none":
         return None
+    # An account whose free period has not started (#849, D2): its letter
+    # and its first reflection, within its limit, and nothing else; the
+    # clients open the dialog that starts the period on this code.
+    # Its recordings are the first reflection's: the gate finishes them
+    # itself (their session calls are open, and their audio is taken while
+    # the reflection's recorded time lasts), so finishes_recording_in_
+    # progress is not asked.
+    from backend.utils import free_period
+    if free_period.before_start(user):
+        return free_period.refuse_before_start(user, request)
     if finishes_recording_in_progress(user, request):
         return None
     return no_subscription_response()
@@ -369,16 +383,27 @@ def _own_recent_upload_node(db, node_model, user, node_id, since):
     return node
 
 
-def ai_replies_allowed(user, config=None):
+def ai_replies_allowed(user, config=None, parent_id=None, reply_id=None):
     """Whether *user* may get an AI reply. Always True while payments
-    are off, for admins, and on a paid plan (set by hand or subscribed)."""
+    are off, for admins, and on a paid plan (set by hand or subscribed).
+    With *parent_id* (the node the reply answers; *reply_id*, the reply
+    itself once it exists): also in the first reflection of an account
+    whose free period has not started, within its limit (#849,
+    utils/free_period.reply_allowed)."""
     if not payments_enabled(config):
         return True
     if user is None:
         return True
     if getattr(user, "is_admin", False):
         return True
-    return bool(user.on_paid_plan)
+    if user.on_paid_plan:
+        return True
+    if parent_id is not None:
+        from backend.utils import free_period
+        return (free_period.before_start(user)
+                and free_period.reply_allowed(user, parent_id,
+                                              reply_id=reply_id))
+    return False
 
 
 # What stops, per kind of refused call: (the clause after "so", the
@@ -456,6 +481,12 @@ def subscription_required_message(user=None, kind="reply"):
 
 
 def subscription_required_payload(user=None, kind="reply"):
+    # An account whose free period has not started (#849) hears what opens
+    # the rest: the clients open the dialog on this code.
+    from backend.utils import free_period
+    if user is not None and free_period.before_start(user):
+        return {"error": free_period.NOT_STARTED_CODE,
+                "message": free_period.NOT_STARTED_MESSAGE}
     return {
         "error": "subscription_required",
         "message": subscription_required_message(user, kind),
@@ -467,26 +498,44 @@ def subscription_required_response(user=None, kind="reply"):
     return jsonify(subscription_required_payload(user, kind)), 402
 
 
-def refuse_billed_call(user, kind="ai", config=None):
+def in_first_reflection(user, thread_id):
+    """*thread_id* (a node) is in the first reflection of *user*, whose
+    free period has not started: its calls are billed there, within its
+    limit (#849, utils/free_period)."""
+    if thread_id in (None, ""):
+        return False
+    from backend.utils import free_period
+    return free_period.in_first_reflection(user, thread_id)
+
+
+def refuse_billed_call(user, kind="ai", config=None, thread_id=None):
     """402 subscription_required when *user* may make no billed call (no
-    paid set while payments are on); None otherwise."""
+    paid set while payments are on); None otherwise. With *thread_id*
+    (the node the call is about): also None in the first reflection of an
+    account whose free period has not started (#849)."""
     if ai_replies_allowed(user, config):
+        return None
+    if in_first_reflection(user, thread_id):
         return None
     return subscription_required_response(user, kind)
 
 
-def subscription_required_fields(user, config=None):
+def subscription_required_fields(user, config=None, thread_id=None):
     """For a 2xx that saved the writing: the fields that say the reply
-    was skipped and why, or None when the reply may go ahead."""
+    was skipped and why, or None when the reply may go ahead (with
+    *thread_id*, as refuse_billed_call)."""
     if ai_replies_allowed(user, config):
+        return None
+    if in_first_reflection(user, thread_id):
         return None
     return {"subscription_required": True,
             "subscription_message": subscription_required_message(user)}
 
 
-def check_ai_replies(user, config=None):
-    """Raise SubscriptionRequired when *user* may not get an AI reply."""
-    if not ai_replies_allowed(user, config):
+def check_ai_replies(user, config=None, parent_id=None):
+    """Raise SubscriptionRequired when *user* may not get an AI reply
+    (under *parent_id*, when given: ai_replies_allowed)."""
+    if not ai_replies_allowed(user, config, parent_id=parent_id):
         raise SubscriptionRequired(user)
 
 
@@ -577,8 +626,27 @@ def alpha_checkout_trial_end(user, config=None, now=None):
 
 def alpha_free_month_candidates(usernames=None):
     """Accounts the free month goes to: approved, not admins, on the
-    hand-set "alpha" plan, not being deleted, not given it already.
-    *usernames* narrows the list."""
+    hand-set "alpha" plan, not being deleted, not given it already, and
+    used by someone: an account prepared ahead of its owner that nobody
+    has signed in to (utils/prepared_accounts.is_prepared) is no alpha
+    tester (#849, A.180: invited, it gets the free period instead).
+    *usernames* narrows the list. The command moves those it leaves out
+    to "free" without the month (prepared_alpha_accounts).
+    """
+    from backend.utils.prepared_accounts import is_prepared
+    return [u for u in _approved_alpha(usernames) if not is_prepared(u)]
+
+
+def prepared_alpha_accounts(usernames=None):
+    """The approved accounts on "alpha" prepared ahead of their owner that
+    nobody has signed in to (utils/prepared_accounts.is_prepared): the
+    alpha-month command moves them to "free" without the month (#849,
+    A.180), so their owner's first sign-in is not full access for good."""
+    from backend.utils.prepared_accounts import is_prepared
+    return [u for u in _approved_alpha(usernames) if is_prepared(u)]
+
+
+def _approved_alpha(usernames=None):
     from backend.models import User
     q = User.query.filter(User.approved.is_(True),
                           User.is_admin.isnot(True),
@@ -616,6 +684,12 @@ def convert_if_alpha(user, config=None, now=None):
     if (user.plan != "alpha" or not user.approved or user.is_admin
             or user.deleted_at is not None
             or user.alpha_free_granted_at is not None):
+        return False
+    # An account prepared ahead of its owner that nobody has signed in to
+    # is no alpha tester: it leaves "alpha" without the month (#849,
+    # A.180; utils/prepared_accounts.leave_alpha).
+    from backend.utils.prepared_accounts import leave_alpha
+    if leave_alpha(user, config):
         return False
     month = current_free_month()
     if month is None:
@@ -715,8 +789,10 @@ def subscription_state(user, config=None):
         "current_period_end": iso_utc(user.subscription_period_end),
         "trial_end": iso_utc(user.subscription_trial_end),
         "cancel_at_period_end": bool(user.subscription_cancel_at_period_end),
-        # An alpha tester's free month takes the trial's place.
-        "trial_available": not user.subscription_trial_used and not alpha,
+        # An alpha tester's free month takes the trial's place, as does a
+        # free period the person started (#849).
+        "trial_available": (not user.subscription_trial_used and not alpha
+                            and user.free_period_started_at is None),
         "trial_days": int(cfg.get("SUBSCRIPTION_TRIAL_DAYS") or 0),
         # A trial was cancelled because its card had one on another
         # account (#697): the page says so, and that a subscription

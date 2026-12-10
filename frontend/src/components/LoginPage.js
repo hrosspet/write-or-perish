@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { useSearchParams, useNavigate } from "react-router-dom";
+import { useSearchParams, useNavigate, Link } from "react-router-dom";
 import { useUser } from "../contexts/UserContext";
 import { returnUrlFrom } from "../utils/destination";
 import useSubmitShortcut from "../hooks/useSubmitShortcut";
@@ -459,6 +459,16 @@ function LoginPage() {
             </div>
           )}
         </div>
+
+        <p style={{
+          marginTop: "1.5rem",
+          fontSize: "0.78rem",
+          fontFamily: "var(--sans)",
+          fontWeight: 300,
+          position: "relative",
+        }}>
+          <Link to="/terms" style={{ color: "var(--text-muted)" }}>Terms &amp; privacy</Link>
+        </p>
       </div>
     </>
   );

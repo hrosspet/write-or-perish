@@ -106,15 +106,19 @@ def voice_reply_skipped_spend_cap(user_id):
     return VOICE_REPLY_SKIPPED_SPEND_CAP
 
 
-def _ai_replies_allowed(user_id):
+def _ai_replies_allowed(user_id, parent_id=None):
     """Payments on (#438): whether the account gets AI replies. True
-    while payments are off, without a query."""
+    while payments are off, without a query. With *parent_id* (the node
+    the turn is recorded under): also in the first reflection of an
+    account whose free period has not started (#849); the reply itself
+    is asked for again, with its limit, by create_llm_placeholder."""
     from backend.utils.subscriptions import (
-        ai_replies_allowed, payments_enabled)
+        ai_replies_allowed, in_first_reflection, payments_enabled)
     if not payments_enabled():
         return True
     from backend.models import User
-    return ai_replies_allowed(db.session.get(User, user_id))
+    user = db.session.get(User, user_id)
+    return ai_replies_allowed(user) or in_first_reflection(user, parent_id)
 # The same when the turn asked for a read-only model: the reply is not
 # moved to another model (Peter, 2026-10-02), so there is none.
 VOICE_REPLY_SKIPPED_READ_ONLY = (
@@ -1572,7 +1576,7 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
         if (user_id and model and label == 'Voice'
                 and is_chat_model(model)
                 and not user_is_capped(user_id)
-                and _ai_replies_allowed(user_id)
+                and _ai_replies_allowed(user_id, parent_id)
                 and _voice_reply_refusal(user_id, parent_id, draft) is None
                 and _voice_approval_skip(user_id, parent_id) is None
                 and not _voice_thread_too_long(user_id, parent_id, model)):
@@ -1989,7 +1993,7 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
     # A waiting change answers after the plan (#438): an account without
     # AI replies is told that first, by create_llm_placeholder below.
     if (refused is None and not skip_message
-            and _ai_replies_allowed(user_id)):
+            and _ai_replies_allowed(user_id, parent_id)):
         skip_message = _voice_approval_skip(user_id, parent_id)
     if refused is None and skip_message:
         # No reply for another reason (#513: nothing was transcribed); the

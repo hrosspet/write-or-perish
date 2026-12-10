@@ -6,6 +6,8 @@
 - Listing imported references
 - Web clips from the Chrome clipper (#232): one POST per page, bearer
   token or session auth; personal API tokens are managed here too
+- The iPhone share sheet's token (A.171): the app asks for one while
+  signed in; it can only save a reference (/clip, /save-link)
 """
 import base64
 import os
@@ -34,7 +36,8 @@ from backend.models import (
 from backend.utils import document_reference, reference_log
 from backend.utils.reference_rows import save_pick_row, stand_in_title
 from backend.utils.api_tokens import (
-    SCOPE_EXTERNAL_WRITE, generate_api_token, token_or_login_required,
+    SCOPE_EXTERNAL_WRITE, SCOPE_SAVE_REFERENCE, generate_api_token,
+    token_or_login_required,
 )
 from backend.utils.magic_link import hash_token
 from backend.utils.timefmt import iso_utc
@@ -850,7 +853,7 @@ def twitter_connect():
     # and the bookmarks it is for are not synced without the paid set.
     from backend.utils.subscriptions import ai_replies_allowed
     if not ai_replies_allowed(current_user):
-        return redirect(_frontend_url("/import?x_connect=failed"))
+        return redirect(_frontend_url("/references?x_connect=failed"))
 
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(
@@ -878,7 +881,7 @@ def twitter_callback():
     stash = session.pop("x_oauth", None)
     if (not stash or request.args.get("state") != stash["state"]
             or not request.args.get("code")):
-        return redirect(_frontend_url("/import?x_connect=failed"))
+        return redirect(_frontend_url("/references?x_connect=failed"))
 
     try:
         tokens = x_exchange_code(
@@ -903,7 +906,7 @@ def twitter_callback():
         status = getattr(getattr(exc, "response", None), "status_code", None)
         current_app.logger.exception(
             "X OAuth callback failed (status %s)", status)
-        return redirect(_frontend_url("/import?x_connect=failed"))
+        return redirect(_frontend_url("/references?x_connect=failed"))
 
     account = ExternalAccount.query.filter_by(
         user_id=current_user.id, provider="twitter").first()
@@ -937,7 +940,7 @@ def twitter_callback():
         cost_microdollars=X_USER_READ_COST_MICRODOLLARS,
     ))
     db.session.commit()
-    return redirect(_frontend_url("/import?x_connect=ok"))
+    return redirect(_frontend_url("/references?x_connect=ok"))
 
 
 @external_bp.route("/twitter/sync", methods=["POST"])
@@ -987,14 +990,17 @@ CLIPS_PER_DAY_MESSAGE = (
     "You saved many pages today. Please try again tomorrow")
 
 
-def _clip_answer(payload, status):
+def _clip_answer(payload, status, url=None):
     """The clip route's answer. The extension reads `created`, `updated`,
     `source` and `truncated`; a request made with a token gets those and
-    not the reference's id or its stored title."""
+    not the reference's id or its stored title. A token's answer names
+    the kind of the link it sent (*url*), not the stored reference's."""
     if g.api_token is not None:
         payload.pop("id", None)
         payload.pop("title", None)
         payload.pop("item", None)
+        if url and "source" in payload:
+            payload["source"] = classify_clip(url)[0]
     return jsonify(payload), status
 
 
@@ -1045,13 +1051,19 @@ def _upgrade_clip(item, content, title, author, posted_at, author_name=None):
 
 
 @external_bp.route("/clip", methods=["POST"])
-@token_or_login_required(SCOPE_EXTERNAL_WRITE)
+@token_or_login_required(SCOPE_EXTERNAL_WRITE, SCOPE_SAVE_REFERENCE)
 def clip():
     """Save one web page (or tweet) as an external item.
 
     Body: {url, content, title?, author?, posted_at?, author_protected?}.
-    The caller (the Chrome clipper) sends the page's text; how it is
-    stored is save_clip's, shared with "Save a link" (save_link).
+    The caller (the Chrome clipper, or the iPhone share sheet from Safari,
+    A.171) sends the page's text as the person sees it; how it is stored
+    is save_clip's, shared with "Save a link" (save_link).
+
+    A request made with a token (either scope) is answered here only
+    while the account has "External references" on
+    (token_or_login_required gives the 403 otherwise). A request made
+    with the session is not checked.
     """
     data = request.get_json(silent=True) or {}
     url = (data.get("url") or "").strip()
@@ -1068,12 +1080,13 @@ def clip():
         # the tweet's author (`author_protected: true`) and nothing
         # otherwise, so absence means unknown, never public; the nightly
         # sweep asks X.
-        author_protected=data.get("author_protected") is True)
-    return _clip_answer(payload, status)
+        author_protected=data.get("author_protected") is True,
+        client_text=True)
+    return _clip_answer(payload, status, url)
 
 
 def save_clip(user, url, content, title=None, author=None, posted_at=None,
-              author_protected=False, author_name=None):
+              author_protected=False, author_name=None, client_text=False):
     """Store one page or tweet for *user* as a saved reference: the
     clipper's route (clip) and "Save a link" (save_link) both store
     through here, so the two cannot drift. Returns (payload, status).
@@ -1089,6 +1102,10 @@ def save_clip(user, url, content, title=None, author=None, posted_at=None,
     its text (a page Loore could not read): a later save that reads the
     page, or the person's edit, fills it in. New references count
     towards CLIPS_PER_DAY.
+
+    *client_text*: the text came with the request (the clip route).
+    Text supplied by the caller is not marked as coming from a public
+    source: a tweet row it is written to gets public_source False.
     """
     from backend.utils.node_split import NODE_CHAR_CAP
     content = content or ""
@@ -1109,10 +1126,12 @@ def save_clip(user, url, content, title=None, author=None, posted_at=None,
     def reclip(existing):
         updated = _upgrade_clip(existing, content, title, author, posted_at,
                                 author_name)
-        locked = author_protected and existing.public_source is not False
+        locked = ((author_protected or (updated and client_text))
+                  and existing.public_source is not False)
         if locked:
             # Learned late, or the account went protected since the sync
-            # vouched for it: private wins, whichever came first.
+            # vouched for it: private wins, whichever came first. Text the
+            # caller supplied is not marked as from a public source.
             existing.public_source = False
         if updated or locked:
             db.session.commit()
@@ -1144,9 +1163,9 @@ def save_clip(user, url, content, title=None, author=None, posted_at=None,
             external_id=external_id).first()
         if pick_row is not None:
             save_pick_row(pick_row, source)
-            _upgrade_clip(pick_row, content, title, author, posted_at,
-                          author_name)
-            if author_protected:
+            written = _upgrade_clip(pick_row, content, title, author,
+                                    posted_at, author_name)
+            if author_protected or (written and client_text):
                 pick_row.public_source = False
             db.session.commit()
             return {
@@ -1179,7 +1198,8 @@ def save_clip(user, url, content, title=None, author=None, posted_at=None,
         # A page is whatever tab was open (private pages included):
         # assessed, not vouched. A tweet is not public when its author
         # wore a lock; otherwise unknown until the nightly sweep asks X.
-        public_source=(False if source == SOURCE_WEB_CLIP or author_protected
+        public_source=(False if (source == SOURCE_WEB_CLIP or author_protected
+                                 or (client_text and content))
                        else None),
     )
     item.set_content(content)
@@ -1225,7 +1245,7 @@ REASON_TWEET_UNAVAILABLE = "tweet_unavailable"
 
 
 @external_bp.route("/save-link", methods=["POST"])
-@token_or_login_required(SCOPE_EXTERNAL_WRITE)
+@token_or_login_required(SCOPE_EXTERNAL_WRITE, SCOPE_SAVE_REFERENCE)
 def save_link():
     """Save the page at a link as a reference: Loore opens the page itself
     (backend.utils.saved_links: public addresses only, one deadline for
@@ -1244,8 +1264,9 @@ def save_link():
     `reason`; a session also gets `item`, the reference as the list shows
     it. 400 {error, code} refuses a link (not a link, not a public
     address, ...); 429 for SAVE_LINKS_PER_HOUR and for CLIPS_PER_DAY. A
-    clipper token may call it (scope external:write): the iPhone's share
-    sheet will need it; it gets what /clip gives a token.
+    clipper token (scope external:write) and the iPhone share sheet's
+    token (reference:save, A.171) may call it; they get what /clip gives
+    a token.
     """
     from backend.utils import run_locks, saved_links
     data = request.get_json(silent=True) or {}
@@ -1269,9 +1290,9 @@ def save_link():
         # A tweet the person already holds needs nothing from outside.
         answer, held = _held_tweet(user, url, tweet_id)
         if answer is not None:
-            return _save_link_answer(*answer)
+            return _save_link_answer(*answer, url)
         if held is not None:
-            return _save_link_answer(*_save_tweet(user, url, held))
+            return _save_link_answer(*_save_tweet(user, url, held), url)
 
     try:
         with run_locks.single_run(SAVE_LINK_LOCK_KEY.format(user_id=user_id),
@@ -1290,23 +1311,24 @@ def save_link():
     if kind == "tweet":
         answer, held = _held_tweet(user, url, classify_clip(url)[1])
         if answer is not None:
-            return _save_link_answer(*answer)
-        return _save_link_answer(*_save_tweet(user, url, held or found))
-    return _save_link_answer(*_save_page(user, url, found))
+            return _save_link_answer(*answer, url)
+        return _save_link_answer(*_save_tweet(user, url, held or found), url)
+    return _save_link_answer(*_save_page(user, url, found), url)
 
 
-def _save_link_answer(payload, status, reason):
+def _save_link_answer(payload, status, reason, url):
     """save_link's answer: save_clip's payload with `text_missing`,
-    `reason` and the reference (`item`, for a session)."""
+    `reason` and the reference (`item`, for a session). A token's answer
+    names the kind of the link (*url*, after its redirects)."""
     if status >= 400:
-        return _clip_answer(payload, status)
+        return _clip_answer(payload, status, url)
     item = db.session.get(ExternalItem, payload["id"])
     serialized = _serialize_item(item)
     payload["text_missing"] = not (serialized.get("preview") or "").strip()
     if reason:
         payload["reason"] = reason
     payload["item"] = serialized
-    return _clip_answer(payload, status)
+    return _clip_answer(payload, status, url)
 
 
 def _read_outside(user, url, tweet_id):
@@ -1450,8 +1472,10 @@ def _serialize_token(t):
 @external_bp.route("/tokens", methods=["GET"])
 @login_required
 def list_tokens():
+    """The clipper's tokens. The iPhone share sheet's are the app's
+    (share_token below) and are not listed here."""
     rows = ApiToken.query.filter_by(
-        user_id=current_user.id, revoked_at=None
+        user_id=current_user.id, revoked_at=None, scope=SCOPE_EXTERNAL_WRITE,
     ).order_by(ApiToken.created_at.desc()).all()
     return jsonify({"tokens": [_serialize_token(t) for t in rows]}), 200
 
@@ -1466,7 +1490,8 @@ def create_token():
     data = request.get_json(silent=True) or {}
     name = (data.get("name") or "Chrome clipper").strip()[:64]
     active = ApiToken.query.filter_by(
-        user_id=current_user.id, revoked_at=None).count()
+        user_id=current_user.id, revoked_at=None,
+        scope=SCOPE_EXTERNAL_WRITE).count()
     if active >= MAX_TOKENS_PER_USER:
         return jsonify({"error": (
             f"You already have {MAX_TOKENS_PER_USER} active tokens; "
@@ -1494,3 +1519,200 @@ def revoke_token(token_id):
         row.revoked_at = datetime.utcnow()
         db.session.commit()
     return jsonify({"revoked": True, "id": row.id}), 200
+
+
+# ── Connect the clipper with one press (A.175) ───────────────────────────
+# The steps, and why nobody else gets a token this way, are in
+# backend/utils/clipper_connect.py.
+
+CONNECT_EXPIRED_MESSAGE = (
+    "This connect request has expired or was already used. Press "
+    "Connect to Loore in the extension again.")
+
+
+def _no_store(response, status):
+    """An answer that holds a code or a token: never cached."""
+    response.headers["Cache-Control"] = "no-store"
+    return response, status
+
+
+def _too_many_tokens():
+    return jsonify({"code": "too_many_tokens", "error": (
+        f"You already have {MAX_TOKENS_PER_USER} active tokens; revoke "
+        "one on the References page first.")}), 400
+
+
+@external_bp.route("/clipper/connect", methods=["POST"])
+@login_required
+def clipper_connect():
+    """The Connect button on /clipper/connect, pressed by the signed-in
+    person: a one-time code for the extension that put ``challenge`` into
+    the page. Body {challenge, turn_on_external_references}. External
+    references are turned on here only when the body says so, which the
+    page sends from the button whose words say it turns them on."""
+    from backend.utils import clipper_connect as connect
+    from backend.utils import send_limits
+    data = request.get_json(silent=True) or {}
+    challenge = data.get("challenge")
+    if not connect.valid_challenge(challenge):
+        return jsonify({"code": "bad_challenge", "error": (
+            "This page was not opened by the Loore Clipper. Press Connect "
+            "to Loore in the extension.")}), 400
+    turn_on = data.get("turn_on_external_references") is True
+    if not current_user.external_content_enabled and not turn_on:
+        return jsonify({"code": "external_references_off", "error": (
+            "The clipper saves pages as external references, which are "
+            "off in your account.")}), 403
+    # The clipper's cap counts clipper tokens only, as the token card's
+    # does (A.171): the iPhone share sheet's have their own.
+    if ApiToken.query.filter_by(user_id=current_user.id, revoked_at=None,
+                                scope=SCOPE_EXTERNAL_WRITE).count() \
+            >= MAX_TOKENS_PER_USER:
+        return _too_many_tokens()
+    if send_limits.claim("clipper-connect", "account", current_user.id,
+                         connect.CONNECT_LIMITS) is None:
+        return jsonify({"code": "too_many_connects", "error": (
+            "Too many connect requests in the last hour. Please try "
+            "again later.")}), 429
+    if turn_on:
+        current_user.external_content_enabled = True
+    code = connect.issue_code(current_user, challenge)
+    db.session.commit()
+    return _no_store(jsonify({
+        "code": code, "expires_in": connect.CODE_SECONDS,
+        "external_content_enabled": True,
+    }), 201)
+
+
+@external_bp.route("/clipper/exchange", methods=["POST"])
+def clipper_exchange():
+    """The extension trades a code from /clipper/connect, with the
+    verifier only it holds, for a clipper token. No session and no
+    token: the code and the verifier are the proof. Body {code, verifier,
+    replaces?}; ``replaces`` is the extension's earlier token, revoked
+    here when Connect made it for the same account, so connecting again
+    does not leave the old one in the list. A token the person created on
+    the References page and pasted is never revoked here."""
+    from backend.models import User
+    from backend.utils import clipper_connect as connect
+    from backend.utils import send_limits
+    from backend.utils.approval import counts_as_approved
+    from backend.utils.subscriptions import refuse_not_let_in
+    # The request's format is checked before a try is counted: only a
+    # JSON body with a well-formed code and verifier counts against the
+    # client's limit.
+    data = request.get_json(silent=True) if request.is_json else None
+    if not (isinstance(data, dict)
+            and connect.well_formed(data.get("code"), data.get("verifier"))):
+        return _no_store(jsonify({"code": "invalid_code",
+                                  "error": CONNECT_EXPIRED_MESSAGE}), 400)
+    if send_limits.claim(
+            "clipper-exchange", "client",
+            send_limits.client_bucket(request.remote_addr),
+            connect.EXCHANGE_LIMITS) is None:
+        return _no_store(jsonify({"code": "too_many_tries", "error": (
+            "Too many tries. Please wait a few minutes and press Connect "
+            "to Loore again.")}), 429)
+    row = connect.take_code(data.get("code"), data.get("verifier"))
+    if row is None:
+        return _no_store(jsonify({"code": "invalid_code",
+                                  "error": CONNECT_EXPIRED_MESSAGE}), 400)
+    # The checks every request with a token gets (resolve_api_token,
+    # token_or_login_required), and the one minting a token gets.
+    user = db.session.get(User, row.user_id)
+    if (user is None or user.deleted_at is not None
+            or not counts_as_approved(user)):
+        return _no_store(jsonify({"code": "invalid_code",
+                                  "error": CONNECT_EXPIRED_MESSAGE}), 400)
+    refused = refuse_not_let_in(user)
+    if refused is not None:
+        return refused
+    if not _clipper_available(user):
+        return _no_store(jsonify({"code": "external_references_off", "error": (
+            "External references are off in your account. Turn them on "
+            "and press Connect to Loore again.")}), 403)
+    now = datetime.utcnow()
+    replaces = data.get("replaces")
+    old = None
+    if isinstance(replaces, str) and replaces:
+        old = ApiToken.query.filter_by(
+            user_id=user.id, token_hash=hash_token(replaces),
+            scope=SCOPE_EXTERNAL_WRITE, revoked_at=None,
+            made_by_connect=True).first()
+    active = ApiToken.query.filter_by(user_id=user.id, revoked_at=None,
+                                      scope=SCOPE_EXTERNAL_WRITE).count()
+    if active - (1 if old else 0) >= MAX_TOKENS_PER_USER:
+        return _too_many_tokens()
+    if old is not None:
+        old.revoked_at = now
+    plaintext, prefix = generate_api_token()
+    name = connect.token_name(now)
+    db.session.add(ApiToken(
+        user_id=user.id, name=name, prefix=prefix,
+        token_hash=hash_token(plaintext), scope=SCOPE_EXTERNAL_WRITE,
+        created_at=now, made_by_connect=True,
+    ))
+    db.session.commit()
+    return _no_store(jsonify({
+        "token": plaintext, "username": user.username, "name": name,
+    }), 201)
+
+
+# ── The iPhone share sheet's token (A.171) ───────────────────────────────
+
+# Share-sheet tokens one account may ask for in an hour (heuristic, A.171):
+# the app asks once after each sign-in and again only when its share sheet
+# found the token refused, so 10 covers signing in and out a few times on
+# two phones. Over it: 429, and the app tries again at its next start.
+SHARE_TOKENS_PER_HOUR = 10
+SHARE_TOKEN_COUNT_KEY = "loore:share_token_count:{user_id}"
+SHARE_TOKENS_PER_HOUR_MESSAGE = (
+    "Loore made many share-sheet sign-ins for this account in the last "
+    "hour. Try again later.")
+
+
+@external_bp.route("/share-token", methods=["POST"])
+@login_required
+def share_token():
+    """The iPhone app, signed in, asks for its share sheet's token (A.171,
+    utils/api_tokens): 201 {token, expires_at}. The token can only save a
+    reference (/clip, /save-link) for this account; the plaintext is in
+    this answer only, Loore keeps its hash. Session only: no token can ask
+    for another. A JSON request, as every action of the apps.
+
+    The token is tied to this sign-in (its id, utils/session_tokens; made
+    now for a sign-in from before A.171): signing out here ends it, also
+    when the app never kept it.
+    """
+    from backend.utils import run_locks, session_tokens
+    from backend.utils.api_tokens import (
+        SHARE_TOKEN_LIFETIME, issue_share_token,
+    )
+    if not request.is_json:
+        return jsonify({"error": "Expected a JSON request."}), 415
+    made = run_locks.count(
+        SHARE_TOKEN_COUNT_KEY.format(user_id=current_user.id), 3600)
+    if made is not None and made > SHARE_TOKENS_PER_HOUR:
+        return jsonify({"error": SHARE_TOKENS_PER_HOUR_MESSAGE,
+                        "code": "too_many_share_tokens"}), 429
+    plaintext, row = issue_share_token(
+        current_user, session_tokens.sign_in_id(user=current_user))
+    return jsonify({
+        "token": plaintext,
+        "expires_at": iso_utc(row.created_at + SHARE_TOKEN_LIFETIME),
+    }), 201
+
+
+@external_bp.route("/share-token", methods=["DELETE"])
+@login_required
+def end_share_token():
+    """The app signs out on this iPhone: body {token}, the share sheet's
+    token it held, which stops working now when it is this account's.
+    {revoked: bool}: false when it was not (already ended, another
+    account's, not a share-sheet token). Session only."""
+    from backend.utils.api_tokens import revoke_share_token
+    if not request.is_json:
+        return jsonify({"error": "Expected a JSON request."}), 415
+    data = request.get_json(silent=True) or {}
+    revoked = revoke_share_token(current_user, data.get("token"))
+    return jsonify({"revoked": revoked}), 200

@@ -33,21 +33,7 @@ from backend.utils.system_accounts import (  # noqa: E402
     get_poll_system_user, POLL_SYSTEM_USERNAME,
 )
 
-# ── Import the real poll_draft module against stub glue (same pattern as
-# test_share.py): backend.celery_app would boot the full app. ──
-_GLUE = ("backend.celery_app",)
-_saved_glue = {k: sys.modules.get(k) for k in _GLUE}
-sys.modules["backend.celery_app"] = MagicMock()
-sys.modules.pop("backend.tasks.poll_draft", None)
-import backend.tasks.poll_draft as poll_draft_mod  # noqa: E402
-for _k, _v in _saved_glue.items():
-    if _v is None:
-        sys.modules.pop(_k, None)
-    else:
-        sys.modules[_k] = _v
-# Route tests stub sys.modules["backend.tasks.poll_draft"]; keep the real
-# module reachable for the pipeline tests regardless of ordering.
-sys.modules["backend.tasks.poll_draft"] = poll_draft_mod
+from backend.tests.module_stubs import import_fresh, stub_module  # noqa: E402
 
 
 SAMPLE = textwrap.dedent("""\
@@ -618,14 +604,18 @@ def pipeline(app, monkeypatch):
     # own: imported here, before a test stubs backend.tasks.exports, which
     # profile_windows imports.
     import backend.tasks.profile_windows  # noqa: F401
-    prev_config = poll_draft_mod.flask_app.config
+    # The real poll_draft module against stub glue (backend.celery_app
+    # would boot the full app), imported afresh for this test only: a
+    # copy loaded earlier in the process (any file that imports the real
+    # celery_app loads it) is left as it was (module_stubs).
+    stub_module(monkeypatch, "backend.celery_app", MagicMock())
+    poll_draft_mod = import_fresh(monkeypatch, "backend.tasks.poll_draft")
     poll_draft_mod.flask_app.config = dict(TEST_MODELS_CONFIG)
     monkeypatch.setattr(poll_draft_mod, "get_api_keys_for_usage",
                         lambda *a, **k: {"anthropic": "k", "openai": "k"})
     monkeypatch.setattr(poll_draft_mod, "apply_batch_key_override",
                         lambda keys, cfg: keys)
     yield poll_draft_mod
-    poll_draft_mod.flask_app.config = prev_config
 
 
 def _make_drafting_response(model_id="test-model", data_source="derived",

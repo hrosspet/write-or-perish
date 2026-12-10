@@ -495,6 +495,21 @@ class User(db.Model, UserMixin):
                                            index=True)
     came_through_at = db.Column(db.DateTime, nullable=True)
     came_through_in_archive = db.Column(db.Boolean, nullable=True)
+    # The free period that starts when the person starts it (#849; Peter,
+    # 2026-12-10; utils/free_period.py). Offered by a source, which gives
+    # its length: "cohort" (a first-letters invitation accepted since
+    # #849); the uninvited sign-up is meant as the next source. NULL
+    # source: none offered (an invitation accepted before #849 keeps its
+    # cohort's Free until, Cohort.free_until). One per account: a period
+    # offered once is not offered again.
+    free_period_source = db.Column(db.String(16), nullable=True)
+    # Its length in days, from the source when it was offered; until the
+    # start, a change of the cohort's length reaches it.
+    free_period_days = db.Column(db.Integer, nullable=True)
+    # When the person started it (the dialog's Start), and its end: the
+    # start plus the days, stored so that SQL compares one column.
+    free_period_started_at = db.Column(db.DateTime, nullable=True)
+    free_period_ends_at = db.Column(db.DateTime, nullable=True)
     # Whether the account was approved when the admin blocked it (#697,
     # utils/approval.block), so Unblock restores exactly that. NULL: not
     # blocked by Block (an account deactivated before payments, or none).
@@ -594,10 +609,16 @@ class User(db.Model, UserMixin):
 
     @property
     def has_voice_mode(self):
-        """Whether this user can access Voice-Mode features."""
+        """Whether this user can access Voice-Mode features. Also an
+        account whose free period has not started (#849): Voice is open in
+        its first reflection, and the request gate keeps it there
+        (utils/free_period.refuse_before_start)."""
         if self.is_admin:
             return True
-        return self.on_paid_plan
+        if self.on_paid_plan:
+            return True
+        from backend.utils.free_period import before_start
+        return before_start(self)
 
     # Plans that may run {user_export} with no token budget (the full
     # archive on every reply). Others must cap it — see
@@ -2474,12 +2495,45 @@ class ApiToken(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     last_used_at = db.Column(db.DateTime, nullable=True)
     revoked_at = db.Column(db.DateTime, nullable=True)
+    # Made by the clipper's Connect step (A.175), not on the token card.
+    # Connecting again replaces only such a token; one the person created
+    # and pasted is never revoked by it.
+    made_by_connect = db.Column(db.Boolean, nullable=False, default=False,
+                                server_default=db.text("false"))
+    # The iPhone share sheet's tokens (scope reference:save, A.171): the
+    # sha256 of the id of the sign-in that asked for it
+    # (utils/session_tokens.SIGN_IN_ID_KEY), so signing out there ends it.
+    # Null for the clipper's tokens.
+    session_hash = db.Column(db.String(64), nullable=True)
 
     user = db.relationship("User", backref="api_tokens")
 
     @property
     def active(self):
         return self.revoked_at is None
+
+
+class ClipperConnectCode(db.Model):
+    """A one-time code of the Chrome clipper's Connect step (A.175,
+    backend/utils/clipper_connect.py).
+
+    The signed-in person presses Connect on /clipper/connect; the page gets
+    the code and hands it to the extension's script in the same tab, and
+    the extension trades it for an ordinary clipper token together with
+    the secret whose S256 hash is ``challenge``. Only the code's sha256 is
+    stored. A code works once, until ``expires_at``, and only with that
+    secret; the first try uses it up, right or wrong.
+    """
+    __tablename__ = "clipper_connect_code"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, index=True)
+    code_hash = db.Column(db.String(64), nullable=False, unique=True)
+    challenge = db.Column(db.String(64), nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    expires_at = db.Column(db.DateTime, nullable=False, index=True)
+    used_at = db.Column(db.DateTime, nullable=True)
 
 
 class ExternalItemEmbedding(db.Model):
@@ -3913,8 +3967,13 @@ class Cohort(db.Model):
     # (account_deletion.delete_identity).
     owner_user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
                               nullable=True, index=True)
-    # Last day (UTC) of the free period; NULL: no free period.
+    # Last day (UTC) of the free period, for the invitations accepted
+    # before #849 only (they keep it, Peter 2026-12-10); NULL: none.
     free_until = db.Column(db.Date, nullable=True)
+    # The free period's length in days for every invitation accepted since
+    # #849: it starts per person, when they start it (User.free_period_*,
+    # utils/free_period.py). NULL: SUBSCRIPTION_TRIAL_DAYS.
+    free_days = db.Column(db.Integer, nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow,
                            nullable=False)
 
@@ -3974,6 +4033,27 @@ class CohortInvitation(db.Model):
     reflection_node_id = db.Column(db.Integer, nullable=True)
     reflection_reply_node_id = db.Column(db.Integer, nullable=True)
     reflection_started_at = db.Column(db.DateTime, nullable=True)
+    # The first reflection before the free period starts has a limit
+    # (#849, utils/free_period.py): the AI reply that said the prepared
+    # question, from which the person's turns count (found by comparing
+    # the reply with the question in the person's own requests; no foreign
+    # key, an id that no longer resolves reads as none), and when the
+    # limit was reached (the reply that closes the reflection was asked
+    # for). Ids and times only: the founder's funnel reads the time.
+    reflection_question_node_id = db.Column(db.Integer, nullable=True)
+    reflection_limit_at = db.Column(db.DateTime, nullable=True)
+    # Whether nobody had signed in to the account when the founder added
+    # the invitation (utils/prepared_accounts.is_prepared): an account
+    # prepared ahead of its owner. At the acceptance, with payments on,
+    # such an account still on the "alpha" plan it was made with moves to
+    # "free", so the free period applies to it (#849, A.180). NULL: not
+    # known (an invitation from before, or one without an account yet).
+    account_prepared = db.Column(db.Boolean, nullable=True)
+    # The first message that was compared with the question, matched or
+    # not (so it is read once), and the nodes whose speech failed and was
+    # asked for again before the start (once a node). Ids only.
+    reflection_opening_checked_id = db.Column(db.Integer, nullable=True)
+    reflection_speech_retried = db.Column(db.JSON, nullable=True)
     # The banner about the prepared profile is done with: the person
     # opened their profile page or dismissed it.
     profile_banner_done_at = db.Column(db.DateTime, nullable=True)
@@ -4083,6 +4163,10 @@ HIDDEN_ROW_TABLES = (
 from backend.utils.hidden_rows import install as _install_hidden_rows  # noqa: E402
 
 _install_hidden_rows()
+
+from backend.utils.feedback_notice import install as _install_feedback_notice  # noqa: E402
+
+_install_feedback_notice()
 
 
 class LetterEvent(db.Model):

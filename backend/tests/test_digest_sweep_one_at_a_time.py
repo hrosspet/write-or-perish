@@ -47,7 +47,8 @@ HOUR = timedelta(hours=1)
 def _night_account(name, hour=None):
     hour = _digest.NIGHTLY_DIGEST_LOCAL_HOUR if hour is None else hour
     user = User(username=name, timezone=dn._tz_at_hour(hour),
-                last_seen_at=datetime.utcnow())
+                last_seen_at=datetime.utcnow(),
+                external_content_enabled=True)
     _db.session.add(user)
     _db.session.commit()
     return user

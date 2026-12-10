@@ -18,10 +18,19 @@ extension ExternalItem {
     }
 }
 
-/// The saved references, newest saved first (web `ReferencesPage`, map E §4.1).
+/// The saved references, newest saved first (web `ReferencesPage`, map E §4.1):
+/// the intro, Save a link, "Add from other sources" and the list.
 struct ReferencesView: View {
+    /// The web hash (`sources`, `x-bookmarks`, `clipper`): opens "Add from
+    /// other sources" and scrolls to that part once the list has loaded.
+    var anchor: String? = nil
     @Environment(AppState.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var items: [ExternalItem] = []
+    /// "Add from other sources": nil until the first load, then open when the
+    /// list is empty or a link named a part of it; after that only taps change it,
+    /// so a first save does not close it.
+    @State private var sourcesOpen: Bool?
     @State private var loading = true
     @State private var loadingMore = false
     @State private var error: String?
@@ -42,46 +51,56 @@ struct ReferencesView: View {
                     withAnimation { proxy.scrollTo(id, anchor: .center) }
                     scrollTarget = nil
                 }
+                .task {
+                    if loading { await fetch(1) }
+                    guard sourcesOpen == nil else { return }
+                    sourcesOpen = items.isEmpty || anchor != nil
+                    guard let anchor else { return }
+                    // The section's cards take their place first (as Import's anchor did).
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(anchor, anchor: .top) }
+                }
         }
     }
 
     private var list: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
+            // The top part is not lazy: the sources section keeps polling while it
+            // is scrolled out of view (a lazy stack would make it disappear).
+            VStack(alignment: .leading, spacing: 16) {
                 header.padding(.bottom, 24)
+                intro
                 SaveLinkField(model: saveLink, xConnected: xConnected) {
                     Task { await saveTheLink() }
                 }
-                .padding(.bottom, 16)
+                .padding(.bottom, 8)
+                sources
                 if loading {
                     LoadingLine(text: "Loading references...")
                 } else if let error {
                     Text(error).font(LooreFont.body).foregroundStyle(LooreColor.accent)
-                } else if items.isEmpty {
-                    Text("Pages and tweets you save from elsewhere will appear here.")
-                        .font(LooreFont.sans(15.2, .light))
-                        .foregroundStyle(LooreColor.textMuted)
-                        .lineSpacing(5)
-                } else {
-                    ForEach(items) { item in
-                        BubbleView(data: item.cardData, actions: actions(item),
-                                   tag: item.readAt != nil ? "Read · \(item.sourceLabel)" : item.sourceLabel,
-                                   footerOverride: AnyView(ReferenceFooter(item: item))) {
-                            app.open(.reference(id: item.id))
+                } else if !items.isEmpty {
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        ForEach(items) { item in
+                            BubbleView(data: item.cardData, actions: actions(item),
+                                       tag: item.readAt != nil ? "Read · \(item.sourceLabel)" : item.sourceLabel,
+                                       footerOverride: AnyView(ReferenceFooter(item: item))) {
+                                app.open(.reference(id: item.id))
+                            }
+                            .onAppear { if item.id == items.last?.id { loadMoreIfNeeded() } }
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("reference.card.\(item.id)")
+                            .id(item.id)
                         }
-                        .onAppear { if item.id == items.last?.id { loadMoreIfNeeded() } }
-                        .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("reference.card.\(item.id)")
-                        .id(item.id)
-                    }
-                    if loadingMore {
-                        Text("Loading more...").frame(maxWidth: .infinity).padding(20)
-                            .font(LooreFont.body).foregroundStyle(LooreColor.textMuted)
-                    } else if hasMore {
-                        Button("Load more...") { Task { await fetch(page + 1) } }
-                            .buttonStyle(.plain)
-                            .font(LooreFont.body).foregroundStyle(LooreColor.textMuted)
-                            .frame(maxWidth: .infinity).padding(20)
+                        if loadingMore {
+                            Text("Loading more...").frame(maxWidth: .infinity).padding(20)
+                                .font(LooreFont.body).foregroundStyle(LooreColor.textMuted)
+                        } else if hasMore {
+                            Button("Load more...") { Task { await fetch(page + 1) } }
+                                .buttonStyle(.plain)
+                                .font(LooreFont.body).foregroundStyle(LooreColor.textMuted)
+                                .frame(maxWidth: .infinity).padding(20)
+                        }
                     }
                 }
             }
@@ -90,10 +109,10 @@ struct ReferencesView: View {
             .padding(.bottom, 48)
             .looreReadableWidth(720)
         }
+        .scrollDismissesKeyboard(.interactively)
         .loorePageBackground()
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await fetch(1) }
-        .task { if loading { await fetch(1) } }
         .task { await fetchXStatus() }
         .onChange(of: app.signals.referencesChanged) { _, _ in Task { await fetch(1) } }
         .looreDialog(isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
@@ -128,6 +147,54 @@ struct ReferencesView: View {
             .keyboardShortcut("k", modifiers: .command)
             .padding(-8)
         }
+    }
+
+    /// What a reference is, and where the person's own writing goes (web
+    /// `ReferencesPage`'s intro; the app names the search icon, not a shortcut).
+    private var intro: some View {
+        (Text("A reference is something written by someone else that you save here, such as a web page, a tweet or a PDF. You can read and search it next to your own writing (the search icon above), and it stays out of your profile. For your own writing, use the ")
+         + Text("[Import page](loore-app://import)").foregroundColor(LooreColor.accent)
+         + Text("."))
+            .font(LooreFont.sans(15.2, .light))
+            .foregroundStyle(LooreColor.textMuted)
+            .lineSpacing(5)
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(\.openURL, OpenURLAction { _ in
+                app.open(.importData)
+                return .handled
+            })
+            .accessibilityIdentifier("references.intro")
+    }
+
+    /// "Add from other sources": a row that opens the Community Archive, X
+    /// bookmarks and clipper cards (`ReferenceSourcesSection`).
+    private var sources: some View {
+        let open = sourcesOpen ?? false
+        return VStack(alignment: .leading, spacing: 16) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { sourcesOpen = !open }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("Add from other sources")
+                        .font(LooreFont.sans(15.2, .regular))
+                        .foregroundStyle(LooreColor.textSecondary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(LooreColor.textMuted)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("references.sources")
+            if open {
+                ReferenceSourcesSection()
+            }
+        }
+        .id("sources")
     }
 
     private func actions(_ item: ExternalItem) -> [BubbleAction] {

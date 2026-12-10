@@ -72,9 +72,10 @@ def test_one_unreadable_account_leaves_the_others_due_that_hour_submitted(
     first = User.query.first()
     first.timezone = night
     unreadable = User(username="unreadable", timezone=night,
-                      last_seen_at=datetime.utcnow())
+                      last_seen_at=datetime.utcnow(),
+                      external_content_enabled=True)
     last = User(username="last", timezone=night,
-                last_seen_at=datetime.utcnow())
+                last_seen_at=datetime.utcnow(), external_content_enabled=True)
     _db.session.add_all([unreadable, last])
     _db.session.commit()
     _reference(first.id, "https://example.com/a", "a page worth keeping")
@@ -115,7 +116,8 @@ def test_a_key_service_outage_ends_the_run_at_the_first_account(
     users = [User.query.first()]
     users[0].timezone = night
     users += [User(username=f"reader{i}", timezone=night,
-                   last_seen_at=datetime.utcnow()) for i in range(3)]
+                   last_seen_at=datetime.utcnow(),
+                   external_content_enabled=True) for i in range(3)]
     _db.session.add_all(users[1:])
     _db.session.commit()
     for i, user in enumerate(users):

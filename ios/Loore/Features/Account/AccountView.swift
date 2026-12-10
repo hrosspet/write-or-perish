@@ -447,12 +447,12 @@ private struct AccountForm: View {
     }
 
     private var externalHelper: some View {
-        (Text("Let Loore also search your saved external references (imported tweets, bookmarks and clipped web pages) during conversations, and quote what it finds. Your own archive is always searchable; this switch only adds references. Import bookmarks or set up the Chrome clipper on the ")
-         + Text("[Import page](loore-app://import)").foregroundColor(LooreColor.accent)
+        (Text(AccountModel.externalReferencesHelperLead)
+         + Text("[References page](loore-app://references)").foregroundColor(LooreColor.accent)
          + Text(". Experimental."))
             .helperStyle()
             .environment(\.openURL, OpenURLAction { _ in
-                app.open(.importData(anchor: nil))
+                app.open(.references(anchor: "sources"))
                 return .handled
             })
     }

@@ -78,7 +78,7 @@ struct ReferenceDetailView: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             Button("All references") {
-                if app.router.previousRoute == .references { app.router.pop() } else { app.open(.references) }
+                if case .references? = app.router.previousRoute { app.router.pop() } else { app.open(.references(anchor: nil)) }
             }
             .buttonStyle(.plain)
             .font(LooreFont.sans(13.6, .light))
@@ -489,7 +489,7 @@ struct ReferenceDetailView: View {
                 let _: DeleteReferenceAnswer = try await app.api.delete(APIPath.externalItem(current.id))
                 app.toasts.show("Reference deleted", duration: 3)
                 app.signals.post(.referencesChanged)
-                if app.router.previousRoute == .references { app.router.pop() } else { app.router.replaceTop(with: .references) }
+                if case .references? = app.router.previousRoute { app.router.pop() } else { app.router.replaceTop(with: .references(anchor: nil)) }
             } catch {
                 app.toasts.show((error as? APIError)?.userMessage(fallback: "Error deleting reference.")
                                 ?? "Error deleting reference.", duration: 4)

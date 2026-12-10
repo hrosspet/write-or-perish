@@ -1,0 +1,138 @@
+# "Loore" in the iPhone's share sheet (A.171), included by project.yml.
+#
+# Everything the share extension adds to the project is in this file: the
+# LooreShare extension target, and for the app the extension embedded, the
+# Keychain group it shares with the extension (the entitlements below; until
+# A.171 the app had no entitlements file), the Info.plist key that names that
+# group, and the loore:// address the extension's "Open Loore" button opens.
+#
+# To build the app exactly as before (no extension, no entitlements): set
+# `enable: false` on this file's include in project.yml and run xcodegen
+# again. The app's code then finds no Keychain group named and leaves the
+# share sheet alone (ShareSignIn). A stale Loore/Loore.entitlements left on
+# disk is then not used: nothing points at it.
+#
+# Signing: the extension's bundle id is the app's plus ".Share". The Keychain
+# group needs nothing registered at Apple (a team's profiles allow every
+# group that starts with the team id); the bundle id is registered by
+# Xcode's automatic signing on the first device build or export, as
+# ".LiveActivity" was. See ios/README.md "The share extension".
+
+targets:
+  LooreShare:
+    type: app-extension
+    platform: iOS
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    sources:
+      - path: LooreShare
+        excludes:
+          # Read by the "Safari page reader" script below, not copied as it is.
+          - "*.js"
+      - path: ShareCommon
+      # The sheet's faces (registered at run time, ShareFonts).
+      - path: Loore/Resources/Fonts/CormorantGaramond-VF.ttf
+        buildPhase: resources
+      - path: Loore/Resources/Fonts/Outfit-Light.ttf
+        buildPhase: resources
+      - path: Loore/Resources/Fonts/Outfit-Regular.ttf
+        buildPhase: resources
+    # Written by xcodegen (git-ignored): the group the app keeps the share
+    # sheet's token in.
+    entitlements:
+      path: LooreShare/LooreShare.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(LOORE_BUNDLE_ID).share
+    # Safari runs LoorePage.js in the page the person shares (the activation
+    # rule's NSExtensionJavaScriptPreprocessingFile below): the Chrome
+    # clipper's reader from extension/, unchanged, in one function scope, then
+    # LooreShare/SafariPage.js. Written into the extension at each build, so
+    # the clipper and the share sheet read pages alike.
+    preBuildScripts:
+      - name: Safari page reader (LoorePage.js)
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - $(SRCROOT)/../extension/vendor/Readability.js
+          - $(SRCROOT)/../extension/vendor/turndown.js
+          - $(SRCROOT)/../extension/turndown-rules.js
+          - $(SRCROOT)/../extension/capture.js
+          - $(SRCROOT)/LooreShare/SafariPage.js
+          - $(SRCROOT)/../extension/vendor/LICENSES.md
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/LoorePage.js
+        script: |
+          set -eu
+          out="${SCRIPT_OUTPUT_FILE_0}"
+          {
+            echo "// LoorePage.js: Loore's share extension reads the page Safari shows (A.171)."
+            echo "// Written at build time from extension/ (the Chrome clipper's reader) and"
+            echo "// ios/LooreShare/SafariPage.js; edit those, not this file."
+            sed 's#^#// #' "${SCRIPT_INPUT_FILE_5}"
+            echo "var ExtensionPreprocessingJS = (function () {"
+            echo "var module = undefined;"
+            cat "${SCRIPT_INPUT_FILE_0}"; echo
+            cat "${SCRIPT_INPUT_FILE_1}"; echo
+            cat "${SCRIPT_INPUT_FILE_2}"; echo
+            echo "function looreCapture() { var result ="
+            cat "${SCRIPT_INPUT_FILE_3}"; echo
+            echo "; return result; }"
+            cat "${SCRIPT_INPUT_FILE_4}"; echo
+            echo "return loorePreprocessing(looreCapture);"
+            echo "})();"
+          } > "$out"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LOORE_BUNDLE_ID).Share
+        PRODUCT_NAME: LooreShare
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: LooreShare/Info.plist
+      properties:
+        CFBundleDisplayName: Loore
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # The Keychain group the app keeps the share sheet's token in.
+        LooreShareKeychainGroup: $(AppIdentifierPrefix)$(LOORE_BUNDLE_ID).share
+        # Debug builds talk to a local backend over http, as the app does.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              # A link from any app; Safari's page (it then runs the file
+              # below); text with a link in it (apps that share
+              # "Title https://…" as text).
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
+            NSExtensionJavaScriptPreprocessingFile: LoorePage
+
+  Loore:
+    dependencies:
+      - target: LooreShare
+    # Written by xcodegen (git-ignored). The first group is the app's own
+    # (its application identifier), so the sign-in the app keeps in the
+    # Keychain stays where it always was and new items still go there. The
+    # second is shared with LooreShare: the share sheet's token. Every
+    # provisioning profile of the team allows groups that start with the
+    # team id, so nothing is registered at Apple for this.
+    entitlements:
+      path: Loore/Loore.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
+          - $(AppIdentifierPrefix)$(LOORE_BUNDLE_ID).share
+    info:
+      properties:
+        # The Keychain group shared with LooreShare (ShareSignIn, ShareKeychain).
+        LooreShareKeychainGroup: $(AppIdentifierPrefix)$(LOORE_BUNDLE_ID).share
+        # "Open Loore" on the share sheet opens the app at loore://.
+        CFBundleURLTypes:
+          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
+            CFBundleURLSchemes:
+              - loore

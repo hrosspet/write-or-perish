@@ -145,7 +145,9 @@ def activated_at(user):
 #   ends with its task. Jobs run outside a request and never write it,
 #   and an admin's requests write only the admin's own record.
 # - ApiToken.last_used_at: the Chrome clipper's token, sent only when the
-#   owner clips a page or checks the token in the extension's options.
+#   owner clips a page or checks the token in the extension's options,
+#   and the iPhone share sheet's, sent only when the owner shares a page
+#   to Loore (A.171).
 #
 # Not use: cost rows (the user-initiated ones come with an app request,
 # the rest are jobs), a profile build, a sync, a sent notification, an

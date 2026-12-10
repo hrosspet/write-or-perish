@@ -1902,7 +1902,7 @@ Shared confirm response counters (Markdown, Claude, ChatGPT confirm, and the Twi
 
 #### 2.5.3 References (external items)
 
-An external item ("reference") is a saved tweet, bookmark, Community Archive tweet or web clip. Pages: `pages/ReferencesPage.js` (list), `pages/ReferenceDetailPage.js` (view/edit/delete), `components/ReferenceReadToggle.js`, `ReferenceFeedback.js`, `ExternalQuoteBubble.js` (a `{quote_ext:ID}` card inside a node), `FeedPicks.js` (Read picks), `SpeakerIcon.js` (TTS, `baseUrl = /external/items/<id>`), `ExternalImport.js` (the Import page's references/X/clipper card).
+An external item ("reference") is a saved tweet, bookmark, Community Archive tweet or web clip. Pages: `pages/ReferencesPage.js` (list), `pages/ReferenceDetailPage.js` (view/edit/delete), `components/ReferenceReadToggle.js`, `ReferenceFeedback.js`, `ExternalQuoteBubble.js` (a `{quote_ext:ID}` card inside a node), `FeedPicks.js` (Read picks), `SpeakerIcon.js` (TTS, `baseUrl = /external/items/<id>`), `ExternalImport.js` (References' "Add from other sources": Community Archive, X, a PDF by someone else, clipper; on the Import page until 2026-12-10).
 
 Item JSON (`_serialize_item`), used by list and detail:
 ```
@@ -2009,10 +2009,10 @@ Item JSON (`_serialize_item`), used by list and detail:
 - Flow, step by step:
   1. Browser GETs `https://<backend>/api/external/twitter/connect`. Server generates PKCE `verifier` + `state` and stores them in the Flask signed session cookie under `session["x_oauth"] = {"verifier", "state"}`, which means a `Set-Cookie: session=...` comes back on this response. Responds `302 Location: https://twitter.com/i/oauth2/authorize?response_type=code&client_id=…&redirect_uri=<X_REDIRECT_URI>&scope=tweet.read users.read bookmark.read offline.access&state=…&code_challenge=…&code_challenge_method=S256`.
   2. X redirects to `X_REDIRECT_URI`, which defaults to `https://loore.org/api/external/twitter/callback`: a backend URL, registered with X.
-  3. `GET /api/external/twitter/callback` (routes/external.py:twitter_callback, `@login_required`) pops `session["x_oauth"]`, checks `state`, exchanges the code, calls `GET https://api.twitter.com/2/users/me`, stores tokens on `ExternalAccount(provider="twitter")`, marks any unread `x_disconnected` notifications read, and logs a $0.010 cost row. It then responds `302 Location: <FRONTEND_URL>/import?x_connect=ok`. Any failure (missing/mismatched state, missing code, token exchange or /users/me error) gives `302 <FRONTEND_URL>/import?x_connect=failed`.
+  3. `GET /api/external/twitter/callback` (routes/external.py:twitter_callback, `@login_required`) pops `session["x_oauth"]`, checks `state`, exchanges the code, calls `GET https://api.twitter.com/2/users/me`, stores tokens on `ExternalAccount(provider="twitter")`, marks any unread `x_disconnected` notifications read, and logs a $0.010 cost row. It then responds `302 Location: <FRONTEND_URL>/references?x_connect=ok`. Any failure (missing/mismatched state, missing code, token exchange or /users/me error) gives `302 <FRONTEND_URL>/references?x_connect=failed` (`/import` until 2026-12-10).
 - Cookies/session relied on: the Flask-Login session (and/or `remember_token`) cookie on both the connect and callback requests (`SameSite=Lax`, which is sent on top-level GET navigations coming back from x.com), plus the Flask `session` cookie carrying `x_oauth` between steps 1 and 3. If the callback arrives without a logged-in session, the unauthorized handler returns `401 {"error":"Unauthorized"}` JSON (because the path starts with `/api`) instead of redirecting.
 - Errors: 503 `{"error": "X API is not configured (set X_CLIENT_ID / X_REDIRECT_URI)."}` on connect when unconfigured.
-- Notes: the frontend does not read `x_connect`; it just re-fetches `/external/twitter/status` on mount. For iOS, this flow ends on a web URL (`FRONTEND_URL/import?...`). Without backend changes, the options are a WKWebView that holds the session cookie and watches for navigation to `/import?x_connect=`, or opening it in Safari with no way to return. `ASWebAuthenticationSession` with an https callback would need an associated-domains (apple-app-site-association) file, or a custom-scheme redirect, and either is a backend change.
+- Notes: the frontend does not read `x_connect`; it just re-fetches `/external/twitter/status` on mount. For iOS, this flow ends on a web URL (`FRONTEND_URL/references?...`). Without backend changes, the options are a WKWebView that holds the session cookie and watches for navigation to `/import?x_connect=`, or opening it in Safari with no way to return. `ASWebAuthenticationSession` with an https callback would need an associated-domains (apple-app-site-association) file, or a custom-scheme redirect, and either is a backend change.
 
 ##### `POST /api/external/twitter/sync`
 - Backend: routes/external.py:twitter_sync
@@ -2030,7 +2030,8 @@ Item JSON (`_serialize_item`), used by list and detail:
 - GET 200: `{ "tokens": [Token] }` (active only, newest first)
 - POST request `{ "name"?: str /* default "Chrome clipper", max 64 */ }` -> 201 `Token + { "token": "loore_<43 url-safe chars>" }` (plaintext shown only here). Errors: 403 `Turn on external content under Account first.` (`external_content_enabled` false); 400 `You already have 10 active tokens; revoke one first.`
 - DELETE 200: `{ "revoked": true, "id": int }`; 404 `not found`.
-- Notes: tokens have a single scope, `external:write`. It authorizes only `POST /api/external/clip`, `GET /api/external/clip/status` and `POST /api/external/save-link` (A.162), so it cannot serve as a general native-app credential without backend changes.
+- Notes: these are the clipper's tokens, scope `external:write`. It authorizes only `POST /api/external/clip`, `GET /api/external/clip/status` and `POST /api/external/save-link` (A.162), so it cannot serve as a general native-app credential without backend changes. The list and the cap of 10 count clipper tokens only.
+- The iPhone share sheet's token (A.171), scope `reference:save`: `POST /api/external/share-token` (session only, JSON body `{}`) → 201 `{ "token": "loore_…", "expires_at": ISO }` (30 days); 429 `too_many_share_tokens` past 10 an hour; 415 without JSON. `DELETE /api/external/share-token {token}` → 200 `{ "revoked": bool }` (only the account's own share-sheet token). The token is taken by `POST /api/external/clip` and `POST /api/external/save-link` only; `/clip/status` refuses it. It ends when the sign-in that asked for it signs out (`/auth/logout`), with Sign out everywhere, after 30 days and past 5 per account.
 
 ##### `POST /api/external/clip` and `GET /api/external/clip/status` (Chrome extension)
 - Backend: routes/external.py:clip / clip_status
@@ -2044,7 +2045,7 @@ Item JSON (`_serialize_item`), used by list and detail:
 - Auth: as `/clip` (session, or a token with `external:write`).
 - Called from: the References page (web `SaveLinkField.js`, iOS `SaveLink.swift`).
 - Request `{ "url": str }` (a link inside shared text and a bare `example.com/a` are taken). Responses: 201 `{ "created": true, "id", "source", "title", "truncated", "text_missing": bool, "reason"?: str, "item": ExternalItem }`; 200 for one saved before `{ "created": false, "updated": bool, … }`. A token gets neither `id`, `title` nor `item`. Errors: 400 `{error, code}` with `not_a_link`, `too_long`, `credentials`, `not_public` (a host on a private network or one that does not resolve, on any port; nothing saved); 429 `too_many_saves` (60 links an hour), `too_many_clips` (500 new references a day, shared with the clipper) or `save_in_progress` (another save of the account is reading); 503 `busy` (the server reads many links at once); 401 signed out. `reason` values include `too_short`, `not_html`, `http_<status>`, `timeout`, `blocked_port`, `not_public` (a redirect to such a host) and `tweet_unavailable`.
-- Notes: a native share extension could reuse this route: the user mints a token in the app via `POST /api/external/tokens`, and the extension posts clips with it.
+- Notes: the iPhone share extension (A.171) posts here with the share sheet's own token (`reference:save`, above), which the app asks for while signed in; no clipper token is needed.
 
 ---
 
@@ -2275,7 +2276,7 @@ Cancel at X: X returns with `denied=…`, flask-dance redirects to `/auth/login`
 ### 3.4 Connect X to an existing account (#311) and X bookmarks
 
 - `GET /auth/x/connect` (Account page link). Signed out → `302 {FRONTEND_URL}/login?returnUrl=%2Faccount`. Signed in → stores `session["x_connect"] = {"user_id"}`, drops any cached X token, `302 /auth/twitter` → X → callback → `/auth/login`, which sees the connect intent and ends with `302 {FRONTEND_URL}/account?x_login=<outcome>#x`, outcome one of `linked`, `other_x` (account already has a different X id), `taken` (X id belongs to another account), `taken_placeholder` (belongs to a never-signed-in placeholder account), `cancelled`, `failed`. `AccountPage.js` maps these via `X_LOGIN_MESSAGES`.
-- X bookmark sync uses a **separate OAuth 2 PKCE** flow: top-level navigation to `GET /api/external/twitter/connect` (stores `session["x_oauth"] = {verifier, state}`, `302` to `https://twitter.com/i/oauth2/authorize?…`) → X → `X_REDIRECT_URI` (default `https://loore.org/api/external/twitter/callback`, `@login_required`; without a session it answers `401` JSON, not a redirect) → `302 {FRONTEND_URL}/import?x_connect=ok` or `?x_connect=failed`. Details in §2.5.3.
+- X bookmark sync uses a **separate OAuth 2 PKCE** flow: top-level navigation to `GET /api/external/twitter/connect` (stores `session["x_oauth"] = {verifier, state}`, `302` to `https://twitter.com/i/oauth2/authorize?…`) → X → `X_REDIRECT_URI` (default `https://loore.org/api/external/twitter/callback`, `@login_required`; without a session it answers `401` JSON, not a redirect) → `302 {FRONTEND_URL}/references?x_connect=ok` or `?x_connect=failed`. Details in §2.5.3.
 
 ### 3.5 Logout
 

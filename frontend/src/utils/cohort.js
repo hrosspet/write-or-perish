@@ -58,7 +58,7 @@ export function errorSentence(err, fallback = 'That did not work. Try again.') {
   const data = err && err.response && err.response.data;
   if (data && typeof data.error === 'string' && data.error
       && !['no_subscription', 'subscription_required',
-        'monthly_spend_limit_reached'].includes(data.error)) {
+        'monthly_spend_limit_reached', 'free_period_not_started'].includes(data.error)) {
     return data.error;
   }
   if (data && typeof data.message === 'string' && data.message) return data.message;

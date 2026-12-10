@@ -64,6 +64,7 @@ Without this, the task will be dispatched to the queue but never picked up by th
 1. `flake8 backend --count --select=E9,F63,F7,F82 --show-source --statistics` — **CI-blocking**: catches Python syntax errors and undefined names. Must pass with 0 errors.
 2. `flake8 backend --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics` — non-blocking warnings (style, complexity). CI runs this with `--exit-zero` so it never fails the build, but review the output.
 3. `cd backend && python -m pytest` — runs all backend tests.
+   Fast way: `python backend/scripts/run_tests_parallel.py` (repo root, same interpreter) runs the five CI shards at the same time and prints one combined result; see `docs/LOCAL-DEV.md`, "Backend tests in parallel". The single process above is the reference when a parallel result looks odd.
 
 **Frontend**: Run from the `frontend/` directory:
 1. `npm run build 2>&1 | tail -30` — checks for compilation errors and ESLint warnings. The build will fail on errors and report warnings. Note: there is no separate `npm run lint` script configured; the CI skips it gracefully.

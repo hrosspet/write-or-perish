@@ -131,6 +131,8 @@ TASK_QUEUES = {
     # First letters (experiment): the founder's notice about someone who
     # came through an invitation's link (nobody waits for it).
     "backend.tasks.cohort_notices.notify_came_through": _B,
+    # The admin's email for each private feedback entry (ids only).
+    "backend.tasks.feedback_notices.notify_new_feedback": _B,
     # First letters' letter screen: a draft's request (input assembled
     # from the Community Archive, one batch submitted) and the beat that
     # collects it and moves the steps on.

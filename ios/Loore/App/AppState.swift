@@ -22,7 +22,7 @@ final class AppSignals {
         /// Saved references were added, edited or deleted: the References list refetches.
         case referencesChanged
         /// Disconnect X may have ended the X bookmarks connection (#815): the
-        /// Import page's X Bookmarks card reads its status again.
+        /// References page's X Bookmarks card reads its status again.
         case xBookmarksChanged
     }
 
@@ -92,6 +92,8 @@ final class AppState {
     let artifacts = ArtifactsStore()
     /// App-wide profile-generation poller (M4, web `ProfileGenerationWatcher`).
     let profileWatcher = ProfileGenerationWatcher()
+    /// The share sheet's token, held while signed in (A.171).
+    let shareSignIn: ShareSignIn
 
     private(set) var phase: Phase = .launching
     private(set) var user: CurrentUser?
@@ -123,10 +125,16 @@ final class AppState {
     init(launch: LaunchOptions = .current,
          secureStore: SecureStore = KeychainStore(),
          defaults: UserDefaults = .standard,
-         earlierInstallData: Bool? = nil) {
+         earlierInstallData: Bool? = nil,
+         shareSignIn: ShareSignIn? = nil) {
         self.launch = launch
         self.secureStore = secureStore
         self.defaults = defaults
+        // The share sheet's token lives in the Keychain next to the sign-in; a
+        // sign-in kept in memory (tests) gets a share sign-in that is off.
+        self.shareSignIn = shareSignIn ?? (secureStore is KeychainStore
+            ? ShareSignIn()
+            : ShareSignIn(storage: InMemoryShareCredentialStorage(), enabled: false))
         // Read before `ChunkUploader.shared` (below) creates its folder.
         self.earlierInstallData = earlierInstallData
             ?? InstallCheck.hasEarlierData(defaults: defaults, uploadsFolder: ChunkUploader.defaultRoot)
@@ -221,6 +229,9 @@ final class AppState {
         #endif
         guard auth.hasAuthCookies else {
             DeviceChoices.signedOutAtLaunch(defaults: defaults)
+            // No sign-in (it ended after 30 days, or this is a new install):
+            // the share sheet holds none either (A.171).
+            shareSignIn.forget()
             phase = .signedOut
             return
         }
@@ -273,6 +284,27 @@ final class AppState {
         openLaunchRouteIfReady()
         audio.didSignIn(account: newUser.id)
         if newUser.approved, !newUser.notLetIn { profileWatcher.userLoaded(newUser) }
+        keepShareSignIn()
+    }
+
+    /// The share sheet's token for this account (A.171): asked for after a
+    /// sign-in, at launch and when the app comes back, when none is held (the
+    /// share sheet removes one Loore refused). Only for an account that can
+    /// save: approved, not blocked, let in.
+    func keepShareSignIn() {
+        guard phase == .signedIn, let user, user.approved, !user.accountBlocked, !user.notLetIn else { return }
+        let api = api
+        let account = user.id
+        let environment = environment
+        Task {
+            // Kept only if, when Loore answers, the app is still signed in as
+            // this account on this server (a sign-out meanwhile ends it).
+            await shareSignIn.ensure(api: api, account: account) { [weak self] in
+                guard let self else { return false }
+                return self.phase == .signedIn && self.user?.id == account
+                    && self.environment == environment && self.api === api
+            }
+        }
     }
 
     /// Replaces the user after a `PUT /api/dashboard/user` (the web's `setUser(res.data.user)`).
@@ -328,7 +360,7 @@ final class AppState {
     /// After `DELETE /api/dashboard/x` (the web's `setUser({twitter_login:false, twitter_handle:null})`
     /// and its `reloadUser`, for the fields the Account page reads): the account no longer signs
     /// in with X, and it has an X bookmarks connection only when that was kept (#494). The
-    /// Import page's X Bookmarks card reads its status again (#815).
+    /// References page's X Bookmarks card reads its status again (#815).
     func markXDisconnected(bookmarkSync: DisconnectXAnswer.BookmarkSync?) {
         user?.twitterLogin = false
         user?.twitterHandle = nil
@@ -390,6 +422,20 @@ final class AppState {
         user?.termsUpToDate = true
         fetchUpdatesIfNeeded()
         openLaunchRouteIfReady()
+    }
+
+    /// First letters (#849): the dialog's "Start the N days",
+    /// `POST /api/free-period/start` with a JSON body, then the user read again,
+    /// so `RootView` opens the app. A 409 (no period to start: closed, ended,
+    /// or access of the account's own) reads the user again too, which shows
+    /// where the account stands. Throws any other failure.
+    func startFreePeriod() async throws {
+        do {
+            let _: FreePeriodStartResponse = try await api.post(APIPath.freePeriodStart, json: .object([:]))
+        } catch let error as APIError where error.status == 409 {
+            log.info("free period start refused: \(error.code ?? "", privacy: .public)")
+        }
+        await loadUser()
     }
 
     /// `PUT /api/dashboard/user` with only the changed fields; replaces the user.
@@ -510,6 +556,7 @@ final class AppState {
         }
         resetSessionState(to: .accountDeleted(deleteOn: deleteOn),
                           unsentAudio: deleted.map(AudioCenter.UnsentAudio.keepUntilDeleted) ?? .keep)
+        shareSignIn.forget()
         await auth.clearLocalSession()
     }
 
@@ -538,6 +585,8 @@ final class AppState {
     /// button asks first, `requestSignOut`).
     func signOut() async {
         let account = user?.id
+        // The share sheet's token ends first, while the session still works.
+        await shareSignIn.end(api: api)
         await auth.signOut()
         resetSessionState(unsentAudio: .delete(account: account))
     }
@@ -549,6 +598,7 @@ final class AppState {
     /// deleted (`deleted`), it stays only while the account can be restored
     /// (#777).
     func signOutLocally(deleted: DeletedAccount? = nil) async {
+        shareSignIn.forget()
         await auth.clearLocalSession()
         resetSessionState(unsentAudio: deleted.map(AudioCenter.UnsentAudio.keepUntilDeleted) ?? .keep)
     }
@@ -650,6 +700,10 @@ final class AppState {
         case .notLetIn:
             // No subscription (any more): the user, read again, shows NoSubscriptionView.
             Task { await refreshPayments() }
+        case .freePeriodNotStarted:
+            // First letters (#849): the free period has not started; the user,
+            // read again, shows FreePeriodView with its dialog.
+            Task { await loadUser() }
         case .notApproved:
             // Approval changed under us: re-check, which routes to the waitlist.
             Task { await loadUser() }

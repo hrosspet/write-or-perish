@@ -1731,3 +1731,26 @@ a.records-header-link:focus-visible {
   outline-offset: 4px;
   border-radius: 2px;
 }
+
+/* The dialog that starts the free period (#849, FreePeriodDialog.js): a
+   short fade, none with reduced motion. */
+.loore-free-period-veil {
+  animation: looreFreePeriodIn 180ms ease-out;
+}
+.loore-free-period-card {
+  animation: looreFreePeriodCardIn 220ms ease-out;
+}
+@keyframes looreFreePeriodIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes looreFreePeriodCardIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loore-free-period-veil,
+  .loore-free-period-card {
+    animation: none;
+  }
+}

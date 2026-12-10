@@ -27,6 +27,7 @@ import {
 import api from '../api';
 import { entryQuestion, EVERYDAY_QUESTION } from '../utils/entryPrompt';
 import { useReflectionSignals } from '../components/cohort/reflectionSignals';
+import FirstReflectionClosed, { useFirstReflectionLimit } from '../components/FirstReflectionClosed';
 
 // Chain-chapter numerals — turns cap at a handful of nodes (tool-round
 // budget), so a static list covers it.
@@ -598,6 +599,10 @@ function VoiceSession({
 
   const { user, markHasOwnEntries } = useUser();
   const selectedModel = user?.preferred_model || null;
+  // First letters (#849): the first reflection's limit, asked when the
+  // screen opens on a thread and again after each reply (useFirstReflectionLimit).
+  const [reflectionKey, setReflectionKey] = useState(threadId);
+  const reflectionClosed = useFirstReflectionLimit(user, !!threadId, reflectionKey);
   // A fresh session asks the welcome question until the user's first entry
   // (#391); a continued thread keeps the everyday one.
   const question = threadId ? EVERYDAY_QUESTION : entryQuestion(user);
@@ -692,6 +697,9 @@ function VoiceSession({
     },
     onLLMComplete: (nodeId, content) => {
       lastLlmNodeIdRef.current = nodeId;
+      // First letters (#849): the first reflection's limit is asked again
+      // after each reply (the one that closes it ends it).
+      setReflectionKey(nodeId);
       // Calls this reply made that wait for the user's approval.
       refreshApprovals(nodeId, { open: false });
       setGleanAnchor(getThreadParentIdRef.current?.() ?? nodeId);
@@ -1020,6 +1028,22 @@ function VoiceSession({
   // finished or could not be resumed, or once a reply took the thread to
   // its limit. A change still waiting keeps its line and dialog here: it is
   // decided first.
+  // First letters (#849): before the free period starts, Voice opens only
+  // on the first reflection (the server refuses any other thread). Once its
+  // limit is reached, and the reply that closed it has played, the record
+  // button gives way to a button that opens the dialog; the conversation is
+  // read on its page.
+  if (reflectionClosed && phase === 'ready') {
+    return (
+      <div style={containerStyle}>
+        <FirstReflectionClosed
+          readPath={`/node/${getThreadParentId?.() || threadId}`}
+          style={{ margin: '0 auto' }}
+        />
+      </div>
+    );
+  }
+
   if (blockedHere && phase === 'ready') {
     return (
       <>

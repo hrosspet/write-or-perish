@@ -3,6 +3,10 @@ import { useLocation, useNavigate } from "react-router-dom";
 import api from "../api";
 import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import {
+  freePeriodEnded, freePeriodEndedText, freePeriodRunning,
+  freePeriodRunningText,
+} from "../utils/freePeriod";
+import {
   LEVEL_NAMES, formatDay, formatPrice, freeMonthLine, rememberSubscription,
   subscriptionStatusLine,
 } from "../utils/subscription";
@@ -229,6 +233,10 @@ export default function SubscriptionSection({ user, setUser }) {
         // An alpha tester before the free month (#438): nothing changes
         // until it starts, and nothing can be bought before then.
         <div style={textStyle}>{freeLine}</div>
+      ) : sub.plan_set_by_hand && freePeriodRunning(user) ? (
+        // First letters (#849): the free days run; no card before or
+        // during them (D5).
+        <div style={textStyle}>{freePeriodRunningText(user.free_period)}</div>
       ) : sub.plan_set_by_hand ? (
         <div style={textStyle}>
           Your account has the paid features already ({user.plan}). There is nothing to pay.
@@ -254,6 +262,8 @@ export default function SubscriptionSection({ user, setUser }) {
                   ? `The first ${sub.trial_days} days are free. Your card is charged when they end, unless you cancel before.`
                   : sub.state === "none" && sub.trial_card_refused
                     ? TRIAL_CARD_REFUSED_TEXT
+                  : sub.state === "none" && freePeriodEnded(user)
+                    ? freePeriodEndedText(user.free_period)
                   : sub.state === "none"
                     ? "This account's free trial was used, so the first payment is due at checkout."
                     : "Subscribe to keep AI replies, Voice mode and profile updates."}

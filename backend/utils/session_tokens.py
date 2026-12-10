@@ -18,6 +18,9 @@ which ends every session and remember cookie of the account at once:
 * restoring a deleted account (utils/account_deletion.restore_account):
   the browser that restored it is signed in afresh.
 
+Each of them also revokes the iPhone share sheet's tokens (A.171,
+utils/api_tokens): they belong to the app's sign-in.
+
 Signing out on one device ends only that device's sign-in: the token
 stays.
 
@@ -61,6 +64,52 @@ _TOKEN = re.compile(r"[A-Za-z0-9_-]{16,128}")
 
 def new_token():
     return secrets.token_urlsafe(TOKEN_BYTES)
+
+
+# ── One browser's (or the iPhone app's) own sign-in (A.171) ─────────────
+# The account's token above is the same in every browser. What a single
+# sign-in made for itself (the iPhone share sheet's tokens) is tied to a
+# random id kept in that sign-in's session, with the account it belongs
+# to: set when it signs in (``give_sign_in_id``, on flask-login's
+# user_logged_in), or the first time it is needed by a sign-in from
+# before. Signing out in that browser ends what is tied to it
+# (routes/auth._sign_out_this_browser), and so does signing in to
+# another account in the same session without signing out first.
+SIGN_IN_ID_KEY = "_sign_in_id"
+SIGN_IN_ACCOUNT_KEY = "_sign_in_account"
+
+
+def give_sign_in_id(sender=None, user=None, **extra):
+    """flask-login's user_logged_in: the new sign-in gets its id. A sign-in
+    made again to the same account in the same session (as after Sign out
+    everywhere's keep_this_browser) keeps it. A sign-in to another account
+    in a session that still holds one (Sign in with X while signed in)
+    ends what the earlier account's sign-in made for itself, and gets a
+    new id."""
+    account = getattr(user, "id", None)
+    current = session.get(SIGN_IN_ID_KEY)
+    if current and session.get(SIGN_IN_ACCOUNT_KEY) == account:
+        return
+    if current:
+        from backend.utils.api_tokens import revoke_sign_in_share_tokens
+        revoke_sign_in_share_tokens(session.get(SIGN_IN_ACCOUNT_KEY), current)
+    session[SIGN_IN_ID_KEY] = new_token()
+    session[SIGN_IN_ACCOUNT_KEY] = account
+
+
+def sign_in_id(user=None):
+    """This request's sign-in id; with *user*, the signed-in account, made
+    now for a sign-in from before A.171 that has none. None otherwise."""
+    value = session.get(SIGN_IN_ID_KEY)
+    if not value and user is not None:
+        value = session[SIGN_IN_ID_KEY] = new_token()
+        session[SIGN_IN_ACCOUNT_KEY] = user.id
+    return value or None
+
+
+def drop_sign_in_id():
+    session.pop(SIGN_IN_ID_KEY, None)
+    session.pop(SIGN_IN_ACCOUNT_KEY, None)
 
 
 def ensure_token(user):
@@ -161,10 +210,14 @@ def keep_cookies_current(value, user):
 def rotate(user, *, commit=True):
     """A new token for *user*: every session and remember cookie of the
     account stops working, this request's browser included, and those
-    from before the change too (``sessions_ended_at``). ``commit`` False
-    leaves the write to the caller's transaction."""
+    from before the change too (``sessions_ended_at``). The iPhone share
+    sheet's tokens belong to the app's sign-in and end with it
+    (utils/api_tokens, A.171); the Chrome clipper's tokens stay. ``commit``
+    False leaves the write to the caller's transaction."""
+    from backend.utils.api_tokens import revoke_share_tokens
     user.session_token = new_token()
     user.sessions_ended_at = datetime.utcnow()
+    revoke_share_tokens(user.id)
     if commit:
         db.session.commit()
 

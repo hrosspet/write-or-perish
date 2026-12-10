@@ -228,11 +228,36 @@ def is_cohort_person(user_id):
     return cohort_enabled() and user_id in cohort_person_ids()
 
 
+def has_live_invitation(user_id):
+    """A live invitation (not declined, not closed) is bound to the
+    account: the cohort's offer of a per-person free period holds
+    (utils/free_period.offer_holds). One query per database session."""
+    cache = _cache().setdefault("live", {})
+    if user_id not in cache:
+        cache[user_id] = db.session.query(CohortInvitation.id).filter(
+            CohortInvitation.user_id == user_id,
+            CohortInvitation.declined_at.is_(None),
+            CohortInvitation.closed_at.is_(None)).first() is not None
+    return cache[user_id]
+
+
+def cohort_free_days(cohort):
+    """The free period's length a cohort gives (#849): its own, else the
+    trial's days."""
+    from backend.utils.free_period import default_days
+    return int(cohort.free_days or default_days()) if cohort else \
+        default_days()
+
+
 def free_access(user):
-    """*user* is bound to a live invitation whose cohort is free today
-    (free_until is today or later, UTC): let in with full access, AI
-    included, without a card, as if its plan were set by hand
-    (User.plan_set_by_hand). False while COHORT_V1 is off, with no
+    """*user* is in a first-letters free period: let in with full access,
+    AI included, without a card, as if its plan were set by hand
+    (User.plan_set_by_hand). Since #849 the period is the person's own:
+    started in the dialog, for its days (utils/free_period, state
+    "running"), while its invitation is live. An invitation accepted
+    before #849 (no period offered to the account) keeps its cohort's
+    Free until (D7): bound to a live invitation whose cohort's free_until
+    is today or later, UTC. False while COHORT_V1 is off, with no
     query."""
     if not cohort_enabled() or user is None or getattr(user, "id", None) is None:
         return False
@@ -244,39 +269,60 @@ def free_access(user):
         return False
     cache = _cache().setdefault("free", {})
     if user.id not in cache:
-        today = datetime.utcnow().date()
-        cache[user.id] = db.session.query(CohortInvitation.id).join(
-            Cohort, Cohort.id == CohortInvitation.cohort_id).filter(
-            CohortInvitation.user_id == user.id,
-            CohortInvitation.declined_at.is_(None),
-            CohortInvitation.closed_at.is_(None),
-            Cohort.free_until.isnot(None),
-            Cohort.free_until >= today).first() is not None
+        from backend.utils import free_period
+        if getattr(user, "free_period_source", None):
+            cache[user.id] = free_period.state(user) == "running"
+        else:
+            today = datetime.utcnow().date()
+            cache[user.id] = db.session.query(CohortInvitation.id).join(
+                Cohort, Cohort.id == CohortInvitation.cohort_id).filter(
+                CohortInvitation.user_id == user.id,
+                CohortInvitation.declined_at.is_(None),
+                CohortInvitation.closed_at.is_(None),
+                Cohort.free_until.isnot(None),
+                Cohort.free_until >= today).first() is not None
     return cache[user.id]
 
 
 def free_access_user_ids():
     """The ids free_access is True for, as a list for a SQL ``IN`` (the
-    paid-features clauses of the background jobs). Empty while COHORT_V1
-    is off, with no query."""
+    paid-features clauses of the background jobs): the periods started
+    and not ended (#849), and, for accounts offered none, the cohorts'
+    Free until (D7). An account not started is never in it: nothing runs
+    for it in the background before the start. Empty while COHORT_V1 is
+    off, with no query."""
     if not cohort_enabled():
         return []
-    today = datetime.utcnow().date()
-    return sorted({uid for (uid,) in db.session.query(
+    from backend.utils.free_period import SOURCE_COHORT
+    now = datetime.utcnow()
+    live = [CohortInvitation.user_id.isnot(None),
+            CohortInvitation.declined_at.is_(None),
+            CohortInvitation.closed_at.is_(None)]
+    by_date = {uid for (uid,) in db.session.query(
         CohortInvitation.user_id).join(
-        Cohort, Cohort.id == CohortInvitation.cohort_id).filter(
-        CohortInvitation.user_id.isnot(None),
-        CohortInvitation.declined_at.is_(None),
-        CohortInvitation.closed_at.is_(None),
+        Cohort, Cohort.id == CohortInvitation.cohort_id).join(
+        User, User.id == CohortInvitation.user_id).filter(
+        *live,
+        User.free_period_source.is_(None),
         Cohort.free_until.isnot(None),
-        Cohort.free_until >= today)})
+        Cohort.free_until >= now.date())}
+    running = {uid for (uid,) in db.session.query(
+        CohortInvitation.user_id).join(
+        User, User.id == CohortInvitation.user_id).filter(
+        *live,
+        User.free_period_source == SOURCE_COHORT,
+        User.free_period_started_at.isnot(None),
+        User.free_period_ends_at > now)}
+    return sorted(by_date | running)
 
 
 def free_ceiling_start(user):
     """The free period's model-cost ceiling (the trial's,
     SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD in all) counts the spend from the
-    moment the person accepted the invitation (``claimed_at``). None when
-    the account is not in a free period (free_access: also None while
+    period's start (#849: the person's Start; the first reflection before
+    it does not count), or, for an invitation accepted before #849, from
+    the moment the person accepted it (``claimed_at``). None when the
+    account is not in a free period (free_access: also None while
     COHORT_V1 is off, and for an account whose own subscription applies),
     and for one whose plan was set by hand apart from the invitation."""
     if not free_access(user):
@@ -290,10 +336,46 @@ def free_ceiling_start(user):
     if ((getattr(user, "plan", None) or "free") in User.VOICE_MODE_PLANS
             or getattr(user, "alpha_free_month_upcoming", False)):
         return None
+    if getattr(user, "free_period_source", None):
+        return user.free_period_started_at
     inv = invitation_for_user(user.id)
     if not is_live(inv):
         return None
     return inv.claimed_at
+
+
+def first_reflection_of(user):
+    """The first reflection of *user*'s live invitation, with its limit's
+    record (utils/free_period.FirstReflection), once its thread exists and
+    is the person's own; None otherwise. Ids; the question is read only
+    when the limit looks for it."""
+    from backend.utils.free_period import FirstReflection
+    inv = invitation_for_user(user.id)
+    if not is_live(inv) or inv.user_id != user.id:
+        return None
+    root = reflection_root(inv, user.id)
+    if root is None:
+        return None
+    return FirstReflection(
+        root.id,
+        lambda: inv.get_first_question().strip() or DEFAULT_FIRST_QUESTION,
+        inv)
+
+
+def reflection_paths(user):
+    """Where the web app takes a person whose free period has not started
+    (#849): their letter, and their first reflection's thread at its tip
+    once they opened it from the letter (else None). Ids only."""
+    inv = invitation_for_user(user.id)
+    if not is_live(inv) or inv.user_id != user.id:
+        return None
+    out = {"letter": f"/invitation/{inv.code}", "reflection": None}
+    if inv.reflection_started_at:
+        root = reflection_root(inv, user.id)
+        if root is not None:
+            tip_id, _ = thread_path(root.id, user.id)
+            out["reflection"] = f"/node/{tip_id or root.id}"
+    return out
 
 
 def free_cap_message(user):
@@ -311,7 +393,11 @@ def free_cap_message(user):
 # The routes an account reaches before it has accepted its invitation,
 # whatever its subscription or approval (the subscription gate and the
 # approval gate ask these while COHORT_V1 is on).
-_OPEN_EXACT = {("POST", "/api/cohort/claim"), ("GET", "/api/cohort/me")}
+_OPEN_EXACT = {("POST", "/api/cohort/claim"), ("GET", "/api/cohort/me"),
+               # The free period's own routes (#849): they answer for
+               # themselves (a period ended, or none to start).
+               ("GET", "/api/free-period"),
+               ("POST", "/api/free-period/start")}
 _PUBLIC_PREFIXES = ("/api/invitation/",)
 
 
@@ -375,8 +461,12 @@ def prepare_invited_account(handle, x_lookup=False, payer_id=None):
     X id; an account that already holds that id is used as it is. Then
     the account is approved by hand when it is not (payments off, the
     whitelist leaves it unapproved for the pre-fill workflow). Returns
-    (user, x_id). Raises CohortError with the whitelist's answer, or for
-    an account the admin blocked. Commits."""
+    (user, x_id, prepared): *prepared*, nobody had signed in to the
+    account (prepared_accounts.is_prepared), asked before anything here
+    changes it. Such an account is not given the alpha testers' month
+    (convert_if_alpha): its free period comes at the acceptance
+    (leave_alpha_if_prepared). Raises CohortError with the whitelist's
+    answer, or for an account the admin blocked. Commits."""
     from backend.routes.admin import WhitelistRefused, whitelist_x_handle
     from backend.utils.approval import (
         approved_by_hand, counts_as_approved, is_blocked)
@@ -397,14 +487,39 @@ def prepare_invited_account(handle, x_lookup=False, payer_id=None):
         raise CohortError(f"@{user.username}'s account is blocked. Unblock "
                           "it in Users first.", 409,
                           code="cohort_account_blocked")
+    from backend.utils.prepared_accounts import is_prepared, leave_alpha
+    prepared = is_prepared(user)
     if not counts_as_approved(user):
         user.approved = True
         user.approved_at = datetime.utcnow()
         approved_by_hand(user)
+        # Not the alpha testers' month for an account nobody used
+        # (convert_if_alpha asks leave_alpha itself).
         from backend.utils.subscriptions import convert_if_alpha
         convert_if_alpha(user)
-        db.session.commit()
-    return user, user.twitter_id
+    # With payments on, an account nobody used leaves "alpha" now.
+    leave_alpha(user)
+    db.session.commit()
+    return user, user.twitter_id, prepared
+
+
+def leave_alpha_if_prepared(inv, user):
+    """At the acceptance (#849, A.180): with payments on, an account that
+    nobody had signed in to when the founder added the invitation
+    (``account_prepared``) and that is still on the "alpha" plan it was
+    made with while payments were off, with no alpha testers' month and
+    not an admin, moves to "free", so that its free period applies (an
+    "alpha" plan is access of its own). Before the period is offered.
+    Does not commit. Returns True when it moved."""
+    from backend.utils.subscriptions import payments_enabled
+    if not (payments_enabled() and inv is not None and user is not None
+            and inv.account_prepared):
+        return False
+    if (user.plan != "alpha" or user.is_admin
+            or user.alpha_free_granted_at is not None):
+        return False
+    user.plan = "free"
+    return True
 
 
 def claim_refusal(inv, user):
@@ -734,7 +849,8 @@ DEFAULT_FIRST_QUESTION = (
     "from, or hope for, Loore?")
 
 
-def reflection_prompt_text(founder, letter_text, question=""):
+def reflection_prompt_text(founder, letter_text, question="",
+                           free_days=None):
     """The private reflection's prompt (backend/prompts/
     cohort_first_reflection.txt, Peter 2026-12-07): a prompt of its own,
     not the person's agentic one, with the founder's name and the letter
@@ -745,7 +861,11 @@ def reflection_prompt_text(founder, letter_text, question=""):
     message, written ahead, only asks whether the person is ready for a
     question, and the model says the question once they are (Peter,
     2026-12-08). The instruction for the first message is not in it
-    (utils/first_reflection.drafting_instruction)."""
+    (utils/first_reflection.drafting_instruction). What it says the
+    free period costs (#849): *free_days* (the cohort's length) and the
+    price the dialog names, while payments are on
+    (utils/free_period.cost_line)."""
+    from backend.utils.free_period import cost_line, default_days
     from backend.utils.prompts import load_default_prompt
     section = load_default_prompt(REFLECTION_KEY) or ""
     return _fill(section, {
@@ -753,6 +873,7 @@ def reflection_prompt_text(founder, letter_text, question=""):
         "{invitation_letter}": _plain(letter_text),
         "{first_question}": _plain((question or "").strip()
                                    or DEFAULT_FIRST_QUESTION),
+        "{free_period_cost}": cost_line(free_days or default_days()),
     })
 
 
@@ -761,7 +882,8 @@ def compose_reflection_prompt(cohort, inv):
     with the cohort's founder and the invitation's letter). Reads the
     letter."""
     return reflection_prompt_text(founder_name(cohort), personal_letter(inv),
-                                  inv.get_first_question())
+                                  inv.get_first_question(),
+                                  free_days=cohort_free_days(cohort))
 
 
 def reflection_prompt_version(user_id, text):
@@ -854,6 +976,9 @@ OWN, RULE, PREPARED, RECORD = "own", "rule", "prepared", "record"
 ACCOUNT_COLUMNS = {
     "api_token.user_id": OWN,
     "checkout_session.user_id": OWN,
+    # The clipper's one-time Connect code (A.175): the person pressed
+    # Connect, signed in, as for a token (api_token above).
+    "clipper_connect_code.user_id": OWN,
     "cohort.owner_user_id": OWN,
     "discount_code.created_by_id": OWN,
     "discount_code_attempt.user_id": OWN,
@@ -1019,7 +1144,10 @@ def close_for_deleted_account(user_id, now=None, x_id=None):
          CohortInvitation.first_question: None,
          CohortInvitation.first_message: None,
          CohortInvitation.reflection_node_id: None,
-         CohortInvitation.reflection_reply_node_id: None},
+         CohortInvitation.reflection_reply_node_id: None,
+         CohortInvitation.reflection_question_node_id: None,
+         CohortInvitation.reflection_opening_checked_id: None,
+         CohortInvitation.reflection_speech_retried: None},
         synchronize_session=False)
     db.session.flush()
     return closed
@@ -1088,7 +1216,9 @@ def forget_reflection_texts(user_id, x_id=None):
             emptied += 1
         inv.first_message = None
         inv.first_question = None
-        for column in ("reflection_node_id", "reflection_reply_node_id"):
+        for column in ("reflection_node_id", "reflection_reply_node_id",
+                       "reflection_question_node_id",
+                       "reflection_opening_checked_id"):
             node_id = getattr(inv, column)
             if node_id and db.session.get(Node, node_id) is None:
                 setattr(inv, column, None)

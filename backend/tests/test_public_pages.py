@@ -30,7 +30,8 @@ _mock_task_result.id = "fake-task-id"
 _mock_llm_task_module.generate_llm_response.delay.return_value = (
     _mock_task_result
 )
-sys.modules["backend.tasks.llm_completion"] = _mock_llm_task_module
+# Installed in sys.modules by the app fixture, for that test only
+# (module_stubs.stub_module).
 
 import pytest  # noqa: E402
 from flask import Flask  # noqa: E402
@@ -41,6 +42,7 @@ for _mod in ["flask_login", "backend.models", "backend.extensions"]:
 
 import flask_login as _real_flask_login          # noqa: E402
 from backend.extensions import db as _db         # noqa: E402
+from backend.tests.module_stubs import stub_module  # noqa: E402
 from backend.models import User, Node, ShareDraft  # noqa: E402
 import backend.models as _real_backend_models    # noqa: E402
 
@@ -74,7 +76,12 @@ def _make_app(share_v1=True):
 
 
 @pytest.fixture
-def app():
+def app(monkeypatch):
+    # Through monkeypatch, so a test's own stub of the module
+    # (monkeypatch.setitem) is undone first and the module before
+    # this one comes back last.
+    stub_module(monkeypatch, "backend.tasks.llm_completion",
+                _mock_llm_task_module)
     _affected = lambda k: (  # noqa: E731
         k == "flask_login"
         or k.startswith("backend.routes")

@@ -1055,6 +1055,11 @@ def test_after_the_grace_period_nothing_of_the_account_is_left(
     _add(TrialCard(card_hash="h" * 64, user_id=a_id))
     # The counts behind the checkout limit (#697): deleted with her.
     _add(BillingRequest(user_id=a_id, kind="checkout"))
+    # A Connect code of the Chrome clipper (A.175): deleted with her.
+    from backend.models import ClipperConnectCode
+    _add(ClipperConnectCode(user_id=a_id, code_hash="c" * 64,
+                            challenge="d" * 43,
+                            expires_at=datetime.utcnow() + timedelta(minutes=2)))
     B3 = _db.session.get(Node, world.ids["B3"])
     B3.pinned_by, B3.pinned_at = a_id, T0
     _db.session.commit()

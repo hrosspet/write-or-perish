@@ -66,6 +66,10 @@ enum APIError: Error, Equatable, Sendable {
     static let subscriptionRequiredCode = "subscription_required"
     /// 402 for an account that was never let in (#438); kept as `.server`.
     static let noSubscriptionCode = "no_subscription"
+    /// 402 for an account that has not started its free period (#849, first
+    /// letters): only its letter and its first reflection are open until it
+    /// starts it; kept as `.server`.
+    static let freePeriodNotStartedCode = "free_period_not_started"
     static let defaultSubscriptionMessage =
         "Loore doesn't reply on an account without a subscription. Your writing is saved."
 
@@ -129,7 +133,11 @@ enum APIError: Error, Equatable, Sendable {
     var serverMessage: String? {
         switch self {
         case .notApproved(let message), .spendCap(let message), .subscriptionRequired(let message): return message
-        case .server(_, let body): return body?.error ?? body?.message
+        case .server(_, let body):
+            // The free period's refusal names its state in `error` and says
+            // it in `message` (#849).
+            if body?.error == Self.freePeriodNotStartedCode { return body?.message ?? body?.error }
+            return body?.error ?? body?.message
         default: return nil
         }
     }
@@ -139,6 +147,7 @@ enum APIError: Error, Equatable, Sendable {
 
     var isNotFound: Bool { status == 404 }
     var isNoSubscription: Bool { status == 402 && body?.error == Self.noSubscriptionCode }
+    var isFreePeriodNotStarted: Bool { status == 402 && body?.error == Self.freePeriodNotStartedCode }
     var isCancelled: Bool {
         if case .transport(let code, _) = self { return code == NSURLErrorCancelled }
         return false

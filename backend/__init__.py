@@ -564,6 +564,13 @@ def create_app():
     migrate = Migrate(app, db)
     login_manager = LoginManager(app)
     login_manager.login_view = "auth_bp.login"
+    # Each sign-in gets an id of its own in its session, so what it made
+    # for itself (the iPhone share sheet's tokens, A.171) ends when it signs
+    # out (utils/session_tokens). Connecting the same function again, as
+    # every create_app does, changes nothing.
+    from flask_login import user_logged_in
+    from backend.utils.session_tokens import give_sign_in_id
+    user_logged_in.connect(give_sign_in_id)
 
     @login_manager.unauthorized_handler
     def unauthorized():
@@ -838,6 +845,10 @@ def create_app():
     # Its reading record (routes/letter_tracking, also 404 while off).
     from backend.routes.letter_tracking import letter_tracking_bp
     app.register_blueprint(letter_tracking_bp, url_prefix="/api")
+    # The free period that starts per person, in a dialog (#849; 404 while
+    # COHORT_V1 is off, its only source so far).
+    from backend.routes.free_period import free_period_bp
+    app.register_blueprint(free_period_bp, url_prefix="/api/free-period")
 
     # --------------------------------------------------------------------
     # Voice‑mode media blueprint – serves audio files in dev & tests.
@@ -874,7 +885,8 @@ def create_app():
         from flask import jsonify as _jsonify
         from backend.extensions import db
         db.session.rollback()
-        return _jsonify({"error": "subscription_required",
+        return _jsonify({"error": getattr(exc, "code",
+                                          "subscription_required"),
                          "message": exc.message}), 402
 
     # A reply (or a Voice turn) where AI may not read: create_llm_placeholder

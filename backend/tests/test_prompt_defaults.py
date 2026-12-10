@@ -5,10 +5,6 @@ import sys
 import types
 from unittest.mock import MagicMock, patch
 
-# Mock flask_login before any backend imports
-mock_flask_login = MagicMock()
-sys.modules['flask_login'] = mock_flask_login
-
 from backend.utils.prompts import default_prompt_hash, get_user_prompt
 
 

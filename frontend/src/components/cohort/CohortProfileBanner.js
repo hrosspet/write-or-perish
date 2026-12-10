@@ -41,6 +41,9 @@ export default function CohortProfileBanner() {
   }, [pathname, cohort, done]);
 
   if (!cohort || !cohort.profile_banner) return null;
+  // Before the free period starts (#849) the profile is not open yet: the
+  // question waits until it is.
+  if (user.free_period && user.free_period.state === 'not_started') return null;
   if (pathname === '/profile' || isConversationPage(pathname)) return null;
   return (
     <div role="region" aria-label="Your profile" style={{

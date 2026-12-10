@@ -309,10 +309,6 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
   // already brought in. "none" only if the account isn't known.
   const accountAiUsage = useUser()?.user?.default_ai_usage || "none";
   const [importAiUsage, setImportAiUsage] = useState(accountAiUsage);
-  // "Whose writing is this?" for a PDF: null until the user picks
-  // "mine" or "someone_else". No default: a wrong guess would feed
-  // another author's text into the user's profile.
-  const [whoseWriting, setWhoseWriting] = useState(null);
   const [error, setError] = useState("");
 
   const [showTwitterImportDialog, setShowTwitterImportDialog] = useState(false);
@@ -337,10 +333,11 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
   // page so the new nodes appear.
   const [importResult, setImportResult] = useState(null);
 
-  // An analyzed PDF (always a single upload) asks whose writing it is.
+  // An analyzed PDF (always a single upload). Everything imported here is
+  // the person's own writing (Peter, 2026-12-10), so a PDF goes in as
+  // "mine"; a PDF by someone else is saved on the References page.
   const pdfFile = importFiles?.files?.find((f) => f.source_format === "pdf") || null;
   const hasPdf = !!pdfFile;
-  const savingReference = hasPdf && whoseWriting === "someone_else";
 
   // Backdrop/Escape dismiss for the confirm-dialog modals: ignored while
   // a request is in flight or while a prompt modal is stacked on top
@@ -387,7 +384,6 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
       return;
     }
     setError("");
-    setWhoseWriting(null);
     setImporting(true);
     setImportStage("preparing");
     setUploadPercent(null);
@@ -439,7 +435,6 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
 
   const handleConfirmImport = (onDeleted) => {
     if (!importFiles) return;
-    if (hasPdf && !whoseWriting) return;
     if (confirmInFlight.current) return;
     confirmInFlight.current = true;
 
@@ -452,7 +447,9 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
       date_ordering: dateOrdering,
       privacy_level: "private",
       ai_usage: importAiUsage,
-      ...(hasPdf ? { whose_writing: whoseWriting } : {}),
+      // The server asks every PDF whose writing it is; here it is the
+      // person's own.
+      ...(hasPdf ? { whose_writing: "mine" } : {}),
       ...(onDeleted ? { on_deleted: onDeleted } : {})
     })
       .then((response) => {
@@ -480,7 +477,6 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
   const handleCancelImport = () => {
     setShowImportDialog(false);
     setImportFiles(null);
-    setWhoseWriting(null);
     setError("");
   };
 
@@ -816,32 +812,8 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
     <div>
       {error && !confirmDialogOpen && <div style={{ color: "var(--accent)", marginBottom: "0.8rem", fontSize: "0.88rem" }}>{error}</div>}
 
-      {/* A PDF saved as someone else's writing: a Reference, not entries */}
-      {importResult && importResult.saved_as === "reference" && (
-        <ModalShell onDismiss={() => window.location.reload()}>
-          <ModalTitle>{importResult.created ? "Saved as a Reference" : "Already in your References"}</ModalTitle>
-          <p style={{ fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.92rem", color: "var(--text-secondary)", margin: "0 0 1.4rem" }}>
-            {importResult.created
-              ? "The PDF is saved in your References. It is searchable, you can listen to it on its page, and it stays out of your profile."
-              : "This PDF was saved as a Reference before; nothing new was added."}
-            {importResult.truncated && " It was longer than a Reference holds, so only its beginning was saved."}
-          </p>
-          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-            <button
-              onClick={() => { window.location.href = `/references/${importResult.reference_id}`; }}
-              style={primaryBtnStyle}
-            >
-              Open the Reference
-            </button>
-            <button onClick={() => window.location.reload()} style={cancelBtnStyle}>
-              OK
-            </button>
-          </div>
-        </ModalShell>
-      )}
-
       {/* Post-import summary: what was actually imported vs skipped */}
-      {importResult && importResult.saved_as !== "reference" && (
+      {importResult && (
         <ModalShell onDismiss={closeImportResult}>
           <ModalTitle>Import Finished</ModalTitle>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem 2.4rem", marginBottom: "1.3rem" }}>
@@ -1159,55 +1131,17 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
             </p>
           )}
 
+          {/* Said where the person confirms: the PDF goes in as their own
+              writing, and the page for one written by someone else. */}
           {hasPdf && (
-            <div role="radiogroup" aria-labelledby="whose-writing-label" style={{ marginTop: "15px", marginBottom: "15px" }}>
-              <div id="whose-writing-label" style={{
-                marginBottom: "10px",
-                fontFamily: "var(--sans)",
-                fontWeight: 400,
-                fontSize: "0.75rem",
-                textTransform: "uppercase",
-                letterSpacing: "0.12em",
-                color: "var(--text-muted)"
-              }}>
-                Whose writing is this?
-              </div>
-              <label style={{ display: "block", marginBottom: "8px", cursor: "pointer", color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
-                <input
-                  type="radio"
-                  name="whose_writing"
-                  value="mine"
-                  checked={whoseWriting === "mine"}
-                  onChange={(e) => setWhoseWriting(e.target.value)}
-                  style={{ marginRight: "8px" }}
-                />
-                Mine: import it as my own entries
-              </label>
-              <label style={{ display: "block", cursor: "pointer", color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
-                <input
-                  type="radio"
-                  name="whose_writing"
-                  value="someone_else"
-                  checked={whoseWriting === "someone_else"}
-                  onChange={(e) => setWhoseWriting(e.target.value)}
-                  style={{ marginRight: "8px" }}
-                />
-                Someone else's: save it as a Reference
-              </label>
-              {savingReference && (
-                <p style={{ color: "var(--text-muted)", fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.85rem", margin: "10px 0 0" }}>
-                  A Reference is searchable and you can listen to it, chapter
-                  by chapter. It isn't your writing, so it stays out of your
-                  profile.
-                  {pdfFile.reference?.truncated && (
-                    ` This PDF is longer than a Reference holds: only the first ${(pdfFile.reference.char_cap || 0).toLocaleString()} characters are saved.`
-                  )}
-                </p>
-              )}
-            </div>
+            <p data-testid="pdf-own-writing" style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
+              Loore imports this PDF as your own writing. If someone else
+              wrote it, save it on{" "}
+              <a href="/references#pdf" style={{ color: "var(--accent)" }}>References</a>{" "}
+              instead.
+            </p>
           )}
 
-          {!savingReference && (<>
           <div style={{ marginTop: "15px", marginBottom: "15px" }}>
             <label style={{
               display: "block",
@@ -1285,30 +1219,23 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
             privacyNote={IMPORT_PRIVACY_NOTE}
             onAIUsageChange={setImportAiUsage}
           />
-          </>)}
 
           <ModalError message={error} />
 
           <div style={{ display: "flex", gap: "10px", marginTop: "15px" }}>
-            {(() => {
-              // A PDF needs an answer first (no default, see whoseWriting)
-              const confirmDisabled = importing || (hasPdf && !whoseWriting);
-              return (
-                <button
-                  onClick={() => handleConfirmImport()}
-                  disabled={confirmDisabled}
-                  style={{
-                    ...primaryBtnStyle,
-                    cursor: confirmDisabled ? "not-allowed" : "pointer",
-                    opacity: confirmDisabled ? 0.6 : 1
-                  }}
-                >
-                  {importing
-                    ? <ImportSpinner stage={importStage} fallback="Importing…" />
-                    : (savingReference ? "Save as Reference" : "Confirm Import")}
-                </button>
-              );
-            })()}
+            <button
+              onClick={() => handleConfirmImport()}
+              disabled={importing}
+              style={{
+                ...primaryBtnStyle,
+                cursor: importing ? "not-allowed" : "pointer",
+                opacity: importing ? 0.6 : 1
+              }}
+            >
+              {importing
+                ? <ImportSpinner stage={importStage} fallback="Importing…" />
+                : "Confirm Import"}
+            </button>
             <button
               onClick={handleCancelImport}
               disabled={importing}

@@ -3,6 +3,13 @@
 # Sources are included by directory: adding a Swift file never edits this file.
 name: Loore
 
+include:
+  # "Loore" in the share sheet (A.171): the LooreShare extension, the Keychain
+  # group it shares with the app and the loore:// address. `enable: false`
+  # (then xcodegen again) builds and signs the app exactly as before it.
+  - path: share-extension.yml
+    enable: true
+
 options:
   bundleIdPrefix: org.loore
   deploymentTarget:
@@ -48,6 +55,9 @@ targets:
           - "**/.gitkeep"
       # The voice Live Activity's state and intents, shared with LooreLiveActivity.
       - path: Shared
+      # The share sheet's token and requests, shared with LooreShare (A.171);
+      # in the app also when share-extension.yml is not included, for the tests.
+      - path: ShareCommon
     dependencies:
       - package: Markdown
         product: Markdown
