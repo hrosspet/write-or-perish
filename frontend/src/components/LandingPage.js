@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { Link } from "react-router-dom";
 import CtaButton from "./CtaButton";
 
 function useOnScreen(ref, threshold = 0.15) {
@@ -353,6 +354,12 @@ const styles = {
       font-weight: 400;
     }
 
+    .loore-footer-link {
+      color: inherit;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
     .loore-footer {
       text-align: center;
       padding: 2rem;
@@ -540,6 +547,8 @@ function LandingPage() {
 
         <footer className="loore-footer">
           © {new Date().getFullYear()} Loore
+          {" · "}
+          <Link to="/terms" className="loore-footer-link">Terms &amp; privacy</Link>
         </footer>
       </div>
     </>
