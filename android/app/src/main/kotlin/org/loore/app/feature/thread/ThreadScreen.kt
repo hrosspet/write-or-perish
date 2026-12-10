@@ -20,6 +20,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -27,33 +29,59 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.loore.app.designsystem.ButtonKind
+import org.loore.app.designsystem.ChoiceButton
+import org.loore.app.designsystem.DialogBodyText
+import org.loore.app.designsystem.DialogButtons
 import org.loore.app.designsystem.ErrorLine
 import org.loore.app.designsystem.HairlineDivider
 import org.loore.app.designsystem.LoadingLine
 import org.loore.app.designsystem.Loore
+import org.loore.app.designsystem.LooreButton
+import org.loore.app.designsystem.LooreDialog
 import org.loore.app.designsystem.LooreRadius
 import org.loore.app.designsystem.LooreType
+import org.loore.app.feature.log.BubbleAction
 import org.loore.app.feature.log.BubbleCard
 import org.loore.app.feature.log.BubbleData
+import org.loore.app.feature.log.KebabMenu
+import org.loore.app.feature.write.NodeForm
+import org.loore.app.feature.write.NodeFormSheet
 import org.loore.app.markdown.MarkdownStyle
 import org.loore.app.markdown.QuotedContent
+import org.loore.app.state.SessionModels
+import org.loore.core.feature.NodeFormConfig
+import org.loore.core.feature.NodeTarget
 import org.loore.core.feature.ThreadModel
+import org.loore.core.model.AIUsage
 import org.loore.core.model.AncestorNode
 import org.loore.core.model.ChildRow
 import org.loore.core.model.NodeDetail
 import org.loore.core.model.PrivacyLevel
+import org.loore.core.model.SharedThread
+import org.loore.core.model.ThreadLength
 import org.loore.core.model.TreeNode
+import org.loore.core.nav.AppRoute
+import org.loore.core.nav.AppTab
+import org.loore.core.state.AppState
+import org.loore.core.text.BubblePreview
 import org.loore.core.text.LooreDateFormat
 
 /** What a card shows for an ancestor and a reply (`BubbleData(AncestorNode)`, `BubbleData(TreeNode)`). */
@@ -69,15 +97,26 @@ fun BubbleData.Companion.of(n: TreeNode) = BubbleData(
     promptKey = n.systemPrompt.promptKey, isPublic = n.privacyLevel == PrivacyLevel.PUBLIC,
 )
 
+/** Where the page sits: its tab and stack index (its forms are kept under them). */
+data class ThreadPage(val tab: AppTab, val index: Int)
+
 /**
- * A thread, read-only (`ThreadView.swift`): the ancestors as cards, the
- * focal card with its markdown body and footer, and the reply tree, a level
- * indented only when it has siblings. Other nodes open without a loading
- * page (NodePrefetch). On first load with ancestors the list scrolls to the
- * focal node after 600 ms.
+ * A thread (`ThreadView.swift`): the ancestors as cards, the focal card with
+ * its footer and actions, the AI reply row and the thread's length, the
+ * inline reply form, and the reply tree, a level indented only when it has
+ * siblings. Kebabs hold Reply, and Edit and Delete for the owner; Reply and
+ * Edit open sheets. Other nodes open without a loading page (NodePrefetch).
  */
 @Composable
-fun ThreadScreen(model: ThreadModel, openNode: (Int) -> Unit, onLink: (String) -> Unit, severalGleanSources: Boolean) {
+fun ThreadScreen(
+    model: ThreadModel,
+    app: AppState,
+    models: SessionModels,
+    page: ThreadPage,
+    openNode: (Int) -> Unit,
+    onLink: (String) -> Unit,
+    severalGleanSources: Boolean,
+) {
     val state by model.state.collectAsState()
     val c = Loore.colors
     var appearedBefore by rememberSaveable { mutableStateOf(false) }
@@ -89,23 +128,31 @@ fun ThreadScreen(model: ThreadModel, openNode: (Int) -> Unit, onLink: (String) -
     val node = state.node
     Box(Modifier.fillMaxSize().background(c.bgDeep).testTag("thread")) {
         when {
-            node != null -> ThreadContent(node, state.rows, openNode, onLink, severalGleanSources)
             state.pageError != null -> ErrorLine(state.pageError ?: "")
+            node != null -> ThreadContent(model, app, models, page, node, state, openNode, onLink, severalGleanSources)
             else -> LoadingLine("Loading node...")
         }
     }
+    ThreadSheets(model, app, models, state)
 }
 
 @Composable
 private fun ThreadContent(
+    model: ThreadModel,
+    app: AppState,
+    models: SessionModels,
+    page: ThreadPage,
     node: NodeDetail,
-    rows: List<ChildRow>,
+    state: ThreadModel.State,
     openNode: (Int) -> Unit,
     onLink: (String) -> Unit,
     severalGleanSources: Boolean,
 ) {
     val listState = rememberLazyListState()
     var scrolledToFocal by rememberSaveable(node.id) { mutableStateOf(false) }
+    val user by app.user.collectAsState()
+    val craftMode = app.capabilities.craftMode
+    val autoGenerate by model.autoGenerate.collectAsState()
     // Header, ancestors, then the focal card at this index.
     val focalIndex = 1 + node.ancestors.size
     LaunchedEffect(node.id) {
@@ -119,68 +166,141 @@ private fun ThreadContent(
         state = listState,
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 48.dp),
     ) {
-        item(key = "header") {
-            Text(
-                "Thread",
-                style = LooreType.serif(28.8f),
-                color = Loore.colors.textPrimary,
-                modifier = Modifier.padding(start = 8.dp, bottom = 12.dp).semantics { heading() },
-            )
-        }
-        itemsIndexed(node.ancestors, key = { _, a -> "a${a.id}" }) { _, ancestor ->
+        item(key = "header") { Header(model, node, craftMode, autoGenerate) }
+        itemsIndexed(node.ancestors, key = { _, a -> "a${a.id}" }) { index, ancestor ->
             Box(Modifier.padding(vertical = 8.dp).widthIn(max = 760.dp)) {
-                BubbleCard(BubbleData.of(ancestor), onOpen = { openNode(ancestor.id) }, severalGleanSources = severalGleanSources)
+                BubbleCard(
+                    BubbleData.of(ancestor).copy(privateReplyNote = model.showsPrivateReplyNote(index)),
+                    onOpen = { openNode(ancestor.id) },
+                    actions = actions(model, model.target(ancestor),
+                        model.ownedByMe(ancestor.userId, ancestor.parentUserId, ancestor.nodeType) && !ancestor.deleted),
+                    severalGleanSources = severalGleanSources,
+                )
             }
         }
         item(key = "focal") {
             Column(Modifier.widthIn(max = 760.dp)) {
                 HairlineDivider(Modifier.padding(top = if (node.ancestors.isEmpty()) 0.dp else 2.dp))
-                FocalSection(node, onLink)
+                FocalSection(model, node, state, onLink)
+                ReplyActions(model, state, craftMode, autoGenerate)
+                ThreadLengthNotice(model)
+                if (user != null && !model.isLLMPending) {
+                    val key = models.pageFormKey(page.tab, page.index, node.id, "inline/$craftMode")
+                    NodeForm(
+                        key = key,
+                        config = NodeFormConfig(
+                            parentId = node.id, parentPrivacy = node.privacyLevel, parentOwned = model.isOwner,
+                            hidePowerFeatures = !craftMode, compact = true, placeholder = "Type what's on your mind…",
+                        ),
+                        app = app,
+                        models = models,
+                        onSuccess = { result ->
+                            models.dropForm(key)
+                            models.scope.launch { model.inlineReplySent(result) }
+                        },
+                        modifier = Modifier.padding(start = 8.dp, top = 8.dp),
+                    )
+                }
                 HairlineDivider(Modifier.padding(vertical = 8.dp))
             }
         }
-        itemsIndexed(rows, key = { _, r -> r.key }) { _, row -> ReplyRow(row, openNode, severalGleanSources) }
+        itemsIndexed(rows(state), key = { _, r -> r.key }) { _, row -> ReplyRow(model, row, openNode, severalGleanSources) }
+    }
+}
+
+private fun rows(state: ThreadModel.State): List<ChildRow> = state.rows
+
+/** "Thread", and the Auto-generate switch in craft mode (locked off in shared threads). */
+@Composable
+private fun Header(model: ThreadModel, node: NodeDetail, craftMode: Boolean, autoGenerate: Boolean) {
+    val c = Loore.colors
+    Row(Modifier.padding(start = 8.dp, bottom = 12.dp).widthIn(max = 760.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "Thread", style = LooreType.serif(28.8f), color = c.textPrimary,
+            modifier = Modifier.weight(1f).semantics { heading() },
+        )
+        if (craftMode && model.isOwner && node.aiUsage != AIUsage.OFF) {
+            val locked = model.isSharedThread
+            Column(horizontalAlignment = Alignment.End, modifier = Modifier.alpha(if (locked) 0.5f else 1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Auto-generate", style = LooreType.sans(13f), color = c.textSecondary)
+                    Switch(
+                        checked = model.autoGenerateActive(autoGenerate),
+                        onCheckedChange = { model.setAutoGenerate(it) },
+                        enabled = !locked,
+                        colors = SwitchDefaults.colors(checkedTrackColor = c.accent, checkedThumbColor = c.bgDeep),
+                        modifier = Modifier.padding(start = 8.dp).testTag("thread.autoGenerate"),
+                    )
+                }
+                if (locked) Text(SharedThread.AUTO_GENERATE_OFF_HINT, style = LooreType.meta, color = c.textMuted)
+            }
+        }
+    }
+}
+
+/** A card's kebab: Reply for everyone; Edit and Delete for its owner. */
+private fun actions(model: ThreadModel, target: NodeTarget, owned: Boolean): List<BubbleAction> = buildList {
+    add(BubbleAction("Reply") { model.beginReply(target) })
+    if (owned) {
+        add(BubbleAction("Edit") { model.beginEdit(target) })
+        add(BubbleAction("Delete", destructive = true) { model.beginDelete(target) })
     }
 }
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun FocalSection(node: NodeDetail, onLink: (String) -> Unit) {
+private fun FocalSection(model: ThreadModel, node: NodeDetail, state: ThreadModel.State, onLink: (String) -> Unit) {
     val c = Loore.colors
     val shape = RoundedCornerShape(LooreRadius.card)
     Column(Modifier.padding(start = 8.dp)) {
-        Column(
-            Modifier
-                .padding(top = 18.dp, bottom = 10.dp, end = 30.dp)
-                .fillMaxWidth()
-                .background(c.bgCard, shape)
-                .border(1.dp, c.border, shape)
-                .drawBehind {
-                    // The focal card's 3dp accent left border.
-                    drawRect(c.accent, topLeft = Offset.Zero, size = Size(3.dp.toPx(), size.height))
+        Row(verticalAlignment = Alignment.Top) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .padding(top = 18.dp, bottom = 10.dp)
+                    .background(c.bgCard, shape)
+                    .border(1.dp, c.border, shape)
+                    .drawBehind {
+                        // The focal card's 3dp accent left border.
+                        drawRect(c.accent, topLeft = Offset.Zero, size = Size(3.dp.toPx(), size.height))
+                    }
+                    .padding(start = 32.dp, end = 28.dp, top = 28.8.dp, bottom = 28.8.dp)
+                    .testTag("thread.focal"),
+            ) {
+                val prompt = node.systemPrompt
+                if (prompt.isSystemPrompt && prompt.promptTitle != null) {
+                    FlowRow(Modifier.padding(bottom = 9.6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val meta = LooreType.sans(12.8f)
+                        Text(prompt.promptTitle + (prompt.promptVersionNumber?.let { " v$it" } ?: ""), style = meta, color = c.textMuted)
+                        prompt.profileVersion?.let { Text("· Profile v$it", style = meta, color = c.textMuted.copy(alpha = 0.7f)) }
+                        prompt.todoVersion?.let { Text("· TODO v$it", style = meta, color = c.textMuted.copy(alpha = 0.7f)) }
+                    }
                 }
-                .padding(start = 32.dp, end = 28.dp, top = 28.8.dp, bottom = 28.8.dp)
-                .testTag("thread.focal"),
-        ) {
-            val prompt = node.systemPrompt
-            if (prompt.isSystemPrompt && prompt.promptTitle != null) {
-                FlowRow(Modifier.padding(bottom = 9.6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val meta = LooreType.sans(12.8f)
-                    Text(prompt.promptTitle + (prompt.promptVersionNumber?.let { " v$it" } ?: ""), style = meta, color = c.textMuted)
-                    prompt.profileVersion?.let { Text("· Profile v$it", style = meta, color = c.textMuted.copy(alpha = 0.7f)) }
-                    prompt.todoVersion?.let { Text("· TODO v$it", style = meta, color = c.textMuted.copy(alpha = 0.7f)) }
+                if (model.isLLMPending) {
+                    PendingReply(model, state)
+                } else {
+                    QuotedContent(
+                        content = node.content,
+                        style = MarkdownStyle.focal,
+                        onLink = onLink,
+                        shareGuidance = prompt.shareGuidance,
+                        externalGuidance = prompt.externalContentGuidance,
+                    )
                 }
             }
-            QuotedContent(
-                content = node.content,
-                style = MarkdownStyle.focal,
-                onLink = onLink,
-                shareGuidance = prompt.shareGuidance,
-                externalGuidance = prompt.externalContentGuidance,
-            )
+            if (model.isOwner && !model.isLLMPending) {
+                Box(Modifier.padding(top = 18.dp)) {
+                    KebabMenu(listOf(
+                        BubbleAction("Edit") { model.beginEdit(model.target(node)) },
+                        BubbleAction("Delete", destructive = true) { model.beginDelete(model.target(node)) },
+                    ))
+                }
+            } else {
+                Box(Modifier.width(26.dp))
+            }
         }
-        // Author · via · date · replies (the full footer's pin, audio and download come with them).
-        FlowRow(Modifier.padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Author · via · date · replies; then Pin and the private-reply note.
+        FlowRow(Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val meta = LooreType.meta
             val name = node.llmModel?.takeIf { it.isNotEmpty() } ?: node.authorUsername
             Text(name, style = meta, color = c.textMuted)
@@ -193,12 +313,74 @@ private fun FocalSection(node: NodeDetail, onLink: (String) -> Unit) {
             Text("·", style = meta, color = c.border)
             Text(if (node.childCount == 1) "1 reply" else "${node.childCount} replies", style = meta, color = c.textMuted)
         }
+        Row(Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (model.isOwner && node.privacyLevel != PrivacyLevel.PRIVATE) {
+                LooreButton(
+                    if (node.pinnedAt != null) "Unpin" else "Pin",
+                    model::togglePin,
+                    kind = ButtonKind.QUIET,
+                    enabled = model.canPin && !state.pinLoading,
+                    modifier = Modifier.semantics { contentDescription = model.pinTitle }.testTag("thread.pin"),
+                )
+            }
+            if (model.focalShowsPrivateReplyNote) {
+                Text(SharedThread.PRIVATE_REPLY_NOTE, style = LooreType.meta, color = c.textMuted)
+            }
+        }
+    }
+}
+
+/** A reply being written: its text so far without quote markers or share fences, else what it is doing. */
+@Composable
+private fun PendingReply(model: ThreadModel, state: ThreadModel.State) {
+    val c = Loore.colors
+    val text = BubblePreview.stripQuoteMarkers(state.streamText)
+        .lines().filterNot { it.trimStart().startsWith(":::") }.joinToString("\n").trim()
+    Column(Modifier.testTag("thread.pending")) {
+        if (text.isNotEmpty()) Text(text, style = LooreType.sans(16.8f), color = c.textPrimary)
+        val doing = if (model.isBatchWait) "Processing" else if (model.isReadReply) "Gleaning" else "Thinking"
+        Text(if (text.isEmpty()) "$doing…" else "…", style = LooreType.sans(14f, FontWeight.Normal), color = c.accent,
+            modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+/** The AI reply row: LLM Response for its owner, or what the pending reply is doing. */
+@Composable
+private fun ReplyActions(model: ThreadModel, state: ThreadModel.State, craftMode: Boolean, autoGenerate: Boolean) {
+    val c = Loore.colors
+    Row(Modifier.padding(start = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        when {
+            model.isLLMPending -> Text("Generating…", style = LooreType.sans(13.6f), color = c.textMuted)
+            state.llmRequesting -> Text("Waiting for AI…", style = LooreType.sans(13.6f), color = c.textMuted)
+            model.showCraftBar(craftMode, autoGenerate) ->
+                LooreButton("LLM Response", model::llmResponsePressed, kind = ButtonKind.PRIMARY,
+                    modifier = Modifier.testTag("thread.llmResponse"))
+        }
+    }
+}
+
+/** How close the next AI reply is to the thread's limit (#648): the notice, or the limit with a new thread. */
+@Composable
+private fun ThreadLengthNotice(model: ThreadModel) {
+    val c = Loore.colors
+    val length = model.threadLength ?: return
+    Column(
+        Modifier.padding(start = 8.dp, top = 10.dp).fillMaxWidth()
+            .border(1.dp, c.border, RoundedCornerShape(LooreRadius.small)).padding(14.dp)
+            .testTag("thread.length"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            if (length == ThreadLength.LIMIT) model.threadLimitText else ThreadLength.NOTICE_TEXT,
+            style = LooreType.sans(14f), color = c.textSecondary,
+        )
+        LooreButton(ThreadLength.NEW_THREAD_LABEL, model::startNewThread)
     }
 }
 
 /** A reply row: its card or a separator, indented by its level's guides with their rules. */
 @Composable
-private fun ReplyRow(row: ChildRow, openNode: (Int) -> Unit, severalGleanSources: Boolean) {
+private fun ReplyRow(model: ThreadModel, row: ChildRow, openNode: (Int) -> Unit, severalGleanSources: Boolean) {
     val c = Loore.colors
     Row(Modifier.widthIn(max = 760.dp).height(IntrinsicSize.Min)) {
         row.guides.forEachIndexed { index, indented ->
@@ -215,8 +397,91 @@ private fun ReplyRow(row: ChildRow, openNode: (Int) -> Unit, severalGleanSources
             if (node == null) {
                 HairlineDivider(Modifier.height(1.dp))
             } else {
-                BubbleCard(BubbleData.of(node), onOpen = { openNode(node.id) }, severalGleanSources = severalGleanSources)
+                BubbleCard(
+                    BubbleData.of(node).copy(privateReplyNote = model.showsPrivateReplyNote(node, row.parentPrivacy)),
+                    onOpen = { openNode(node.id) },
+                    actions = actions(model, model.target(node),
+                        model.ownedByMe(node.userId, node.parentUserId, node.nodeType) && !node.deleted && !node.inaccessible),
+                    severalGleanSources = severalGleanSources,
+                )
             }
+        }
+    }
+}
+
+/** The page's sheets and dialogs: Reply, Edit Text, the prompt question, Delete (`ThreadSheets.swift`). */
+@Composable
+private fun ThreadSheets(model: ThreadModel, app: AppState, models: SessionModels, state: ThreadModel.State) {
+    val craftMode = app.capabilities.craftMode
+    state.replyTarget?.let { target ->
+        NodeFormSheet(
+            title = "Reply",
+            key = "sheet/reply/${target.id}",
+            config = NodeFormConfig(parentId = target.id, parentPrivacy = target.privacy, hidePowerFeatures = !craftMode),
+            app = app,
+            models = models,
+            onSuccess = model::replySent,
+            onClose = model::cancelReply,
+        )
+    }
+    val editing = state.editTarget
+    if (editing != null && state.showEditForm) {
+        NodeFormSheet(
+            title = "Edit Text",
+            key = "sheet/edit/${editing.id}",
+            config = NodeFormConfig(
+                edit = NodeFormConfig.Edit(
+                    nodeId = editing.id, initialContent = editing.content, initialPrivacy = editing.privacy,
+                    initialAIUsage = editing.aiUsage, detachPrompt = editing.hasPromptArtifact,
+                    hasGeneratedTTS = editing.hasTTS, hasChildren = editing.hasChildren, trainRefused = editing.trainRefused,
+                ),
+            ),
+            app = app,
+            models = models,
+            onSuccess = { result -> models.scope.launch { model.editSaved(result) } },
+            onClose = model::cancelEdit,
+        )
+    }
+    if (state.showPromptEditConfirm) {
+        LooreDialog("Edit prompt for this thread only?", model::cancelEdit) {
+            DialogBodyText("This changes the system prompt in this conversation only. Future threads won't be affected, and updates to your prompt template won't reach this thread anymore.")
+            Text("To edit the template for all future threads, go to Prompts.", style = LooreType.sans(13.1f), color = Loore.colors.textMuted)
+            LooreButton("Prompts", {
+                model.cancelEdit()
+                app.open(AppRoute.Prompts)
+            }, kind = ButtonKind.LINK)
+            DialogButtons {
+                LooreButton("Cancel", model::cancelEdit)
+                LooreButton("Edit for this thread", model::confirmPromptEdit, kind = ButtonKind.PRIMARY)
+            }
+        }
+    }
+    val deleting = state.deleteTarget
+    if (deleting != null) {
+        LooreDialog("Delete node?", model::cancelDelete, dismissible = !state.deleteChecking) {
+            if (deleting.hasChildren) {
+                DialogBodyText("This node has replies. Choose how to handle them:")
+                ChoiceButton("Delete this node only", "Replies stay; this node becomes a placeholder.", enabled = !state.deleteChecking) {
+                    model.confirmDelete(withDescendants = false)
+                }
+                ChoiceButton("Delete this node and all my replies", "Other users' replies are kept (they own them).",
+                    accent = true, enabled = !state.deleteChecking) { model.confirmDelete(withDescendants = true) }
+            } else {
+                DialogBodyText("Content and edit history will be removed.")
+                ChoiceButton("Delete", accent = true, enabled = !state.deleteChecking) { model.confirmDelete(withDescendants = false) }
+            }
+            ChoiceButton("Cancel", enabled = !state.deleteChecking, onClick = model::cancelDelete)
+        }
+    }
+    if (state.pendingPromptDelete != null) {
+        val listedIn = if (model.threadRootIsPublic) "your public page" else "your Log"
+        LooreDialog("Delete the system prompt too?", model::cancelDelete) {
+            DialogBodyText("After this, nothing is left in the session but its system prompt, and $listedIn would list the session by the prompt's text.")
+            ChoiceButton("Also delete the system prompt", "The whole session leaves $listedIn.", accent = true) {
+                model.confirmPromptDelete(includePrompt = true)
+            }
+            ChoiceButton("Keep the system prompt", "You can continue the session from it.") { model.confirmPromptDelete(includePrompt = false) }
+            ChoiceButton("Cancel", onClick = model::cancelDelete)
         }
     }
 }

@@ -699,3 +699,45 @@ class DraftAutosaverTest : StubbedAppTest() {
         assertFalse(drafts.hasPendingChanges)
     }
 }
+
+/** Text mode's submit (`TextModeView.submit`, typed; SharedThreadTests' Text mode cases). */
+class TextModeTest : StubbedAppTest() {
+    private fun submission(privacy: PrivacyLevel = PrivacyLevel.PRIVATE, ai: AIUsage = AIUsage.CHAT) =
+        NodeFormSubmission("hi", null, privacy, ai)
+
+    @Test
+    fun aSharedEntryAsksForNoReply() = test {
+        backend.stub { json(202, """{"conversation_id":1,"user_node_id":2}""") }
+        prefs.setBool(PrefKey.AUTO_GENERATE, true)
+        suspend fun send(privacy: PrivacyLevel): Boolean? {
+            TextMode.submit(submission(privacy), app)
+            return body("POST /api/textmode/start")?.flag("auto_generate")
+        }
+        assertEquals(false, send(PrivacyLevel.PUBLIC))
+        assertEquals(false, send(PrivacyLevel.CIRCLES))
+        assertEquals(true, send(PrivacyLevel.PRIVATE))
+        assertEquals(true, prefs.bool(PrefKey.AUTO_GENERATE))
+    }
+
+    @Test
+    fun theFormsSettingsAreSentAsShown() = test {
+        backend.stub { json(202, """{"user_node_id":2,"llm_node_id":3}""") }
+        val result = TextMode.submit(submission(PrivacyLevel.PUBLIC, AIUsage.TRAIN), app)
+        val sent = body("POST /api/textmode/start")!!
+        assertEquals("hi", sent.str("content"))
+        assertEquals("public", sent.str("privacy_level"))
+        assertEquals("train", sent.str("ai_usage"))
+        assertNull(sent["entry"])
+        assertEquals(org.loore.core.nav.AppRoute.Thread(2, 3), TextMode.destination(result))
+    }
+
+    @Test
+    fun withAIUsageNoneTheEntryIsAPlainNote() = test {
+        backend.stub { json(201, """{"id":8}""") }
+        val result = TextMode.submit(submission(ai = AIUsage.OFF), app)
+        assertEquals(listOf("POST /api/nodes/"), calls)
+        assertEquals("none", body("POST /api/nodes/")?.str("ai_usage"))
+        assertEquals("Turning off auto-generate. AI usage on some nodes is turned off.", app.toasts.toasts.value.last().message)
+        assertEquals(org.loore.core.nav.AppRoute.Thread(8), TextMode.destination(result))
+    }
+}

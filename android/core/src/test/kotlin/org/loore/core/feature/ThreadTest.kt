@@ -315,7 +315,8 @@ class ThreadPageTest : StubbedAppTest() {
 
     @Test
     fun atTheLimitNoReplyIsOfferedAndWritingStays() = test {
-        val model = loadedModel(focal(extra = ""","thread_length":"limit","thread_length_message":"The thread is long."""))
+        val extra = ",\"thread_length\":\"limit\",\"thread_length_message\":\"The thread is long.\""
+        val model = loadedModel(focal(extra = extra))
         assertTrue(model.atThreadLimit)
         assertEquals("The thread is long.", model.threadLimitText)
         assertFalse(model.showCraftBar(craftMode = true, autoGenerate = false))
@@ -336,7 +337,7 @@ class ThreadPageTest : StubbedAppTest() {
 
     @Test
     fun anEntryThatReachedTheLimitOpensQuietly() = test {
-        val model = loadedModel(focal(extra = ""","thread_length":"notice""""), llm = { json(409, tooLong) })
+        val model = loadedModel(focal(extra = ",\"thread_length\":\"notice\""), llm = { json(409, tooLong) })
         model.inlineReplySent(NodeFormResult(id = 11, privacy = PrivacyLevel.PRIVATE))
         assertTrue(eventually { path.lastOrNull() == AppRoute.Thread(11, null) })
         assertTrue(app.toasts.toasts.value.isEmpty())

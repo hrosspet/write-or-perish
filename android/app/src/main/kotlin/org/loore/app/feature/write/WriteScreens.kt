@@ -1,0 +1,140 @@
+package org.loore.app.feature.write
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import org.loore.app.designsystem.ButtonKind
+import org.loore.app.designsystem.Loore
+import org.loore.app.designsystem.LooreButton
+import org.loore.app.designsystem.LooreSpacing
+import org.loore.app.designsystem.LooreType
+import org.loore.app.designsystem.readableWidth
+import org.loore.app.state.SessionModels
+import org.loore.core.feature.NodeFormConfig
+import org.loore.core.feature.NodeFormResult
+import org.loore.core.feature.TextMode
+import org.loore.core.state.AppState
+
+/**
+ * Text mode, typed (port of `TextModeView.swift`, §3.14): "What's on your
+ * mind?" above the writing form; the entry opens with its reply pending.
+ * Dictation is not built on Android yet (it needs a device).
+ */
+@Composable
+fun TextModeScreen(app: AppState, models: SessionModels, glean: Boolean) {
+    val c = Loore.colors
+    var token by rememberSaveable { mutableIntStateOf(0) }
+    val craft = app.capabilities.craftMode
+    val key = "textmode/$token/$craft/$glean"
+    Box(Modifier.fillMaxSize().background(c.bgDeep), contentAlignment = Alignment.TopCenter) {
+        Column(
+            Modifier.readableWidth(1170.dp).verticalScroll(rememberScrollState()).imePadding()
+                .padding(start = LooreSpacing.gutter, end = LooreSpacing.gutter, top = 60.dp, bottom = 40.dp)
+                .testTag("textMode"),
+        ) {
+            Text(
+                TextMode.TITLE, style = LooreType.serif(25.6f), color = c.textPrimary, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 32.dp).semantics { heading() },
+            )
+            NodeForm(key, TextMode.config(craft, glean, app), app, models, onSuccess = { result ->
+                models.dropForm(key)
+                token += 1
+                TextMode.destination(result)?.let { models.openThread(it.id, it.awaitLLM) }
+            })
+        }
+    }
+}
+
+/**
+ * A writing form in a sheet (web `NodeFormModal`): serif title, Close, swipe
+ * down to dismiss. Unsaved text survives in the server draft.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NodeFormSheet(
+    title: String,
+    key: String,
+    config: NodeFormConfig,
+    app: AppState,
+    models: SessionModels,
+    onSuccess: (NodeFormResult) -> Unit,
+    onClose: () -> Unit,
+) {
+    val c = Loore.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetConfig = config.copy(leaveForNode = {
+        models.dropForm(key)
+        onClose()
+    })
+    ModalBottomSheet(
+        onDismissRequest = {
+            models.dropForm(key)
+            onClose()
+        },
+        sheetState = sheetState,
+        containerColor = c.bgCard,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding()
+                .padding(start = 20.dp, end = 20.dp, bottom = 24.dp)
+                .testTag("sheet.$title"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = LooreType.serif(24f), color = c.textPrimary, modifier = Modifier.weight(1f).semantics { heading() })
+                LooreButton("Close", {
+                    models.dropForm(key)
+                    onClose()
+                }, kind = ButtonKind.QUIET)
+            }
+            NodeForm(key, sheetConfig, app, models, onSuccess = { result ->
+                models.dropForm(key)
+                onSuccess(result)
+            })
+        }
+    }
+}
+
+/** "Write New Entry" (More, craft mode): the form with Agentic Reply and Auto-generate. */
+@Composable
+fun WriteNewEntrySheet(app: AppState, models: SessionModels, onClose: () -> Unit) {
+    NodeFormSheet(
+        title = "Write New Entry",
+        key = "write-new-entry",
+        config = NodeFormConfig(parentId = null, allowAgenticPrompt = true),
+        app = app,
+        models = models,
+        onSuccess = { result ->
+            onClose()
+            val id = result.id ?: return@NodeFormSheet
+            app.signals.postNodeCreated(id)
+            models.openThread(id, result.awaitLLM)
+        },
+        onClose = onClose,
+    )
+}

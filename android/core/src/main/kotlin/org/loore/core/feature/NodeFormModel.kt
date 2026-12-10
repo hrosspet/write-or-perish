@@ -177,8 +177,10 @@ class NodeFormModel(
     private var splitAcknowledged = false
     private var pendingRegenerateTts: Boolean? = null
     /** The privacy and AI usage the edit form opened on; a Save that changes either asks whether replies follow. */
-    private var openedPrivacy: PrivacyLevel? = config.edit?.initialPrivacy
-    private var openedAIUsage: AIUsage? = config.edit?.initialAIUsage
+    var openedPrivacy: PrivacyLevel? = config.edit?.initialPrivacy
+        private set
+    var openedAIUsage: AIUsage? = config.edit?.initialAIUsage
+        private set
 
     init {
         val user = app.user.value
@@ -482,6 +484,12 @@ class NodeFormModel(
     }
 
     // Submit
+
+    /** The Send button: the submit runs in the form's scope, so leaving the screen does not cancel it. */
+    fun launchSubmit() {
+        if (!canSubmit) return
+        scope.launch { submit() }
+    }
 
     suspend fun submit(
         regenerateTts: Boolean? = null,

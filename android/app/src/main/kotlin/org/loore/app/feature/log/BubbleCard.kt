@@ -59,6 +59,8 @@ data class BubbleData(
     val promptKey: String? = null,
     val hasOriginalAudio: Boolean = false,
     val isPublic: Boolean = false,
+    /** "Only you see this reply": the owner's private AI reply under a node others can read. */
+    val privateReplyNote: Boolean = false,
 ) {
     val text: String? get() = (content ?: preview)?.let(BubblePreview::stripQuoteMarkers)
     val isPlaceholder: Boolean get() = deleted || inaccessible
@@ -134,6 +136,14 @@ fun BubbleCard(
                 }
             }
             if (!data.inaccessible) FooterRow(data, severalGleanSources)
+            if (data.privateReplyNote) {
+                Text(
+                    org.loore.core.model.SharedThread.PRIVATE_REPLY_NOTE,
+                    style = LooreType.meta,
+                    color = c.textMuted,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
         }
         if (!data.isPlaceholder && actions.isNotEmpty()) KebabMenu(actions) else Box(Modifier.width(26.dp))
     }

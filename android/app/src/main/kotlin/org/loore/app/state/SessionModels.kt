@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import org.loore.core.feature.LogModel
+import org.loore.core.feature.NodeFormModel
 import org.loore.core.feature.NodePrefetch
 import org.loore.core.feature.SignInModel
 import org.loore.core.feature.ThreadModel
@@ -42,6 +43,9 @@ class SessionModels(val app: AppState) {
     /** Opens [id]'s thread once its node is in. */
     fun openThread(id: Int) = prefetch.openThread(id, app.router, app::open)
 
+    /** Opens [id]'s thread, watching the pending reply [awaitLLM] when there is one. */
+    fun openThread(id: Int, awaitLLM: Int?) = prefetch.openThread(id, app.router, app::open, awaitLLM)
+
     private val threads = mutableMapOf<String, ThreadModel>()
 
     /** Server-sent events (a reply being written). */
@@ -52,6 +56,16 @@ class SessionModels(val app: AppState) {
         ThreadModel(route.id, route.awaitLLM, app, prefetch, scope, sse)
     }
 
+    private val forms = mutableMapOf<String, NodeFormModel>()
+
+    /** A writing form's model, kept under [key] while its screen exists (a rotation keeps the text). */
+    fun form(key: String, make: () -> NodeFormModel): NodeFormModel = forms.getOrPut(key, make)
+
+    /** The form under [key] is done (sent, or its sheet closed): the next one starts fresh. */
+    fun dropForm(key: String) {
+        forms.remove(key)?.drafts?.close()
+    }
+
     /** Drops the models of pages no longer on any stack. */
     fun prune(paths: Map<AppTab, List<AppRoute>>) {
         val live = paths.flatMap { (tab, path) ->
@@ -60,6 +74,16 @@ class SessionModels(val app: AppState) {
         threads.keys.retainAll { key ->
             (key in live).also { kept -> if (!kept) threads[key]?.stop() }
         }
+        // A thread page's own forms (its inline reply) go with the page.
+        forms.keys.filter { key -> key.startsWith(PAGE_FORM) && key.removePrefix(PAGE_FORM).substringBefore("#") !in live }
+            .forEach(::dropForm)
+    }
+
+    /** The key of a form that belongs to the thread page [tab]/[index]/[id] (`#` and a name follow). */
+    fun pageFormKey(tab: AppTab, index: Int, id: Int, name: String) = "$PAGE_FORM${tab.name}/$index/$id#$name"
+
+    private companion object {
+        const val PAGE_FORM = "page/"
     }
 
     fun close() {

@@ -187,7 +187,7 @@ private fun TabRoot(tab: AppTab, container: AppContainer, models: SessionModels)
         AppTab.ARTIFACTS -> PlaceholderScreen(AppRoute.Profile, app.capabilities.showsCommons)
         AppTab.LOG -> LogScreen(app, models.log, onOpenNode = models::openThread)
         AppTab.COMMONS -> PlaceholderScreen(AppRoute.Commons, app.capabilities.showsCommons)
-        AppTab.MORE -> MoreScreen(app, container.theme)
+        AppTab.MORE -> MoreScreen(app, container.theme, models)
     }
 }
 
@@ -200,10 +200,14 @@ private fun RouteScreen(route: AppRoute, tab: AppTab, index: Int, container: App
         AppRoute.Log -> LogScreen(app, models.log, onOpenNode = models::openThread)
         is AppRoute.Thread -> ThreadScreen(
             models.thread(tab, index, route),
+            app = app,
+            models = models,
+            page = org.loore.app.feature.thread.ThreadPage(tab, index),
             openNode = models::openThread,
             onLink = { openLink(app, models, it) },
             severalGleanSources = app.capabilities.choosesGleanSource,
         )
+        is AppRoute.TextMode -> org.loore.app.feature.write.TextModeScreen(app, models, route.glean)
         else -> PlaceholderScreen(route, app.capabilities.showsCommons)
     }
 }

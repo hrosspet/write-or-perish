@@ -3,6 +3,7 @@ package org.loore.app
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
@@ -134,6 +135,32 @@ class ScreensTest {
         compose.onAllNodesWithText("Later")[0].performClick()
         compose.onNodeWithText("First question?").assertDoesNotExist()
         compose.onNode(hasSetTextAction()).assertTextContains("my answer")
+    }
+
+    /** The writing form: Send waits for text; craft mode shows the selectors with the iPhone's words. */
+    @Test
+    fun theWritingFormSendsOnlyWithTextAndShowsItsSelectors() {
+        val app = modelApp(signInModel())
+        app.useForTesting(
+            org.loore.core.model.CurrentUser(id = 5, approved = true, termsUpToDate = true, craftMode = true),
+        )
+        val models = org.loore.app.state.SessionModels(app)
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) {
+                androidx.compose.foundation.layout.Column {
+                    org.loore.app.feature.write.NodeForm(
+                        "test", org.loore.core.feature.NodeFormConfig(parentId = null), app, models, onSuccess = {},
+                    )
+                }
+            }
+        }
+        compose.onNodeWithTag("nodeForm.send.new").assertIsNotEnabled()
+        compose.onNodeWithTag("nodeForm.text.new").performTextInput("hello")
+        compose.onNodeWithTag("nodeForm.send.new").assertIsEnabled()
+        compose.onNodeWithTag("privacy.select").assertTextContains("Private · Only I can see this", substring = true)
+        compose.onNodeWithTag("aiUsage.select").assertTextContains("Chat · AI can use for responses", substring = true)
+        compose.onNodeWithText("This note is private and only visible to you.").assertExists()
+        models.close()
     }
 
     private val apps = mutableMapOf<SignInModel, AppState>()

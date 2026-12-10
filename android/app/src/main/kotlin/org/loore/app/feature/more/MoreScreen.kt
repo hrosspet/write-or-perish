@@ -62,7 +62,7 @@ fun versionLine(app: AppState): String {
  * Logout. Turning craft mode on asks first.
  */
 @Composable
-fun MoreScreen(app: AppState, theme: ThemeManager) {
+fun MoreScreen(app: AppState, theme: ThemeManager, models: org.loore.app.state.SessionModels) {
     val c = Loore.colors
     val scope = rememberCoroutineScope()
     val user by app.user.collectAsState()
@@ -71,6 +71,8 @@ fun MoreScreen(app: AppState, theme: ThemeManager) {
     val caps = app.capabilities
     var confirmLogout by remember { mutableStateOf(false) }
     var craftDialog by remember { mutableStateOf(false) }
+    var writing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (writing) org.loore.app.feature.write.WriteNewEntrySheet(app, models) { writing = false }
     Column(
         Modifier.fillMaxSize().background(c.bgDeep).verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -105,6 +107,7 @@ fun MoreScreen(app: AppState, theme: ThemeManager) {
                     }
                 }
                 if (caps.craftMode) {
+                    MenuRow("Write new entry", "more.writeNewEntry") { writing = true }
                     MenuRow("Prompts", "more.prompts") { app.open(AppRoute.Prompts) }
                 }
             }
