@@ -27,6 +27,8 @@ enum APIPath {
     static let emailPending = "/api/dashboard/email/pending"
     static let disconnectX = "/api/dashboard/x"
     static let termsAccept = "/api/terms/accept"
+    /// First letters (#849): the dialog's Start of the free period.
+    static let freePeriodStart = "/api/free-period/start"
     static let health = "/api/health"
 
     // MARK: Account deletion and restore (#269)

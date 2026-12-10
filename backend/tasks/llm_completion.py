@@ -1370,6 +1370,18 @@ TOOLLESS_MODE_NOTES = {
 }
 
 
+def _first_reflection_note(owner_id, parent_node_id):
+    """utils/free_period.reflection_note, never in the way of a reply: a
+    failure is logged and the reply goes on without the note."""
+    try:
+        from backend.utils.free_period import reflection_note
+        return reflection_note(owner_id, parent_node_id)
+    except Exception:  # noqa: BLE001 - the reply matters more than the note
+        logger.exception("First reflection note failed for user %s",
+                         owner_id)
+        return None
+
+
 def _find_pending_todo_draft(node_chain, user_id):
     """Walk the node chain to find a pending todo draft."""
     for node in reversed(node_chain):
@@ -4472,7 +4484,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     ai_replies_allowed, subscription_required_message)
                 owner = db.session.get(
                     _User, llm_node.human_owner_id or user_id)
-                if not ai_replies_allowed(owner):
+                # With the thread: the first reflection of an account whose
+                # free period has not started, within its limit (#849).
+                if not ai_replies_allowed(owner, parent_id=parent_node_id,
+                                          reply_id=llm_node_id):
                     logger.warning("Node %s: reply refused, no paid set "
                                    "(#438)", llm_node_id)
                     llm_node.llm_task_status = 'failed'
@@ -6206,6 +6221,15 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     notes.append(OTHERS_THREAD_NOTE)
                 if toolless_session and source_mode in TOOLLESS_MODE_NOTES:
                     notes.append(TOOLLESS_MODE_NOTES[source_mode])
+                if toolless_session:
+                    # The first reflection before the free period starts
+                    # (#849): how many of the person's turns are left, and
+                    # on the last one, to close it. In the turn's notes,
+                    # after every cached part of the prompt.
+                    limit_note = _first_reflection_note(
+                        llm_node.human_owner_id or user_id, parent_node_id)
+                    if limit_note:
+                        notes.append(limit_note)
 
                 if is_agentic and agentic_notes:
                     # Synthetic system-side note injected after the latest real

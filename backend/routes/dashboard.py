@@ -31,6 +31,7 @@ from backend.utils.user_purge import deletion_status
 from backend.utils.account_deletion import account_deletion_info
 from backend.utils.glean import glean_user_fields
 from backend.utils.cohort import user_fields as cohort_user_fields
+from backend.utils.free_period import user_fields as free_period_user_fields
 from backend.utils.news_glean import news_glean_available
 from backend.utils.glean_sources import (
     parse_source as parse_glean_source, parse_ticked as parse_glean_ticked,
@@ -174,6 +175,10 @@ def _serialize_current_user():
         # First letters (COHORT_V1 only; no key while it is off): the
         # person's own letter link and the profile banner's state.
         **cohort_user_fields(current_user),
+        # The free period that starts per person (#849; COHORT_V1 only,
+        # no key while it is off): null, or its state, days, start, end,
+        # whether it ends soon, and the price the web dialog names.
+        **free_period_user_fields(current_user),
         # Both providers for background tasks (#599): the user's answer
         # (null: never answered), the provider a no keeps them to, and
         # where the client asks now (profile_providers.both_providers_ask).

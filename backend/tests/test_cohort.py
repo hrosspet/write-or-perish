@@ -144,6 +144,9 @@ def _make_app():
     from backend.routes.external import external_bp
     app.register_blueprint(account_deletion_bp, url_prefix="/api/account")
     app.register_blueprint(external_bp, url_prefix="/api/external")
+    # The free period that starts per person (#849).
+    from backend.routes.free_period import free_period_bp
+    app.register_blueprint(free_period_bp, url_prefix="/api/free-period")
     return app
 
 
@@ -303,6 +306,23 @@ def _invite(app, cohort_id, handle="mara", letter=LETTER,
 def _claim(app, who, code):
     return _client(app, who).post("/api/cohort/claim", json={"code": code})
 
+
+
+def _claim_by_date(app, who, code):
+    """Accept as before #849: the account is offered no period of its own,
+    so its cohort's Free until applies (D7)."""
+    r = _claim(app, who, code)
+    if r.status_code == 200:
+        user = _user(who)
+        user.free_period_source = None
+        user.free_period_days = None
+        _db.session.commit()
+        ch.forget_cohort_cache()
+        if user.id is not None:
+            from backend.utils.spend import reconcile_trial_cap
+            reconcile_trial_cap(user, app.config)
+            _db.session.commit()
+    return r
 
 def _inv(code):
     return CohortInvitation.query.filter_by(code=code).first()
@@ -1353,7 +1373,7 @@ def test_the_subscription_gate_lets_a_live_invitee_in_until_free_until(app):
         paid = {u.id for u in User.query.filter(User.paid_features_clause())}
         return mara.id in eligible, mara.id in paid
     assert background() == (False, False)
-    assert _claim(app, "mara", code).status_code == 200
+    assert _claim_by_date(app, "mara", code).status_code == 200
     assert write().status_code == 201
     assert background() == (True, True)
     dash = c.get("/api/dashboard/").get_json()["user"]
@@ -1386,7 +1406,7 @@ def test_an_invitee_who_pays_keeps_their_own_subscription(app):
     mara.subscription_level = "standard"
     mara.subscription_status = "active"
     _db.session.commit()
-    assert _claim(app, "mara", code).status_code == 200
+    assert _claim_by_date(app, "mara", code).status_code == 200
     mara = _user("mara")
     assert mara.plan_set_by_hand is False
     assert mara.cohort_free_access is False
@@ -1420,7 +1440,7 @@ def test_the_free_period_has_the_trials_ceiling_from_acceptance(app):
     cid = _cohort(app)
     # No first message made ahead: the press asks the model (gated).
     code = _invite(app, cid, first_message=None)
-    _claim(app, "mara", code)
+    _claim_by_date(app, "mara", code)
     mara = _user("mara")
     accepted = _inv(code).claimed_at
     assert mara.plan_set_by_hand
@@ -1482,7 +1502,7 @@ def test_the_free_periods_ceiling_leaves_everyone_else_as_they_were(app):
     assert spend.cohort_free_since(_user("ben")) is None
     cid = _cohort(app)
     code = _invite(app, cid)
-    _claim(app, "mara", code)
+    _claim_by_date(app, "mara", code)
     assert spend.cohort_free_since(_user("mara")) is not None
     app.config["COHORT_V1"] = False
     ch.forget_cohort_cache()
@@ -1496,7 +1516,7 @@ def _capped_invitee(app, who="mara", handle="mara"):
     app.config["SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD"] = 30.0
     cid = _cohort(app)
     code = _invite(app, cid, handle=handle, first_message=None)
-    assert _claim(app, who, code).status_code == 200
+    assert _claim_by_date(app, who, code).status_code == 200
     _spend(_user(who).id, 31, _inv(code).claimed_at + timedelta(minutes=5))
     spend.enforce_user_spend_cap(_user(who).id, app.config,
                                  send_email=lambda **kw: None)
@@ -1564,7 +1584,7 @@ def test_a_block_left_by_an_earlier_ceiling_does_not_stop_an_invitee(app):
     _db.session.commit()
     cid = _cohort(app)
     code = _invite(app, cid, handle="ben", first_message=None)
-    assert _claim(app, "ben", code).status_code == 200
+    assert _claim_by_date(app, "ben", code).status_code == 200
     _db.session.expire_all()
     ben = _user("ben")
     assert not ben.subscription_trial_capped
@@ -1586,8 +1606,8 @@ def test_an_invitee_whose_plan_was_set_by_hand_gets_no_free_period_ceiling(
     cid = _cohort(app)
     ben_code = _invite(app, cid, handle="ben")
     mara_code = _invite(app, cid, handle="mara")
-    assert _claim(app, "ben", ben_code).status_code == 200
-    assert _claim(app, "mara", mara_code).status_code == 200
+    assert _claim_by_date(app, "ben", ben_code).status_code == 200
+    assert _claim_by_date(app, "mara", mara_code).status_code == 200
     _db.session.expire_all()
     ben, mara = _user("ben"), _user("mara")
     assert ben.plan_set_by_hand and mara.plan_set_by_hand
@@ -2815,7 +2835,7 @@ def test_a_not_for_me_after_acceptance_can_be_reopened_as_it_was(app):
     app.config["PAYMENTS_ENABLED"] = True
     cid = _cohort(app)
     code = _invite(app, cid)
-    assert _claim(app, "mara", code).status_code == 200
+    assert _claim_by_date(app, "mara", code).status_code == 200
     _reflect(app)
     claimed_at = _inv(code).claimed_at
     mara = _user("mara")
@@ -3097,3 +3117,631 @@ def test_picture_files_are_checked_strictly(app, tmp_path):
         "x.com/a/status/1")
     assert preview_key("https://example.com/Path/") == "example.com/Path"
     assert preview_key("javascript:alert(1)") is None
+
+
+# ── The free period that starts per person (#849) ───────────────────────
+#
+# Peter, 2026-12-10 (D1-D7 in utils/free_period.py): a length, started by
+# the person in a dialog; until then only the letter and the first
+# reflection, with a limit; the old cohort date for invitations accepted
+# before. The URL map's walk is tests/test_free_period_gate.py.
+
+READY_MESSAGE = ("Welcome, Mara. Only you can read this. A question was "
+                 "prepared for you. Are you ready for it?")
+
+
+def _not_started(app, first_message=READY_MESSAGE, **kw):
+    """mara accepted her invitation with payments on: offered her period,
+    not started."""
+    app.config["PAYMENTS_ENABLED"] = True
+    # Standard's price (config.py's default), which the dialog names.
+    app.config.setdefault("SUBSCRIPTION_PRICE_CENTS_STANDARD", 3000)
+    cid = _cohort(app, **kw)
+    code = _invite(app, cid, first_message=first_message)
+    mara = _user("mara")
+    mara.plan = "free"   # what the whitelist gives while payments are on
+    _db.session.commit()
+    assert _claim(app, "mara", code).status_code == 200
+    return cid, code
+
+
+def _fp(app, who="mara"):
+    return _client(app, who).get("/api/dashboard/").get_json()[
+        "user"]["free_period"]
+
+
+def _start(app, who="mara"):
+    return _client(app, who).post("/api/free-period/start", json={})
+
+
+def _write(app, who="mara", parent_id=None):
+    return _client(app, who).post("/api/nodes/", json={
+        "content": "a note", "privacy_level": "private", "ai_usage": "chat",
+        "parent_id": parent_id})
+
+
+def _ai_reply(parent_id, text, status="completed", who="mara"):
+    """A reply of Loore's as the reply task leaves it (the task is
+    stubbed here)."""
+    from backend.utils import first_reflection as _fr
+    reply = Node(user_id=_fr._model_account("gpt-5").id, parent_id=parent_id,
+                 human_owner_id=_user(who).id, node_type="llm",
+                 llm_model="gpt-5", llm_task_status=status,
+                 privacy_level="private", ai_usage="chat")
+    reply.set_content(text)
+    _db.session.add(reply)
+    _db.session.commit()
+    return reply.id
+
+
+def _background(who="mara"):
+    uid = _user(who).id
+    eligible = {u.id for u in User.profile_eligible_query()}
+    paid = {u.id for u in User.query.filter(User.paid_features_clause())}
+    return uid in eligible, uid in paid
+
+
+def test_acceptance_offers_a_period_that_has_not_started(app):
+    _cid, code = _not_started(app)
+    mara = _user("mara")
+    assert (mara.free_period_source, mara.free_period_days) == ("cohort", 14)
+    assert mara.free_period_started_at is None
+    assert mara.plan_set_by_hand is False
+    assert mara.has_voice_mode is True   # Voice in the first reflection
+    letter = {"letter": f"/invitation/{code}", "reflection": None}
+    assert _fp(app) == {"state": "not_started", "days": 14,
+                        "started_at": None, "ends_at": None,
+                        "ending_soon": False,
+                        "price": {"cents": 3000, "currency": "usd"},
+                        "paths": letter}
+    # Once the reflection is opened, its thread at its tip.
+    opened = _reflect(app)
+    assert _fp(app)["paths"]["reflection"] == \
+        f"/node/{opened['opening_node_id']}"
+    # Nothing runs for her in the background before the start.
+    assert _background() == (False, False)
+    # O1's other answer is one switch away.
+    app.config["FREE_PERIOD_DIALOG_SHOWS_PRICE"] = False
+    assert _fp(app)["price"] is None
+    # Everyone else: no period.
+    assert _client(app, "ben").get("/api/dashboard/").get_json()[
+        "user"]["free_period"] is None
+
+
+def test_the_cohorts_length_is_the_persons(app):
+    cid, code = _not_started(app)
+    r = _client(app, "peter").put(f"/api/admin/cohorts/{cid}",
+                                  json={"free_days": 21})
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["cohort"]["free_days"] == 21
+    # Not started yet: the new length reaches her.
+    assert _fp(app)["days"] == 21
+    assert _start(app).status_code == 200
+    # A period running keeps its length.
+    _client(app, "peter").put(f"/api/admin/cohorts/{cid}",
+                              json={"free_days": 7})
+    mara = _user("mara")
+    assert mara.free_period_days == 21
+    assert mara.free_period_ends_at - mara.free_period_started_at == \
+        timedelta(days=21)
+    for bad in (0, 366, "x", True, 1.5, "14 days"):
+        r = _client(app, "peter").put(f"/api/admin/cohorts/{cid}",
+                                      json={"free_days": bad})
+        assert r.status_code == 400, bad
+    # A new cohort starts at the trial's days.
+    r = _client(app, "peter").post("/api/admin/cohorts",
+                                   json={"name": "January"})
+    assert r.get_json()["cohort"]["free_days"] == 14
+
+
+def test_before_the_start_only_the_letter_and_the_first_reflection_open(app):
+    _cid, code = _not_started(app)
+    c = _client(app, "mara")
+
+    def refused(r, reason=None):
+        assert r.status_code == 402, r.get_json()
+        body = r.get_json()
+        assert body["error"] == "free_period_not_started", body
+        assert body.get("reason") == reason
+        return True
+
+    # Outside: refused with the dialog's code (never "no_subscription").
+    assert refused(_write(app))
+    assert refused(c.get("/api/updates"))
+    assert refused(c.get("/api/prompts/"))
+    # What stays open: who am I, the letter, the free period's routes.
+    assert c.get("/api/dashboard/").status_code == 200
+    assert c.get("/api/cohort/me").status_code == 200
+    assert c.get(f"/api/invitation/{code}").status_code == 200
+    assert c.get("/api/free-period").status_code == 200
+    # The first reflection, by text: open, its reply asked for.
+    opened = _reflect(app)
+    root = opened["reflection_node_id"]
+    tip = opened["opening_node_id"]
+    assert c.get(f"/api/nodes/{tip}").status_code == 200
+    r = _write(app, parent_id=tip)
+    assert r.status_code == 201, r.get_json()
+    write = r.get_json()["id"]
+    r = c.post(f"/api/nodes/{write}/llm", json={"source_mode": "textmode"})
+    assert r.status_code in (200, 202), r.get_json()
+    # A second live reply under the same write is not asked for (the app
+    # answers SubscriptionRequired with its code).
+    from backend.utils.subscriptions import SubscriptionRequired
+    with pytest.raises(SubscriptionRequired) as raised:
+        c.post(f"/api/nodes/{write}/llm", json={"source_mode": "textmode"})
+    assert raised.value.code == "free_period_not_started"
+    # Another thread of hers is outside.
+    other = Node(user_id=_user("mara").id, human_owner_id=_user("mara").id,
+                 node_type="user", privacy_level="private", ai_usage="chat")
+    other.set_content("elsewhere")
+    _db.session.add(other)
+    _db.session.commit()
+    assert refused(c.get(f"/api/nodes/{other.id}"))
+    assert refused(_write(app, parent_id=other.id))
+    # Voice opens for the first reflection.
+    assert _client(app, "mara").post(
+        "/api/cohort/reflection/start", json={"mode": "voice"}
+    ).status_code == 200
+    assert c.get(f"/api/nodes/{root}").status_code == 200
+
+
+def test_start_is_once_and_opens_the_rest(app):
+    _not_started(app)
+    c = _client(app, "mara")
+    assert c.post("/api/free-period/start", data="x").status_code == 400
+    r = _start(app)
+    assert r.status_code == 200, r.get_json()
+    body = r.get_json()
+    assert body["started"] is True
+    fp = body["free_period"]
+    assert fp["state"] == "running" and fp["days"] == 14
+    mara = _user("mara")
+    started = mara.free_period_started_at
+    assert mara.free_period_ends_at == started + timedelta(days=14)
+    again = _start(app).get_json()
+    assert again["started"] is False
+    assert _user("mara").free_period_started_at == started
+    assert _write(app).status_code == 201
+    assert _background() == (True, True)
+    assert _user("mara").plan_set_by_hand is True
+    assert _fp(app)["state"] == "running"
+
+
+def test_start_is_refused_where_no_period_applies(app):
+    # No invitation.
+    app.config["PAYMENTS_ENABLED"] = True
+    r = _start(app, "eve")
+    assert r.status_code == 409 and r.get_json()["code"] == "free_period_none"
+    # Payments off: nothing here changes what an account can do.
+    _not_started(app)
+    app.config["PAYMENTS_ENABLED"] = False
+    assert _fp(app) is None
+    assert _write(app).status_code == 201
+    assert _start(app).get_json()["code"] == "free_period_none"
+    # The flag off: the routes are not there.
+    app.config["COHORT_V1"] = False
+    assert _start(app).status_code == 404
+    assert "free_period" not in _client(app, "mara").get(
+        "/api/dashboard/").get_json()["user"]
+
+
+def test_an_account_with_access_of_its_own_is_never_held(app):
+    _not_started(app)
+    mara = _user("mara")
+    mara.plan = "alpha"   # what an invited account has with payments off
+    _db.session.commit()
+    assert _fp(app) is None
+    assert _write(app).status_code == 201
+    mara = _user("mara")
+    mara.plan = "free"
+    mara.subscription_level = "standard"
+    mara.subscription_status = "active"
+    _db.session.commit()
+    assert _fp(app) is None
+    assert _write(app).status_code == 201
+
+
+def test_the_period_ends_with_the_subscribe_gate_and_no_second_trial(app):
+    _not_started(app)
+    _start(app)
+    mara = _user("mara")
+    mara.free_period_started_at -= timedelta(days=15)
+    mara.free_period_ends_at = datetime.utcnow() - timedelta(minutes=1)
+    _db.session.commit()
+    ch.forget_cohort_cache()
+    r = _write(app)
+    assert r.status_code == 402 and r.get_json()["error"] == "no_subscription"
+    user = _client(app, "mara").get("/api/dashboard/").get_json()["user"]
+    assert user["free_period"]["state"] == "ended"
+    assert user["subscription"]["state"] == "none"
+    # The free period was the trial (Peter, 2026-11-30): none on top.
+    assert user["subscription"]["trial_available"] is False
+    from backend.utils.stripe_billing import checkout_session_params
+    app.config["SUBSCRIPTION_TRIAL_DAYS"] = 14
+    params = checkout_session_params(_user("mara"), "standard", "price_x",
+                                     app.config)
+    assert "trial_period_days" not in params["subscription_data"]
+    r = _start(app)
+    assert r.status_code == 409 and r.get_json()["code"] == "free_period_ended"
+    assert _background() == (False, False)
+
+
+def test_close_ends_the_free_period_started_or_not(app):
+    cid, code = _not_started(app)
+    _start(app)
+    assert _write(app).status_code == 201
+    _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/invitations/{_inv(code).id}/close")
+    r = _write(app)
+    assert r.status_code == 402 and r.get_json()["error"] == "no_subscription"
+    assert _fp(app) is None
+    assert _background() == (False, False)
+
+
+def test_the_ceiling_counts_from_the_start(app):
+    from backend.utils import spend
+    app.config["SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD"] = 30.0
+    _not_started(app)
+    mara = _user("mara")
+    assert spend.cohort_free_since(mara) is None
+    assert not spend.under_trial_ceiling(mara)
+    # The first reflection's cost before the start does not count.
+    _spend(mara.id, 25, datetime.utcnow() - timedelta(minutes=5))
+    _start(app)
+    mara = _user("mara")
+    assert spend.trial_ceiling_start(mara) == mara.free_period_started_at
+    assert spend.trial_limit_usd(mara, app.config) == 30.0
+    spend.enforce_user_spend_cap(mara.id, app.config,
+                                 send_email=lambda **kw: None)
+    _db.session.expire_all()
+    assert not spend.user_is_capped(_user("mara"))
+    _spend(mara.id, 31, datetime.utcnow() + timedelta(seconds=1))
+    spend.enforce_user_spend_cap(mara.id, app.config,
+                                 send_email=lambda **kw: None)
+    _db.session.expire_all()
+    assert spend.user_is_capped(_user("mara"))
+    assert spend.cap_lifts_with_founder(_user("mara"))
+
+
+def test_invitations_accepted_before_keep_their_cohorts_date(app):
+    """D7: an account offered no period of its own (accepted before #849)
+    is let in by its cohort's Free until, as before; no dialog."""
+    app.config["PAYMENTS_ENABLED"] = True
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    mara = _user("mara")
+    mara.plan = "free"
+    _db.session.commit()
+    assert _claim_by_date(app, "mara", code).status_code == 200
+    assert _fp(app) is None
+    assert _write(app).status_code == 201
+    assert _background() == (True, True)
+    r = _client(app, "peter").get(f"/api/admin/cohorts/{cid}/invitations")
+    row = r.get_json()["invitations"][0]
+    assert row["free_period"]["state"] == "by_date"
+    cohort = _db.session.get(Cohort, cid)
+    cohort.free_until = date.today() - timedelta(days=1)
+    _db.session.commit()
+    ch.forget_cohort_cache()
+    assert _write(app).get_json()["error"] == "no_subscription"
+
+
+# The first reflection's limit (D4, O2).
+
+def _reflection_at_question(app, first_message=READY_MESSAGE):
+    """mara opened her first reflection, said she is ready, and Loore's
+    reply said the question. Returns (root id, the question reply)."""
+    _not_started(app, first_message=first_message)
+    opened = _reflect(app)
+    yes = _write(app, parent_id=opened["opening_node_id"]).get_json()["id"]
+    return opened["reflection_node_id"], _ai_reply(yes, QUESTION)
+
+
+def _turns(app, parent, n):
+    """n turns of mara's, each answered."""
+    for _ in range(n):
+        r = _write(app, parent_id=parent)
+        assert r.status_code == 201, r.get_json()
+        parent = _ai_reply(r.get_json()["id"], "An answer.")
+    return parent
+
+
+def test_turns_count_after_the_first_write(app):
+    from backend.utils import free_period as fp
+    _root, asked = _reflection_at_question(app)
+    mara = _user("mara")
+    usage = fp.reflection_usage(mara)
+    # Her "yes" to "are you ready?" does not count.
+    assert (usage.turns, usage.reached) == (0, False)
+    tip = _turns(app, asked, 5)
+    assert fp.reflection_usage(_user("mara")).turns_left == 1
+    # The sixth turn is the last; its reply is asked for and closes it.
+    r = _write(app, parent_id=tip)
+    assert r.status_code == 201
+    last = r.get_json()["id"]
+    r = _client(app, "mara").post(f"/api/nodes/{last}/llm",
+                                  json={"source_mode": "textmode"})
+    assert r.status_code in (200, 202), r.get_json()
+    inv = CohortInvitation.query.first()
+    assert inv.reflection_limit_at is not None
+    closing = _ai_reply(last, "Thank you. The rest opens with your free "
+                              "period.")
+    # A seventh turn is refused, with the limit's reason; the thread
+    # stays readable.
+    r = _write(app, parent_id=closing)
+    assert r.status_code == 402
+    assert r.get_json() == {"error": "free_period_not_started",
+                            "reason": "first_reflection_limit",
+                            "message": fp.LIMIT_MESSAGE}
+    c = _client(app, "mara")
+    assert c.get(f"/api/nodes/{closing}").status_code == 200
+    body = c.get("/api/free-period").get_json()
+    assert body["reflection"]["usage"]["limit_reached"] is True
+    assert body["reflection"]["open"]["text"] == f"/node/{closing}"
+    # Started: the reflection goes on, without a limit.
+    _start(app)
+    assert _write(app, parent_id=closing).status_code == 201
+    assert c.get("/api/free-period").get_json()["reflection"][
+        "usage"] is None
+
+
+def test_an_opening_that_asked_the_question_counts_from_the_first_turn(app):
+    from backend.utils import free_period as fp
+    # FIRST_MESSAGE ends with the question itself (rows from before the
+    # "are you ready" rule).
+    _not_started(app, first_message=FIRST_MESSAGE)
+    opened = _reflect(app)
+    _turns(app, opened["opening_node_id"], 1)
+    assert fp.reflection_usage(_user("mara")).turns == 1
+
+
+def test_a_late_question_never_lowers_the_count(app):
+    """The person talks before the question comes: those turns count
+    (the count only grows)."""
+    from backend.utils import free_period as fp
+    _not_started(app)
+    opened = _reflect(app)
+    tip = _turns(app, opened["opening_node_id"], 3)
+    assert fp.reflection_usage(_user("mara")).turns == 2
+    late = _ai_reply(_db.session.get(Node, tip).parent_id, QUESTION)
+    assert fp.reflection_usage(_user("mara")).turns == 2
+    _turns(app, late, 1)
+    assert fp.reflection_usage(_user("mara")).turns == 3
+
+
+def test_a_long_entry_in_parts_is_one_turn(app):
+    """An entry over the node cap is saved as a chain of parts
+    (utils/node_split): one turn, and its reply goes under its last part
+    as for any turn."""
+    from backend.utils import free_period as fp
+    from backend.utils.node_split import NODE_CHAR_CAP
+    _root, asked = _reflection_at_question(app)
+    r = _client(app, "mara").post("/api/nodes/", json={
+        "content": "word " * (NODE_CHAR_CAP // 5 * 2 + 10),
+        "privacy_level": "private", "ai_usage": "chat", "parent_id": asked})
+    assert r.status_code == 201, r.get_json()
+    parts = Node.query.filter(Node.node_type == "user",
+                              Node.id > asked).count()
+    assert parts >= 3
+    usage = fp.reflection_usage(_user("mara"))
+    assert usage.turns == 1
+    tip = max(n.id for n in Node.query.filter(Node.node_type == "user",
+                                                Node.id > asked))
+    assert fp.reply_allowed(_user("mara"), tip)
+
+
+def test_without_the_question_every_turn_after_the_first_counts(app):
+    from backend.utils import free_period as fp
+    _not_started(app)
+    opened = _reflect(app)
+    _turns(app, opened["opening_node_id"], 3)
+    assert fp.reflection_usage(_user("mara")).turns == 2
+
+
+def test_recorded_minutes_reach_the_limit(app):
+    from backend.utils import free_period as fp
+    _root, asked = _reflection_at_question(app)
+    def recorded(node_id, seconds):
+        # The transcription's cost rows, as the transcription task writes
+        # them (the real finalize: test_free_period_recorded_time.py).
+        for s in seconds:
+            _db.session.add(APICostLog(
+                user_id=_user("mara").id, model_id="gpt-4o-transcribe",
+                request_type="transcription", audio_duration_seconds=s,
+                cost_microdollars=1))
+        _db.session.commit()
+    r = _write(app, parent_id=asked)
+    node = _db.session.get(Node, r.get_json()["id"])
+    recorded(node.id, [59 * 60.0])
+    assert not fp.reflection_usage(_user("mara")).reached
+    reply = _ai_reply(node.id, "An answer.")
+    node2 = _db.session.get(Node, _write(app, parent_id=reply).get_json()[
+        "id"])
+    recorded(node2.id, [61.0])
+    usage = fp.reflection_usage(_user("mara"))
+    assert usage.turns == 2 and usage.reached
+    reply2 = _ai_reply(node2.id, "Closing.")
+    r = _write(app, parent_id=reply2)
+    assert r.status_code == 402
+    assert r.get_json()["reason"] == "first_reflection_limit"
+    app.config["FIRST_REFLECTION_AUDIO_MINUTES"] = 120
+    assert _write(app, parent_id=reply2).status_code == 201
+
+
+def test_the_model_is_told_the_limit_and_when_to_close(app):
+    from backend.utils import free_period as fp
+    _root, asked = _reflection_at_question(app)
+    mara = _user("mara")
+    # Before any counted turn: nothing.
+    assert fp.reflection_note(mara.id, asked) is None
+    tip = asked
+    notes = []
+    for _ in range(6):
+        w = _write(app, parent_id=tip).get_json()["id"]
+        notes.append(fp.reflection_note(mara.id, w))
+        tip = _ai_reply(w, "An answer.")
+    assert notes[0] == fp.LIMIT_NOTE_TURNS.format(left=5)
+    assert notes[3] == fp.LIMIT_NOTE_TURNS.format(left=2)
+    assert notes[4] == fp.LIMIT_NOTE_ONE
+    assert notes[5] == fp.LIMIT_NOTE_LAST
+    assert "close the reflection" in notes[5]
+    assert "free period" in notes[5]
+    # Outside the reflection, or once started: no note.
+    assert fp.reflection_note(_user("ben").id, tip) is None
+    _start(app)
+    assert fp.reflection_note(mara.id, tip) is None
+
+
+def test_says_question_matches_the_words_not_the_punctuation():
+    from backend.utils.free_period import says_question
+    q = "What would you build if nobody watched?"
+    assert says_question("What would you build, if nobody watched", q)
+    assert says_question("So: what would you build if nobody watched?", q)
+    assert not says_question("Are you ready for the question?", q)
+    assert not says_question("", q)
+    assert not says_question("short", "short")
+
+
+def test_the_founder_sees_each_persons_period_and_the_funnel(app):
+    cid, code = _not_started(app)
+    c = _client(app, "peter")
+    row = c.get(f"/api/admin/cohorts/{cid}/invitations").get_json()[
+        "invitations"][0]
+    assert row["free_period"] == {"state": "not_started", "days": 14,
+                                  "started_at": None, "ends_at": None}
+    funnel = c.get(f"/api/admin/cohorts/{cid}").get_json()["cohort"]["funnel"]
+    assert funnel == {"invitations": 1, "opened": 1, "signed_in": 1,
+                      "reflection_started": 0, "reflection_finished": 0,
+                      "free_period_started": 0}
+    _reflect(app)
+    _start(app)
+    row = c.get(f"/api/admin/cohorts/{cid}/invitations").get_json()[
+        "invitations"][0]
+    assert row["free_period"]["state"] == "running"
+    assert row["free_period"]["ends_at"]
+    funnel = c.get(f"/api/admin/cohorts/{cid}").get_json()["cohort"]["funnel"]
+    assert funnel["reflection_started"] == 1
+    assert funnel["free_period_started"] == 1
+    # Times and counts only: nothing of the reflection.
+    assert set(row["free_period"]) == {"state", "days", "started_at",
+                                       "ends_at"}
+
+
+def test_replies_before_the_start_are_limited_to_the_persons_own_turns(app):
+    """Before the start a reply is asked for only under the reflection's
+    root or one of the person's own writes in it, one live reply under
+    each, and none under a write made once the limit was reached."""
+    from backend.utils import free_period as fp
+    from backend.utils.subscriptions import ai_replies_allowed
+    _root, asked = _reflection_at_question(app)
+    opened = CohortInvitation.query.first()
+    root, opening = opened.reflection_node_id, opened.reflection_reply_node_id
+    mara = _user("mara")
+
+    def allowed(parent, reply_id=None):
+        return ai_replies_allowed(_user("mara"), parent_id=parent,
+                                  reply_id=reply_id)
+    # Under Loore's own replies (the opening, the question, a closing):
+    # never, whatever else waits for a reply.
+    w = _write(app, parent_id=asked).get_json()["id"]
+    for target in (opening, asked):
+        assert not allowed(target), target
+    # Under the root: only while it holds no live reply (the first message
+    # is there).
+    assert not allowed(root)
+    # Under her own write: once; a failed one may be asked for again.
+    assert allowed(w)
+    failed = _ai_reply(w, "", status="failed")
+    assert allowed(w)
+    live = _ai_reply(w, "An answer.")
+    assert not allowed(w)
+    # Its own run (the task's check) does not count itself.
+    assert allowed(w, reply_id=live)
+    assert failed
+    # Not in her thread, or not hers: never.
+    assert not allowed(999999)
+    ben = _user("ben")
+    ben.plan = "free"
+    _db.session.commit()
+    assert not ai_replies_allowed(_user("ben"), parent_id=w)
+    # The limit: turns 2-6, then a write made after it (as a recording
+    # under way when it was reached would leave) gets no reply.
+    tip = _turns(app, live, 5)
+    usage = fp.reflection_usage(_user("mara"))
+    assert usage.turns == 6 and usage.reached
+    late = Node(user_id=mara.id, human_owner_id=mara.id, parent_id=tip,
+                node_type="user", privacy_level="private", ai_usage="chat")
+    late.set_content("after the limit")
+    _db.session.add(late)
+    _db.session.commit()
+    assert not allowed(late.id)
+    # The sixth turn's own reply (it closes the reflection) was allowed
+    # before it existed.
+    sixth = _db.session.get(Node, tip).parent_id
+    assert allowed(sixth, reply_id=tip)
+
+
+def test_one_free_run_per_account(app):
+    """An account that had a subscription's trial (or an alpha tester's
+    month, or a payment) is not offered free days to start, and an
+    account that started its free days gets no card trial after them."""
+    from backend.utils import free_period as fp
+    for used in ({"subscription_trial_used": True},
+                 {"subscription_trial_start": datetime.utcnow()},
+                 {"subscription_ever_paid": True},
+                 {"alpha_free_granted_at": datetime.utcnow()}):
+        _db.session.rollback()
+        mara = _user("mara")
+        if mara is None:
+            _not_started(app)
+            mara = _user("mara")
+        for key in ("subscription_trial_used", "subscription_trial_start",
+                    "subscription_ever_paid", "alpha_free_granted_at"):
+            setattr(mara, key, False if key.endswith(("_used", "_paid"))
+                    else None)
+        for key, value in used.items():
+            setattr(mara, key, value)
+        _db.session.commit()
+        ch.forget_cohort_cache()
+        r = _start(app)
+        assert r.status_code == 409, used
+        assert r.get_json()["code"] == "free_period_used", used
+        assert not fp.start(_user("mara"))
+        assert _fp(app) is None, used
+        assert _user("mara").free_period_started_at is None
+    # The other way round: free days started, then no card trial.
+    mara = _user("mara")
+    for key in ("subscription_trial_used", "subscription_ever_paid"):
+        setattr(mara, key, False)
+    mara.subscription_trial_start = None
+    mara.alpha_free_granted_at = None
+    _db.session.commit()
+    ch.forget_cohort_cache()
+    assert _start(app).status_code == 200
+    from backend.utils.stripe_billing import checkout_session_params
+    app.config["SUBSCRIPTION_TRIAL_DAYS"] = 14
+    params = checkout_session_params(_user("mara"), "standard", "price_x",
+                                     app.config)
+    assert "trial_period_days" not in params["subscription_data"]
+    assert "trial_end" not in params["subscription_data"]
+
+
+def test_the_reflections_prompt_says_what_the_period_costs(app):
+    """The prompt's line on cost, filled when the thread is made: with
+    payments on, the period the person starts, its days and the price the
+    dialog names (O1); off, the line as it was (no price goes live
+    before the Beta)."""
+    from backend.utils import free_period as fp
+    app.config["SUBSCRIPTION_PRICE_CENTS_STANDARD"] = 3000
+    app.config["PAYMENTS_ENABLED"] = False
+    off = ch.reflection_prompt_text("Peter", LETTER, QUESTION)
+    assert fp.COST_LINE_WITHOUT_PAYMENTS in off
+    assert "$" not in off and "{free_period_cost}" not in off
+    app.config["PAYMENTS_ENABLED"] = True
+    on = ch.reflection_prompt_text("Peter", LETTER, QUESTION, free_days=21)
+    assert "starts their free period" in on and "21 days" in on
+    assert "$30 a month plus tax where it applies" in on
+    app.config["FREE_PERIOD_DIALOG_SHOWS_PRICE"] = False
+    plain = ch.reflection_prompt_text("Peter", LETTER, QUESTION)
+    assert "$" not in plain and "14 days" in plain
+    assert "tells them the price" in plain

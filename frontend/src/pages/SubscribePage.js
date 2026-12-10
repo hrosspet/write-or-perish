@@ -8,6 +8,7 @@ import DeleteAccountDialog from "../components/DeleteAccountDialog";
 import { downloadAccountData, EXPORT_FAILED_MESSAGE } from "../utils/dataExport";
 import { SUBSCRIBE_X_LOGIN_MESSAGES, xLoginOutcome } from "../utils/xLogin";
 import { forgetCohortOnSignOut } from "../utils/cohort";
+import { ENDED_LINE, ENDED_TITLE, freePeriodEnded } from "../utils/freePeriod";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL || "";
 
@@ -98,6 +99,7 @@ export default function SubscribePage() {
   };
 
   if (!user) return null;
+  const ended = freePeriodEnded(user);
 
   const quiet = {
     background: "none", border: "none", padding: 0, cursor: "pointer",
@@ -111,13 +113,17 @@ export default function SubscribePage() {
         fontFamily: "var(--serif)", fontWeight: 300, fontSize: "1.6rem",
         color: "var(--text-primary)", margin: "0 0 0.75rem",
       }}>
-        Welcome to Loore
+        {ended ? ENDED_TITLE : "Welcome to Loore"}
       </h2>
       <p style={{
         fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.95rem",
         color: "var(--text-secondary)", lineHeight: 1.7, margin: "0 0 2rem",
       }}>
-        Your account has no active subscription yet. Loore opens as soon as one starts.
+        {/* First letters (#849): the free days ended; no card was ever
+            entered, so nothing here speaks of a trial. */}
+        {ended
+          ? ENDED_LINE
+          : "Your account has no active subscription yet. Loore opens as soon as one starts."}
       </p>
 
       {xMsg && (

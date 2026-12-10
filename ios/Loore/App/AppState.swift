@@ -424,6 +424,20 @@ final class AppState {
         openLaunchRouteIfReady()
     }
 
+    /// First letters (#849): the dialog's "Start the N days",
+    /// `POST /api/free-period/start` with a JSON body, then the user read again,
+    /// so `RootView` opens the app. A 409 (no period to start: closed, ended,
+    /// or access of the account's own) reads the user again too, which shows
+    /// where the account stands. Throws any other failure.
+    func startFreePeriod() async throws {
+        do {
+            let _: FreePeriodStartResponse = try await api.post(APIPath.freePeriodStart, json: .object([:]))
+        } catch let error as APIError where error.status == 409 {
+            log.info("free period start refused: \(error.code ?? "", privacy: .public)")
+        }
+        await loadUser()
+    }
+
     /// `PUT /api/dashboard/user` with only the changed fields; replaces the user.
     @discardableResult
     func updateUser(_ fields: [String: JSONValue]) async throws -> CurrentUser {
@@ -686,6 +700,10 @@ final class AppState {
         case .notLetIn:
             // No subscription (any more): the user, read again, shows NoSubscriptionView.
             Task { await refreshPayments() }
+        case .freePeriodNotStarted:
+            // First letters (#849): the free period has not started; the user,
+            // read again, shows FreePeriodView with its dialog.
+            Task { await loadUser() }
         case .notApproved:
             // Approval changed under us: re-check, which routes to the waitlist.
             Task { await loadUser() }
