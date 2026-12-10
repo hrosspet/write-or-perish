@@ -54,14 +54,19 @@ def _serialize_response(resp):
     }
 
 
-def _poll_draft_terms(poll):
+def _poll_draft_terms(poll, user):
     """What the user is consenting to in opt-in 1 — shown BEFORE they
-    ask for a draft."""
-    model_id = (poll.model_id
-                or current_app.config.get("DEFAULT_LLM_MODEL"))
-    model_cfg = current_app.config["SUPPORTED_MODELS"].get(model_id, {})
+    ask for a draft. The model is the one that would draft for this user
+    (llm_nodes.poll_draft_model: the poll's model on the user's own
+    provider, else the user's own model); None when no draft would be
+    made for them (the apps then say "the AI", and a draft asked for ends
+    as 'draft_failed')."""
+    from backend.utils.llm_nodes import poll_draft_model
+    model_id = poll_draft_model(poll.model_id, user)
+    model_cfg = current_app.config["SUPPORTED_MODELS"].get(model_id) or {}
     return {
-        "model": model_cfg.get("display_name", model_id),
+        "model": (model_cfg.get("display_name", model_id)
+                  if model_id else None),
         "data_source": poll.data_source,
     }
 
@@ -106,7 +111,7 @@ def _pending_polls_for(user):
             "id": poll.id,
             "question": poll.question,
             "created_at": iso_utc(poll.created_at),
-            "draft_terms": _poll_draft_terms(poll),
+            "draft_terms": _poll_draft_terms(poll, user),
             "response": _serialize_response(resp),
         })
     return pending
@@ -253,7 +258,7 @@ def get_poll(poll_id):
         "id": poll.id,
         "question": poll.question,
         "active": poll.active,
-        "draft_terms": _poll_draft_terms(poll),
+        "draft_terms": _poll_draft_terms(poll, current_user),
         "response": _serialize_response(resp),
     }), 200
 

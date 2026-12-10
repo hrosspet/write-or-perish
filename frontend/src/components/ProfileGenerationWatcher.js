@@ -167,8 +167,11 @@ export default function ProfileGenerationWatcher() {
     const status = data.status === 'unchanged' && sawBuildRef.current
       ? 'idle' : data.status;
     let outcome = null;
-    if (status === 'unchanged') {
-      // The person keeps the profile they have.
+    if (status === 'unchanged' || status === 'stopped') {
+      // The person keeps the profile they have. `stopped`: a sync run the
+      // account's change stopped (a deletion, AI usage None, a change of
+      // provider, a version saved meanwhile); no success notice, only the
+      // endpoint's own line when it has one.
       outcome = null;
     } else if (status === 'failed') {
       outcome = 'failed';
@@ -188,8 +191,11 @@ export default function ProfileGenerationWatcher() {
       }));
     }
     window.dispatchEvent(new Event('loore_profile_done'));
-    // Nothing was running (stale cached flag), or a late merge ended
-    // without a version.
+    if (status === 'stopped' && data.notice) {
+      addToast(data.notice, 6000);
+    }
+    // Nothing was running (stale cached flag), a late merge ended
+    // without a version, or a run stopped.
     if (!outcome) return;
     if (outcome === 'completed') {
       addToast('Your profile has been updated ✓', 6000);

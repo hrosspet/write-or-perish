@@ -52,6 +52,9 @@ def app():
     app.config["SECRET_KEY"] = "test-secret"
     app.config["TESTING"] = True
     app.config["SUPPORTED_MODELS"] = {"m": dict(MODEL)}
+    # The run's model is the account's: the run reads the account's
+    # provider again before each step (exports.check_run_account).
+    app.config["DEFAULT_LLM_MODEL"] = "m"
     _db.init_app(app)
     with app.app_context():
         _db.create_all()
