@@ -146,6 +146,9 @@ object ApiPath {
     fun promptRevertToDefault(key: String) = "/api/prompts/${escape(key)}/revert-to-default"
     fun promptAcknowledgeDefault(key: String) = "/api/prompts/${escape(key)}/acknowledge-default"
     const val SHARE = "/api/share"
+    fun shareItem(id: Int) = "/api/share/$id"
+    fun sharePublish(id: Int) = "/api/share/$id/publish"
+    fun shareRevoke(id: Int) = "/api/share/$id/revoke"
     const val COMMONS_FEED = "/api/commons/feed"
     fun commonsPermalink(username: String, slug: String) =
         "/api/commons/permalink/${escape(username)}/${escape(slug)}"

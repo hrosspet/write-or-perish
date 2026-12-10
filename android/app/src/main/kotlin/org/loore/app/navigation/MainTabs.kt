@@ -186,7 +186,7 @@ private fun TabRoot(tab: AppTab, container: AppContainer, models: SessionModels)
         AppTab.REFLECT -> org.loore.app.feature.home.HomeScreen(app)
         AppTab.ARTIFACTS -> org.loore.app.feature.workspace.WorkspaceScreen(app, models, onLink = { openLink(app, models, it) })
         AppTab.LOG -> LogScreen(app, models.log, onOpenNode = models::openThread)
-        AppTab.COMMONS -> PlaceholderScreen(AppRoute.Commons, app.capabilities.showsCommons)
+        AppTab.COMMONS -> org.loore.app.feature.share.CommonsScreen(app, models::openThread, onLink = { openLink(app, models, it) })
         AppTab.MORE -> MoreScreen(app, container.theme, models)
     }
 }
@@ -211,6 +211,8 @@ private fun RouteScreen(route: AppRoute, tab: AppTab, index: Int, container: App
         AppRoute.References -> org.loore.app.feature.references.ReferencesScreen(app)
         is AppRoute.Reference -> org.loore.app.feature.references.ReferenceScreen(app, route.id, route.fromNode)
         AppRoute.Welcome -> org.loore.app.feature.gates.WelcomeScreen(app, models)
+        AppRoute.Share -> org.loore.app.feature.share.ShareScreen(app, models::openThread, onLink = { openLink(app, models, it) })
+        AppRoute.Commons -> org.loore.app.feature.share.CommonsScreen(app, models::openThread, onLink = { openLink(app, models, it) })
         is AppRoute.ConfirmEmail -> org.loore.app.feature.account.ConfirmEmailScreen(app, route.token)
         AppRoute.Prompts -> org.loore.app.feature.workspace.PromptsScreen(app)
         is AppRoute.Prompt -> org.loore.app.feature.workspace.PromptDetailScreen(app, route.key, onLink = { openLink(app, models, it) })
