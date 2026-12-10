@@ -838,6 +838,10 @@ def create_app():
     # Its reading record (routes/letter_tracking, also 404 while off).
     from backend.routes.letter_tracking import letter_tracking_bp
     app.register_blueprint(letter_tracking_bp, url_prefix="/api")
+    # The free period that starts per person, in a dialog (#849; 404 while
+    # COHORT_V1 is off, its only source so far).
+    from backend.routes.free_period import free_period_bp
+    app.register_blueprint(free_period_bp, url_prefix="/api/free-period")
 
     # --------------------------------------------------------------------
     # Voice‑mode media blueprint – serves audio files in dev & tests.
@@ -874,7 +878,8 @@ def create_app():
         from flask import jsonify as _jsonify
         from backend.extensions import db
         db.session.rollback()
-        return _jsonify({"error": "subscription_required",
+        return _jsonify({"error": getattr(exc, "code",
+                                          "subscription_required"),
                          "message": exc.message}), 402
 
     # A reply (or a Voice turn) where AI may not read: create_llm_placeholder

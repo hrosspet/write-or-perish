@@ -812,8 +812,11 @@ def init_streaming():
     # included, so the mic never opens for a recording nobody would turn
     # into text. Typing works as before.
     from backend.utils.subscriptions import refuse_billed_call
+    # The first reflection of an account whose free period has not
+    # started is open, within its limit (#849; the request gate asked).
     refused = refuse_billed_call(
-        current_user, "reply" if label == "Voice" else "transcribe")
+        current_user, "reply" if label == "Voice" else "transcribe",
+        thread_id=parent_id)
     if refused is not None:
         return refused
     if label == "Voice":
@@ -2061,7 +2064,8 @@ def save_streaming_as_node(session_id):
         # only the reply is skipped — same stance as /textmode/start.
         from backend.utils.spend import spend_capped_fields, user_is_capped
         from backend.utils.subscriptions import subscription_required_fields
-        skipped = subscription_required_fields(current_user)
+        skipped = subscription_required_fields(current_user,
+                                               thread_id=tip_node.id)
         if user_is_capped(current_user):
             response.update(spend_capped_fields(current_user))
         elif skipped:

@@ -1,0 +1,746 @@
+"""The free period that starts per person, in a dialog (#849).
+
+Peter, 2026-12-10 (docs/experiments/FIRST-LETTERS.md, "The free period"):
+
+* D1. The free period is 14 days per person and starts when the person
+  chooses to start it in a dialog, which appears the first time they open
+  anything other than their letter or their first reflection.
+* D2. Until they start, nothing else can be done: only the letter and the
+  first reflection are open, plus what an account without a subscription
+  can always do (sign out, the terms, its data download, deleting it).
+  Enforced here, on the server (refuse_before_start).
+* D3. "Not now" returns them to the first reflection, which can be
+  continued; the dialog comes again at the next step outside.
+* D4. The first reflection before the start has a limit (reflection_usage);
+  at the limit Loore's reply closes the reflection and the thread stays
+  readable.
+* D5. No card before or during the period. At its end the person is told
+  and offered the subscription; nothing converts by itself.
+* D6. The same rule is meant for people who sign up uninvited (not built):
+  the period lives on the account (User.free_period_*), and a source only
+  offers it and says whether its offer still holds. See SOURCES.
+* D7. Invitations accepted before #849 keep their cohort's Free until
+  (utils/cohort.free_access reads it for an account with no source).
+
+Where it applies: COHORT_V1 and PAYMENTS_ENABLED on, an account offered a
+period by a source whose offer still holds (a live invitation it
+accepted), and with no access of its own (own_access: an admin, a plan
+set by hand, an alpha tester's month, a subscription that gives access).
+With payments off nothing here changes what an account can do, as for
+every rule of the subscriptions (an invited account is on the "alpha"
+plan then, utils/subscriptions).
+
+The states: "not_started" (offered, not started: held at the letter and
+the first reflection), "running" (let in with the paid set, as a plan set
+by hand, through utils/cohort.free_access; the trial's ceiling counts from
+the start), "ended" (the subscription gate's state "none": SubscribePage,
+NoSubscriptionView).
+"""
+import difflib
+import logging
+import re
+from datetime import datetime, timedelta
+
+from flask import current_app, has_app_context, jsonify
+
+from backend.extensions import db
+from backend.models import Node, User
+from backend.utils.timefmt import iso_utc
+
+logger = logging.getLogger(__name__)
+
+# ── The sources ─────────────────────────────────────────────────────────
+# A source offers an account its period (User.free_period_source) and says
+# whether the offer still holds. The uninvited sign-up is meant to be the
+# second one: it sets free_period_source = "signup" and the days when the
+# account is made, and adds its own entries below (its flag and its "the
+# offer holds", its first reflection, its letter-less "Not now" target).
+SOURCE_COHORT = "cohort"
+SOURCES = (SOURCE_COHORT,)
+
+# ── Codes and sentences ─────────────────────────────────────────────────
+NOT_STARTED_CODE = "free_period_not_started"
+NOT_STARTED_MESSAGE = ("Start your free period to open the rest of Loore. "
+                       "Your letter and your first reflection stay open.")
+# A write in the first reflection after its limit: the same code (the
+# clients open the dialog), with this reason.
+LIMIT_REASON = "first_reflection_limit"
+LIMIT_MESSAGE = ("Your first reflection has reached its length before the "
+                 "free period. Start your free period to go on.")
+
+# ── Heuristics (named in docs/experiments/FIRST-LETTERS.md) ─────────────
+# INTRODUCED HEURISTIC: the in-app line that the period ends, shown from
+# this many days before its end (web).
+ENDING_NOTICE_DAYS = 3
+# INTRODUCED HEURISTIC: a reply of Loore's said the prepared question when
+# its words, lower-cased and without punctuation, hold the question's, or
+# are this close to them as a whole (difflib's ratio): the prompt asks for
+# the question word for word and nothing else.
+QUESTION_MATCH_RATIO = 0.85
+# The fewest characters a question needs to be looked for (shorter ones
+# would match by accident).
+QUESTION_MIN_CHARS = 12
+# Nodes of the first reflection read for its usage (a thread of an
+# evening has a few dozen; the limit stops it far below this).
+MAX_REFLECTION_NODES = 500
+# The longest a free period may be, in days (the founder's form).
+MAX_DAYS = 365
+
+
+def _config():
+    return current_app.config if has_app_context() else {}
+
+
+def turn_limit():
+    """O2 (open): the person's turns in the first reflection before the
+    start, counted from the reply that said the prepared question."""
+    return int(_config().get("FIRST_REFLECTION_TURNS") or 6)
+
+
+def audio_limit_seconds():
+    """O2 (open): the minutes of the person's recordings in the first
+    reflection before the start, in all."""
+    return 60 * int(_config().get("FIRST_REFLECTION_AUDIO_MINUTES") or 60)
+
+
+def default_days():
+    return int(_config().get("SUBSCRIPTION_TRIAL_DAYS") or 14)
+
+
+def shows_price():
+    """O1 (open): the web dialog names Standard's price."""
+    return bool(_config().get("FREE_PERIOD_DIALOG_SHOWS_PRICE", True))
+
+
+def _now():
+    return datetime.utcnow()
+
+
+# ── Who it applies to ───────────────────────────────────────────────────
+
+def own_access(user):
+    """Access of the account's own, apart from a free period: an admin, a
+    plan set by hand (alpha, pro), an alpha tester's free month (to come
+    or running), a subscription that gives access. Such an account is
+    never held at its letter and is shown no dialog."""
+    return bool(getattr(user, "is_admin", False)
+                or (getattr(user, "plan", None) or "free")
+                in User.VOICE_MODE_PLANS
+                or getattr(user, "alpha_free_month_upcoming", False)
+                or getattr(user, "alpha_free_month_active", False)
+                or getattr(user, "subscription_grants_access", False))
+
+
+def offer_holds(user):
+    """The source that offered *user*'s period still offers it: for a
+    cohort, COHORT_V1 is on and a live invitation is bound to the account
+    (the founder's Close or a "Not for me" ends it). False for no source."""
+    source = getattr(user, "free_period_source", None)
+    if source == SOURCE_COHORT:
+        from backend.utils import cohort as ch
+        return ch.cohort_enabled() and ch.has_live_invitation(user.id)
+    return False
+
+
+def state(user, now=None):
+    """"not_started", "running", "ended", or None (no period offered, or
+    its offer no longer holds). Whatever the account's own access: the
+    callers that show or hold anything ask applies() first."""
+    if user is None or getattr(user, "id", None) is None:
+        return None
+    if not getattr(user, "free_period_source", None) \
+            or not getattr(user, "free_period_days", None):
+        return None
+    if not offer_holds(user):
+        return None
+    if user.free_period_started_at is None:
+        return "not_started"
+    if user.free_period_ends_at and (now or _now()) < user.free_period_ends_at:
+        return "running"
+    return "ended"
+
+
+def applies(user):
+    """The period is what lets *user* in, so the clients show it and the
+    server holds the account before its start: payments on, a period
+    offered whose offer holds, and no access of the account's own."""
+    from backend.utils.subscriptions import payments_enabled
+    if user is None or not payments_enabled():
+        return False
+    return state(user) is not None and not own_access(user)
+
+
+def before_start(user):
+    """Held at the letter and the first reflection (D2)."""
+    return applies(user) and state(user) == "not_started"
+
+
+# ── Offering and starting ───────────────────────────────────────────────
+
+def offer(user, source, days):
+    """Offer *user* a period of *days* from *source*, unless one was
+    offered already: one period per account (a second invitation gives no
+    second period). Does not commit. Returns True when offered now."""
+    if getattr(user, "free_period_source", None):
+        return False
+    user.free_period_source = source
+    user.free_period_days = max(1, min(int(days), MAX_DAYS))
+    return True
+
+
+def start(user, now=None):
+    """The dialog's Start: the period runs from now for its days. Once
+    (a second press changes nothing). The trial's ceiling starts counting
+    now (utils/spend.trial_ceiling_start), so a block an earlier ceiling
+    left is reconciled at once. Commits. Returns True when started now."""
+    now = now or _now()
+    started = User.query.filter(
+        User.id == user.id,
+        User.free_period_started_at.is_(None),
+        User.free_period_days.isnot(None)).update(
+        {User.free_period_started_at: now,
+         User.free_period_ends_at: now + timedelta(
+             days=int(user.free_period_days or 0))},
+        synchronize_session=False)
+    db.session.commit()
+    db.session.refresh(user)
+    from backend.utils.cohort import forget_cohort_cache
+    forget_cohort_cache()
+    if started:
+        from backend.utils.spend import reconcile_trial_cap
+        reconcile_trial_cap(user, _config())
+        db.session.commit()
+    return bool(started)
+
+
+def set_days_before_start(user_ids, days):
+    """The founder changed a cohort's length: the accounts of its live
+    invitations that have not started theirs get it. Does not commit."""
+    if not user_ids:
+        return 0
+    return User.query.filter(
+        User.id.in_(list(user_ids)),
+        User.free_period_source == SOURCE_COHORT,
+        User.free_period_started_at.is_(None)).update(
+        {User.free_period_days: days}, synchronize_session=False)
+
+
+# ── What the clients get ────────────────────────────────────────────────
+
+def price():
+    """Standard's monthly price, as the subscribe page shows it, for the
+    dialog (O1); None when the dialog says no price."""
+    if not shows_price():
+        return None
+    from backend.utils.subscriptions import level_price_cents
+    cents = level_price_cents("standard")
+    if not cents:
+        return None
+    return {"cents": cents,
+            "currency": (_config().get("SUBSCRIPTION_CURRENCY")
+                         or "usd").lower()}
+
+
+def price_words(p=None):
+    """"$30" (or "30 EUR") for a price(); None without one."""
+    p = p if p is not None else price()
+    if not p:
+        return None
+    amount = p["cents"] / 100.0
+    shown = f"{amount:.0f}" if amount == int(amount) else f"{amount:.2f}"
+    if p["currency"] == "usd":
+        return f"${shown}"
+    return f"{shown} {p['currency'].upper()}"
+
+
+def price_sentence():
+    """What the first reflection's prompt says the period leads to (the
+    dialog's own words, O1): the price when the dialog names it."""
+    words = price_words()
+    if words:
+        return ("Before the days end, Loore tells them and offers a "
+                f"subscription, {words} a month plus tax where it "
+                "applies.")
+    return ("Loore is a paid product: before the days end, it tells them "
+            "the price and offers a subscription.")
+
+
+# The first reflection's prompt's line on cost while payments are off: the
+# words it had before #849, unchanged (no period starts and no price is
+# named on a server without payments: Beta wording goes live with the
+# Beta).
+COST_LINE_WITHOUT_PAYMENTS = (
+    "Loore is in its Beta and it is free for an initial period for the "
+    "user now. The pricing is shown to the user in Loore before the free "
+    "period ends, and the user is told in Loore before anything is "
+    "charged.")
+
+
+def cost_line(days):
+    """The first reflection's prompt's line on cost (#849), filled when its
+    thread is made: with payments on, the period the person starts
+    themselves, its *days* and the price the dialog names; off, the line
+    as it was."""
+    from backend.utils.subscriptions import payments_enabled
+    if not payments_enabled():
+        return COST_LINE_WITHOUT_PAYMENTS
+    return ("Loore is in its Beta. This first conversation is free. The "
+            "rest of Loore opens when the user starts their free period, "
+            "which they do themselves in Loore whenever they choose: "
+            f"{int(days)} days of everything, with no card. "
+            f"{price_sentence()} Nothing is charged unless they choose a "
+            "subscription then.")
+
+
+def payload(user, now=None):
+    """The current user's ``free_period``: None, or {state, days,
+    started_at, ends_at, ending_soon, price}. ``ending_soon``: running and
+    ENDING_NOTICE_DAYS or fewer days left (the web's notice)."""
+    if not applies(user):
+        return None
+    now = now or _now()
+    st = state(user, now)
+    ends = user.free_period_ends_at
+    return {
+        "state": st,
+        "days": int(user.free_period_days),
+        "started_at": iso_utc(user.free_period_started_at),
+        "ends_at": iso_utc(ends),
+        "ending_soon": bool(
+            st == "running" and ends is not None
+            and now >= ends - timedelta(days=ENDING_NOTICE_DAYS)),
+        "price": price(),
+    }
+
+
+def user_fields(user):
+    """The who-am-I's ``free_period`` key: present while COHORT_V1 is on
+    (the only source so far), absent otherwise, as ``cohort`` is."""
+    from backend.utils.cohort import cohort_enabled
+    if not cohort_enabled() or user is None:
+        return {}
+    return {"free_period": payload(user)}
+
+
+# ── The first reflection and its limit (D4, O2) ─────────────────────────
+
+class FirstReflection:
+    """A first reflection with a limit before the start: its thread's
+    root, the question prepared for it, and the record that keeps what
+    was found (for a cohort, the invitation: its
+    reflection_question_node_id and reflection_limit_at)."""
+
+    def __init__(self, root_id, question, record, open_paths=None):
+        self.root_id = root_id
+        self._question = question
+        self.record = record
+        self.open_paths = open_paths
+
+    @property
+    def question(self):
+        return self._question() if callable(self._question) else \
+            self._question
+
+
+def first_reflection(user):
+    """*user*'s first reflection (the source's), or None: for a cohort,
+    the live invitation's reflection thread, once the person opened it."""
+    if getattr(user, "free_period_source", None) == SOURCE_COHORT or (
+            getattr(user, "free_period_source", None) is None):
+        from backend.utils import cohort as ch
+        return ch.first_reflection_of(user)
+    return None
+
+
+def in_thread(refl, node_id):
+    """*node_id* is in the first reflection's thread (its root included)."""
+    if refl is None or node_id is None:
+        return False
+    try:
+        node_id = int(node_id)
+    except (TypeError, ValueError):
+        return False
+    if node_id <= 0:
+        return False
+    from backend.utils.thread_tree import thread_root_of
+    return thread_root_of([node_id]).get(node_id) == refl.root_id
+
+
+def _norm(text):
+    return " ".join(re.sub(r"[^\w]+", " ", (text or "").lower()).split())
+
+
+def says_question(reply_text, question):
+    """Whether a reply of Loore's said *question* (QUESTION_MATCH_RATIO)."""
+    q, r = _norm(question), _norm(reply_text)
+    if len(q) < QUESTION_MIN_CHARS or not r:
+        return False
+    if q in r:
+        return True
+    return difflib.SequenceMatcher(None, q, r).ratio() >= QUESTION_MATCH_RATIO
+
+
+class Usage:
+    """How much of the first reflection's limit is used: the person's
+    turns counted (from the reply that said the question; without one,
+    every write after their first, which answers "are you ready?"), the
+    seconds of their recordings, and whether the limit is reached."""
+
+    def __init__(self, turns, audio_seconds, writes, replies_open):
+        self.turns = turns
+        self.audio_seconds = audio_seconds
+        self.writes = writes
+        # Replies of Loore's under the person's writes that did not fail.
+        self.replies_open = replies_open
+        self.turn_limit = turn_limit()
+        self.audio_limit = audio_limit_seconds()
+
+    @property
+    def reached(self):
+        return (self.turns >= self.turn_limit
+                or self.audio_seconds >= self.audio_limit)
+
+    @property
+    def turns_left(self):
+        return max(0, self.turn_limit - self.turns)
+
+    def as_json(self):
+        return {"turns": self.turns, "turn_limit": self.turn_limit,
+                "turns_left": self.turns_left,
+                "audio_minutes": round(self.audio_seconds / 60.0, 1),
+                "audio_minute_limit": self.audio_limit // 60,
+                "limit_reached": self.reached}
+
+
+_FAILED = ("failed", "cancelled")
+
+
+def _thread_rows(root_id):
+    from backend.utils.thread_tree import subtree_walk
+    walk = subtree_walk([root_id], name="free_period_reflection_walk")
+    ids = [i for (i,) in db.session.query(walk.c.id).filter(
+        walk.c.depth > 0).limit(MAX_REFLECTION_NODES)]
+    if not ids:
+        return []
+    return db.session.query(
+        Node.id, Node.parent_id, Node.node_type, Node.user_id,
+        Node.human_owner_id, Node.origin, Node.created_at,
+        Node.llm_task_status, Node.audio_original_url,
+        Node.audio_duration_sec).filter(Node.id.in_(ids)).all()
+
+
+def _question_reply(refl, replies):
+    """The reply of Loore's that said the prepared question (kept on the
+    record once found), or None. Reads the replies' text, in the person's
+    own requests only, until one matches."""
+    record = refl.record
+    known = getattr(record, "reflection_question_node_id", None)
+    by_id = {r.id: r for r in replies}
+    if known and known in by_id:
+        return by_id[known]
+    question = refl.question
+    if not question:
+        return None
+    for row in sorted(replies, key=lambda r: (r.created_at or datetime.min,
+                                              r.id)):
+        if row.llm_task_status != "completed":
+            continue
+        node = db.session.get(Node, row.id)
+        if node is not None and says_question(node.get_content(), question):
+            if record is not None and hasattr(
+                    record, "reflection_question_node_id"):
+                record.reflection_question_node_id = row.id
+                db.session.flush()
+            return row
+    return None
+
+
+def reflection_usage(user, refl=None, rows=None, exclude_id=None):
+    """Usage of *user*'s first reflection, or None without one. Ids, times,
+    statuses and durations; the replies' text only to find the question
+    (_question_reply). Deleted writes count: they were made. *exclude_id*:
+    a reply left out (the one whose own run is being asked about)."""
+    refl = refl or first_reflection(user)
+    if refl is None:
+        return None
+    if rows is None:
+        rows = _thread_rows(refl.root_id)
+    writes = sorted(
+        (r for r in rows if r.node_type == "user" and r.origin is None
+         and (r.human_owner_id or r.user_id) == user.id),
+        key=lambda r: (r.created_at or datetime.min, r.id))
+    replies = [r for r in rows if r.node_type == "llm"
+               and r.human_owner_id == user.id and r.id != exclude_id]
+    asked = _question_reply(refl, replies)
+    if asked is not None:
+        # The person's writes after the reply that said the question (ids
+        # grow with time).
+        counted = [w for w in writes if w.id > asked.id]
+    else:
+        counted = writes[1:]
+    audio = sum((w.audio_duration_sec or 0.0) for w in writes
+                if w.audio_original_url)
+    write_ids = {w.id for w in writes}
+    replies_open = sum(1 for r in replies if r.parent_id in write_ids
+                       and r.llm_task_status not in _FAILED)
+    return Usage(len(counted), audio, len(writes), replies_open)
+
+
+def note_limit_reached(user, refl, usage):
+    """Keep the time the limit was first reached (the founder's funnel).
+    Does not commit."""
+    record = refl.record if refl is not None else None
+    if (usage is not None and usage.reached and record is not None
+            and hasattr(record, "reflection_limit_at")
+            and record.reflection_limit_at is None):
+        record.reflection_limit_at = _now()
+        db.session.flush()
+
+
+def reply_allowed(user, parent_id, reply_id=None):
+    """A reply of Loore's asked for in *user*'s first reflection, before
+    the start (utils/subscriptions.ai_replies_allowed with the thread):
+    under the root (the first message, when it is written at the press),
+    or under one of the person's writes, with at most one live reply per
+    write (a reply that failed may be asked for again; *reply_id*, the
+    reply itself when it exists already, as when its task starts, is not
+    counted). The reply to the last turn is the one that closes the
+    reflection."""
+    refl = first_reflection(user)
+    if refl is None or not in_thread(refl, parent_id):
+        return False
+    parent_id = int(parent_id)
+    rows = _thread_rows(refl.root_id)
+    if parent_id == refl.root_id:
+        return not any(r.parent_id == refl.root_id and r.node_type == "llm"
+                       and r.llm_task_status not in _FAILED
+                       and r.id != reply_id for r in rows)
+    usage = reflection_usage(user, refl, rows=rows, exclude_id=reply_id)
+    if usage is None or usage.replies_open >= usage.writes:
+        return False
+    note_limit_reached(user, refl, usage)
+    return True
+
+
+def write_allowed(user, refl=None):
+    """A new write of the person's in their first reflection, before the
+    start: while its limit is not reached."""
+    refl = refl or first_reflection(user)
+    usage = reflection_usage(user, refl)
+    if usage is None:
+        return False
+    if usage.reached:
+        note_limit_reached(user, refl, usage)
+        return False
+    return True
+
+
+# What Loore's reply in the first reflection is told, before the start
+# (the turn's notes, after the last cached part of the prompt: the
+# system prompt and the conversation stay byte for byte the same).
+LIMIT_NOTE_TURNS = (
+    "[First reflection, before the person starts their free period: they "
+    "have {left} more turns in this conversation after this one. Do not "
+    "mention it; follow them.]")
+LIMIT_NOTE_ONE = (
+    "[First reflection, before the person starts their free period: they "
+    "have one more turn in this conversation after this one. Do not "
+    "mention it yet; follow them.]")
+LIMIT_NOTE_LAST = (
+    "[First reflection, before the person starts their free period: this "
+    "is your last reply in it. Answer what they said, then close the "
+    "reflection in your own words, briefly, and tell them that the rest of "
+    "Loore opens when they start their free period, which they can do now. "
+    "Do not end with a question.]")
+
+
+def reflection_note(user_id, parent_id):
+    """The note for a reply of Loore's in the first reflection of an
+    account held before its start, or None (any other thread, or a period
+    started). Counted with the person's write the reply answers."""
+    user = db.session.get(User, user_id) if user_id else None
+    if user is None or not before_start(user):
+        return None
+    refl = first_reflection(user)
+    if refl is None or not in_thread(refl, parent_id):
+        return None
+    usage = reflection_usage(user, refl)
+    if usage is None or usage.turns == 0 and not usage.reached:
+        # Before the question: nothing counts yet.
+        return None
+    if usage.reached:
+        return LIMIT_NOTE_LAST
+    left = usage.turns_left
+    if left == 1:
+        return LIMIT_NOTE_ONE
+    return LIMIT_NOTE_TURNS.format(left=left)
+
+
+def in_first_reflection(user, node_id):
+    """*node_id* is in the first reflection of *user*, held before its
+    start: the paid checks of the reflection's own calls let it through
+    (utils/subscriptions.in_first_reflection); the reply itself is asked
+    for with its limit (reply_allowed)."""
+    if user is None or node_id in (None, ""):
+        return False
+    if not before_start(user):
+        return False
+    return in_thread(first_reflection(user), node_id)
+
+
+# ── The gate (D2) ───────────────────────────────────────────────────────
+#
+# One choke point, after the subscription gate's own open list (who am I,
+# its settings, the terms, the billing routes, deleting itself, its data
+# download: utils/subscriptions._OPEN_EXACT, _OPEN_PREFIXES): for an
+# account held before its start (before_start) every other /api and
+# /media request answers 402 ``free_period_not_started`` unless it is one
+# of these, each checked against the first reflection's thread where it
+# names a node, a draft or a recording session. The clients open the
+# dialog on that code. A write in the thread after its limit answers the
+# same code with ``reason: first_reflection_limit``.
+
+_ALWAYS_PREFIXES = ("/api/cohort/", "/api/invitation/")
+_ALWAYS_EXACT = {
+    # The free period's own routes.
+    ("GET", "/api/free-period"), ("POST", "/api/free-period/start"),
+    # What the Voice page asks on opening (ids of the caller's own drafts
+    # only), and its turn timing (ids of the caller's own nodes only).
+    ("GET", "/api/drafts/interrupted"),
+    ("GET", "/api/voice/timing/clock"), ("POST", "/api/voice/timing"),
+    # The model list (no model call) and a prepared profile still being
+    # built (a status, ProfileGenerationWatcher).
+    ("GET", "/api/nodes/models"), ("GET", "/api/nodes/default-model"),
+    ("GET", "/api/export/profile-progress"),
+}
+# A refused Voice turn said aloud (fixed sentences, the route's own
+# checks).
+_REFUSAL_CLIP = re.compile(r"^/api/voice/refusal/[^/]+\.mp3$")
+# /api/nodes/<id>[/<what>]: the methods open for a node in the thread.
+_NODE_CALL = re.compile(r"^/api/nodes/(\d+)(?:/([a-z-]+))?$")
+_NODE_METHODS = {
+    None: ("GET", "PUT", "DELETE"),
+    "resolve-quotes": ("GET",), "tts-chapters": ("GET",),
+    "llm-status": ("GET",), "tts-status": ("GET",),
+    "transcription-status": ("GET",), "audio": ("GET",),
+    "audio-chunks": ("GET",), "audio-download": ("GET",),
+    "suggested-model": ("GET",), "delete-impact": ("GET",),
+    # A reply asked for (create_llm_placeholder checks it, with its
+    # limit) and its speech.
+    "llm": ("POST",), "tts": ("POST",),
+}
+_SSE_NODE = re.compile(r"^/api/sse/nodes/(\d+)/(tts-stream|llm-stream)$")
+_VOICE_FROM_NODE = re.compile(r"^/api/voice/from-node/(\d+)$")
+_DRAFT_SESSION = re.compile(
+    r"^/api/drafts/streaming/([^/]+)/(claim|release|audio-chunk|finalize|"
+    r"transcribe-remaining|status|save-as-node|discard)$")
+_SSE_DRAFT = re.compile(r"^/api/sse/drafts/([^/]+)/transcription-stream$")
+
+
+def _body(req):
+    data = req.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def _session_parent(user, session_id):
+    from backend.models import Draft
+    draft = Draft.query.filter_by(session_id=session_id,
+                                  user_id=user.id).first()
+    return draft.parent_id if draft is not None else None
+
+
+def _media_node(path):
+    from backend.routes.media import _node_id_in
+    parts = [p for p in path[len("/media/"):].split("/") if p]
+    if len(parts) < 2:
+        return None
+    try:
+        return _node_id_in(parts)
+    except (IndexError, ValueError):
+        return None
+
+
+def _classify(user, method, path, req):
+    """("open", None), ("write", node id): a new write of the person's
+    under that node, open while the limit is not reached, or ("closed",
+    None)."""
+    if path.startswith(_ALWAYS_PREFIXES) or (method, path) in _ALWAYS_EXACT:
+        return "open", None
+    if method == "GET" and _REFUSAL_CLIP.match(path):
+        return "open", None
+    refl = first_reflection(user)
+    if refl is None:
+        return "closed", None
+
+    def inside(node_id):
+        return in_thread(refl, node_id)
+
+    m = _NODE_CALL.match(path)
+    if m:
+        what = m.group(2)
+        ok = method in _NODE_METHODS.get(what, ()) and inside(m.group(1))
+        return ("open" if ok else "closed"), None
+    m = _SSE_NODE.match(path)
+    if m:
+        return ("open" if method == "GET" and inside(m.group(1))
+                else "closed"), None
+    m = _VOICE_FROM_NODE.match(path)
+    if m:
+        return ("open" if method == "POST" and inside(m.group(1))
+                else "closed"), None
+    m = _DRAFT_SESSION.match(path) or _SSE_DRAFT.match(path)
+    if m:
+        return ("open" if inside(_session_parent(user, m.group(1)))
+                else "closed"), None
+    if path == "/api/nodes" and method == "POST":
+        # A text write in the thread (an audio file is craft mode's, and
+        # stays closed).
+        parent = _body(req).get("parent_id") if req.is_json else None
+        return ("write", parent) if inside(parent) else ("closed", None)
+    if path == "/api/drafts/streaming/init" and method == "POST":
+        parent = _body(req).get("parent_id")
+        return ("write", parent) if inside(parent) else ("closed", None)
+    if path == "/api/drafts" and method in ("GET", "POST", "DELETE"):
+        values = _body(req) if method == "POST" else req.args
+        target = values.get("parent_id") or values.get("node_id")
+        return ("open" if inside(target) else "closed"), None
+    if path == "/api/voice" and method == "POST":
+        body = _body(req)
+        parent = body.get("parent_id")
+        if parent in (None, "") and body.get("session_id"):
+            parent = _session_parent(user, str(body.get("session_id")))
+        return ("write", parent) if inside(parent) else ("closed", None)
+    if path == "/api/voice/availability" and method == "GET":
+        return ("open" if inside(req.args.get("parent"))
+                else "closed"), None
+    if path in ("/api/voice/approval-announcement",
+                "/api/tool-approvals") and method == "GET":
+        return ("open" if inside(req.args.get("node")) else "closed"), None
+    if path.startswith("/media/") and method == "GET":
+        return ("open" if inside(_media_node(path)) else "closed"), None
+    return "closed", None
+
+
+def refuse_before_start(user, req):
+    """The gate (D2) for *user*, held before its start: None when *req*
+    may go on, else the 402. Asked by utils/subscriptions.refuse_not_let_in
+    after its own open list, for the session and for API tokens alike."""
+    path = req.path.rstrip("/") or "/"
+    kind, parent = _classify(user, req.method, path, req)
+    if kind == "open":
+        return None
+    if kind == "write":
+        refl = first_reflection(user)
+        if write_allowed(user, refl):
+            return None
+        db.session.commit()  # the limit's time, for the founder's funnel
+        return not_started_response(LIMIT_REASON, LIMIT_MESSAGE)
+    return not_started_response()
+
+
+def not_started_response(reason=None, message=None):
+    body = {"error": NOT_STARTED_CODE,
+            "message": message or NOT_STARTED_MESSAGE}
+    if reason:
+        body["reason"] = reason
+    return jsonify(body), 402

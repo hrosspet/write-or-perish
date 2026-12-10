@@ -583,6 +583,25 @@ class Config:
     COHORT_ALLOW_OPEN_INVITATIONS = os.environ.get(
         "COHORT_ALLOW_OPEN_INVITATIONS", "false").lower() in (
         "1", "true", "yes")
+    # The free period that starts per person, in a dialog (#849,
+    # backend/utils/free_period.py; only while COHORT_V1 and
+    # PAYMENTS_ENABLED are on). OPEN QUESTIONS for Peter, built with these
+    # defaults:
+    # - whether the web dialog names Standard's price
+    #   (SUBSCRIPTION_PRICE_CENTS_STANDARD); off, it says that Loore is a
+    #   paid product and tells the price before the days end. The iPhone
+    #   app never names a price.
+    FREE_PERIOD_DIALOG_SHOWS_PRICE = os.environ.get(
+        "FREE_PERIOD_DIALOG_SHOWS_PRICE", "true").lower() in (
+        "1", "true", "yes")
+    # - the first reflection before the start: the person's turns counted
+    #   from the reply that said the prepared question, and the minutes of
+    #   their recordings in it in all. At either, Loore's reply closes the
+    #   reflection and the thread stays readable.
+    FIRST_REFLECTION_TURNS = int(
+        os.environ.get("FIRST_REFLECTION_TURNS") or "6")
+    FIRST_REFLECTION_AUDIO_MINUTES = int(
+        os.environ.get("FIRST_REFLECTION_AUDIO_MINUTES") or "60")
     # Where the letter page's preview cards and their pictures live on the
     # server: previews.json and picture files, never in git (they hold
     # other people's names, posts and pictures), served per letter

@@ -770,7 +770,7 @@ def audio_refusal(draft, now=None):
             draft.user_id, exclude_draft_id=draft.id,
             usage=not _newest_recording(draft))
     refused = refuse_billed_call(db.session.get(User, draft.user_id),
-                                 "transcribe")
+                                 "transcribe", thread_id=draft.parent_id)
     if refused is not None:
         return refused
     return recording_start_refusal(draft.user_id, exclude_draft_id=draft.id,
