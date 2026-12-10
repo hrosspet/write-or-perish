@@ -84,10 +84,8 @@ def problems_since(before):
     out = []
     now = sys.modules
     for name, old in before.modules.items():
-        if not loaded_module(old):
-            continue
         new = now.get(name, _MISSING)
-        if new is old:
+        if new is old or not loaded_module(old):
             continue
         if new is _MISSING:
             out.append("sys.modules[%r] removed" % name)
@@ -96,13 +94,16 @@ def problems_since(before):
             # tests' own (a script run from its file) may replace another.
             out.append("sys.modules[%r] replaced by a %s"
                        % (name, _describe(new)))
-    for name, new in list(now.items()):
-        if _backend(name) and name not in before.modules and \
-                new is not None and not loaded_module(new):
+    added = [name for name in list(now) if name not in before.modules]
+    for name in added:
+        new = now.get(name)
+        if _backend(name) and new is not None and not loaded_module(new):
             out.append("sys.modules[%r] is a %s" % (name, _describe(new)))
-    for name, module in list(now.items()):
-        own = _own_dict(module) if _backend(name) and loaded_module(
-            module) else None
+    # The packages: those there before, and any a test loaded since.
+    for name in list(before.package_mocks) + [n for n in added
+                                              if _backend(n)]:
+        module = now.get(name)
+        own = _own_dict(module) if loaded_module(module) else None
         if not own or "__path__" not in own:
             continue
         held = before.package_mocks.get(name, {})

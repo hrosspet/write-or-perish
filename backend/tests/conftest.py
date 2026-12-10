@@ -6,11 +6,23 @@ They test the privacy utility functions in isolation.
 import os
 import sys
 import types
+from unittest.mock import MagicMock
 
 import pytest
 
-from backend.config import Config
-from backend.tests import module_guard, network_guard
+# The stand-in for celery that most test files put in sys.modules when
+# imported (``sys.modules.setdefault("celery", MagicMock())``), put in
+# place before any of them. Whether celery was the stand-in or the real
+# package used to depend on which file was collected first: in an order
+# that started with a file importing the real one, every task's .delay()
+# went to a Redis that is not there and waited about 19 s for it. A test
+# that needs the real package swaps it in itself (test_heavy_slot,
+# test_chat_imports_task).
+for _name in ("celery", "celery.utils", "celery.utils.log", "celery.result"):
+    sys.modules.setdefault(_name, MagicMock())
+
+from backend.config import Config  # noqa: E402
+from backend.tests import module_guard, network_guard  # noqa: E402
 
 # Each test file handles its own mocking and imports
 # to avoid triggering the full backend initialization
@@ -169,7 +181,26 @@ def pytest_make_collect_report(collector):
     return report
 
 
+def import_the_task_modules():
+    """backend.celery_app builds the app when it is first imported, and
+    with it imports every task module and every route module. Imported
+    inside a test, each of those binds what that test had patched (``from
+    backend.utils.llm_batch import batch_submit`` took test_letter_drafts'
+    stub into the batch poller) and keeps it for the rest of the process;
+    which test that is depended on how the files are grouped. Imported
+    once all test modules are, before the first test, it is the same in
+    every grouping. Should the import fail, the first test that imports
+    it reports why."""
+    try:
+        import backend.celery_app  # noqa: F401
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def pytest_collection_finish(session):
+    if session.items and not session.config.option.collectonly:
+        import_the_task_modules()
+        align_package_attributes()
     # A production module holding a test file's function since an import.
     leaked = module_guard.leaked_test_objects()
     _module_guard["leaked"] = leaked
@@ -196,23 +227,6 @@ def pytest_runtest_teardown(item, nextitem):
         pytest.fail(module_guard.report(item.path.name, problems),
                     pytrace=False)
     return result
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _task_modules_imported_before_the_first_test():
-    """backend.celery_app builds the app when it is first imported, and
-    with it imports every task module and every route module. Imported
-    inside a test, each of those binds what that test had patched (``from
-    backend.utils.llm_batch import batch_submit`` took test_letter_drafts'
-    stub into the batch poller) and keeps it for the rest of the process;
-    which test that is depended on how the files are grouped. Imported
-    here, before the first test and after every test module, it is the
-    same in every grouping. Should the import fail, the first test that
-    imports it reports why."""
-    try:
-        import backend.celery_app  # noqa: F401
-    except Exception:  # noqa: BLE001
-        pass
 
 
 # Refusals made outside a test's call (a fixture, an import, a thread that
