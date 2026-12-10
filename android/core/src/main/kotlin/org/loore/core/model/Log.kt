@@ -79,15 +79,3 @@ data class ThreadNameResponse(val threadName: String?) {
         fun from(o: JsonObject) = ThreadNameResponse(o.string("thread_name"))
     }
 }
-
-/** `DELETE /api/nodes/<id>` answer. */
-data class NodeDeleteResponse(val scheduled: Int?, val deletedPinnedIds: List<Int>) {
-    companion object {
-        fun from(o: JsonObject) = NodeDeleteResponse(
-            scheduled = o.int("scheduled"),
-            deletedPinnedIds = (o["deleted_pinned_ids"] as? kotlinx.serialization.json.JsonArray)
-                ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() }
-                ?: emptyList(),
-        )
-    }
-}
