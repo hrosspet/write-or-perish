@@ -1,0 +1,536 @@
+package org.loore.app.audio
+
+import android.content.Context
+import android.media.MediaPlayer
+import android.os.SystemClock
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.loore.app.state.AppContainer
+import org.loore.core.audio.ChunkQueue
+import org.loore.core.audio.ThinkingCueLevel
+import org.loore.core.audio.VoiceActivityState
+import org.loore.core.audio.VoiceRecorder
+import org.loore.core.nav.AppRoute
+import org.loore.core.voice.LiveVoiceBackend
+import org.loore.core.voice.LocalNotice
+import org.loore.core.voice.LockScreenGlean
+import org.loore.core.voice.RefusalVoice
+import org.loore.core.voice.SpokenRefusal
+import org.loore.core.voice.VoiceApprovals
+import org.loore.core.voice.VoiceAudio
+import org.loore.core.voice.VoiceNotices
+import org.loore.core.voice.VoiceQueue
+import org.loore.core.voice.VoiceTurnController
+import java.io.File
+import java.util.Locale
+import kotlin.coroutines.resume
+
+/**
+ * The app's audio (port of the iPhone's `AudioCenter`, design §3.10–§3.20),
+ * one per process: the shared reply queue on ExoPlayer, the sounds, the
+ * recording route, the Voice conversation (its controller lives here, not in
+ * the screen), the conversation's notification and its buttons, and the
+ * spoken refusals. Implements the Voice turn's [VoiceAudio] and [VoiceNotices].
+ * Main-thread confined.
+ */
+@OptIn(UnstableApi::class)
+class AudioCenter(context: Context, private val container: AppContainer) : VoiceAudio, VoiceNotices {
+    private val context = context.applicationContext
+    private val app get() = container.app
+
+    /** The Voice turn's scope: `Main`, not `Main.immediate` (the controller's rule). */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    val engine = ExoQueueEngine(this.context, container.api.http)
+    val player = ChunkQueue(engine)
+    val sounds = Sounds { ThinkingCueLevel.from(container.prefs.string(THINKING_CUE_KEY)) }
+    private val routing = AudioRouting(this.context)
+    val backend = LiveVoiceBackend(api = { container.api }, deviceKey = { container.uploads.deviceKey })
+
+    /** The capture's level for the Voice screen's bars. */
+    private val _inputLevel = MutableStateFlow(0f)
+    val inputLevel: StateFlow<Float> = _inputLevel.asStateFlow()
+
+    /** The Voice screen is in front (the mini-player hides). */
+    private val _voiceScreenVisible = MutableStateFlow(false)
+    val voiceScreenVisible: StateFlow<Boolean> = _voiceScreenVisible.asStateFlow()
+
+    private var route: AudioRouting.Route? = null
+    private var tick: Job? = null
+    private var idleStop: Job? = null
+    private var queuedAnnouncement: Pair<Int, String>? = null
+
+    /** The recorder the Voice conversation uses. */
+    val voiceRecorder: VoiceRecorder = makeRecorder()
+
+    override val queue: VoiceQueue = QueueAdapter(player)
+
+    private val refusalVoice = RefusalVoice().apply {
+        fetch = { backend.refusalClip(it) }
+        playClip = ::playClip
+        stopClip = ::stopClip
+        sayOnDevice = ::sayOnDevice
+        stopDevice = { tts?.stop() }
+    }
+
+    private var controller: VoiceTurnController? = null
+
+    /** The Voice conversation, made at first use. */
+    val voice: VoiceTurnController
+        get() = controller ?: makeVoice().also { controller = it }
+
+    val hasVoice: Boolean get() = controller != null
+
+    /** The approval dialog's model for the conversation (once per controller). */
+    val approvals: VoiceApprovals by lazy {
+        VoiceApprovals(container.api, voice, scope, onApproved = {}, onDecided = { recheckAnnouncement() })
+    }
+
+    init {
+        AudioService.bindPlayer(this.context, engine.player)
+        container.uploads.release = { backend.release(it) }
+        player.onDrained = { if (player.source == ChunkQueue.Source.Voice) controller?.queueDrained() }
+        player.onStartedPlaying = { if (player.source == ChunkQueue.Source.Voice) controller?.queueStartedPlaying() }
+        player.onFinished = { if (player.source == ChunkQueue.Source.Voice) controller?.queueFinished() }
+        player.onTransport = { playing ->
+            if (player.source == ChunkQueue.Source.Voice) {
+                if (playing) controller?.playbackResumed() else controller?.playbackPaused()
+            }
+        }
+        player.onPlaybackError = { toast(it, 6.0) }
+        scope.launch {
+            player.state.collect { s -> if (s.loaded && s.playing) startTicking() }
+        }
+        routing.onSilenced = { began ->
+            if (began) controller?.systemInterruptionBegan() else controller?.systemInterruptionEnded()
+        }
+        routing.onHeadsetLost = { controller?.headsetMicLost() }
+    }
+
+    fun makeRecorder(): VoiceRecorder = VoiceRecorder(
+        uploader = container.uploads.uploader,
+        scope = scope,
+        makeSource = ::makeSource,
+        makeEncoder = { MediaCodecAacEncoder() },
+        notes = container.uploads.log,
+    ).apply {
+        onLevel = { level ->
+            _inputLevel.value = level
+            container.uploads.log.level(level)
+        }
+    }
+
+    /** Debug builds may read a WAV file instead of the microphone (`loore.audioFile`). */
+    val debugAudioFile: File?
+        get() = container.options.audioFile?.let { File(File(context.filesDir, "debug-audio"), it) }?.takeIf { it.exists() }
+
+    private fun makeSource(): org.loore.core.audio.PcmSource {
+        debugAudioFile?.let { return WavFileSource(it) }
+        val r = route ?: routing.beginRecording().also { route = it }
+        return MicrophoneSource(r.source, r.preferredInput)
+    }
+
+    private fun makeVoice(): VoiceTurnController {
+        val v = VoiceTurnController(
+            backend = backend,
+            recorder = voiceRecorder,
+            audio = this,
+            notices = this,
+            scope = scope,
+            log = { container.uploads.log.note(it) },
+        )
+        v.model = { app.user.value?.preferredModel }
+        v.aiUsage = { app.user.value?.defaultAIUsage?.raw ?: "none" }
+        v.gleanSource = { app.user.value?.gleanSource }
+        v.userGleans = { app.capabilities.gleanEnabled }
+        v.appIsActive = { Alerts.appInFront }
+        v.onGleaningReady = { id -> app.open(AppRoute.Thread(id)) }
+        scope.launch { v.snapshot.collect { refreshNotification(it) } }
+        AudioService.handler = { action -> scope.launch { lockScreenCommand(action) } }
+        AudioService.onTaskRemoved = { scope.launch { controller?.tearDown() } }
+        return v
+    }
+
+    // App lifecycle
+
+    fun appBecameActive() {
+        Alerts.appInFront = true
+        idleStop?.cancel()
+        controller?.appDidBecomeActive()
+    }
+
+    fun appWentToBackground() {
+        Alerts.appInFront = false
+        controller?.appDidEnterBackground()
+        scheduleIdleStop()
+    }
+
+    fun setVoiceScreenVisible(visible: Boolean) {
+        _voiceScreenVisible.value = visible
+    }
+
+    /** Sign-out: the conversation ends, the queue closes, the service stops. */
+    fun signedOut() {
+        controller?.tearDown()
+        player.close()
+        AudioService.stop(context)
+        routing.endRecording()
+        route = null
+    }
+
+    private fun startTicking() {
+        if (tick?.isActive == true) return
+        tick = scope.launch {
+            while (isActive && player.isLoaded) {
+                player.tick()
+                delay(100)
+            }
+        }
+    }
+
+    /** 30 idle minutes in the background (no recording, no audio, nothing pending): the service stops (§3.18). */
+    private fun scheduleIdleStop() {
+        idleStop?.cancel()
+        if (!AudioService.running) return
+        idleStop = scope.launch {
+            delay(30L * 60 * 1000)
+            val v = controller
+            if (!Alerts.appInFront && (v == null || !v.isActive) && !player.isPlaying) {
+                v?.tearDown()
+                AudioService.stop(context)
+            }
+        }
+    }
+
+    // The notification (the Live Activity's phases, §3.18)
+
+    private fun activityState(s: VoiceTurnController.Snapshot): VoiceActivityState {
+        val v = controller
+        val glean = when (v?.lockScreenGlean) {
+            LockScreenGlean.READY -> VoiceActivityState.GleanButton.READY
+            LockScreenGlean.WAITING -> VoiceActivityState.GleanButton.WAITING
+            null -> null
+        }
+        if (s.isGleaning) return VoiceActivityState(VoiceActivityState.Phase.GLEANING, gleanAccepted = s.gleanAccepted)
+        val phase = when (s.state) {
+            VoiceTurnController.State.IDLE -> VoiceActivityState.Phase.READY
+            VoiceTurnController.State.STARTING -> VoiceActivityState.Phase.STARTING
+            VoiceTurnController.State.RECORDING -> when {
+                s.isInterrupted -> VoiceActivityState.Phase.INTERRUPTED
+                s.isPaused -> VoiceActivityState.Phase.PAUSED
+                else -> VoiceActivityState.Phase.RECORDING
+            }
+            VoiceTurnController.State.STOPPING -> VoiceActivityState.Phase.SENDING
+            VoiceTurnController.State.TRANSCRIBING, VoiceTurnController.State.AWAITING_AUDIO -> VoiceActivityState.Phase.THINKING
+            VoiceTurnController.State.DRAINING -> if (s.awaitingNextNode) VoiceActivityState.Phase.THINKING else VoiceActivityState.Phase.REPLYING
+            VoiceTurnController.State.PLAYING -> VoiceActivityState.Phase.REPLYING
+            VoiceTurnController.State.DONE -> VoiceActivityState.Phase.FINISHED
+        }
+        val ready = phase in setOf(VoiceActivityState.Phase.READY, VoiceActivityState.Phase.REPLYING, VoiceActivityState.Phase.FINISHED)
+        return VoiceActivityState(
+            phase, elapsed = s.elapsed.toInt(), clockRunning = phase == VoiceActivityState.Phase.RECORDING,
+            glean = if (ready) glean else null, gleaned = ready && s.gleaningDone && phase == VoiceActivityState.Phase.READY,
+            approvalWaiting = ready && s.approvalWaiting,
+        )
+    }
+
+    private fun refreshNotification(s: VoiceTurnController.Snapshot = voice.snapshot.value) {
+        if (!AudioService.running) return
+        val a = activityState(s)
+        val actions = a.buttons.map {
+            when (it) {
+                VoiceActivityState.Button.PAUSE -> VoiceAction.PAUSE
+                VoiceActivityState.Button.RESUME -> VoiceAction.RESUME
+                VoiceActivityState.Button.STOP -> VoiceAction.STOP
+                VoiceActivityState.Button.RECORD -> VoiceAction.RECORD
+                VoiceActivityState.Button.GLEAN -> VoiceAction.GLEAN
+            }
+        }
+        val since = if (a.clockRunning) SystemClock.elapsedRealtime() - (s.elapsed * 1000).toLong() else null
+        AudioService.show(context, VoiceNotice(a.title, a.detail, since, actions, media = a.phase == VoiceActivityState.Phase.REPLYING))
+    }
+
+    // Lock-screen buttons (the iPhone's Live Activity intents)
+
+    private suspend fun lockScreenCommand(action: VoiceAction) {
+        val v = controller ?: return
+        when (action) {
+            VoiceAction.PAUSE -> v.pauseRecording()
+            VoiceAction.RESUME -> v.resumeRecording()
+            VoiceAction.STOP -> v.stop()
+            VoiceAction.RECORD -> recordFromLockScreen(v)
+            VoiceAction.GLEAN -> gleanFromLockScreen(v)
+        }
+    }
+
+    private var lastToast: Pair<String, Long>? = null
+
+    private suspend fun gleanFromLockScreen(v: VoiceTurnController) {
+        if (!v.canGlean) return
+        if (app.spendCapped.value) {
+            app.notifySpendBlocked()
+            notify(LocalNotice.GLEAN_FAILED, org.loore.core.text.SpendCap.toastMessage(org.loore.core.text.SpendCap.Action.GLEAN))
+            return
+        }
+        if (!app.online.value) {
+            notify(LocalNotice.GLEAN_FAILED, "You're offline. Glean again when you're back online.")
+            return
+        }
+        val tapped = SystemClock.elapsedRealtime()
+        if (!v.glean()) {
+            val reason = lastToast?.takeIf { it.second >= tapped }?.first
+            notify(LocalNotice.GLEAN_FAILED, reason ?: LocalNotice.GLEAN_FAILED.body)
+        }
+    }
+
+    /** Record from the lock screen: the next turn, also while the reply plays, or a new one between turns. */
+    private suspend fun recordFromLockScreen(v: VoiceTurnController) {
+        if (v.isGleaning) return
+        if (app.spendCapped.value) {
+            app.notifySpendBlocked()
+            val text = org.loore.core.text.SpendCap.toastMessage(org.loore.core.text.SpendCap.Action.RECORD)
+            toast(text, 8.0)
+            notify(LocalNotice.RECORD_FAILED, text)
+            v.announceUsageLimit()
+            return
+        }
+        if (!app.online.value) {
+            notify(LocalNotice.RECORD_FAILED, "You're offline. Record again when you're back online.")
+            return
+        }
+        if (v.approvalWaiting) v.refreshApprovalsIfWaiting()
+        when (val reason = v.newTurnRefusalReason) {
+            is VoiceTurnController.NewTurnRefusal.ApprovalWaiting -> {
+                notify(LocalNotice.RECORD_FAILED, v.newTurnRefusal ?: LocalNotice.RECORD_FAILED.body)
+                v.announceApprovalWaiting()
+                return
+            }
+            is VoiceTurnController.NewTurnRefusal.ThreadTooLong ->
+                if (v.phase == VoiceTurnController.Phase.READY || v.phase == VoiceTurnController.Phase.PLAYBACK) {
+                    notify(LocalNotice.RECORD_FAILED, reason.message)
+                    v.announceBlock()
+                    return
+                }
+            else -> Unit
+        }
+        when (v.phase) {
+            VoiceTurnController.Phase.PLAYBACK -> v.continueConversation()
+            VoiceTurnController.Phase.READY -> {
+                val block = v.snapshot.value.aiBlock
+                if (block != null) {
+                    notify(LocalNotice.RECORD_FAILED, block.body)
+                    return
+                }
+                v.start()
+            }
+            else -> return
+        }
+        val tapped = SystemClock.elapsedRealtime()
+        withTimeoutOrNull((LOCK_SCREEN_START_WAIT * 1000).toLong()) {
+            while (v.snapshot.value.state == VoiceTurnController.State.STARTING) delay(100)
+        }
+        if (v.snapshot.value.state == VoiceTurnController.State.IDLE) {
+            val reason = v.newTurnRefusal ?: lastToast?.takeIf { it.second >= tapped }?.first
+            notify(LocalNotice.RECORD_FAILED, reason ?: LocalNotice.RECORD_FAILED.body)
+            v.untilSpoken()
+        }
+    }
+
+    // VoiceAudio
+
+    override fun activateForRecording() {
+        container.uploads.log.begin("record tap")
+        route = if (debugAudioFile != null) null else routing.beginRecording()
+        container.uploads.log.note("route: " + (route?.describe ?: "debug audio file"))
+        if (!AudioService.running) {
+            AudioService.start(context, VoiceNotice("Starting…", "Loore · Voice"))
+        }
+    }
+
+    override fun activateForReply() = Unit
+
+    override fun reactivate() {
+        if (route == null && debugAudioFile == null) route = routing.beginRecording()
+    }
+
+    override fun switchToPlayback() {
+        routing.endRecording()
+        route = null
+    }
+
+    override fun deactivate() {
+        routing.endRecording()
+        route = null
+    }
+
+    override fun startCue() {
+        sounds.startCue()
+        AudioService.waiting(true)
+    }
+
+    override fun stopCue() {
+        sounds.stopCue()
+        AudioService.waiting(false)
+    }
+
+    override fun playErrorSound() = sounds.playError()
+
+    override suspend fun speak(refusal: SpokenRefusal) = refusalVoice.say(refusal)
+
+    override fun stopSpeaking() = refusalVoice.stop()
+
+    override fun playInterruptionAlert() = sounds.playInterruption()
+
+    override fun playLongRecordingWarning() = sounds.playLongRecordingWarning()
+
+    override fun refreshNowPlaying() = refreshNotification()
+
+    override fun voiceConversationEnded() {
+        routing.endRecording()
+        route = null
+        AudioService.stop(context)
+    }
+
+    override fun announcementQueued(nodeId: Int, url: String) {
+        queuedAnnouncement = nodeId to url
+    }
+
+    /** A decision in the approval dialog: the announcement at the queue's end goes once nothing of its reply waits. */
+    private fun recheckAnnouncement() {
+        val (nodeId, url) = queuedAnnouncement ?: return
+        scope.launch {
+            val waiting = runCatching { backend.pendingApprovals(nodeId) }.getOrNull() ?: return@launch
+            if (waiting.isEmpty()) {
+                player.dropTrailing(url)
+                queuedAnnouncement = null
+            }
+        }
+    }
+
+    // VoiceNotices
+
+    override fun toast(text: String, duration: Double): Int {
+        lastToast = text to SystemClock.elapsedRealtime()
+        return app.toasts.show(text, duration)
+    }
+
+    override fun lastingToast(text: String) {
+        lastToast = text to SystemClock.elapsedRealtime()
+        app.toasts.showLasting(text)
+    }
+
+    override fun dismissToast(id: Int) = app.toasts.dismiss(id)
+
+    override fun notify(notice: LocalNotice, body: String?) = Alerts.post(context, alertId(notice), notice.title, body ?: notice.body)
+
+    override fun withdraw(notice: LocalNotice) = Alerts.withdraw(context, alertId(notice))
+
+    override fun spendCapped() = app.notifySpendBlocked()
+
+    private fun alertId(notice: LocalNotice) = notice.ordinal + 1
+
+    // Spoken refusals: the server's clip, else the device's speech
+
+    private var clipPlayer: MediaPlayer? = null
+
+    private suspend fun playClip(bytes: ByteArray): Boolean {
+        val file = File(context.cacheDir, "refusal.mp3")
+        withContext(Dispatchers.IO) { file.writeBytes(bytes) }
+        return suspendCancellableCoroutine { cont ->
+            val mp = MediaPlayer()
+            clipPlayer = mp
+            runCatching {
+                mp.setDataSource(file.path)
+                mp.setOnCompletionListener { it.release(); if (clipPlayer === it) clipPlayer = null; if (cont.isActive) cont.resume(true) }
+                mp.setOnErrorListener { p, _, _ -> p.release(); if (cont.isActive) cont.resume(false); true }
+                mp.prepare()
+                mp.start()
+            }.onFailure {
+                mp.release()
+                if (cont.isActive) cont.resume(false)
+            }
+            cont.invokeOnCancellation { runCatching { mp.stop(); mp.release() } }
+        }
+    }
+
+    private fun stopClip() {
+        clipPlayer?.let { runCatching { it.stop(); it.release() } }
+        clipPlayer = null
+    }
+
+    private var tts: TextToSpeech? = null
+
+    private suspend fun sayOnDevice(text: String) {
+        withTimeoutOrNull(15_000) {
+            val engine = tts ?: suspendCancellableCoroutine<TextToSpeech?> { cont ->
+                var made: TextToSpeech? = null
+                made = TextToSpeech(context) { status ->
+                    if (cont.isActive) cont.resume(if (status == TextToSpeech.SUCCESS) made else null)
+                }
+            }?.also { it.language = Locale.ENGLISH; tts = it } ?: return@withTimeoutOrNull
+            suspendCancellableCoroutine { cont ->
+                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) = Unit
+                    override fun onDone(utteranceId: String?) { if (cont.isActive) cont.resume(Unit) }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) { if (cont.isActive) cont.resume(Unit) }
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) { if (cont.isActive) cont.resume(Unit) }
+                })
+                engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "loore-refusal")
+                cont.invokeOnCancellation { engine.stop() }
+            }
+        }
+    }
+
+    companion object {
+        const val THINKING_CUE_KEY = ThinkingCueLevel.PREFS_KEY
+
+        /** Most time a lock-screen Record waits for the session and the microphone (the iPhone's heuristic). */
+        const val LOCK_SCREEN_START_WAIT = 15.0
+    }
+}
+
+/** The shared queue as the Voice turn sees it (the iPhone's `ChunkQueuePlayer: VoiceQueue`). */
+private class QueueAdapter(private val q: ChunkQueue) : VoiceQueue {
+    override val hasAudio: Boolean get() = q.hasAudio
+    override val entryCount: Int get() = q.entries.size
+    override val isPlaying: Boolean get() = q.isPlaying
+    override val waitingForChunks: Boolean get() = q.waitingForChunks
+    override var generatingTTS: Boolean
+        get() = q.generatingTTS
+        set(value) {
+            q.generatingTTS = value
+        }
+
+    override fun loadFirst(url: String, duration: Double?, chapterTitle: String?, onPlaying: () -> Unit) {
+        q.load(
+            listOf(url), listOf(duration), title = "Voice", source = ChunkQueue.Source.Voice,
+            chapters = chapterTitle?.let { listOf(org.loore.core.audio.QueueChapter(it, 0, 0.0)) } ?: emptyList(),
+            onPlaying = onPlaying,
+        )
+    }
+
+    override fun append(url: String, duration: Double?, chapterTitle: String?): Boolean = q.append(url, duration, chapterTitle)
+
+    override fun renameChapter(chunkIndex: Int, title: String) = q.renameChapter(chunkIndex, title)
+
+    override fun stop() = q.stop()
+
+    override fun close() = q.close()
+}

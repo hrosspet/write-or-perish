@@ -113,7 +113,7 @@ class VoiceRecorder(
     private val notes: RecordingNotes = RecordingNotes { },
     /** Seconds per segment (tests shorten it). */
     private val segmentSeconds: Double = 15.0,
-) {
+) : org.loore.core.voice.VoiceRecording {
     companion object {
         /**
          * INTRODUCED HEURISTIC on the iPhone (#753 review), kept: the least audio
@@ -129,10 +129,10 @@ class VoiceRecorder(
         private val owners = mutableMapOf<String, String>()
     }
 
-    var onSourceEnded: (() -> Unit)? = null
-    var onFatal: ((String) -> Unit)? = null
-    var onLimit: ((String) -> Unit)? = null
-    var onSourceFailed: (() -> Unit)? = null
+    override var onSourceEnded: (() -> Unit)? = null
+    override var onFatal: ((String) -> Unit)? = null
+    override var onLimit: ((String) -> Unit)? = null
+    override var onSourceFailed: (() -> Unit)? = null
 
     /** Sees every chunk in order (dictation keeps a local copy for "Save audio"). */
     var chunkObserver: ((RecordedChunk) -> Unit)? = null
@@ -158,19 +158,19 @@ class VoiceRecorder(
     private var ownerToken: String? = null
 
     /** Seconds recorded, including the offset of a resumed session. */
-    val elapsed: Double get() = elapsedOffset + secondsBeforeWriter + (writer?.secondsWritten ?: 0.0)
+    override val elapsed: Double get() = elapsedOffset + secondsBeforeWriter + (writer?.secondsWritten ?: 0.0)
 
     val isRecording: Boolean get() = source != null
 
-    fun start(sessionId: String, uploadUrl: String, firstChunkIndex: Int, elapsedOffset: Double) =
+    override fun start(sessionId: String, uploadUrl: String, firstChunkIndex: Int, elapsedOffset: Double) =
         begin(sessionId, uploadUrl, firstChunkIndex, elapsedOffset, holdChunks = false)
 
     /** As [start], but the chunks stay on the phone until [releaseHeldChunks] (#388). */
-    fun startHoldingChunks(sessionId: String, uploadUrl: String, firstChunkIndex: Int, elapsedOffset: Double) =
+    override fun startHoldingChunks(sessionId: String, uploadUrl: String, firstChunkIndex: Int, elapsedOffset: Double) =
         begin(sessionId, uploadUrl, firstChunkIndex, elapsedOffset, holdChunks = true)
 
     /** The claim answered: the held chunks and every later one go, numbered from [firstChunkIndex]. */
-    fun releaseHeldChunks(firstChunkIndex: Int) {
+    override fun releaseHeldChunks(firstChunkIndex: Int) {
         val sid = sessionId ?: return
         val url = uploadUrl ?: return
         if (!holdingChunks) return
@@ -251,14 +251,14 @@ class VoiceRecorder(
     }
 
     /** User pause: flushes the current segment; capture keeps running and the samples are dropped. */
-    fun pause() {
+    override fun pause() {
         notes.note("recorder pause (samples dropped, microphone on)")
         gateOpen = false
         writer?.flush()
         if (source is FileLike) source?.pause()
     }
 
-    fun resume() {
+    override fun resume() {
         val source = source ?: return
         val w = writer
         if (w == null || w.hasFailed) {
@@ -272,7 +272,7 @@ class VoiceRecorder(
     }
 
     /** System interruption: flush what was captured and hold. */
-    fun interrupt() {
+    override fun interrupt() {
         notes.note("recorder interrupt (microphone stopped)")
         gateOpen = false
         writer?.flush()
@@ -280,7 +280,7 @@ class VoiceRecorder(
     }
 
     /** Stops capture, uploads everything, reports what the server stored. */
-    suspend fun stop(): UploadOutcome {
+    override suspend fun stop(): UploadOutcome {
         gateOpen = false
         source?.stop()
         source = null
@@ -299,7 +299,7 @@ class VoiceRecorder(
     }
 
     /** Abandons the recording: uploads already stored stay; the segment not yet cut is dropped. */
-    fun cancel() {
+    override fun cancel() {
         if (source != null) notes.note("recorder cancel")
         gateOpen = false
         source?.stop()
@@ -321,7 +321,7 @@ class VoiceRecorder(
      * session again) forgets it and calls [discard] (too short, nothing
      * earlier) or [release] (the server has every piece).
      */
-    fun leave(release: suspend (String) -> Unit, discard: suspend (String) -> Unit): Deferred<RecordingLeft> {
+    override fun leave(release: suspend (String) -> Unit, discard: suspend (String) -> Unit): Deferred<RecordingLeft> {
         val sid = sessionId
         val token = ownerToken
         if (source == null || holdingChunks || sid == null || token == null) {
@@ -371,7 +371,7 @@ class VoiceRecorder(
     }
 
     /** The session is finished: forget its local upload state. */
-    fun forget(sessionId: String) {
+    override fun forget(sessionId: String) {
         uploader.forget(sessionId)
         if (this.sessionId == sessionId) this.sessionId = null
     }

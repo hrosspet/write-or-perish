@@ -40,9 +40,13 @@ class RecordingUploads(context: Context, private val api: ApiClient, private val
     /** `POST …/release` for a session a killed app left (set where the Voice backend is made). */
     var release: suspend (String) -> Unit = {}
 
+    /** The releases a sign-in started; the Voice screen waits for them before asking for interrupted drafts. */
+    var releasing: kotlinx.coroutines.Job? = null
+        private set
+
     override fun signedIn(account: Int) {
         val toRelease = uploader.resumePending(account, releaseMargin = Duration.ofSeconds(5))
-        if (toRelease.isNotEmpty()) scope.launch { toRelease.forEach { runCatching { release(it) } } }
+        if (toRelease.isNotEmpty()) releasing = scope.launch { toRelease.forEach { runCatching { release(it) } } }
     }
 
     override fun signedOutByPerson(account: Int?) {

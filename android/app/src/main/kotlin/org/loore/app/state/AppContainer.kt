@@ -69,6 +69,12 @@ class AppContainer(context: Context, val options: LaunchOptions) {
     /** The recording upload queue, its WorkManager copies and the recording log (§3.12). */
     val uploads = org.loore.app.audio.RecordingUploads(appContext, api, scope)
 
+    private var audioCenter: org.loore.app.audio.AudioCenter? = null
+
+    /** The app's audio: the reply queue, Voice, the notification (made at first use, on the main thread). */
+    val audio: org.loore.app.audio.AudioCenter
+        get() = audioCenter ?: org.loore.app.audio.AudioCenter(appContext, this).also { audioCenter = it }
+
     init {
         app.launchRoute = options.route
         app.skipUpdates = options.skipUpdates
@@ -104,6 +110,8 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         scope.launch(Dispatchers.IO) { org.loore.core.feature.ImportFiles.clear(File(appContext.cacheDir, org.loore.core.feature.ImportFiles.DIR)) }
         scope.launch {
             app.session.drop(1).collect {
+                // Sign-out: the conversation ends and the queue closes.
+                audioCenter?.signedOut()
                 _session.value.close()
                 _session.value = SessionModels(app)
             }
@@ -116,12 +124,16 @@ class AppContainer(context: Context, val options: LaunchOptions) {
                 scope.launch { app.refreshPayments() }
                 // The profile watcher polls only while the app is in front (review 3, finding 5).
                 app.profileWatcher.resume()
+                org.loore.app.audio.Alerts.appInFront = true
+                audioCenter?.appBecameActive()
             }
 
             override fun onStop(owner: LifecycleOwner) {
                 app.profileWatcher.pause()
                 // Chunks still to send go to WorkManager when no audio service keeps the process (§3.12).
                 if (!org.loore.app.audio.AudioService.running) uploads.handOffToBackground()
+                org.loore.app.audio.Alerts.appInFront = false
+                audioCenter?.appWentToBackground()
             }
         })
     }

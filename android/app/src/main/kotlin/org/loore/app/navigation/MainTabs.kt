@@ -73,6 +73,11 @@ fun MainTabs(container: AppContainer, models: SessionModels) {
     Scaffold(
         containerColor = c.bgDeep,
         bottomBar = {
+          Column {
+            // The global player, above the tab bar on every screen except Voice (§3.20).
+            val audio = container.audio
+            val voiceVisible by audio.voiceScreenVisible.collectAsState()
+            if (!voiceVisible) org.loore.app.feature.listen.MiniPlayer(audio.player)
             NavigationBar(containerColor = c.bgSurface, tonalElevation = 0.dp) {
                 tabs.forEach { tab ->
                     NavigationBarItem(
@@ -94,6 +99,7 @@ fun MainTabs(container: AppContainer, models: SessionModels) {
                     )
                 }
             }
+          }
         },
     ) { padding ->
         // Markdown's links to nodes show their titles, and Loore's images load, for this session.
@@ -244,6 +250,7 @@ private fun RouteScreen(route: AppRoute, tab: AppTab, index: Int, container: App
             severalGleanSources = app.capabilities.choosesGleanSource,
         )
         is AppRoute.TextMode -> org.loore.app.feature.write.TextModeScreen(app, models, route.glean)
+        is AppRoute.Voice -> org.loore.app.feature.voice.VoiceRoute(route, container, models)
         is AppRoute.ImportData -> org.loore.app.feature.importdata.ImportScreen(app, route.anchor)
         AppRoute.References -> org.loore.app.feature.references.ReferencesScreen(app)
         is AppRoute.Reference -> org.loore.app.feature.references.ReferenceScreen(app, route.id, route.fromNode)
