@@ -4009,6 +4009,13 @@ class CohortInvitation(db.Model):
     # for). Ids and times only: the founder's funnel reads the time.
     reflection_question_node_id = db.Column(db.Integer, nullable=True)
     reflection_limit_at = db.Column(db.DateTime, nullable=True)
+    # Whether nobody had signed in to the account when the founder added
+    # the invitation (utils/prepared_accounts.is_prepared): an account
+    # prepared ahead of its owner. At the acceptance, with payments on,
+    # such an account still on the "alpha" plan it was made with moves to
+    # "free", so the free period applies to it (#849, A.180). NULL: not
+    # known (an invitation from before, or one without an account yet).
+    account_prepared = db.Column(db.Boolean, nullable=True)
     # The banner about the prepared profile is done with: the person
     # opened their profile page or dismissed it.
     profile_banner_done_at = db.Column(db.DateTime, nullable=True)

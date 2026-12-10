@@ -3713,3 +3713,104 @@ def test_the_reflections_prompt_says_what_the_period_costs(app):
     plain = ch.reflection_prompt_text("Peter", LETTER, QUESTION)
     assert "$" not in plain and "14 days" in plain
     assert "tells them the price" in plain
+
+
+# ── A prepared account on "alpha" gets the free period (#849, A.180) ────
+#
+# An account prepared while payments were off was made on the "alpha"
+# plan (models._default_plan). Invited and accepted after payments are on,
+# it would have access of its own and no free period. When the founder
+# adds the invitation, Loore records whether nobody had signed in to the
+# account yet (prepared_accounts.is_prepared); at the acceptance, with
+# payments on, such an account still on "alpha" (no alpha month, not an
+# admin) moves to "free" before its free period is offered. The alpha
+# testers' month is not given to it either.
+
+def _prepared(app, name="dana", plan="alpha", approved=True):
+    """An account prepared ahead of its owner (a pre-fill while payments
+    were off): on *plan*, never signed in to; approved or still waiting
+    for the admin's approval."""
+    user = User(username=name, twitter_id=X_IDS[name], twitter_handle=name,
+                approved=approved, plan=plan, default_ai_usage="chat")
+    _db.session.add(user)
+    _db.session.commit()
+    return user
+
+
+def _alpha_month_running():
+    """The alpha testers' month has been given (another account has it)."""
+    now = datetime.utcnow()
+    tester = User(username="tester", approved=True, plan="free",
+                  alpha_free_granted_at=now,
+                  alpha_free_start=now - timedelta(days=1),
+                  alpha_free_until=now + timedelta(days=29))
+    _db.session.add(tester)
+    _db.session.commit()
+    return tester
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_a_prepared_alpha_account_gets_the_dialog_and_the_days(app, approved):
+    dana = _prepared(app, approved=approved)
+    app.config["PAYMENTS_ENABLED"] = True
+    app.config.setdefault("SUBSCRIPTION_PRICE_CENTS_STANDARD", 3000)
+    _alpha_month_running()
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="dana")
+    inv = _inv(code)
+    assert inv.account_prepared is True
+    # Not swept into the alpha testers' month at the invitation.
+    dana = _user("dana")
+    assert dana.alpha_free_granted_at is None and dana.plan == "alpha"
+    assert _claim(app, "dana", code).status_code == 200
+    dana = _user("dana")
+    assert dana.plan == "free"
+    fp = _client(app, "dana").get("/api/dashboard/").get_json()[
+        "user"]["free_period"]
+    assert fp["state"] == "not_started" and fp["days"] == 14
+    # The gate holds it until the start; then it is in.
+    r = _client(app, "dana").post("/api/nodes/", json={
+        "content": "x", "privacy_level": "private", "ai_usage": "chat"})
+    assert r.get_json()["error"] == "free_period_not_started"
+    assert _client(app, "dana").post("/api/free-period/start",
+                                     json={}).status_code == 200
+    r = _client(app, "dana").post("/api/nodes/", json={
+        "content": "x", "privacy_level": "private", "ai_usage": "chat"})
+    assert r.status_code == 201
+
+
+def test_an_account_someone_used_keeps_its_plan(app):
+    ben = _user("ben")   # signed in before: a last-seen on record
+    ben.last_seen_at = datetime.utcnow()
+    ben.plan = "alpha"
+    _db.session.commit()
+    app.config["PAYMENTS_ENABLED"] = True
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="ben")
+    assert _inv(code).account_prepared is False
+    assert _claim(app, "ben", code).status_code == 200
+    ben = _user("ben")
+    assert ben.plan == "alpha"
+    assert _client(app, "ben").get("/api/dashboard/").get_json()[
+        "user"]["free_period"] is None
+
+
+def test_with_payments_off_nothing_moves(app):
+    _prepared(app)
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="dana")
+    assert _inv(code).account_prepared is True
+    assert _claim(app, "dana", code).status_code == 200
+    assert _user("dana").plan == "alpha"
+
+
+def test_the_alpha_month_command_leaves_prepared_accounts_out(app):
+    from backend.utils.subscriptions import alpha_free_month_candidates
+    dana = _prepared(app)
+    chidi = _user("chidi")
+    chidi.plan = "alpha"
+    chidi.last_seen_at = datetime.utcnow()
+    _db.session.commit()
+    names = {u.username for u in alpha_free_month_candidates()}
+    assert "chidi" in names
+    assert dana.username not in names

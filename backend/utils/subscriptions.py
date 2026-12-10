@@ -626,9 +626,13 @@ def alpha_checkout_trial_end(user, config=None, now=None):
 
 def alpha_free_month_candidates(usernames=None):
     """Accounts the free month goes to: approved, not admins, on the
-    hand-set "alpha" plan, not being deleted, not given it already.
+    hand-set "alpha" plan, not being deleted, not given it already, and
+    used by someone: an account prepared ahead of its owner that nobody
+    has signed in to (utils/prepared_accounts.is_prepared) is no alpha
+    tester (#849, A.180: invited, it gets the free period instead).
     *usernames* narrows the list."""
     from backend.models import User
+    from backend.utils.prepared_accounts import is_prepared
     q = User.query.filter(User.approved.is_(True),
                           User.is_admin.isnot(True),
                           User.plan == "alpha",
@@ -636,7 +640,7 @@ def alpha_free_month_candidates(usernames=None):
                           User.alpha_free_granted_at.is_(None))
     if usernames:
         q = q.filter(User.username.in_(list(usernames)))
-    return q.order_by(User.id).all()
+    return [u for u in q.order_by(User.id).all() if not is_prepared(u)]
 
 
 def current_free_month():
