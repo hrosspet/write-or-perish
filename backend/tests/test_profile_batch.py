@@ -911,14 +911,18 @@ def test_the_seeder_builds_for_a_content_deletion_not_an_account_deletion(
     monkeypatch.setattr(pb, "_should_seed", lambda u, **k: True)
     from backend.tasks import profile_windows
     monkeypatch.setattr(profile_windows, "wants_window_build", lambda u: False)
+    # A request read now, as a built step carries its read time (the
+    # slice reads the account again before it goes out).
     monkeypatch.setattr(pb, "_build_next_profile_request",
                         lambda user, **k: built.append(user.id) or {
+                            "provider": "anthropic",
                             "request": {"custom_id": f"c{user.id}"},
-                            "meta": {"user_id": user.id}})
+                            "meta": {"user_id": user.id, "rendered_at":
+                                     datetime.utcnow().isoformat()}})
     monkeypatch.setattr(pb, "_submit_requests",
                         lambda reqs, keys: len(reqs))
     fresh, gone = _user(), _user()
-    _content_deletion(fresh)
+    _content_deletion(fresh, at=datetime.utcnow() - timedelta(seconds=1))
     _content_deletion(gone, account=True)
 
     assert pb._seed_profile_batches(users=[fresh, gone]) == 1
@@ -2809,8 +2813,10 @@ def test_183_batch_edit_while_the_first_chunk_is_in_the_batch_is_merged(
 def test_183_batch_merge_collected_after_none_keeps_the_pending_merge(
         app, monkeypatch):
     """Review finding 4, batch path: the merge result is collected after
-    the account was set to 'none'. It is saved 'none' and the pending merge
-    is kept, so the merge runs once the account allows AI again."""
+    the account was set to 'none'. Nothing of it is saved (its cost is
+    recorded), as the synchronous run and the window build's collector
+    drop such a result, and the pending merge is kept, so the merge runs
+    once the account allows AI again."""
     u = _user()
     base = _prev_profile(u, JUN183, gen_type="iterative")
     base.created_at = datetime.utcnow() - timedelta(hours=1)
@@ -2833,8 +2839,8 @@ def test_183_batch_merge_collected_after_none_keeps_the_pending_merge(
                            datetime.utcnow() - timedelta(seconds=5))
 
     assert nxt is None
-    assert UserProfile.query.filter_by(merged_profile_id=own.id).one(
-        ).ai_usage == "none"
+    assert UserProfile.query.filter_by(merged_profile_id=own.id).count() == 0
+    assert APICostLog.query.filter_by(user_id=u.id).count() == 1
     assert User.query.get(u.id).profile_pending_merge_id == own.id
     u.default_ai_usage = "chat"
     db.session.commit()
@@ -4008,3 +4014,29 @@ def test_an_import_after_the_refusal_stop_still_builds_when_an_entry_followed(
     assert pb._seed_profile_batches() == 1            # the hourly pass
     assert len(submitted) == 1
     assert User.query.get(u.id).profile_import_quiet_from is None
+
+
+
+@pytest.mark.parametrize("kind", ["chunk", "integration"])
+def test_a_step_collected_after_none_is_not_saved(app, monkeypatch, kind):
+    """A chunk or an integration collected after the account was set to
+    'none': nothing of it is saved (no 'none' version), its cost is
+    recorded, and nothing more is built."""
+    u = _user()
+    base = _prev_profile(u, datetime(2026, 5, 1), gen_type="iterative")
+    u.default_ai_usage = "none"
+    db.session.commit()
+    before = UserProfile.query.filter_by(user_id=u.id).count()
+    item = {"custom_id": f"profile_{u.id}_{base.id}_{kind}", "user_id": u.id,
+            "kind": kind, "prev_profile_id": base.id,
+            "model_id": "test-model", "generation_type": "update",
+            "source_data_cutoff": "2026-06-01T00:00:00",
+            "prev_cumulative": 1000, "chunk_units": 90000, "chunk_num": 2}
+
+    nxt = pb._apply_result(u, item, {"content": "STEP", "input_tokens": 10,
+                                     "output_tokens": 5},
+                           datetime.utcnow() - timedelta(seconds=5))
+
+    assert nxt is None
+    assert UserProfile.query.filter_by(user_id=u.id).count() == before
+    assert APICostLog.query.filter_by(user_id=u.id).count() == 1

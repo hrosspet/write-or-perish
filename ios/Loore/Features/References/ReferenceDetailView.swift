@@ -191,7 +191,8 @@ struct ReferenceDetailView: View {
     /// the card has no empty row and no extra gap.
     static func showsBylineRow(_ item: ExternalItem, voiceMode: Bool) -> Bool {
         let parts = byline(item)
-        return parts.name != nil || parts.handle != nil || parts.date != nil || voiceMode
+        return parts.name != nil || parts.handle != nil || parts.date != nil
+            || (voiceMode && !textMissing(item))
     }
 
     @ViewBuilder
@@ -200,13 +201,16 @@ struct ReferenceDetailView: View {
             HStack(alignment: .center, spacing: 8) {
                 bylineText(item)
                 Spacer(minLength: 0)
-                SpeakerButton(target: .item(item.id), content: speakerContent(item),
-                              onTtsGenerated: { self.item?.hasTTS = true })
-                    // The 28 pt tap target stays; the layout takes back 5 pt above
-                    // and below so the line keeps its height, and the icon sits on
-                    // the card's content edge (its 7.5 pt of padding to the right).
-                    .padding(.vertical, -5)
-                    .padding(.trailing, -7.5)
+                // Nothing to listen to while the reference has no text.
+                if !Self.textMissing(item) {
+                    SpeakerButton(target: .item(item.id), content: speakerContent(item),
+                                  onTtsGenerated: { self.item?.hasTTS = true })
+                        // The 28 pt tap target stays; the layout takes back 5 pt above
+                        // and below so the line keeps its height, and the icon sits on
+                        // the card's content edge (its 7.5 pt of padding to the right).
+                        .padding(.vertical, -5)
+                        .padding(.trailing, -7.5)
+                }
             }
         }
     }
@@ -296,11 +300,37 @@ struct ReferenceDetailView: View {
         }
     }
 
+    @ViewBuilder
     private func text(_ item: ExternalItem) -> some View {
-        MarkdownView(markdown: item.bodyWithoutTitle, style: .referenceText)
-            .frame(maxWidth: Self.textMeasure, alignment: .leading)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("reference.body")
+        if Self.textMissing(item) {
+            // A link Save a link kept without its text (Loore could not
+            // read the page): the person can paste the text in.
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(SaveLinkCopy.textMissingNote(tweet: item.isTweet))
+                    .foregroundStyle(LooreColor.textMuted)
+                Button(SaveLinkCopy.pasteTheText) { editing = true }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(LooreColor.accent)
+                    .underline()
+                    .accessibilityIdentifier("reference.pasteText")
+            }
+            .font(LooreFont.sans(14.4, .light))
+            .padding(.vertical, 6)
+            .accessibilityIdentifier("reference.textMissing")
+        } else {
+            MarkdownView(markdown: item.bodyWithoutTitle, style: .referenceText)
+                .frame(maxWidth: Self.textMeasure, alignment: .leading)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("reference.body")
+        }
+    }
+
+    /// The reference holds no text (only its link), as its loaded text says
+    /// (a list row has none loaded: not missing); not a video, whose stored
+    /// text is its description behind a toggle.
+    static func textMissing(_ item: ExternalItem) -> Bool {
+        guard let content = item.content else { return false }
+        return item.youtubeVideo == nil && content.jsTrimmed.isEmpty
     }
 
     /// The verdict and the read toggle on the right, or at the left edge

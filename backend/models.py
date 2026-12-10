@@ -858,6 +858,45 @@ class ProfileBlockedRange(db.Model):
     lifted_at = db.Column(db.DateTime, nullable=True)
 
 
+class IntentionsRun(db.Model):
+    """One run that makes an account's intentions list (A.167): its
+    writing read in windows, then one merge with the person's own
+    versions of the list (utils/intentions_windows.py). Started by the
+    admin's "Infer intentions" on a user's row or by the letter screen's
+    step 5 (``letter_draft_id``). ``details`` holds the run's work as
+    ids, dates, counts, model ids and sentences, never text. Deleted with
+    the account (user_purge._USER_TABLES)."""
+    __tablename__ = "intentions_run"
+    __table_args__ = (
+        # One run under way per account, held by the database too: an
+        # admin's click and the letter screen at the same moment start one
+        # run, and the second start gets the run in flight.
+        db.Index("uq_intentions_run_running_user", "user_id", unique=True,
+                 postgresql_where=db.text("state = 'running'"),
+                 sqlite_where=db.text("state = 'running'")),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, index=True)
+    # The letter draft whose step 5 started the run; None for the admin's
+    # button. No foreign key: a deleted draft withdraws its run first.
+    letter_draft_id = db.Column(db.Integer, nullable=True, index=True)
+    # "running" | "done" | "failed" | "kept" (a list the person saved
+    # while the run was out is kept, the run's is not saved) |
+    # "cancelled".
+    state = db.Column(db.String(16), nullable=False, default="running",
+                      index=True)
+    details = db.Column(db.JSON, nullable=True)
+    started_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    finished_at = db.Column(db.DateTime, nullable=True)
+    # Set while batches of an ended run were cancelled and are still to be
+    # collected for their cost rows (``details["closing"]``), then
+    # deleted at the provider; the beat looks at these runs too.
+    closing_since = db.Column(db.DateTime, nullable=True, index=True)
+
+
 class Node(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     # FK columns are NOT auto-indexed in PostgreSQL. Every children lookup
@@ -2611,7 +2650,9 @@ class Poll(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     question = db.Column(db.Text, nullable=False)
     # Model that drafts answers (chosen at creation; frozen per poll so
-    # consent shown to early responders can't drift).
+    # consent shown to early responders can't drift), for a person whose
+    # own provider is its provider; anyone else's draft runs on their own
+    # model, or is not made (llm_nodes.poll_draft_model).
     model_id = db.Column(db.String(64), nullable=True)
     # What the draft may read: 'derived' = profile + recent summary +
     # intentions; 'recent_window' = the most recent raw writing that fits

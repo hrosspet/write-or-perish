@@ -14,6 +14,17 @@ Drafts ride the provider Batch API (~50% cheaper; they're async anyway):
 every minute) saves finished drafts. Costs are attributed to the polls
 SYSTEM account with request_ref="poll:<id>" — never to the answering
 user. Drafts stay PRIVATE until the user separately opts in to send.
+
+A draft runs on the person's own provider, or is not made
+(llm_nodes.poll_draft_model; Peter, 2026-12-10): the poll's model only
+for a person on its provider, else the person's own model; never another
+provider's. The account is read again before its material is read, before
+the request goes out and when the result is collected
+(``_account_refuses``): a result is not saved when the account is gone,
+deleted or on hold, its writing was deleted since it was read, its AI
+usage is None, or its provider is no longer the one the request went to.
+Such an answer, and one with no model to draft on, ends as 'draft_failed'
+(the person can write it, or ask again).
 """
 import logging
 from datetime import datetime
@@ -38,6 +49,9 @@ from backend.utils.tokens import approximate_token_count
 logger = logging.getLogger(__name__)
 
 MAX_DRAFT_TOKENS = 1000
+# The providers llm_batch.batch_submit sends a batch to. A model of any
+# other provider gets no draft.
+BATCH_PROVIDERS = ("anthropic", "openai")
 # Headroom for the system prompt, question and formatting when filling
 # the context window with user data.
 WINDOW_OVERHEAD_TOKENS = 2000
@@ -104,9 +118,40 @@ def _recent_window_context(user, model_cfg):
     return "## The user's recent writing\n\n" + export
 
 
-def _build_request(resp):
-    """Build the batch request dict for one PollResponse, or None when
-    there's no context to draft from."""
+def draft_model_for(poll, user):
+    """The model this poll's draft for *user* runs on, or None: no draft
+    (llm_nodes.poll_draft_model, the person's own provider only)."""
+    from backend.utils.llm_nodes import poll_draft_model
+    return poll_draft_model(poll.model_id, user)
+
+
+def _account_refuses(user, read_at, provider):
+    """Why a draft that read the account's material at ``read_at`` for
+    ``provider`` may not be sent, or its result saved, now; None when it
+    may. The account as the database holds it now, as the other jobs that
+    read a person's writing check it (profile_windows.reading_refused: the
+    account gone, deleted or on hold, a "Delete all my content" requested
+    since ``read_at``, AI usage None), and the provider of its chat model
+    (profile_windows.provider_now) must still be ``provider``: a person's
+    material goes only to the provider they chose."""
+    from backend.tasks import profile_windows
+    if user is None:
+        return "the account is gone"
+    row = profile_windows._account_now(user.id)
+    why = profile_windows.reading_refused(user, read_at, row=row)
+    if why is None:
+        now = profile_windows.provider_now(user, row=row)
+        if now != provider:
+            why = f"the account's provider is now {now}, not {provider}"
+    return why
+
+
+def _build_request(resp, read_at=None):
+    """Build the batch request dict for one PollResponse, or None when no
+    draft is made: no context to draft from, no model of the person's own
+    provider (``draft_model_for``), or the account refuses
+    (``_account_refuses``, read before its material is). ``read_at``:
+    when the material is read, taken by the caller before this call."""
     poll = resp.poll
     user = resp.user
     if not account_allows_ai(user):
@@ -115,10 +160,26 @@ def _build_request(resp):
         logger.info("Poll draft for response %s skipped: user opted out "
                     "of AI usage", resp.id)
         return None
-    model_id = poll.model_id or flask_app.config.get("DEFAULT_LLM_MODEL")
+    model_id = draft_model_for(poll, user)
+    if model_id is None:
+        # Never the poll's model or another provider's in its place.
+        logger.warning(
+            "Poll draft for response %s not made: no model of the "
+            "person's own provider for it (poll model %s)", resp.id,
+            poll.model_id)
+        return None
     model_cfg = flask_app.config["SUPPORTED_MODELS"].get(model_id)
     if model_cfg is None:
         raise ValueError(f"Unsupported model: {model_id}")
+    if model_cfg["provider"] not in BATCH_PROVIDERS:
+        logger.warning("Poll draft for response %s not made: no Batch API "
+                       "path for provider %s", resp.id, model_cfg["provider"])
+        return None
+    why = _account_refuses(user, read_at or datetime.utcnow(),
+                           model_cfg["provider"])
+    if why is not None:
+        logger.info("Poll draft for response %s not made: %s", resp.id, why)
+        return None
 
     if poll.data_source == "recent_window":
         context = _recent_window_context(user, model_cfg)
@@ -185,16 +246,33 @@ def _submit_poll_draft(response_id, task_id=None):
                     response_id)
         return
     try:
-        request = _build_request(resp)
+        # Before the person's material is read: a "Delete all my content"
+        # requested after it drops the draft (#590).
+        read_at = datetime.utcnow()
+        request = _build_request(resp, read_at)
         if request is None:
-            # Nothing to draft from — fail soft so the UI offers manual.
+            # No draft — fail soft so the UI offers manual.
+            _fail_response(resp)
+            return
+        provider = request.pop("provider")
+        # The account read again after its material was read, just before
+        # the request goes out.
+        why = _account_refuses(resp.user, read_at, provider)
+        if why is not None:
+            logger.info("Poll draft for response %s not sent: %s",
+                        resp.id, why)
             _fail_response(resp)
             return
 
         keys = apply_batch_key_override(
             get_api_keys_for_usage(flask_app.config, "chat"),
             flask_app.config)
-        provider = request.pop("provider")
+        if not keys.get(provider):
+            # No other provider's key or model in its place.
+            logger.warning("Poll draft for response %s not sent: no %s "
+                           "key", resp.id, provider)
+            _fail_response(resp)
+            return
         batch_ids = batch_submit({provider: [request]}, keys, "poll")
         if not batch_ids:
             raise RuntimeError("batch_submit returned no batch ids")
@@ -207,6 +285,9 @@ def _submit_poll_draft(response_id, task_id=None):
                     "response_id": resp.id,
                     "poll_id": resp.poll_id,
                     "model_id": request["model_id"],
+                    # Checked when the result is collected.
+                    "provider": provider,
+                    "read_at": read_at.isoformat(),
                 }],
             ))
             # Deleted at Anthropic once the job is no longer pending
@@ -230,10 +311,25 @@ def submit_poll_draft(self, response_id: int):
         _submit_poll_draft(response_id, task_id=self.request.id)
 
 
-def _save_draft_result(item, result):
+def _item_provider(item, provider=None):
+    """The provider the item's request went to: the job's (``provider``,
+    from its provider_key), else the item's own record, else its model's
+    (llm_nodes.saved_model_provider)."""
+    if provider:
+        return provider
+    if item.get("provider"):
+        return item["provider"]
+    from backend.utils.llm_nodes import saved_model_provider
+    return saved_model_provider(item.get("model_id"))
+
+
+def _save_draft_result(item, result, provider=None):
     """Save one collected batch result to its PollResponse and log the
-    cost to the polls system account."""
-    from backend.utils.hidden_rows import including_hidden_rows
+    cost to the polls system account. ``provider``: where the request
+    went (the job's provider_key); a result is saved only while the
+    account allows it and its provider is still that one
+    (``_account_refuses``)."""
+    from backend.utils.hidden_rows import including_hidden_rows, item_read_at
     from backend.utils.system_accounts import get_poll_system_user
 
     # The provider billed every result it returned, also one whose answer
@@ -264,6 +360,16 @@ def _save_draft_result(item, result):
                     item["response_id"],
                     resp.status if resp else "gone")
         return
+    # The account read again: its AI usage, deletion and provider may have
+    # changed while the batch ran. A result for an account that refuses
+    # now is not saved; the answer can be written, or asked for again.
+    why = _account_refuses(resp.user, item_read_at(item),
+                           _item_provider(item, provider))
+    if why is not None:
+        logger.info("Draft result for response %s dropped: %s", resp.id,
+                    why)
+        _fail_response(resp)
+        return
 
     refused = is_refused(result)
     if refused or is_empty_truncated(result):
@@ -284,9 +390,23 @@ def _save_draft_result(item, result):
                 resp.id, item["poll_id"])
 
 
+def _drop_cancelled_draft(item):
+    """A draft whose batch Loore cancelled before it ran (the answer was
+    hidden by "Delete all my content", user_purge.cancel_job_once): not
+    billed and no failure of the provider's. The answer, hidden or not,
+    is marked draft_failed, so a restore finds it where the user can write
+    it or ask for a draft again."""
+    from backend.utils.hidden_rows import including_hidden_rows
+    with including_hidden_rows():
+        _fail_response(PollResponse.query.get(item["response_id"]))
+    logger.info("Poll draft item %s never ran: the batch was cancelled by "
+                "Loore", item["custom_id"])
+
+
 def _collect_poll_draft_batches():
     """Core of collect (plain function so tests can call it without the
     Celery machinery)."""
+    from backend.utils.user_purge import CANCEL_MARK, cancel_requested
     jobs = PollDraftBatchJob.query.filter_by(status="pending").all()
     if not jobs:
         return
@@ -296,9 +416,13 @@ def _collect_poll_draft_batches():
         flask_app.config)
 
     for job in jobs:
+        # A batch Loore asked to cancel ends with requests that never ran:
+        # expected, so not logged as an error.
+        ours = ({"cancelled": {job.batch_id}} if cancel_requested(job)
+                else {})
         try:
             results, still_pending, _ = batch_check_and_collect(
-                {job.provider_key: job.batch_id}, keys)
+                {job.provider_key: job.batch_id}, keys, **ours)
         except Exception:
             logger.exception("Collect failed for poll batch %s",
                              job.batch_id)
@@ -320,7 +444,15 @@ def _collect_poll_draft_batches():
                     blocked[item["custom_id"]], item.get("model_id"),
                     "poll draft batch")
             if result:
-                _save_draft_result(item, result)
+                _save_draft_result(
+                    item, result,
+                    provider=job.provider_key.partition(":")[0])
+            elif item.get(CANCEL_MARK):
+                # Loore cancelled the batch before the draft ran: "Delete
+                # all my content" hid the answer. As for a result dropped
+                # for that reason (_save_draft_result), a restore finds the
+                # answer where the user can write it or ask again.
+                _drop_cancelled_draft(item)
             else:
                 logger.warning(
                     "Poll draft item %s missing from batch %s",

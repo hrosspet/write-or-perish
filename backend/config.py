@@ -55,7 +55,13 @@ class Config:
     # Postgres's own DETAIL line can still quote the row: see
     # backend/utils/error_privacy.py for how that is kept out of
     # responses, logs and Sentry.
-    SQLALCHEMY_ENGINE_OPTIONS = {"hide_parameters": True}
+    #
+    # pool_pre_ping: a connection kept open is tested before it is used
+    # again, and replaced when the database no longer answers on it. A
+    # restart of the database closes every open connection; without the
+    # test, each web and worker process failed its next request or task
+    # once (the first query raised OperationalError) before reconnecting.
+    SQLALCHEMY_ENGINE_OPTIONS = {"hide_parameters": True, "pool_pre_ping": True}
 
     # Twitter OAuth configuration
     TWITTER_API_KEY = os.environ.get("TWITTER_API_KEY")
@@ -199,8 +205,9 @@ class Config:
         "DISK_ALERT_ENABLED", "false").lower() in ("1", "true", "yes")
     DISK_ALERT_PERCENT = float_from_env("DISK_ALERT_PERCENT", 90.0)
 
-    # The daily check of the server's locked Python packages against the
-    # OSV advisory database (backend/utils/dependency_check.py): emails
+    # The daily check of the server's locked Python packages and the web
+    # app's locked packages against the OSV advisory database
+    # (backend/utils/dependency_check.py): emails
     # SPEND_ALERT_EMAIL when the findings change, and once a week while
     # any remain. On by default, but it works only on the production
     # deployment (FRONTEND_URL), so local development, the tests and
@@ -597,6 +604,88 @@ class Config:
     STREAMING_VOICE_TTS = os.environ.get(
         "STREAMING_VOICE_TTS", "false").lower() in ("1", "true", "yes")
 
+    # --- Which engine makes speech (#848) ---
+    # OpenAI shuts off gpt-4o-mini-tts, and every model of
+    # /v1/audio/speech, on 2027-01-06. TTS_ENGINE picks what makes all of
+    # Loore's speech (replies, profiles, saved references, the streamed
+    # voice reply, the announcement and refusal clips):
+    #   speech   - /v1/audio/speech with gpt-4o-mini-tts, voice alloy
+    #              (tasks/tts.py TTS_MODEL / TTS_VOICE): what ran until now
+    #   realtime - the Realtime API with TTS_REALTIME_MODEL and
+    #              TTS_REALTIME_VOICE, each reading checked
+    #              (utils/realtime_speech.py)
+    # The default stays "speech" until the owner switches production by
+    # this setting (docs/RUNBOOKS.md). Speech is OpenAI's for everyone
+    # with either engine. Checked at boot (validate_tts_settings).
+    TTS_ENGINE = (os.environ.get("TTS_ENGINE") or "speech").strip().lower()
+    TTS_REALTIME_MODEL = (os.environ.get("TTS_REALTIME_MODEL")
+                          or "gpt-realtime-2.1-mini").strip()
+    # One of utils/realtime_speech.REALTIME_VOICES.
+    TTS_REALTIME_VOICE = (os.environ.get("TTS_REALTIME_VOICE")
+                          or "alloy").strip().lower()
+    # INTRODUCED HEURISTICS (#848), the realtime engine's checks of each
+    # reading (utils/realtime_speech.py), set on 139 readings by
+    # gpt-realtime-2.1-mini on 2026-12-09, the same readings they were
+    # then measured on. The defaults equal utils/realtime_speech
+    # .CheckSettings' (a test keeps them so).
+    # - A part is made again when a check fails, at most this many more
+    #   times; then it fails as a failed speech call does.
+    TTS_READ_CHECK_RETRIES = int(float_from_env("TTS_READ_CHECK_RETRIES", 2))
+    # - Own transcript against the text: difflib ratio of the words at
+    #   least this (correct readings: 0.968 or more), and no run of this
+    #   many words added, left out or replaced (correct readings: 3 at
+    #   most). It cannot see words left out of the audio alone: the
+    #   model's transcript then still has them.
+    TTS_READ_CHECK_MIN_RATIO = float_from_env("TTS_READ_CHECK_MIN_RATIO", 0.9)
+    TTS_READ_CHECK_MAX_RUN = int(float_from_env("TTS_READ_CHECK_MAX_RUN", 6))
+    # - Duration: expected seconds = (speakable characters + 4 per digit)
+    #   x 0.0665 (the median of 99 reply-shaped texts; they ranged
+    #   0.0549-0.0873). A reading shorter than 0.6 x expected, or longer
+    #   than the larger of 1.8 x expected and expected + 8 s (short texts
+    #   and counted lists are read slowly), is made again; a reading
+    #   that runs past that is stopped while it arrives.
+    TTS_READ_CHECK_SECS_PER_CHAR = float_from_env(
+        "TTS_READ_CHECK_SECS_PER_CHAR", 0.0665)
+    TTS_READ_CHECK_MIN_FRACTION = float_from_env(
+        "TTS_READ_CHECK_MIN_FRACTION", 0.6)
+    TTS_READ_CHECK_MAX_MULTIPLE = float_from_env(
+        "TTS_READ_CHECK_MAX_MULTIPLE", 1.8)
+    TTS_READ_CHECK_FLOOR_SECS = float_from_env(
+        "TTS_READ_CHECK_FLOOR_SECS", 8.0)
+    # - Silence (100 ms windows at RMS 1,000 or less): quiet of 2.5 s or
+    #   more before the end of a reading (correct readings: 1.9 s at
+    #   most; words dropped in the middle: 3.2-3.9 s), or of 5 s or more
+    #   anywhere (audio that went silent for the rest: 15.6-26.1 s).
+    TTS_READ_CHECK_MAX_INNER_QUIET_SECS = float_from_env(
+        "TTS_READ_CHECK_MAX_INNER_QUIET_SECS", 2.5)
+    TTS_READ_CHECK_MAX_QUIET_SECS = float_from_env(
+        "TTS_READ_CHECK_MAX_QUIET_SECS", 5.0)
+    # - Edge check: the first and the last 6 s of each reading are
+    #   transcribed (the transcription model the app uses, about $0.0012
+    #   a part) and the first 8 words heard compared with the text's
+    #   first words (the last 8 with its last): more than 2 words heard
+    #   before the text begins (or after it ends), or fewer than 50 % of
+    #   the heard words found in the text, and the part is made again.
+    #   A reading that ends in 2.5 s or more of quiet also fails when the
+    #   end clip did not hear more than 1 of the text's last words (the
+    #   model dropped them; without the quiet the transcriber's own habit
+    #   of leaving out final words would reject good readings).
+    #   Texts under 4 words are not edge-checked. "false" turns it off.
+    TTS_READ_CHECK_EDGE = _on_unless_off("TTS_READ_CHECK_EDGE")
+    TTS_READ_CHECK_EDGE_SECS = float_from_env("TTS_READ_CHECK_EDGE_SECS", 6.0)
+    TTS_READ_CHECK_EDGE_WORDS = int(float_from_env(
+        "TTS_READ_CHECK_EDGE_WORDS", 8))
+    TTS_READ_CHECK_EDGE_MAX_EXTRA = int(float_from_env(
+        "TTS_READ_CHECK_EDGE_MAX_EXTRA", 2))
+    TTS_READ_CHECK_EDGE_MIN_MATCH = float_from_env(
+        "TTS_READ_CHECK_EDGE_MIN_MATCH", 0.5)
+    TTS_READ_CHECK_EDGE_MIN_WORDS = int(float_from_env(
+        "TTS_READ_CHECK_EDGE_MIN_WORDS", 4))
+    TTS_READ_CHECK_EDGE_TAIL_QUIET_SECS = float_from_env(
+        "TTS_READ_CHECK_EDGE_TAIL_QUIET_SECS", 2.5)
+    TTS_READ_CHECK_EDGE_TAIL_MAX_SKIPPED = int(float_from_env(
+        "TTS_READ_CHECK_EDGE_TAIL_MAX_SKIPPED", 1))
+
     # --- Voice reply waits for its cache pre-warm (#187) ---
     # A voice reply that had an Anthropic cache pre-warm sent for it waits
     # until the pre-warm reports that it finished, at most this many
@@ -641,6 +730,12 @@ class Config:
     # tweets"). Unset or off, nothing reads the storage and nothing loads.
     PREFILL_BUNDLE_LOCATION = (
         os.environ.get("PREFILL_BUNDLE_LOCATION") or "").strip()
+    # PREFILL_BUNDLE_KEY_B64: a read-only key of the server's own for that
+    # bucket, the base64 of a service-account key file on one line
+    # (staging). Unset, a bucket is read with the machine's default
+    # credentials. A secret: never logged; errors name the setting only.
+    PREFILL_BUNDLE_KEY_B64 = (
+        os.environ.get("PREFILL_BUNDLE_KEY_B64") or "").strip() or None
     PREFILL_BUNDLES_ENABLED = (
         os.environ.get("PREFILL_BUNDLES_ENABLED") or "false"
     ).lower() in ("1", "true", "yes")
@@ -1193,6 +1288,32 @@ class Config:
     AUDIO_PRICING = {
         "gpt-4o-mini-tts": {"price_per_minute_usd": 0.015},
         "gpt-4o-transcribe": {"price_per_minute_usd": 0.006},
+    }
+
+    # Speech by the Realtime API (#848, TTS_ENGINE=realtime), per 1M
+    # tokens, from the model pages and the pricing page (2026-12-09).
+    # These calls report their tokens (response.done's usage), so each
+    # reading's cost is counted from them (utils/cost.py,
+    # calculate_realtime_speech_cost_microdollars), not per minute. About
+    # $0.025 per minute of audio on gpt-realtime-2.1-mini, measured.
+    # TTS_REALTIME_MODEL must have a row here (checked at boot).
+    REALTIME_SPEECH_PRICING = {
+        "gpt-realtime-2.1-mini": {
+            "text_input_per_mtok": 0.60,
+            "cached_text_input_per_mtok": 0.06,
+            "audio_input_per_mtok": 10.00,
+            "cached_audio_input_per_mtok": 0.30,
+            "text_output_per_mtok": 2.40,
+            "audio_output_per_mtok": 20.00,
+        },
+        "gpt-realtime-2.1": {
+            "text_input_per_mtok": 4.00,
+            "cached_text_input_per_mtok": 0.40,
+            "audio_input_per_mtok": 32.00,
+            "cached_audio_input_per_mtok": 0.40,
+            "text_output_per_mtok": 24.00,
+            "audio_output_per_mtok": 64.00,
+        },
     }
 
     # --- X (Twitter) API for bookmark sync (#155 / Download) ---

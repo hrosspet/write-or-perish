@@ -314,16 +314,20 @@ EXPECTED_OTHER_RULES = {
     # Sign out everywhere (A.153): open to every account, as Logout.
     ("POST", "/auth/sign-out-everywhere"),
     ("GET", "/landing"), ("GET", "/login"), ("GET", "/node/<int:node_id>"),
+    # A letter's page, its head for messengers (first letters): the web
+    # app's page, no account needed.
+    ("GET", "/invitation/<code>"),
     ("GET", "/ready"), ("GET", "/sitemap.xml"),
     ("GET", "/static/<path:filename>"), ("GET", "/vision"),
     ("GET", "/why-loore"),
 }
 
 # Routes that take a personal API token (utils/api_tokens) as well as the
-# session: the clipper's.
+# session: the clipper's, and Save a link (for the iPhone's share sheet).
 EXPECTED_TOKEN_ROUTES = {
     ("POST", "/api/external/clip"),
     ("GET", "/api/external/clip/status"),
+    ("POST", "/api/external/save-link"),
 }
 
 

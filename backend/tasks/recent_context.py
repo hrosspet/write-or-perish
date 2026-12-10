@@ -413,10 +413,37 @@ def _users_in_pending_batches():
     return {item["user_id"] for job in pending for item in job.items}
 
 
+def _account_refuses(user_id, read_at, provider):
+    """Why a request that read the account's writing at ``read_at`` for
+    ``provider`` may not be counted or sent now, or None. The account is
+    read from the database again (the pass's User object was loaded when
+    the pass began, minutes earlier in a large pass), as the profile build
+    reads it before each step: its writing must still be readable from
+    ``read_at`` (profile_windows.reading_refused: the account not gone,
+    deleted or on hold, no "Delete all my content" requested since, AI
+    usage not None), and its chat model's provider must still be
+    ``provider`` (a user's model is theirs)."""
+    from backend.tasks import profile_windows
+    user = db.session.get(User, user_id)
+    if user is None:
+        return "the account is gone"
+    row = profile_windows._account_now(user_id)
+    why = profile_windows.reading_refused(user, read_at, row=row)
+    if why is None:
+        now = profile_windows.provider_now(user, row=row)
+        if now != provider:
+            why = f"the account's provider is now {now}"
+    return why
+
+
 def _build_batch_request(user, profile, data_cutoff):
     """The batch request for one due user: the same checks, model, prompt
     and data window as the direct path. Returns {"provider", "request",
-    "meta"}, or None when nothing is to be generated."""
+    "meta", "node_ids"}, or None when nothing is to be generated. The
+    account is read again after each read of its writing, before the token
+    count that follows it (``_account_refuses``). ``node_ids``: the rows
+    the request read, in memory only, for the check before submission
+    (``_still_sendable``)."""
     read_at = datetime.utcnow()
     prep = _prepare_recent_context(
         user, profile.id if profile else None, data_cutoff)
@@ -432,10 +459,25 @@ def _build_batch_request(user, profile, data_cutoff):
     max_tokens = min(cfg.get("max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS),
                      DEFAULT_MAX_OUTPUT_TOKENS)
 
+    def refused(export):
+        # Before each token count (the writing goes to the provider): the
+        # account, then the entries this export read (``_entries_changed``).
+        why = _account_refuses(user.id, read_at, cfg["provider"])
+        if why is None and _entries_changed(user.id, export, read_at):
+            why = "an entry it read changed after it was read"
+        if why is not None:
+            logger.info("Recent context for user %s not built: %s; the "
+                        "account stays due", user.id, why)
+        return why is not None
+
+    if refused(prep["export"]):
+        return None
+
     def build(budget):
         export = _build_recent_export(user, data_cutoff, max_tokens=budget)
-        return (_messages_for(prep, export["content"]), export) \
-            if export else None
+        if not export or refused(export):
+            return None
+        return _messages_for(prep, export["content"]), export
 
     # A batch request gets no prompt-too-long retry: an oversize prompt
     # comes back as a failed item hours later. So the window is sized
@@ -479,13 +521,56 @@ def _build_batch_request(user, profile, data_cutoff):
             # it drops the summary (#590).
             "read_at": read_at.isoformat(),
         },
+        "node_ids": _rows_read(export),
     }
+
+
+def _entries_changed(user_id, export, read_at):
+    """Whether an entry the export put into its text (profile_windows
+    .rows_read: quoted entries included) changed since ``read_at`` so that
+    it may no longer be read (profile_windows.changed_windows: marked AI
+    usage None, deleted or made private since; ids and dates only)."""
+    from backend.tasks import profile_windows
+    return profile_windows.changed_windows(
+        user_id, [(_rows_read(export), read_at)])[0]
+
+
+def _rows_read(export):
+    from backend.tasks import profile_windows
+    return profile_windows.rows_read(export)
+
+
+def _still_sendable(built):
+    """The built requests that may still go out, each account read again
+    just before the submission: a request waits while the pass builds the
+    others' (their exports and token counts), minutes in a large pass. Its
+    account must still allow it (``_account_refuses``, from the time the
+    request read the writing), and no row it read may have changed so that
+    it may no longer be read (profile_windows.changed_windows: marked AI
+    usage None, deleted or made private since; one query per request). A
+    request that fails either is not submitted; nothing is in flight or
+    saved for its account, which stays due for a later pass."""
+    keep = []
+    for b in built:
+        meta = b["meta"]
+        read_at = item_read_at(meta)
+        why = _account_refuses(meta["user_id"], read_at, b["provider"])
+        if why is None and _entries_changed(
+                meta["user_id"], {"node_ids": b.get("node_ids")}, read_at):
+            why = "an entry it read changed after it was read"
+        if why is None:
+            keep.append(b)
+            continue
+        logger.info("Recent context for user %s not submitted: %s; the "
+                    "account stays due", meta["user_id"], why)
+    return keep
 
 
 def _submit_batch(built):
     """Submit the built requests, one batch per provider (and OpenAI
-    model), and persist a job per batch. Returns the number of users put
-    in flight."""
+    model), and persist a job per batch. Each account is read again first
+    (``_still_sendable``). Returns the number of users put in flight."""
+    built = _still_sendable(built) if built else built
     if not built:
         return 0
     requests_by_provider = {}
@@ -596,7 +681,9 @@ def _apply_item(item, result, batch_id, blocked_code=None, read_at=None):
     (the provider's content-policy filter, ``blocked_code``) or skipped;
     billed is whether its cost row was written. Only billed failures can
     stop a user until a new version, and a block stops them for good
-    (utils/refusal_backoff.py)."""
+    (utils/refusal_backoff.py). An item of a batch Loore asked to cancel
+    (user_purge.CANCEL_MARK) that has no result never ran: skipped."""
+    from backend.utils.user_purge import CANCEL_MARK
     user_id = item["user_id"]
     if blocked_code:
         # Final (Peter, 2026-11-04): the block's cost row stops this
@@ -606,6 +693,15 @@ def _apply_item(item, result, batch_id, blocked_code=None, read_at=None):
             user_id, "recent_context", item.get("model_id"), blocked_code,
             "recent context batch")
         return "blocked", False
+    if result is None and item.get(CANCEL_MARK):
+        # Loore asked the provider to cancel the batch before the item ran
+        # (user_purge.cancel_job_once: its account's writing could no
+        # longer be read): not billed, and no failure of the provider's,
+        # so it counts for no backoff.
+        logger.info("Recent-context item %s of batch %s never ran: the "
+                    "batch was cancelled by Loore", item["custom_id"],
+                    batch_id)
+        return "skipped", False
     if result is None:
         # Errored, expired or missing at the provider: not billed.
         logger.warning(
@@ -722,6 +818,7 @@ def _report_unsaved(items):
 def _collect_recent_context_batches():
     """Core of the collector (plain function so tests can call it without
     the Celery machinery)."""
+    from backend.utils.user_purge import cancel_requested
     jobs = RecentContextBatchJob.query.filter_by(status="pending").all()
     if not jobs:
         return {"collected": 0, "abandoned": 0}
@@ -731,9 +828,13 @@ def _collect_recent_context_batches():
     collected = abandoned = 0
     ended = []
     for job in jobs:
+        # A batch Loore asked to cancel ends with requests that never ran:
+        # expected, so not logged as an error.
+        ours = ({"cancelled": {job.batch_id}} if cancel_requested(job)
+                else {})
         try:
             results, still_pending, _ = batch_check_and_collect(
-                {job.provider_key: job.batch_id}, keys)
+                {job.provider_key: job.batch_id}, keys, **ours)
         except Exception as e:
             # A warning, not an error: this runs every minute, and a batch
             # that stays unreadable is reported once, when it is abandoned.

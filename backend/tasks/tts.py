@@ -131,12 +131,25 @@ def _node_spoken_text(content, tool_calls_meta=None):
 # from per-chunk durations) stay exact.
 CHAPTER_END_SILENCE_MS = 900
 
+# The Speech API engine's model and voice (TTS_ENGINE "speech", the
+# default until production is switched; #848). The realtime engine's are
+# settings: TTS_REALTIME_MODEL, TTS_REALTIME_VOICE.
 TTS_MODEL = "gpt-4o-mini-tts"
 TTS_VOICE = "alloy"
 
 # OpenAI's TTS MP3 is 128 kbps CBR: bytes received = seconds of audio
-# received (measured on prod and local chunk files).
+# received (measured on prod and local chunk files). The realtime
+# engine's PCM is encoded at the same rate, so every MP3 Loore stores
+# keeps 16,000 bytes a second.
 TTS_MP3_BYTES_PER_SEC = 16000
+TTS_MP3_BITRATE = "128k"
+
+# The realtime engine's WebSocket must open within this (the Speech API
+# call's connect timeout is 5 s; a WebSocket adds its handshake, measured
+# 0.5-2.0 s on 2026-12-09).
+TTS_REALTIME_CONNECT_SECS = 10.0
+# The edge check's transcription of one clip of a few seconds.
+TTS_CHECK_TRANSCRIBE_SECS = 15.0
 
 # A call still streaming at this point has hit OpenAI's cutoff: since
 # 2026-09-27 slow calls end at 300 s with HTTP 200 and the audio cut
@@ -323,21 +336,240 @@ def log_tts_cost(user_id, seconds, request_type="tts"):
     db.session.commit()
 
 
+def speech_settings(config=None):
+    """(engine, model, voice) of the speech made now (TTS_ENGINE, #848)."""
+    config = current_app.config if config is None else config
+    if (config.get("TTS_ENGINE") or "speech") == "realtime":
+        return ("realtime", config.get("TTS_REALTIME_MODEL"),
+                config.get("TTS_REALTIME_VOICE"))
+    return "speech", TTS_MODEL, TTS_VOICE
+
+
 def tts_chunk_digest(text, section_end):
     """What a chunk's audio is made from, as an HMAC-SHA256 keyed with the
-    app's SECRET_KEY: the text, the model, the voice and whether the
-    chapter-end pause is appended. An equal digest means the same request,
-    so a retry may keep that chunk's audio (#526). Keyed, so the stored
-    value does not stand for the text by itself (as the PDF import's
-    duplicate key, #529). None when no secret is set: nothing is kept."""
+    app's SECRET_KEY: the text, the engine, the model, the voice and
+    whether the chapter-end pause is appended. An equal digest means the
+    same request, so a retry may keep that chunk's audio (#526). Keyed, so
+    the stored value does not stand for the text by itself (as the PDF
+    import's duplicate key, #529). None when no secret is set: nothing is
+    kept.
+
+    The Speech API engine's digest is the one made before there were two
+    engines (no engine name in it), so the chunks of a run that stopped
+    before #848 are still kept by its retry. A run retried after the
+    engine changed makes all of its parts again with the new engine: one
+    audio never mixes two voices (#848)."""
     secret = current_app.config.get("SECRET_KEY")
     if not secret:
         return None
     if isinstance(secret, str):
         secret = secret.encode("utf-8")
-    msg = "\x00".join(["tts-chunk", TTS_MODEL, TTS_VOICE,
-                       "chapter-end" if section_end else "", text])
+    engine, model, voice = speech_settings()
+    fields = (["tts-chunk", model, voice] if engine == "speech"
+              else ["tts-chunk", engine, model, voice])
+    msg = "\x00".join(fields + ["chapter-end" if section_end else "", text])
     return hmac.new(secret, msg.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+# ── The two speech engines (#848) ──────────────────────────────────────
+# Each makes one part's MP3 at a time and records what it cost: the
+# Speech API's by the minute of audio (log_tts_cost), the realtime
+# engine's from the tokens each reading reported, every reading counted,
+# also the ones made again after a check. Callers open one engine per
+# job (open_speech_engine), call synthesize() for each part and close()
+# at the end.
+
+class SpeechAPIEngine:
+    """Today's engine: /v1/audio/speech with TTS_MODEL and TTS_VOICE
+    (synthesize_to_file), billed per minute. With no *cost_user_id* no
+    cost row is written (the benchmark script)."""
+
+    name = "speech"
+
+    def __init__(self, api_key, cost_user_id=None, request_type="tts"):
+        self.model, self.voice = TTS_MODEL, TTS_VOICE
+        self._client = OpenAI(api_key=api_key)
+        self._user_id = cost_user_id
+        self._request_type = request_type
+
+    def synthesize(self, text, path, section_end=False, mark=None):
+        segment = synthesize_to_file(self._client, text, path,
+                                     section_end=section_end, mark=mark)
+        if self._user_id is not None:
+            log_tts_cost(self._user_id, len(segment) / 1000.0,
+                         self._request_type)
+        return segment
+
+    def close(self):
+        pass
+
+
+def realtime_check_settings(config):
+    """The realtime engine's check thresholds from the config
+    (TTS_READ_CHECK_*, config.py)."""
+    from backend.utils.realtime_speech import CheckSettings
+    d = CheckSettings()
+
+    def get(name, default):
+        value = config.get(name)
+        return default if value is None else value
+
+    return CheckSettings(
+        transcript_min_ratio=get("TTS_READ_CHECK_MIN_RATIO",
+                                 d.transcript_min_ratio),
+        transcript_max_run=get("TTS_READ_CHECK_MAX_RUN", d.transcript_max_run),
+        secs_per_char=get("TTS_READ_CHECK_SECS_PER_CHAR", d.secs_per_char),
+        min_fraction=get("TTS_READ_CHECK_MIN_FRACTION", d.min_fraction),
+        max_multiple=get("TTS_READ_CHECK_MAX_MULTIPLE", d.max_multiple),
+        floor_secs=get("TTS_READ_CHECK_FLOOR_SECS", d.floor_secs),
+        max_quiet_secs=get("TTS_READ_CHECK_MAX_QUIET_SECS", d.max_quiet_secs),
+        max_inner_quiet_secs=get("TTS_READ_CHECK_MAX_INNER_QUIET_SECS",
+                                 d.max_inner_quiet_secs),
+        edge_tail_quiet_secs=get("TTS_READ_CHECK_EDGE_TAIL_QUIET_SECS",
+                                 d.edge_tail_quiet_secs),
+        edge_tail_max_skipped=get("TTS_READ_CHECK_EDGE_TAIL_MAX_SKIPPED",
+                                  d.edge_tail_max_skipped),
+        edge=bool(get("TTS_READ_CHECK_EDGE", d.edge)),
+        edge_secs=get("TTS_READ_CHECK_EDGE_SECS", d.edge_secs),
+        edge_words=get("TTS_READ_CHECK_EDGE_WORDS", d.edge_words),
+        edge_max_extra=get("TTS_READ_CHECK_EDGE_MAX_EXTRA", d.edge_max_extra),
+        edge_min_match=get("TTS_READ_CHECK_EDGE_MIN_MATCH", d.edge_min_match),
+        edge_min_words=get("TTS_READ_CHECK_EDGE_MIN_WORDS", d.edge_min_words),
+    )
+
+
+def _report_rejected_reading(message):
+    """A rejected reading goes to Sentry as a count (no text): it tells
+    how often the model leaves the text."""
+    sentry_sdk.capture_message(message, level="warning")
+
+
+class RealtimeSpeechEngine:
+    """Speech by the Realtime API (TTS_REALTIME_MODEL, TTS_REALTIME_VOICE):
+    one WebSocket per job, each part read and checked
+    (utils/realtime_speech.RealtimeSpeaker), the PCM encoded to MP3 at
+    128 kbps. A part that fails every attempt raises TTSCallFailed, as a
+    failed Speech API call does, so the job fails the same way (#504's
+    error sound, #519's message).
+
+    Every reading is recorded as paid from the tokens it reported (or an
+    estimate when it never finished), and each edge check's transcription
+    by its seconds; rows of readings that were not kept carry request_ref
+    "speech:rejected". With no *cost_user_id* the costs are only kept in
+    ``costs`` (the benchmark script)."""
+
+    name = "realtime"
+
+    def __init__(self, api_key, cost_user_id=None, request_type="tts",
+                 config=None, connect=None, clock=None):
+        from backend.utils.realtime_speech import RealtimeSpeaker, Timeouts
+        config = current_app.config if config is None else config
+        self.model = config.get("TTS_REALTIME_MODEL")
+        self.voice = config.get("TTS_REALTIME_VOICE")
+        self._user_id = cost_user_id
+        self._request_type = request_type
+        self.costs = []
+        settings = realtime_check_settings(config)
+        self._client = (OpenAI(api_key=api_key, max_retries=0)
+                        if settings.edge else None)
+        retries = config.get("TTS_READ_CHECK_RETRIES")
+        self.speaker = RealtimeSpeaker(
+            api_key, self.model, self.voice, settings,
+            timeouts=Timeouts(connect=TTS_REALTIME_CONNECT_SECS,
+                              idle=TTS_SLOW_CHECK_SECS,
+                              slow_check=TTS_SLOW_CHECK_SECS,
+                              slow_min_realtime=TTS_SLOW_MIN_REALTIME,
+                              cutoff=TTS_CUTOFF_SECS),
+            attempts=1 + (2 if retries is None else int(retries)),
+            transcribe=self._transcribe if settings.edge else None,
+            on_attempt=self._record_reading, on_check=self._record_check,
+            connect=connect, report=_report_rejected_reading,
+            **({"clock": clock} if clock else {}))
+
+    def synthesize(self, text, path, section_end=False, mark=None):
+        from backend.utils.realtime_speech import (
+            SAMPLE_RATE, RealtimeSpeechFailed)
+        try:
+            reading = self.speaker.speak(spoken_text(text), mark=mark)
+        except RealtimeSpeechFailed as e:
+            Path(path).unlink(missing_ok=True)
+            raise TTSCallFailed(str(e)) from e
+        pcm = bytes(reading.pcm)
+        segment = AudioSegment(data=pcm[:len(pcm) // 2 * 2], sample_width=2,
+                               frame_rate=SAMPLE_RATE, channels=1)
+        if section_end:
+            segment = segment + AudioSegment.silent(
+                duration=CHAPTER_END_SILENCE_MS, frame_rate=SAMPLE_RATE)
+        segment.export(str(path), format="mp3", bitrate=TTS_MP3_BITRATE)
+        logger.info("Realtime speech: %s chars, %.1f s of audio, %s "
+                    "reading(s), first audio %.2f s, whole %.2f s",
+                    len(text), reading.seconds, len(self.speaker.readings),
+                    reading.first_audio_s or 0.0, reading.total_s or 0.0)
+        return segment
+
+    def _transcribe(self, wav):
+        """One edge-check clip through the transcription model the app
+        uses (the same call as tasks/transcription.py). Runs in the
+        check's threads: no database here; the cost is recorded by
+        _record_check."""
+        from backend.utils.recording_limits import TRANSCRIPTION_MODEL
+        resp = self._client.audio.transcriptions.create(
+            model=TRANSCRIPTION_MODEL, file=("speech-check.wav", wav),
+            response_format="text", timeout=TTS_CHECK_TRANSCRIBE_SECS)
+        if isinstance(resp, str):
+            return resp
+        if isinstance(resp, dict):
+            return resp.get("text") or ""
+        return getattr(resp, "text", None) or str(resp)
+
+    def _record_reading(self, reading, accepted):
+        from backend.utils.cost import (
+            calculate_realtime_speech_cost_microdollars, realtime_usage_tokens)
+        usage, estimated = reading.billed_usage()
+        cost = calculate_realtime_speech_cost_microdollars(self.model, usage)
+        tokens = realtime_usage_tokens(usage)
+        ref = None if accepted else "speech:rejected"
+        if estimated:
+            ref = f"{ref or 'speech'}:estimated"
+        self.costs.append(("reading", cost, accepted, estimated))
+        if self._user_id is None:
+            return
+        db.session.add(APICostLog(
+            user_id=self._user_id, model_id=self.model,
+            request_type=self._request_type, request_ref=ref,
+            input_tokens=tokens["text_in"] + tokens["audio_in"],
+            output_tokens=tokens["text_out"] + tokens["audio_out"],
+            cache_read_tokens=(tokens["cached_text_in"]
+                               + tokens["cached_audio_in"]),
+            audio_duration_seconds=reading.seconds,
+            cost_microdollars=cost))
+        db.session.commit()
+
+    def _record_check(self, clip_seconds):
+        from backend.utils.recording_limits import TRANSCRIPTION_MODEL
+        seconds = sum(clip_seconds)
+        cost = calculate_audio_cost_microdollars(TRANSCRIPTION_MODEL, seconds)
+        self.costs.append(("check", cost, True, False))
+        if self._user_id is None or seconds <= 0:
+            return
+        db.session.add(APICostLog(
+            user_id=self._user_id, model_id=TRANSCRIPTION_MODEL,
+            request_type=self._request_type, request_ref="speech:check",
+            audio_duration_seconds=seconds, cost_microdollars=cost))
+        db.session.commit()
+
+    def close(self):
+        self.speaker.close()
+
+
+def open_speech_engine(api_key, cost_user_id=None, request_type="tts",
+                       config=None):
+    """The engine TTS_ENGINE names, for one job. Close it at the end."""
+    config = current_app.config if config is None else config
+    if (config.get("TTS_ENGINE") or "speech") == "realtime":
+        return RealtimeSpeechEngine(api_key, cost_user_id, request_type,
+                                    config=config)
+    return SpeechAPIEngine(api_key, cost_user_id, request_type)
 
 
 def _stored_part(path):
@@ -621,7 +853,6 @@ def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
     entity.tts_task_progress = 20
     db.session.commit()
 
-    client = OpenAI(api_key=api_key)
     target_dir.mkdir(parents=True, exist_ok=True)
     final_path = target_dir / "tts.mp3"
 
@@ -669,90 +900,95 @@ def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
     keep = len(kept_segments)
     _bust = (lambda url: f"{url}?v={cache_bust}") if cache_bust else (lambda url: url)
 
-    if single and keep:
-        logger.info(f"TTS audio for {entity_label} was already made")
+    # The engine TTS_ENGINE names (#848): it makes each part and records
+    # what each cost as it is made (#526).
+    engine = (None if single and keep else
+              open_speech_engine(api_key, cost_user_id, cost_type))
+    try:
+        if single and keep:
+            logger.info(f"TTS audio for {entity_label} was already made")
 
-    elif single:
-        # Single chunk: direct streaming to MP3
-        task.update_state(
-            state='PROGRESS',
-            meta={'progress': 40, 'status': 'Generating audio'}
-        )
-        entity.tts_task_progress = 40
-        db.session.commit()
-
-        segment = synthesize_to_file(client, chunks[0], final_path)
-        chunk_duration = len(segment) / 1000.0
-        log_tts_cost(cost_user_id, chunk_duration, cost_type)
-        encrypt_file(str(final_path))
-
-        tts_chunk = TTSChunk.query.filter_by(
-            chunk_index=0, **chunk_fk
-        ).first()
-        if tts_chunk:
-            rel_path = final_path.relative_to(AUDIO_ROOT)
-            tts_chunk.audio_url = _bust(f"/media/{rel_path.as_posix()}")
-            tts_chunk.duration = chunk_duration
-            tts_chunk.status = 'completed'
-            tts_chunk.completed_at = datetime.utcnow()
-            db.session.commit()
-
-    else:
-        # Multiple chunks: generate parts for streaming playback, after
-        # the kept ones
-        segments = list(kept_segments)
-        chunk_progress_step = 50 / len(chunks)
-
-        for i, chunk in enumerate(chunks):
-            if i < keep:
-                continue
-            progress = 40 + int((i + 1) * chunk_progress_step)
+        elif single:
+            # Single chunk: direct streaming to MP3
             task.update_state(
                 state='PROGRESS',
-                meta={
-                    'progress': progress,
-                    'status': f'Generating audio chunk {i+1}/{len(chunks)}'
-                }
+                meta={'progress': 40, 'status': 'Generating audio'}
             )
-            entity.tts_task_progress = progress
-
-            tts_chunk = TTSChunk.query.filter_by(
-                chunk_index=i, **chunk_fk
-            ).first()
-            if tts_chunk:
-                tts_chunk.status = 'processing'
+            entity.tts_task_progress = 40
             db.session.commit()
 
-            path = part_path(i)
-
-            segment = synthesize_to_file(
-                client, chunk, path,
-                section_end=i in section_end_indices)
+            segment = engine.synthesize(chunks[0], final_path)
             chunk_duration = len(segment) / 1000.0
-            log_tts_cost(cost_user_id, chunk_duration, cost_type)
-            segments.append(segment)
+            encrypt_file(str(final_path))
 
+            tts_chunk = TTSChunk.query.filter_by(
+                chunk_index=0, **chunk_fk
+            ).first()
             if tts_chunk:
-                rel_path = path.relative_to(AUDIO_ROOT)
+                rel_path = final_path.relative_to(AUDIO_ROOT)
                 tts_chunk.audio_url = _bust(f"/media/{rel_path.as_posix()}")
                 tts_chunk.duration = chunk_duration
                 tts_chunk.status = 'completed'
                 tts_chunk.completed_at = datetime.utcnow()
                 db.session.commit()
 
-            encrypt_file(str(path))
+        else:
+            # Multiple chunks: generate parts for streaming playback, after
+            # the kept ones
+            segments = list(kept_segments)
+            chunk_progress_step = 50 / len(chunks)
 
-        # Concatenate all segments into final file
-        task.update_state(
-            state='PROGRESS',
-            meta={'progress': 90, 'status': 'Combining audio'}
-        )
-        entity.tts_task_progress = 90
-        db.session.commit()
+            for i, chunk in enumerate(chunks):
+                if i < keep:
+                    continue
+                progress = 40 + int((i + 1) * chunk_progress_step)
+                task.update_state(
+                    state='PROGRESS',
+                    meta={
+                        'progress': progress,
+                        'status': f'Generating audio chunk {i+1}/{len(chunks)}'
+                    }
+                )
+                entity.tts_task_progress = progress
 
-        combined = sum(segments)
-        combined.export(final_path, format="mp3")
-        encrypt_file(str(final_path))
+                tts_chunk = TTSChunk.query.filter_by(
+                    chunk_index=i, **chunk_fk
+                ).first()
+                if tts_chunk:
+                    tts_chunk.status = 'processing'
+                db.session.commit()
+
+                path = part_path(i)
+
+                segment = engine.synthesize(
+                    chunk, path, section_end=i in section_end_indices)
+                chunk_duration = len(segment) / 1000.0
+                segments.append(segment)
+
+                if tts_chunk:
+                    rel_path = path.relative_to(AUDIO_ROOT)
+                    tts_chunk.audio_url = _bust(f"/media/{rel_path.as_posix()}")
+                    tts_chunk.duration = chunk_duration
+                    tts_chunk.status = 'completed'
+                    tts_chunk.completed_at = datetime.utcnow()
+                    db.session.commit()
+
+                encrypt_file(str(path))
+
+            # Concatenate all segments into final file
+            task.update_state(
+                state='PROGRESS',
+                meta={'progress': 90, 'status': 'Combining audio'}
+            )
+            entity.tts_task_progress = 90
+            db.session.commit()
+
+            combined = sum(segments)
+            combined.export(final_path, format="mp3")
+            encrypt_file(str(final_path))
+    finally:
+        if engine is not None:
+            engine.close()
 
     # Finalize
     task.update_state(

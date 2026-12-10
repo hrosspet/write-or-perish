@@ -364,6 +364,52 @@ def _note_entry(licence, node):
                            row=node)
 
 
+class _QuotedEntries:
+    """The entries whose text an export puts into its output by quoting
+    them (``{quote:ID}``, nested quotes included), recorded from the
+    reports the render makes to its licence (``note_nodes``), and passed
+    on to the caller's licence, if any. ``add_to`` adds them to the
+    export's ``node_ids``, the rows the window selected, as its
+    ``read_ids``: every entry whose text the output carries, which a job
+    checks before it sends them (profile_windows.rows_read and
+    .changed_windows: the sync profile run, the window build, recent
+    context, Infer intentions), so a quoted entry is checked too, also
+    one from outside the window. In memory only."""
+
+    def __init__(self, licence=None):
+        self.licence = licence
+        self.ids = set()
+
+    def track_row(self, table, row_ids):
+        if self.licence is not None:
+            self.licence.track_row(table, row_ids)
+
+    def note_usage(self, ai_usage, what, row=None):
+        if self.licence is not None:
+            self.licence.note_usage(ai_usage, what, row=row)
+
+    def note_nodes(self, node_ids, what="quoted node"):
+        self.ids.update(i for i in node_ids or () if i is not None)
+        if self.licence is not None:
+            self.licence.note_nodes(node_ids, what=what)
+
+    def note_external(self, item_ids, what="saved reference"):
+        if self.licence is not None:
+            self.licence.note_external(item_ids, what=what)
+
+    def add_to(self, user_id, node_ids):
+        """``node_ids`` with the quoted entries added. A pre-filled tweet
+        that every read leaves out after a no to the tweet seed (#662;
+        the quote resolver does not) is not added: the checks read the
+        same clause and would count it as changed on every check."""
+        extra = self.ids - set(node_ids or ())
+        clauses = withheld_prefill_clauses(user_id) if extra else []
+        if clauses:
+            extra = {i for (i,) in db.session.query(Node.id).filter(
+                Node.id.in_(extra), *clauses)}
+        return set(node_ids or ()) | extra
+
+
 def _note_resolver_preamble(licence, resolver):
     """Report the rows a budgeted export's preamble renders in full: the
     system prompts (by the node their text came from) and the pinned
@@ -2518,19 +2564,25 @@ def build_user_export_content(
         collapse_artifacts = True
 
     if created_after is not None or include_strategy == "engaged_threads":
-        return _build_user_export_incremental(
+        # With metadata, the entries the output quotes are recorded as the
+        # render reports them (the licence's hook), for ``read_ids``.
+        quoted = _QuotedEntries(licence) if return_metadata else None
+        result = _build_user_export_incremental(
             user, max_tokens=max_tokens, filter_ai_usage=filter_ai_usage,
             created_before=created_before, created_after=created_after,
             chronological_order=chronological_order,
             return_metadata=return_metadata,
             collapse_artifacts=collapse_artifacts,
-            licence=licence,
+            licence=quoted or licence,
             omit_artifacts=omit_artifacts,
             whole_window=whole_window,
             scope=scope,
             hold_others_markers=hold_others_markers,
             reference_titles=reference_titles,
         )
+        if quoted is not None and isinstance(result, dict):
+            result["read_ids"] = quoted.add_to(user.id, result["node_ids"])
+        return result
     if whole_window:
         raise ValueError(
             "whole_window needs the incremental export (created_after or "
@@ -3378,6 +3430,28 @@ _SYNC_STATUS_MAP = {
 # A failed profile build's error, unless the failure was written for the
 # user (utils/task_owner.failure_text).
 PROFILE_FAILED_TEXT = "The profile update failed."
+# The line shown when a synchronous run stopped because the person chose a
+# model of the other provider: the hourly check goes on with it.
+PROFILE_PROVIDER_MOVED_NOTICE = (
+    "Your profile will continue on your new model within the hour.")
+
+
+def _sync_task_outcome(task):
+    """(status, error, notice) of a sync task that is no longer running:
+    "failed" with its text; "stopped" when it returned a stopped result
+    (tasks.exports.stopped_result: the account's change stopped it, and
+    nothing more of it was saved), with a line only after a change of
+    provider (a deletion or AI usage None is what the person just did);
+    else "completed" (SUCCESS, or PENDING for an id Celery no longer
+    knows)."""
+    if task.state in ('FAILURE', 'REVOKED'):
+        return "failed", failure_text(task.info, PROFILE_FAILED_TEXT), None
+    result = task.info if task.state == 'SUCCESS' else None
+    if isinstance(result, dict) and result.get("status") == "stopped":
+        notice = (PROFILE_PROVIDER_MOVED_NOTICE
+                  if result.get("reason") == "provider" else None)
+        return "stopped", None, notice
+    return "completed", None, None
 
 
 def _pending_batch_item(user_id):
@@ -3483,10 +3557,9 @@ def _sync_progress(user):
     task = celery.AsyncResult(task_id)
     if _is_task_stale(user):
         state = task.state
-        if state == 'SUCCESS':
-            status = 'completed'
-        elif state in ('FAILURE', 'REVOKED'):
-            status = 'failed'
+        error = notice = None
+        if state in ('SUCCESS', 'FAILURE', 'REVOKED'):
+            status, error, notice = _sync_task_outcome(task)
         else:
             status = 'stalled'
         current_app.logger.warning(
@@ -3502,8 +3575,8 @@ def _sync_progress(user):
             "progress": 100 if status == 'completed' else 0,
             "message": "",
             "task_id": task_id,
-            "error": (failure_text(task.info, PROFILE_FAILED_TEXT)
-                      if status == 'failed' else None),
+            "error": error,
+            "notice": notice,
             "latest_profile": _latest_profile_snapshot(user),
         }
 
@@ -3535,7 +3608,9 @@ def get_profile_progress():
     task's own `finally` clears the guard before the client can observe
     the terminal state, so with nothing in flight the outcome of that
     task is resolved from the Celery result (kept 24 h) — the client
-    gets `completed` / `failed` instead of a bare `idle`. Only for the
+    gets `completed` / `failed` instead of a bare `idle`, or `stopped`
+    for a run the account's change stopped (no success notice; `notice`
+    carries a line to show, after a change of provider). Only for the
     user's own task (the task records its owner, utils/task_owner);
     any other id is ignored. A failure says only text written for the
     user, else a fixed line.
@@ -3557,19 +3632,15 @@ def get_profile_progress():
     if merge is not None:
         return jsonify(_merge_progress(current_user, merge)), 200
 
-    status, error = "idle", None
+    status, error, notice = "idle", None, None
     last_task_id = request.args.get("task_id")
     if last_task_id and task_owned_by(last_task_id, current_user.id,
                                       current_app.config):
         from backend.celery_app import celery
-        task = celery.AsyncResult(last_task_id)
-        if task.state in ('FAILURE', 'REVOKED'):
-            status = "failed"
-            error = failure_text(task.info, PROFILE_FAILED_TEXT)
-        else:
-            # SUCCESS, or PENDING for an id Celery no longer knows: the
-            # task finished (the guard is gone).
-            status = "completed"
+        # The guard is gone: the task finished (SUCCESS, or PENDING for an
+        # id Celery no longer knows), failed, or stopped early.
+        status, error, notice = _sync_task_outcome(
+            celery.AsyncResult(last_task_id))
     last_merge_id = request.args.get("merge_id", type=int)
     if status == "idle" and last_merge_id is not None:
         merged = merge_status_of(last_merge_id, current_user.id)
@@ -3583,6 +3654,8 @@ def get_profile_progress():
         "message": "",
         "task_id": None,
         "error": error,
+        # A line to show for a run that stopped (``_sync_task_outcome``).
+        "notice": notice,
         "latest_profile": _latest_profile_snapshot(current_user),
         # The batch chain's last step failed and waits for the seeder's
         # retry (attempts reset to 0 whenever a step is applied), so a

@@ -37,10 +37,17 @@ def _upsert_items(user_id, source, items):
     (READ_PICK_SOURCE): saving it turns that row into this source's
     reference in place, so its read mark and verdict carry over (#352).
     That counts as created — it is new to the references, and the
-    bookmark sync's early stop must not read it as a known bookmark."""
+    bookmark sync's early stop must not read it as a known bookmark.
+
+    A saved row without text (a link Save a link kept when Loore could not
+    read the tweet) is filled in place from an item that has text
+    (reference_rows.fill_empty_row) and counts as skipped: it was held
+    already. A row with text is left as it is."""
     from backend.models import TWEET_SOURCES
     from backend.utils.hidden_rows import reclaim_external_items
-    from backend.utils.reference_rows import pick_rows_by_tweet, save_pick_row
+    from backend.utils.reference_rows import (
+        fill_empty_row, pick_rows_by_tweet, save_pick_row,
+    )
     # A reference "Delete all my content" hid and the user imports again
     # is theirs again (#268), not a duplicate of a hidden row.
     items = list(items)
@@ -49,10 +56,16 @@ def _upsert_items(user_id, source, items):
         row[0] for row in db.session.query(ExternalItem.external_id).filter_by(
             user_id=user_id, source=source).all()
     }
+    # Empty text is stored as it is, never encrypted.
+    empty = {row.external_id: row for row in ExternalItem.query.filter_by(
+        user_id=user_id, source=source, content="").all()}
     picked = pick_rows_by_tweet(user_id) if source in TWEET_SOURCES else {}
     created = skipped = 0
     for item in items:
         if item["external_id"] in existing:
+            row = empty.pop(item["external_id"], None)
+            if row is not None:
+                fill_empty_row(row, item)
             skipped += 1
             continue
         pick_row = picked.pop(item["external_id"], None)

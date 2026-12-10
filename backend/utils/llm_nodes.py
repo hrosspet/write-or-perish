@@ -258,6 +258,42 @@ def default_model_for(user):
             or current_app.config.get("DEFAULT_LLM_MODEL", "claude-opus-4.6"))
 
 
+def poll_draft_model(poll_model_id, user):
+    """The model a poll draft for *user* runs on, or None when no draft is
+    made for them. A draft reads the person's own material (their profile,
+    recent summary and intentions, or their recent writing), so it runs
+    only on the person's own provider: the provider of default_model_for
+    (their saved model, its provider's default once it is no longer
+    offered, else DEFAULT_LLM_MODEL), the provider their profile, recent
+    context and intentions run on (Peter, 2026-12-10: "a draft is made
+    only with the person's own provider, or not at all").
+
+    Which model of that provider: the poll's model (*poll_model_id*, else
+    DEFAULT_LLM_MODEL) while it is an active chat model of the person's
+    provider, so a person on the poll's provider gets the model the admin
+    chose; else the person's own model (default_model_for), the rule a
+    saved model no longer offered follows (same_provider_chat_model: the
+    user's own model of the provider first, else the provider's default).
+    No table maps one provider's model to another's.
+
+    None, and no draft: the provider can't be told, or the saved model's
+    provider has no chat model left (default_model_for then falls back to
+    DEFAULT_LLM_MODEL, which may be another provider's: never used here,
+    as tasks/intentions.model_for_user refuses it), or the person's model
+    is not an active chat model. Never another provider's model."""
+    own = default_model_for(user)
+    provider = saved_model_provider(own)
+    saved = saved_model_provider(getattr(user, "preferred_model", None))
+    if provider is None or (saved is not None and saved != provider):
+        return None
+    poll_model = (poll_model_id
+                  or current_app.config.get("DEFAULT_LLM_MODEL"))
+    if (is_chat_model(poll_model)
+            and saved_model_provider(poll_model) == provider):
+        return poll_model
+    return own if is_chat_model(own) else None
+
+
 def _is_llm(node):
     return node.node_type == "llm" or bool(node.llm_model)
 

@@ -85,10 +85,10 @@ struct MarkdownStyle: Equatable {
 
 /// Owner-only checklist actions (web `onCheckboxToggle` / `onAddTask`).
 struct ChecklistActions {
-    /// (item plain text, currently checked)
-    var toggle: (String, Bool) -> Void
-    /// (after item plain text, new item text); nil hides the "+".
-    var add: ((String, String) -> Void)?
+    /// (the tapped line, currently checked)
+    var toggle: (MarkdownEdits.LineRef, Bool) -> Void
+    /// (the line to add after, new item text); nil hides the "+".
+    var add: ((MarkdownEdits.LineRef, String) -> Void)?
 }
 
 /// The one markdown renderer (design doc §8), replacing `SimpleMarkdownText`.
@@ -104,6 +104,11 @@ struct MarkdownView: View {
     let markdown: String
     var style: MarkdownStyle = .focal
     var checklist: ChecklistActions?
+    /// When `markdown` is a piece of a longer text that ticks edit (the pieces
+    /// between quotes, `QuotedContentView`): that text and where the piece
+    /// starts in it (UTF-16), so a tick counts the lines above the piece too.
+    var checklistText: String?
+    var checklistOffset = 0
     /// Sees every tapped link first (the Updates sheet closes itself before
     /// navigating). Return true when handled; false falls back to the default.
     var onLink: ((String) -> Bool)?
@@ -121,7 +126,10 @@ struct MarkdownView: View {
 
     private var context: MarkdownRenderContext {
         MarkdownRenderContext(style: style, checklist: checklist, edit: edit,
-                              titles: app.nodeTitles, environment: app.environment)
+                              titles: app.nodeTitles, environment: app.environment,
+                              checklistLines: checklist == nil ? nil : MarkdownEdits.checklistRefs(
+                                  rendered: MarkdownLinkedImages.normalize(markdown), text: markdown,
+                                  whole: checklistText ?? markdown, offset: checklistOffset))
     }
 
     /// Never `.systemAction`: the system opens any app's URL scheme, so every
@@ -142,7 +150,8 @@ struct MarkdownView: View {
 @MainActor
 @Observable
 final class ChecklistEditState {
-    /// Plain text of the row whose "+" input is open.
+    /// The row whose "+" input is open (`TaskItemView.rowId`: which line with
+    /// that text it is and its text, so of equal rows only one opens it).
     var addingAfter: String?
     var draft = ""
 }
@@ -153,6 +162,9 @@ struct MarkdownRenderContext {
     var edit: ChecklistEditState
     var titles: NodeTitleStore
     var environment: AppEnvironment
+    /// With `checklist`: the text's checklist lines by their source line
+    /// (`MarkdownEdits.checklistRefs`).
+    var checklistLines: [Int: MarkdownEdits.RenderedChecklistLine]? = nil
     var origin: URL? { environment.frontendOrigin }
     /// Blockquotes render italic.
     var italic = false
@@ -682,6 +694,33 @@ private struct TaskItemView: View {
     let depth: Int
     @FocusState private var inputFocused: Bool
 
+    /// The checklist line this item is, found by where it starts in the text
+    /// (`MarkdownEdits.checklistRefs`): a tick changes only this line, also
+    /// when other lines have the same text (Peter, 2026-12-08).
+    private var placed: MarkdownEdits.RenderedChecklistLine? { item.checklistLine(in: context.checklistLines) }
+
+    /// The line a tick names. Without a source position (not expected from
+    /// swift-markdown), the item's text alone: every line with that text, the
+    /// rule before 2026-12-08. An item whose line is not a `- [ ]` line of the
+    /// text (`* [ ]`, `1. [ ]`, in a quote block) is not tickable: no edit can
+    /// find its line, and its text would tick another line with that text.
+    private var tickLine: MarkdownEdits.LineRef? {
+        if let placed { return placed.ref }
+        return item.sourceLine == nil ? MarkdownEdits.LineRef(key: item.plainText) : nil
+    }
+
+    /// The line the row "+" adds after: as a tick, or on a row that is not a
+    /// `- [ ]` line the first line with the item's text (`insertItemAfter`
+    /// also finds `* ` rows).
+    private var addLine: MarkdownEdits.LineRef { placed?.ref ?? MarkdownEdits.LineRef(key: item.plainText) }
+
+    /// Which "+" input is open (`ChecklistEditState.addingAfter`).
+    private var rowId: String {
+        if let ref = placed?.ref { return "\(ref.occurrence ?? 0):\(ref.key)" }
+        if let line = item.sourceLine { return "@\(line):\(item.sourceColumn ?? 0)" }
+        return ":\(item.plainText)"
+    }
+
     var body: some View {
         let own = item.blocks.filter { if case .list = $0.kind { return false } else { return true } }
         let nested = item.blocks.filter { if case .list = $0.kind { return true } else { return false } }
@@ -696,7 +735,7 @@ private struct TaskItemView: View {
                 if let add = context.checklist?.add {
                     Button {
                         context.edit.draft = ""
-                        context.edit.addingAfter = item.plainText
+                        context.edit.addingAfter = rowId
                         inputFocused = true
                     } label: {
                         Text("+")
@@ -713,7 +752,7 @@ private struct TaskItemView: View {
             if !nested.isEmpty {
                 MarkdownBlocks(blocks: nested, context: context, trimOuter: true, listDepth: depth + 1)
             }
-            if let add = context.checklist?.add, context.edit.addingAfter == item.plainText {
+            if let add = context.checklist?.add, context.edit.addingAfter == rowId {
                 addInput(add)
             }
         }
@@ -732,8 +771,8 @@ private struct TaskItemView: View {
         }
         .frame(width: 18, height: 18)
         return Group {
-            if let toggle = context.checklist?.toggle {
-                Button { toggle(item.plainText, checked) } label: {
+            if let toggle = context.checklist?.toggle, let line = tickLine {
+                Button { toggle(line, checked) } label: {
                     circle.padding(6).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -751,7 +790,7 @@ private struct TaskItemView: View {
         }
     }
 
-    private func addInput(_ add: @escaping (String, String) -> Void) -> some View {
+    private func addInput(_ add: @escaping (MarkdownEdits.LineRef, String) -> Void) -> some View {
         @Bindable var edit = context.edit
         return HStack(spacing: 8) {
             Circle()
@@ -769,7 +808,7 @@ private struct TaskItemView: View {
                 .submitLabel(.done)
                 .onSubmit {
                     let text = edit.draft.jsTrimmed
-                    if !text.isEmpty { add(item.plainText, text) }
+                    if !text.isEmpty { add(addLine, text) }
                     edit.addingAfter = nil
                     edit.draft = ""
                 }
