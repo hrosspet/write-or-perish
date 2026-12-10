@@ -66,6 +66,37 @@ def new_token():
     return secrets.token_urlsafe(TOKEN_BYTES)
 
 
+# ── One browser's (or the iPhone app's) own sign-in (A.171) ─────────────
+# The account's token above is the same in every browser. What a single
+# sign-in made for itself (the iPhone share sheet's tokens) is tied to a
+# random id kept in that sign-in's session: set when it signs in
+# (``give_sign_in_id``, on flask-login's user_logged_in), or the first time
+# it is needed by a sign-in from before. Signing out in that browser ends
+# what is tied to it (routes/auth._sign_out_this_browser).
+SIGN_IN_ID_KEY = "_sign_in_id"
+
+
+def give_sign_in_id(sender=None, user=None, **extra):
+    """flask-login's user_logged_in: the new sign-in gets its id, unless
+    this browser's session already has one (a sign-in made again in the
+    same session, as after Sign out everywhere's keep_this_browser)."""
+    if not session.get(SIGN_IN_ID_KEY):
+        session[SIGN_IN_ID_KEY] = new_token()
+
+
+def sign_in_id(create=False):
+    """This request's sign-in id; with *create*, made now for a sign-in
+    from before A.171 that has none. None otherwise."""
+    value = session.get(SIGN_IN_ID_KEY)
+    if not value and create:
+        value = session[SIGN_IN_ID_KEY] = new_token()
+    return value or None
+
+
+def drop_sign_in_id():
+    session.pop(SIGN_IN_ID_KEY, None)
+
+
 def ensure_token(user):
     """The account's token, made now if it has none (written only where
     it is still empty, then read back: two requests at once get one

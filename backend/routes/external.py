@@ -1525,8 +1525,12 @@ def share_token():
     reference (/clip, /save-link) for this account; the plaintext is in
     this answer only, Loore keeps its hash. Session only: no token can ask
     for another. A JSON request, as every action of the apps.
+
+    The token is tied to this sign-in (its id, utils/session_tokens; made
+    now for a sign-in from before A.171): signing out here ends it, also
+    when the app never kept it.
     """
-    from backend.utils import run_locks
+    from backend.utils import run_locks, session_tokens
     from backend.utils.api_tokens import (
         SHARE_TOKEN_LIFETIME, issue_share_token,
     )
@@ -1537,7 +1541,8 @@ def share_token():
     if made is not None and made > SHARE_TOKENS_PER_HOUR:
         return jsonify({"error": SHARE_TOKENS_PER_HOUR_MESSAGE,
                         "code": "too_many_share_tokens"}), 429
-    plaintext, row = issue_share_token(current_user)
+    plaintext, row = issue_share_token(
+        current_user, session_tokens.sign_in_id(create=True))
     return jsonify({
         "token": plaintext,
         "expires_at": iso_utc(row.created_at + SHARE_TOKEN_LIFETIME),

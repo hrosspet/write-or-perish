@@ -18,10 +18,11 @@ the app asks for such a token while it is signed in (``issue_share_token``,
 routes/external.py) and keeps it in a Keychain group the share extension
 can read. It is accepted by the two save routes only (``/clip`` and
 ``/save-link``), and nowhere else: not even the clipper's status check,
-which tells the username. It belongs to the app's sign-in: it ends with
-Sign out everywhere (``revoke_share_tokens``, called by
-utils/session_tokens.rotate), when the app signs out (the app revokes its
-own), after SHARE_TOKEN_LIFETIME, and when the account has more than
+which tells the username. It belongs to the app's sign-in: it ends when
+that sign-in signs out (the row keeps the hash of the sign-in's id,
+``revoke_sign_in_share_tokens``; the app also ends its own), with Sign out
+everywhere (``revoke_share_tokens``, called by utils/session_tokens
+.rotate), after SHARE_TOKEN_LIFETIME, and when the account has more than
 MAX_SHARE_TOKENS (the oldest goes). Like any token it is refused while
 the account is not approved, deleted, or not let in.
 """
@@ -72,16 +73,19 @@ def share_token_expired(row, now=None):
     return (now or datetime.utcnow()) - row.created_at >= SHARE_TOKEN_LIFETIME
 
 
-def issue_share_token(user):
+def issue_share_token(user, sign_in_id=None):
     """A new share-sheet token for *user*: (plaintext, row). Only its hash
-    is stored. When the account then holds more than MAX_SHARE_TOKENS that
-    work, the oldest are revoked. Commits."""
+    is stored, and the hash of *sign_in_id*, the sign-in that asked for it
+    (utils/session_tokens), whose sign-out ends it. When the account then
+    holds more than MAX_SHARE_TOKENS that work, the oldest are revoked.
+    Commits."""
     from backend.models import ApiToken
     plaintext, prefix = generate_api_token()
     now = datetime.utcnow()
     row = ApiToken(user_id=user.id, name=SHARE_TOKEN_NAME, prefix=prefix,
                    token_hash=hash_token(plaintext),
-                   scope=SCOPE_SAVE_REFERENCE, created_at=now)
+                   scope=SCOPE_SAVE_REFERENCE, created_at=now,
+                   session_hash=hash_token(sign_in_id) if sign_in_id else None)
     db.session.add(row)
     db.session.flush()
     live = ApiToken.query.filter(
@@ -111,6 +115,27 @@ def revoke_share_token(user, plaintext):
     row.revoked_at = datetime.utcnow()
     db.session.commit()
     return True
+
+
+def revoke_sign_in_share_tokens(user_id, sign_in_id):
+    """This sign-in signs out (routes/auth._sign_out_this_browser): every
+    share-sheet token it asked for ends, also one made a moment before,
+    whatever the app did with it. Other sign-ins' tokens (another iPhone)
+    and the clipper's stay. Commits when one was revoked; returns how
+    many."""
+    from backend.models import ApiToken
+    if not sign_in_id:
+        return 0
+    count = ApiToken.query.filter(
+        ApiToken.user_id == user_id,
+        ApiToken.scope == SCOPE_SAVE_REFERENCE,
+        ApiToken.session_hash == hash_token(sign_in_id),
+        ApiToken.revoked_at.is_(None),
+    ).update({ApiToken.revoked_at: datetime.utcnow()},
+             synchronize_session=False)
+    if count:
+        db.session.commit()
+    return count
 
 
 def revoke_share_tokens(user_id):

@@ -479,6 +479,116 @@ class TestNothingElse:
 
 # ── When it ends ────────────────────────────────────────────────────────
 
+def _by_link(app, name):
+    """The app signed in with a sign-in link, as a person signs in (the
+    sign-in gets its own id then)."""
+    from backend.utils import sign_in_links
+    c = _fresh(app)
+    token = sign_in_links.make_link_token(_user(name).email, None)
+    r = _call(c, "GET", f"/auth/magic-link/verify?token={token}")
+    assert r.status_code == 302, r.headers.get("Location")
+    return c
+
+
+def _cookies(c):
+    """The sign-in cookies the client holds now."""
+    held = {}
+    for name in ("session", "remember_token"):
+        cookie = c.get_cookie(name)
+        if cookie is not None:
+            held[name] = cookie.value
+    assert "session" in held
+    return held
+
+
+def _with_cookies(app, cookies):
+    c = _fresh(app)
+    for name, value in cookies.items():
+        c.set_cookie(name, value)
+    return c
+
+
+class TestSigningOutOnThePhone:
+    """Signing out where the token was asked for ends it on the server, by
+    itself: also a token the app never kept, also one made a moment before
+    the sign-out was handled (the request to sign out left the phone before
+    the token's answer arrived)."""
+
+    def test_it_ends_every_token_this_sign_in_asked_for(self, app):
+        phone = _by_link(app, "alice")
+        kept = _call(phone, "POST", "/api/external/share-token",
+                     json={}).get_json()["token"]
+        never_kept = _call(phone, "POST", "/api/external/share-token",
+                           json={}).get_json()["token"]
+        other_phone = _by_link(app, "alice")
+        others = _call(other_phone, "POST", "/api/external/share-token",
+                       json={}).get_json()["token"]
+        u = _user("alice")
+        u.external_content_enabled = True
+        _db.session.commit()
+        clipper = _clipper_token("alice")
+
+        assert _call(phone, "GET", "/auth/logout").status_code == 302
+        assert _clip(app, kept).status_code == 401
+        assert _clip(app, never_kept).status_code == 401
+        # Another sign-in's token and the clipper's stay.
+        assert _clip(app, others, url="https://e.example/o").status_code == 201
+        r = _call(_fresh(app), "POST", "/api/external/clip",
+                  headers=_bearer(clipper),
+                  json={"url": "https://e.example/c", "content": "C."})
+        assert r.status_code == 201
+
+    def test_one_made_a_moment_before_the_sign_out_ends_too(self, app):
+        phone = _by_link(app, "alice")
+        # The sign-out leaves with the cookies the phone had before the
+        # token's answer came back.
+        before = _cookies(phone)
+        token = _call(phone, "POST", "/api/external/share-token",
+                      json={}).get_json()["token"]
+        late = _with_cookies(app, before)
+        assert _call(late, "GET", "/auth/logout").status_code == 302
+        assert _clip(app, token).status_code == 401
+
+    def test_a_sign_in_from_before_gets_its_id_with_its_first_token(self, app):
+        """A sign-in made before A.171 has no id: the first token makes
+        one, and the sign-out then ends that token."""
+        phone = _signed_in(app, "alice")       # no sign-in link: no id yet
+        with phone.session_transaction() as sess:
+            assert session_tokens.SIGN_IN_ID_KEY not in sess
+        token = _call(phone, "POST", "/api/external/share-token",
+                      json={}).get_json()["token"]
+        with phone.session_transaction() as sess:
+            assert sess.get(session_tokens.SIGN_IN_ID_KEY)
+        assert _row(token).session_hash == hash_token(
+            _session_id_of(phone))
+        assert _call(phone, "GET", "/auth/logout").status_code == 302
+        assert _clip(app, token).status_code == 401
+
+    def test_signing_out_in_a_browser_leaves_the_phone_alone(self, app):
+        phone = _by_link(app, "alice")
+        token = _call(phone, "POST", "/api/external/share-token",
+                      json={}).get_json()["token"]
+        laptop = _by_link(app, "alice")
+        assert _call(laptop, "GET", "/auth/logout").status_code == 302
+        assert _clip(app, token).status_code == 201
+
+    def test_the_next_sign_in_gets_a_new_id(self, app):
+        phone = _by_link(app, "alice")
+        first = _session_id_of(phone)
+        assert first
+        _call(phone, "GET", "/auth/logout")
+        from backend.utils import sign_in_links
+        r = _call(phone, "GET", "/auth/magic-link/verify?token="
+                  + sign_in_links.make_link_token(_user("alice").email, None))
+        assert r.status_code == 302
+        assert _session_id_of(phone) not in (None, first)
+
+
+def _session_id_of(c):
+    with c.session_transaction() as sess:
+        return sess.get(session_tokens.SIGN_IN_ID_KEY)
+
+
 class TestEnding:
     def test_the_app_signing_out_ends_its_own(self, app):
         token = _issue(app)

@@ -913,7 +913,14 @@ def invite_choice_cancel():
 
 
 def _sign_out_this_browser():
-    """End this browser's sign-in, and what it kept for the account."""
+    """End this browser's sign-in, and what it kept for the account: the
+    iPhone share sheet's tokens this sign-in asked for end too (A.171),
+    also one made a moment before, whatever the app did with it."""
+    from backend.utils import api_tokens, session_tokens
+    if current_user.is_authenticated:
+        api_tokens.revoke_sign_in_share_tokens(
+            current_user.id, session_tokens.sign_in_id())
+    session_tokens.drop_sign_in_id()
     logout_user()
     # Drop flask-dance's stored X token as well. Left in the session, the
     # next "Sign in with X" in this browser skipped X and went straight
