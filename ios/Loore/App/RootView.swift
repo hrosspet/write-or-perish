@@ -40,7 +40,11 @@ struct RootView: View {
         // Payments (#438): a subscription started or ended on the web shows
         // when the app comes back, not only at the next launch.
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await app.refreshPayments() } }
+            if phase == .active {
+                Task { await app.refreshPayments() }
+                // The share sheet may have found its token refused (A.171).
+                app.keepShareSignIn()
+            }
         }
     }
 

@@ -533,6 +533,26 @@ def test_public_source_sweep_asks_x_once_per_tweet_and_stamps_every_copy(
     assert page.public_source is False and page.public_source_checked_at is None
 
 
+def test_public_source_sweep_leaves_a_copy_marked_not_public(app, monkeypatch):
+    """A copy whose public_source is False keeps it when X answers for the
+    same tweet: only unknown copies take the verdict."""
+    uid = User.query.first().id
+    other = User(username="other2")
+    _db.session.add(other)
+    _db.session.commit()
+    unknown = _tweet_row(uid, "500")
+    marked = _tweet_row(other.id, "500", public_source=False)
+    monkeypatch.setattr(_sync_mod, "x_tweet_public_status",
+                        lambda tid: (True, 200))
+
+    _sync_mod.run_public_source_sweep(pause=0)
+
+    _db.session.refresh(unknown)
+    _db.session.refresh(marked)
+    assert unknown.public_source is True
+    assert marked.public_source is False
+
+
 def test_public_source_sweep_stops_on_a_throttle_and_queues_it_behind(
         app, monkeypatch):
     """Never-asked rows go first (newest save first). A 400-class answer

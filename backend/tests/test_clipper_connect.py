@@ -322,6 +322,22 @@ def test_too_many_tokens_is_refused_before_a_code(app, client):
     assert ClipperConnectCode.query.count() == 0
 
 
+def test_the_share_sheets_tokens_do_not_count_towards_the_cap(app, client):
+    """The cap counts clipper tokens only, as the token card's does: the
+    iPhone share sheet's tokens (A.171) have their own."""
+    from backend.utils.api_tokens import MAX_SHARE_TOKENS, issue_share_token
+    _approve()
+    for _ in range(MAX_SHARE_TOKENS):
+        issue_share_token(User.query.first())
+    _fill_tokens(client, external.MAX_TOKENS_PER_USER - 1)
+    res = _exchange(app, _code(client))
+    assert res.status_code == 201, res.get_json()
+    # Now ten clipper tokens: the cap applies.
+    res = client.post(CONNECT, json={"challenge": RFC_CHALLENGE})
+    assert res.status_code == 400
+    assert res.get_json()["code"] == "too_many_tokens"
+
+
 def test_connecting_again_replaces_the_extensions_own_token(app, client):
     _approve()
     first = _exchange(app, _code(client)).get_json()["token"]

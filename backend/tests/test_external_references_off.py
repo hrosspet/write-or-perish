@@ -4,7 +4,7 @@
   token 403, code ``external_references_off`` and the sentence the
   extension shows, and store nothing. Turned on, the same token works.
 - The check sits in ``token_or_login_required``, so it covers every token
-  scope, also one added later.
+  scope: the iPhone share sheet's (``reference:save``, A.171) too.
 - A request made with the session is not checked there: the session
   answers as before with the switch off.
 - Default AI usage plays no part in it: an account set to None with
@@ -137,18 +137,16 @@ def test_a_bad_token_is_still_401_with_the_switch_off(app, client):
 
 
 def test_every_scope_gets_the_check(app):
-    """A scope added later (the iPhone share sheet's, say) goes through the
-    same decorator and gets the same answer."""
+    """Every scope goes through the same decorator and gets the same
+    answer: the iPhone share sheet's (reference:save, A.171) too. (The
+    decorator takes only the scopes api_tokens.KNOWN_SCOPES names.)"""
     user = User.query.first()
     user.approved = True
-    plaintext, prefix = api_tokens.generate_api_token()
-    db.session.add(ApiToken(user_id=user.id, name="later", prefix=prefix,
-                            token_hash=hash_token(plaintext),
-                            scope="reference:later"))
     db.session.commit()
+    plaintext, _row = api_tokens.issue_share_token(user)
     ran = []
 
-    @api_tokens.token_or_login_required("reference:later")
+    @api_tokens.token_or_login_required(api_tokens.SCOPE_SAVE_REFERENCE)
     def save():
         ran.append(g.api_user.id)
         return "saved", 201
@@ -164,6 +162,39 @@ def test_every_scope_gets_the_check(app):
     with app.test_request_context(headers=headers):
         assert save() == ("saved", 201)
     assert ran == [user.id]
+
+
+def test_the_share_sheet_token_saves_nothing_with_the_switch_off(app):
+    """The iPhone share sheet's token (A.171) on both routes it may call:
+    with External references off, 403 with the sentence, nothing stored
+    and the token kept (the share sheet shows the sentence). A route that
+    does not take the token still answers it as no sign-in. On again, the
+    same token saves."""
+    user = User.query.first()
+    user.approved = True
+    db.session.commit()
+    plaintext, row = api_tokens.issue_share_token(user)
+    headers = {"Authorization": f"Bearer {plaintext}"}
+    _set_references(False)
+    res = _no_session(app, "post", "/api/external/clip", headers=headers,
+                      json={"url": URL, "content": "the page's text"})
+    assert res.status_code == 403
+    assert res.get_json() == {"code": "external_references_off",
+                              "error": SENTENCE}
+    res = _no_session(app, "post", "/api/external/save-link",
+                      headers=headers, json={"url": URL})
+    assert res.status_code == 403
+    assert res.get_json()["code"] == "external_references_off"
+    assert ExternalItem.query.count() == 0
+    assert db.session.get(ApiToken, row.id).revoked_at is None
+    res = _no_session(app, "get", "/api/external/clip/status",
+                      headers=headers)
+    assert res.status_code == 401
+    _set_references(True)
+    res = _no_session(app, "post", "/api/external/clip", headers=headers,
+                      json={"url": URL, "content": "the page's text"})
+    assert res.status_code == 201
+    assert ExternalItem.query.count() == 1
 
 
 def test_default_ai_usage_none_changes_nothing_here(app, client):

@@ -2479,6 +2479,11 @@ class ApiToken(db.Model):
     # and pasted is never revoked by it.
     made_by_connect = db.Column(db.Boolean, nullable=False, default=False,
                                 server_default=db.text("false"))
+    # The iPhone share sheet's tokens (scope reference:save, A.171): the
+    # sha256 of the id of the sign-in that asked for it
+    # (utils/session_tokens.SIGN_IN_ID_KEY), so signing out there ends it.
+    # Null for the clipper's tokens.
+    session_hash = db.Column(db.String(64), nullable=True)
 
     user = db.relationship("User", backref="api_tokens")
 

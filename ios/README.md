@@ -10,7 +10,7 @@ the milestone log, the parity table, deviations from the web and known gaps are 
 Contents: [Requirements](#requirements) · [Simulator](#build-and-run-in-the-simulator) ·
 [Install on your iPhone](#install-on-your-iphone-free-apple-id) ·
 [TestFlight](#shipping-a-testflight-build) · [Signing in](#signing-in) ·
-[Backends](#backends) · [Debug launch arguments](#debug-launch-arguments) · [Tests](#tests) ·
+[The share sheet](#the-share-sheet) · [Backends](#backends) · [Debug launch arguments](#debug-launch-arguments) · [Tests](#tests) ·
 [Device checklist](#only-a-real-iphone-can-test) · [Staging checklist](#check-on-staging) · [Fonts](#fonts)
 
 ## Requirements
@@ -81,9 +81,10 @@ membership lifts the 7-day limit and adds TestFlight (see
    voice recording the lock screen asks **"Allow Live Activities from Loore?"**: tap
    Allow, or the recording controls fall back to the Now Playing ones.
 
-The app has a widget extension (`LooreLiveActivity`, the voice Live Activity) signed
-with the same team; its bundle id is the app's plus `.LiveActivity`, and Xcode creates
-it on the first Run.
+The app has two extensions signed with the same team: a widget extension
+(`LooreLiveActivity`, the voice Live Activity; bundle id the app's plus `.LiveActivity`)
+and a share extension (`LooreShare`, "Loore" in the share sheet; the app's plus
+`.Share`). Xcode creates both ids on the first Run.
 
 After 7 days the app stops opening: connect the phone and press Run again (nothing is
 lost; your writing lives on the server). After the first cable install Xcode can also
@@ -117,7 +118,8 @@ without a paid account.
    → Membership details → Team ID (10 characters).
 3. **Edit `ios/Config/Signing.local.xcconfig`**: set the paid team and delete the
    `LOORE_BUNDLE_ID = …` line, so the committed default from `Signing.xcconfig` applies
-   (`org.loore.app`, and `org.loore.app.LiveActivity` for the Live Activity extension):
+   (`org.loore.app`, `org.loore.app.LiveActivity` for the Live Activity extension and
+   `org.loore.app.Share` for the share extension):
    ```
    DEVELOPMENT_TEAM = <paid team id>
    ```
@@ -126,8 +128,8 @@ without a paid account.
    before uploading anything, choose the permanent id and commit it as
    `LOORE_BUNDLE_ID` in `Signing.xcconfig` rather than in the local file.
 4. **Regenerate the project**: `cd ios && xcodegen generate && open Loore.xcodeproj`.
-   Signing & Capabilities of both **Loore** and **LooreLiveActivity** should show the paid
-   team with "Automatically manage signing".
+   Signing & Capabilities of **Loore**, **LooreLiveActivity** and **LooreShare** should
+   show the paid team with "Automatically manage signing".
 5. **Accept the agreement**: sign in to [App Store Connect](https://appstoreconnect.apple.com)
    → **Business**, and accept any agreement waiting there. Apple: "You can't add an app to
    your account until the Account Holder signs the latest agreement in the Business
@@ -219,16 +221,18 @@ required reason APIs; the collected-data list feeds Xcode's privacy report, whic
 answer App Store Connect's "App Privacy" questions, and those are required only for App
 Store distribution. An empty list would say the app collects nothing, which is wrong
 (the email address, writing and voice recordings go to loore.org), so the list waits
-for those answers. The Live Activity extension has no manifest because its binary uses
-none of these APIs. ZIPFoundation ships its own manifest; swift-markdown and swift-cmark
-use none of these APIs.
+for those answers. The Live Activity and share extensions have no manifest because their
+binaries use none of these APIs (the share extension keeps nothing in user defaults:
+its only stored value is the token in the Keychain). ZIPFoundation ships its own
+manifest; swift-markdown and swift-cmark use none of these APIs.
 
 After adding code that uses user defaults, file timestamps (`stat`, `creationDate`,
 `modificationDate`, `.contentModificationDateKey`, …), `systemUptime` /
 `mach_absolute_time`, disk space (`volumeAvailableCapacity…`, `statfs`, …) or
 `activeInputModes`, update the manifest. To see what a Release build or an archive
-references (the app binary is `Loore.app/Loore`; the extension's is
-`Loore.app/PlugIns/LooreLiveActivity.appex/LooreLiveActivity`):
+references (the app binary is `Loore.app/Loore`; the extensions' are
+`Loore.app/PlugIns/LooreLiveActivity.appex/LooreLiveActivity` and
+`Loore.app/PlugIns/LooreShare.appex/LooreShare`):
 
 ```sh
 BIN=path/to/Loore.app/Loore
@@ -242,7 +246,8 @@ ZIPFoundation) and `_OBJC_CLASS_$_NSUserDefaults`; the extension listed nothing.
 
 ## Signing in
 
-The backend only knows cookies, and email sign-in links open the web. So:
+The app signs in with cookies, as the web does (the share sheet has a token of its own:
+[The share sheet](#the-share-sheet)), and email sign-in links open the web. So:
 
 1. In the app: **Sign in with Email**, enter your address, **Send Sign-in Link**.
 2. In Mail on the phone: touch and hold the sign-in button → **Copy Link**.
@@ -254,6 +259,60 @@ send a new one. Links last 15 minutes. A link minted for another page (the Activ
 in. **Sign in with X** runs X's login inside the app.
 
 The sign-in lasts 30 days, as on the web, then you sign in again.
+
+## The share sheet
+
+"Loore" in the share sheet of Safari and of any app that shares a link (A.171): Share →
+Loore → a small sheet says "Saved to References" and closes by itself, or says in one
+sentence why not (with **Open Loore** when signing in would help). Nothing to type.
+
+- **What it sends.** A link goes to `POST /api/external/save-link`, which opens the page
+  on the server, as the References field does. From Safari, the page as the person sees it
+  (signed in, past a paywall) goes to `POST /api/external/clip`, as the Chrome clipper
+  sends it: Safari runs `LoorePage.js` in the page, which the build writes from the
+  clipper's own reader in `extension/` and `LooreShare/SafariPage.js`. A page without text,
+  or one Loore would not take as it is, is saved as its link. What the page's script
+  returns is the page's word: the page is saved under the tab's own address (read from
+  `location`, which a page cannot replace; Safari attaches no URL to the reader's results),
+  the reader's own address only on the same site, and a tweet author's lock only on X.
+- **How it signs in.** An extension cannot use the app's cookies. While the app is signed
+  in and approved, it asks Loore for a token that can only save a reference
+  (`POST /api/external/share-token`, session only; `ShareSignIn`) and keeps it, with the
+  server and the account, in a Keychain group the app and the extension share,
+  `<team id>.org.loore.app.share` (`ShareCommon/ShareCredential.swift`). The token is
+  accepted by `/api/external/clip` and `/api/external/save-link` only; every other route
+  answers it as a request with no sign-in. It ends when the app signs out (the app asks
+  Loore to end it first, then forgets it; Loore also ends every token a sign-in asked for
+  when that sign-in signs out, also one made a moment before), with Sign out everywhere,
+  after 30 days, and when the account holds more than five. A sign-out while Loore is
+  still answering a request for a token keeps nothing of the answer. A token Loore
+  refuses is removed by the extension; the app asks for a new one the next time it is
+  opened signed in.
+- **Where it lives in the project.** Everything the extension adds is in
+  `share-extension.yml`, included by `project.yml`: the `LooreShare` target, and for the
+  app the extension embedded, the entitlements (`keychain-access-groups`: the app's own
+  group first, so its sign-in stays where it was, then the shared one), the Info.plist key
+  `LooreShareKeychainGroup` and the `loore://` address that **Open Loore** opens.
+  `ShareCommon/` (credential, input, requests, sentences) is compiled into both, so the
+  unit tests reach it.
+- **Signing.** The Keychain group needs nothing registered at Apple: every profile of the
+  team allows the groups that start with the team id. The new bundle id
+  `org.loore.app.Share` needs an App Store profile, which automatic signing
+  (`-allowProvisioningUpdates`, as for builds 2–6) registers and makes on the first
+  export, as it did for `.LiveActivity`. Check `LooreShare.appex` with the same
+  `codesign --verify --strict` and designated-requirement check as the app before an
+  upload.
+- **Building without it.** Set `enable: false` on the `share-extension.yml` include in
+  `project.yml` and run `xcodegen` again: the project is then the one from before the
+  share sheet (no extension, no entitlements file, no `loore://`), and the app never asks
+  for a token. Use this when the extension's signing blocks a TestFlight build.
+- **Simulator.** Debug builds signed in to a local backend get a token from it, so sharing
+  from the simulator's Safari saves to that backend. The token goes to the server that
+  issued it and nowhere else. In iOS 26's Safari, Share is under the "…" button; after
+  `simctl install` (not only `xcodebuild test`) the extension is listed in the share sheet
+  (`xcrun simctl spawn <udid> pluginkit -m -p com.apple.share-services` shows it). Running
+  the unit tests launches the app as their host, and an app with no sign-in for its
+  backend forgets the share sheet's token, so sign in again before sharing.
 
 ## Backends
 
@@ -310,7 +369,7 @@ Release build they are compiled out.
 ```sh
 cd ios && xcodegen
 xcodebuild -project Loore.xcodeproj -scheme Loore \
-  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 733 unit tests
+  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,229 unit tests (2026-12-10)
 python3 ios/scripts/check_terms_text.py                          # Terms text == TermsModal.js
 ```
 
@@ -469,6 +528,13 @@ xcrun devicectl device copy from --device <device id> \
       size: Home, Voice, a thread, Log, Profile, Account have no clipped controls.
 - [ ] A Release build reaches production and has no "touch and hold" switcher on
       Account's version line.
+- [ ] **Share sheet (A.171).** Open Loore signed in once, then: Safari → "…" → Share →
+      Loore → "Saved to References", closes by itself, the page is in References with its
+      text; a page you read signed in or behind a paywall → the saved text is what you
+      saw; a link shared from another app (X, YouTube, Messages) → saved; the same link
+      again → "Already in your References"; text without a link → "There is no web
+      link…"; airplane mode → "could not be reached". Logout in Loore, share → "isn't
+      signed in for sharing" → **Open Loore** opens the app; sign in, share → saved.
 
 ## Check on staging
 
