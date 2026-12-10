@@ -250,6 +250,9 @@ def _load_tts_tasks(app):
         "celery.utils": MagicMock(),
         "celery.utils.log": MagicMock(),
         "pydub": MagicMock(),
+        # tasks/tts.py imports pydub.exceptions too: stubbed with pydub, or
+        # the import works only when an earlier test loaded the real one.
+        "pydub.exceptions": MagicMock(),
         "backend.celery_app": celery_app,
     }
     names = list(glue) + ["backend.tasks.tts"]

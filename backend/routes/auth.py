@@ -913,7 +913,14 @@ def invite_choice_cancel():
 
 
 def _sign_out_this_browser():
-    """End this browser's sign-in, and what it kept for the account."""
+    """End this browser's sign-in, and what it kept for the account: the
+    iPhone share sheet's tokens this sign-in asked for end too (A.171),
+    also one made a moment before, whatever the app did with it."""
+    from backend.utils import api_tokens, session_tokens
+    if current_user.is_authenticated:
+        api_tokens.revoke_sign_in_share_tokens(
+            current_user.id, session_tokens.sign_in_id())
+    session_tokens.drop_sign_in_id()
     logout_user()
     # Drop flask-dance's stored X token as well. Left in the session, the
     # next "Sign in with X" in this browser skipped X and went straight
@@ -947,8 +954,10 @@ def sign_out_everywhere():
     """End every sign-in of the account (A.153): every browser, the iPhone
     app, and this browser too. The account's session token is replaced
     (utils/session_tokens), so every session and "stay signed in" cookie
-    that carries the old one stops working at its next request. API
-    tokens (the Chrome clipper) are separate and stay. {"redirect": url}.
+    that carries the old one stops working at its next request; the
+    iPhone share sheet's tokens, part of the app's sign-in, are revoked
+    with it (A.171). The Chrome clipper's tokens are separate and stay.
+    {"redirect": url}.
 
     A JSON POST from the Account page, as every action there; a signed-out
     request gets a 401, not flask-login's redirect to an X sign-in."""

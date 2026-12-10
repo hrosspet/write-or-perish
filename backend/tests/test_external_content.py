@@ -574,7 +574,9 @@ def test_clip_tweet_url_lands_as_bookmark(app, client):
         item = ExternalItem.query.get(body["id"])
         assert item.external_id == "555"
         assert item.posted_at.year == 2025
-        assert item.public_source is None  # nobody asked X about the author
+        # Text supplied by the caller is not marked as coming from a
+        # public source.
+        assert item.public_source is False
         # The nightly sync would now skip it: same (user, source, ext_id)
         uid = User.query.first().id
         created, skipped = _upsert_items(uid, "twitter_bookmark", [
@@ -586,21 +588,23 @@ def test_clip_tweet_url_lands_as_bookmark(app, client):
 def test_clip_tweet_with_a_visible_lock_is_not_public(app, client):
     """The extension reports only a lock it SAW; that word marks the
     reference not public at once, and a later re-clip that sees the lock
-    turns an unknown copy private too. A missing flag never means public
-    (#295)."""
+    turns an unknown copy (here one the bookmark sync stored) private too,
+    also when its text stays. A missing flag never means public (#295)."""
     body = client.post("/api/external/clip", json={
         "url": "https://x.com/locked/status/777", "content": "members only",
         "author": "locked", "author_protected": True,
     }).get_json()
     with app.app_context():
         assert ExternalItem.query.get(body["id"]).public_source is False
-    # Clipped without the flag: unknown, left to the nightly sweep...
-    body2 = client.post("/api/external/clip", json={
-        "url": "https://x.com/someone/status/778", "content": "short",
-        "author": "someone",
-    }).get_json()
+    # A copy the bookmark sync stored: unknown, left to the nightly sweep...
     with app.app_context():
-        assert ExternalItem.query.get(body2["id"]).public_source is None
+        uid = User.query.first().id
+        _upsert_items(uid, "twitter_bookmark", [
+            {"external_id": "778", "content": "short", "author_handle":
+             "someone", "url": None, "posted_at": None}])
+        synced = ExternalItem.query.filter_by(external_id="778").one()
+        assert synced.public_source is None
+        synced_id = synced.id
     # ...until a re-clip sees the lock (no text change, still recorded).
     again = client.post("/api/external/clip", json={
         "url": "https://x.com/someone/status/778", "content": "short",
@@ -608,7 +612,7 @@ def test_clip_tweet_with_a_visible_lock_is_not_public(app, client):
     })
     assert again.status_code == 200 and again.get_json()["updated"] is False
     with app.app_context():
-        assert ExternalItem.query.get(body2["id"]).public_source is False
+        assert ExternalItem.query.get(synced_id).public_source is False
     # A page stays not-vouched whatever the flag says.
     page = client.post("/api/external/clip", json={
         "url": "https://example.org/a", "content": "page text",

@@ -564,6 +564,13 @@ def create_app():
     migrate = Migrate(app, db)
     login_manager = LoginManager(app)
     login_manager.login_view = "auth_bp.login"
+    # Each sign-in gets an id of its own in its session, so what it made
+    # for itself (the iPhone share sheet's tokens, A.171) ends when it signs
+    # out (utils/session_tokens). Connecting the same function again, as
+    # every create_app does, changes nothing.
+    from flask_login import user_logged_in
+    from backend.utils.session_tokens import give_sign_in_id
+    user_logged_in.connect(give_sign_in_id)
 
     @login_manager.unauthorized_handler
     def unauthorized():

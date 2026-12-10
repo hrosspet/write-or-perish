@@ -340,7 +340,8 @@ final class APIClient: @unchecked Sendable {
     /// this instead to keep the Keychain copy current.
     static let cookiesChanged = Notification.Name("org.loore.app.APIClient.cookiesChanged")
 
-    private func noteSetCookie(_ response: HTTPURLResponse) {
+    /// An answer that sets cookies: the Keychain copy follows (AuthService observes this).
+    func noteSetCookie(_ response: HTTPURLResponse) {
         guard response.value(forHTTPHeaderField: "Set-Cookie") != nil else { return }
         NotificationCenter.default.post(name: Self.cookiesChanged, object: self)
     }

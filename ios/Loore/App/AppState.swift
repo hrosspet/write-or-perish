@@ -92,6 +92,8 @@ final class AppState {
     let artifacts = ArtifactsStore()
     /// App-wide profile-generation poller (M4, web `ProfileGenerationWatcher`).
     let profileWatcher = ProfileGenerationWatcher()
+    /// The share sheet's token, held while signed in (A.171).
+    let shareSignIn: ShareSignIn
 
     private(set) var phase: Phase = .launching
     private(set) var user: CurrentUser?
@@ -123,10 +125,16 @@ final class AppState {
     init(launch: LaunchOptions = .current,
          secureStore: SecureStore = KeychainStore(),
          defaults: UserDefaults = .standard,
-         earlierInstallData: Bool? = nil) {
+         earlierInstallData: Bool? = nil,
+         shareSignIn: ShareSignIn? = nil) {
         self.launch = launch
         self.secureStore = secureStore
         self.defaults = defaults
+        // The share sheet's token lives in the Keychain next to the sign-in; a
+        // sign-in kept in memory (tests) gets a share sign-in that is off.
+        self.shareSignIn = shareSignIn ?? (secureStore is KeychainStore
+            ? ShareSignIn()
+            : ShareSignIn(storage: InMemoryShareCredentialStorage(), enabled: false))
         // Read before `ChunkUploader.shared` (below) creates its folder.
         self.earlierInstallData = earlierInstallData
             ?? InstallCheck.hasEarlierData(defaults: defaults, uploadsFolder: ChunkUploader.defaultRoot)
@@ -221,6 +229,9 @@ final class AppState {
         #endif
         guard auth.hasAuthCookies else {
             DeviceChoices.signedOutAtLaunch(defaults: defaults)
+            // No sign-in (it ended after 30 days, or this is a new install):
+            // the share sheet holds none either (A.171).
+            shareSignIn.forget()
             phase = .signedOut
             return
         }
@@ -273,6 +284,27 @@ final class AppState {
         openLaunchRouteIfReady()
         audio.didSignIn(account: newUser.id)
         if newUser.approved, !newUser.notLetIn { profileWatcher.userLoaded(newUser) }
+        keepShareSignIn()
+    }
+
+    /// The share sheet's token for this account (A.171): asked for after a
+    /// sign-in, at launch and when the app comes back, when none is held (the
+    /// share sheet removes one Loore refused). Only for an account that can
+    /// save: approved, not blocked, let in.
+    func keepShareSignIn() {
+        guard phase == .signedIn, let user, user.approved, !user.accountBlocked, !user.notLetIn else { return }
+        let api = api
+        let account = user.id
+        let environment = environment
+        Task {
+            // Kept only if, when Loore answers, the app is still signed in as
+            // this account on this server (a sign-out meanwhile ends it).
+            await shareSignIn.ensure(api: api, account: account) { [weak self] in
+                guard let self else { return false }
+                return self.phase == .signedIn && self.user?.id == account
+                    && self.environment == environment && self.api === api
+            }
+        }
     }
 
     /// Replaces the user after a `PUT /api/dashboard/user` (the web's `setUser(res.data.user)`).
@@ -510,6 +542,7 @@ final class AppState {
         }
         resetSessionState(to: .accountDeleted(deleteOn: deleteOn),
                           unsentAudio: deleted.map(AudioCenter.UnsentAudio.keepUntilDeleted) ?? .keep)
+        shareSignIn.forget()
         await auth.clearLocalSession()
     }
 
@@ -538,6 +571,8 @@ final class AppState {
     /// button asks first, `requestSignOut`).
     func signOut() async {
         let account = user?.id
+        // The share sheet's token ends first, while the session still works.
+        await shareSignIn.end(api: api)
         await auth.signOut()
         resetSessionState(unsentAudio: .delete(account: account))
     }
@@ -549,6 +584,7 @@ final class AppState {
     /// deleted (`deleted`), it stays only while the account can be restored
     /// (#777).
     func signOutLocally(deleted: DeletedAccount? = nil) async {
+        shareSignIn.forget()
         await auth.clearLocalSession()
         resetSessionState(unsentAudio: deleted.map(AudioCenter.UnsentAudio.keepUntilDeleted) ?? .keep)
     }
