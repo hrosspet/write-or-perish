@@ -22,6 +22,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -98,7 +99,7 @@ fun UpdatesSheet(app: AppState, model: UpdatesModel, onClose: () -> Unit) {
                     closeAndOpen(link)
                 }
             }
-            items.polls.forEach { poll -> PollItem(poll, app, model) }
+            UpdatesPolls(items.polls, app, model)
             items.changelog.forEach { section ->
                 ChangelogItem(section, model) { link ->
                     val route = AppRoute.parse(link, app.environment)
@@ -182,6 +183,16 @@ private fun ChangelogItem(section: ChangelogSection, model: UpdatesModel, onLink
             UpdatesButton("Got it", accent = true) { model.markChangelog(section, "read") }
         }
     }
+}
+
+/**
+ * The polls, each keyed by its id: a poll answered or put off removes only
+ * its own slot, so the next poll keeps its typed answer and a Send under way
+ * (the iPhone's `ForEach` over identifiable polls).
+ */
+@Composable
+internal fun UpdatesPolls(polls: List<PendingPoll>, app: AppState, model: UpdatesModel) {
+    polls.forEach { poll -> key(poll.id) { PollItem(poll, app, model) } }
 }
 
 @Composable

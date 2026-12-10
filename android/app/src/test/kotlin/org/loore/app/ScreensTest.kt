@@ -1,8 +1,13 @@
 package org.loore.app
 
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -101,6 +106,34 @@ class ScreensTest {
         compose.onNodeWithText("One line\nnext line with strong text.").assertIsDisplayed()
         compose.onNodeWithText("first").assertIsDisplayed()
         compose.onNodeWithText("second").assertIsDisplayed()
+    }
+
+    /** Review finding 2: putting off the first poll keeps the answer typed into the second. */
+    @Test
+    fun aTypedPollAnswerSurvivesAnEarlierPollGoing() {
+        val model = signInModel()
+        val app = modelApp(model)
+        val polls = listOf(
+            org.loore.core.model.PendingPoll(id = 1, question = "First question?"),
+            org.loore.core.model.PendingPoll(id = 2, question = "Second question?"),
+        )
+        val updates = org.loore.core.feature.UpdatesModel(
+            org.loore.core.model.UpdatesPayload(polls = polls), app.api,
+            CoroutineScope(SupervisorJob() + Dispatchers.Main),
+        )
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) {
+                val items by updates.items.collectAsState()
+                androidx.compose.foundation.layout.Column {
+                    org.loore.app.feature.updates.UpdatesPolls(items.polls, app, updates)
+                }
+            }
+        }
+        compose.onAllNodesWithText("Write my own")[1].performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("my answer")
+        compose.onAllNodesWithText("Later")[0].performClick()
+        compose.onNodeWithText("First question?").assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).assertTextContains("my answer")
     }
 
     private val apps = mutableMapOf<SignInModel, AppState>()
