@@ -409,10 +409,11 @@ private fun ReplyActions(
     autoGenerate: Boolean,
 ) {
     val c = Loore.colors
+    val inFlight by model.llmRequestsInFlight.collectAsState()
     Row(Modifier.padding(start = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         when {
             model.isLLMPending -> Text("Generating…", style = LooreType.sans(13.6f), color = c.textMuted)
-            state.llmRequesting -> Text("Waiting for AI…", style = LooreType.sans(13.6f), color = c.textMuted)
+            state.llmRequesting || node.id in inFlight -> Text("Waiting for AI…", style = LooreType.sans(13.6f), color = c.textMuted)
             model.showCraftBar(craftMode, autoGenerate) -> {
                 LooreButton("LLM Response", model::llmResponsePressed, kind = ButtonKind.PRIMARY,
                     modifier = Modifier.testTag("thread.llmResponse"))

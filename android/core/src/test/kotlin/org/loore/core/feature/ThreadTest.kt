@@ -212,6 +212,27 @@ class ThreadPageTest : StubbedAppTest() {
         assertFalse(model.state.value.llmRequesting)
     }
 
+    /** Review B6: a page opened again while LLM Response's request is on its way sends no second one. */
+    @Test
+    fun llmResponseIsOneRequestPerNodeAcrossPages() = test {
+        val inFlight = LLMRequestsInFlight()
+        backend.stub { r ->
+            when {
+                r.call == "GET /api/nodes/10" -> json(200, focal())
+                r.path.endsWith("/llm") -> json(202, """{"node_id":77,"status":"pending"}""").setHeadersDelay(400, TimeUnit.MILLISECONDS)
+                else -> json(200, "{}")
+            }
+        }
+        val first = ThreadModel(10, null, app, prefetch, scope, inFlight = inFlight).also { it.load() }
+        first.llmResponsePressed()
+        assertTrue(eventually { calls.contains("POST /api/nodes/10/llm") })
+        val again = ThreadModel(10, null, app, prefetch, scope, inFlight = inFlight).also { it.load() }
+        assertTrue(10 in again.llmRequestsInFlight.value)
+        again.llmResponsePressed()
+        assertTrue(eventually { 10 !in inFlight.ids.value })
+        assertEquals(1, calls.count { it == "POST /api/nodes/10/llm" })
+    }
+
     @Test
     fun pinRulesAndTitles() = test {
         val model = loadedModel()

@@ -51,6 +51,21 @@ import org.loore.core.state.PrefKey
 import org.loore.core.text.JsText
 import java.time.Instant
 
+/** The nodes whose LLM Response request is on its way, kept per sign-in session. */
+class LLMRequestsInFlight {
+    private val _ids = MutableStateFlow<Set<Int>>(emptySet())
+    val ids: StateFlow<Set<Int>> = _ids.asStateFlow()
+
+    /** False when a request for [nodeId] is already on its way. */
+    fun begin(nodeId: Int): Boolean {
+        var started = false
+        _ids.update { if (nodeId in it) it else it + nodeId.also { started = true } }
+        return started
+    }
+
+    fun end(nodeId: Int) = _ids.update { it - nodeId }
+}
+
 /** A node the kebab actions act on (focal, ancestor or reply). */
 data class NodeTarget(
     val id: Int,
@@ -81,7 +96,12 @@ class ThreadModel(
     private val prefetch: NodePrefetch?,
     private val scope: CoroutineScope,
     private val sse: SseClient = SseClient(app.api),
+    /** LLM Response requests on their way, by node, shared by the session's pages (review B6). */
+    private val inFlight: LLMRequestsInFlight = LLMRequestsInFlight(),
 ) {
+    /** The nodes whose LLM Response request is on its way (a page opened again sees it too). */
+    val llmRequestsInFlight: StateFlow<Set<Int>> get() = inFlight.ids
+
     data class PromptDelete(val targetId: Int, val withDescendants: Boolean)
 
     data class State(
@@ -593,6 +613,8 @@ class ThreadModel(
     /** LLM Response: the reply is watched on its own page (#367). */
     fun llmResponsePressed() {
         if (_state.value.llmRequesting || prefetch?.isPending?.value == true) return
+        // One request per node at a time, also across the page being opened again (review B6).
+        if (!inFlight.begin(nodeId)) return
         _state.update { it.copy(llmRequesting = true) }
         scope.launch {
             try {
@@ -603,6 +625,7 @@ class ThreadModel(
             } catch (e: Exception) {
                 handleLLMRequestError(e)
             } finally {
+                inFlight.end(nodeId)
                 _state.update { it.copy(llmRequesting = false) }
             }
         }
