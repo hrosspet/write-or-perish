@@ -73,7 +73,7 @@ Save the web page in the current tab as a reference in the user's own Loore acco
   ```
 - `storage`:
   ```
-  chrome.storage.local keeps, on this device only, the user's Loore access token, the chosen Loore address, the Loore username the extension connected as and the result of the last save, so the popup can show it. While the user connects the extension (at most 15 minutes), chrome.storage.session keeps a one-time secret in memory.
+  chrome.storage.local keeps, on this device only, the user's Loore access token, the chosen Loore address, the Loore username the extension connected as and the result of the last save, so the popup can show it. While the user connects the extension, chrome.storage.session keeps a one-time secret in memory (never on disk); it is deleted when the connection succeeds, is not used after 15 minutes, and is gone when the browser closes.
   ```
 - Host permission `https://loore.org/*`:
   ```

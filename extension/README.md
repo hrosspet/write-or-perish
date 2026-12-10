@@ -116,9 +116,11 @@ How the token reaches the extension without copying (`connect.js`,
 `background.js`; the server side is `backend/utils/clipper_connect.py`):
 
 1. The extension makes a random secret (the verifier) and keeps it in
-   `chrome.storage.session`: memory only, for at most 15 minutes, not
-   readable by the script it runs in Loore's page. Its SHA-256 hash is the
-   challenge (RFC 7636's S256).
+   `chrome.storage.session`: memory only, never on disk, not readable by
+   the script it runs in Loore's page. It is deleted when the connection
+   succeeds, replaced by the next Connect, not used after 15 minutes, and
+   gone when the browser closes. Its SHA-256 hash is the challenge (RFC
+   7636's S256).
 2. It opens `<Loore>/clipper/connect` in a tab. When a page at exactly that
    address of the chosen Loore finishes loading (also after a sign-in in
    the same tab, or in a tab opened from the sign-in email), it runs a small
