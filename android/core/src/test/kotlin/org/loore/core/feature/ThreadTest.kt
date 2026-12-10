@@ -76,7 +76,30 @@ class ThreadPageTest : StubbedAppTest() {
         val model = loadedModel(fixture("node_detail.json"), id = 201084)
         assertEquals(5, model.state.value.rows.size)
         assertTrue(model.isOwner)
-        assertEquals(listOf("GET /api/nodes/201084"), calls)
+        assertEquals("GET /api/nodes/201084", calls.first())
+    }
+
+    /** Quotes are resolved once per set of markers, and again on a reload. */
+    @Test
+    fun quotesResolveOncePerSetOfMarkers() = test {
+        backend.stub { r ->
+            when (r.call) {
+                "GET /api/nodes/10" -> json(200, focal().replace("\"content\":\"entry\"", "\"content\":\"See {quote:3} and {quote_ext:4}\""))
+                "GET /api/nodes/10/resolve-quotes" ->
+                    json(200, """{"has_quotes":true,"quotes":{"3":{"id":3,"content":"quoted","username":"ann"}},"external_quotes":{"4":null}}""")
+                else -> json(200, "{}")
+            }
+        }
+        val model = model().also { it.load() }
+        assertTrue(eventually { model.state.value.quotes.loaded })
+        assertEquals("ann", model.state.value.quotes.quotes[3]?.username)
+        assertTrue(model.state.value.quotes.external.containsKey(4))
+        assertNull(model.state.value.quotes.external[4])
+        model.load()
+        delay(50)
+        assertEquals(1, calls.count { it == "GET /api/nodes/10/resolve-quotes" })
+        model.reload()
+        assertTrue(eventually { calls.count { it == "GET /api/nodes/10/resolve-quotes" } == 2 })
     }
 
     // Ownership, replies and auto-generate

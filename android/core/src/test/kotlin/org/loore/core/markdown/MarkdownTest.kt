@@ -96,6 +96,36 @@ class MarkdownTest {
         assertEquals("rest", ContentSegmenter.applyGuidance("{external_content_guidance}\nrest", null, ""))
     }
 
+    /** Port of `MarkdownTests.testAutolinkLiterals`. */
+    @Test
+    fun autolinkLiterals() {
+        fun link(href: String, text: String) = MdInline.Link(href, listOf(MdInline.Text(text)))
+        assertEquals(
+            MdBlock.Paragraph(listOf(MdInline.Text("see "), link("https://loore.org/node/5", "https://loore.org/node/5"), MdInline.Text(". Next"))),
+            parse("see https://loore.org/node/5. Next").first(),
+        )
+        assertEquals(
+            MdBlock.Paragraph(listOf(MdInline.Text("("), link("http://www.example.com/a", "www.example.com/a"), MdInline.Text(")"))),
+            parse("(www.example.com/a)").first(),
+        )
+        assertEquals(
+            MdBlock.Paragraph(listOf(MdInline.Text("mail "), link("mailto:a@b.co", "a@b.co"), MdInline.Text(" now"))),
+            parse("mail a@b.co now").first(),
+        )
+        // Not inside code, and not inside a link's text.
+        assertEquals(MdBlock.Paragraph(listOf(MdInline.Code("https://x.org"))), parse("`https://x.org`").first())
+        assertEquals(MdBlock.Paragraph(listOf(link("https://y.org", "https://x.org"))), parse("[https://x.org](https://y.org)").first())
+    }
+
+    @Test
+    fun autolinkTrailingRules() {
+        assertEquals("https://a.org/x_(y)", AutolinkScanner.trimTrailing("https://a.org/x_(y))"))
+        assertEquals("https://a.org", AutolinkScanner.trimTrailing("https://a.org&amp;"))
+        assertTrue(AutolinkScanner.isValidDomain("www.example.com"))
+        assertTrue(!AutolinkScanner.isValidDomain("www."))
+        assertTrue(!AutolinkScanner.isValidDomain("https://a.b_c"))
+    }
+
     @Test
     fun partialReplyTextDropsMarkersAndShareFences() {
         assertEquals("Hello \nmore", ContentSegmenter.partialReplyText("Hello {quote:3}\n:::share need\nmore"))

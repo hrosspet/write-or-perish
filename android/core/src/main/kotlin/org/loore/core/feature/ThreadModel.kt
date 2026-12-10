@@ -104,6 +104,8 @@ class ThreadModel(
         val showEditForm: Boolean = false,
         val pendingPromptDelete: PromptDelete? = null,
         val deleteChecking: Boolean = false,
+        /** The quotes the focal content names (`resolve-quotes`). */
+        val quotes: org.loore.core.model.QuoteData = org.loore.core.model.QuoteData(),
     )
 
     private val _state = MutableStateFlow(State(selectedModel = app.user.value?.preferredModel))
@@ -322,6 +324,7 @@ class ThreadModel(
             _state.update { it.copy(pageError = null, loading = false) }
             approvals.update(ToolApproval.list(fetched.pendingApprovals), autoOpen = !firstLoadDone)
             firstLoadDone = true
+            refreshQuotesIfNeeded()
             resumePendingIfNeeded()
         } catch (e: ApiError) {
             if (e.isCancelled) return
@@ -331,7 +334,35 @@ class ThreadModel(
         }
     }
 
-    suspend fun reload() = load()
+    /** Refetches the focal node (tree included) and its quotes. */
+    suspend fun reload() {
+        load()
+        refreshQuotesIfNeeded(force = true)
+    }
+
+    private var quotesKey = ""
+
+    /** `GET /api/nodes/<id>/resolve-quotes`, again only when the set of quote markers changes. */
+    fun refreshQuotesIfNeeded(force: Boolean = false) {
+        val node = node ?: return
+        val key = org.loore.core.markdown.ContentSegmenter.quoteMarkerKey(node.content)
+        if (key.isEmpty()) {
+            quotesKey = ""
+            _state.update { it.copy(quotes = org.loore.core.model.QuoteData.NONE) }
+            return
+        }
+        if (!force && key == quotesKey) return
+        quotesKey = key
+        scope.launch {
+            val data = try {
+                app.api.get(ApiPath.resolveQuotes(nodeId), read = org.loore.core.model.QuoteData::from)
+            } catch (e: ApiError) {
+                // As on the web: the quotes just do not render (shown as inaccessible).
+                org.loore.core.model.QuoteData(loaded = true)
+            }
+            _state.update { it.copy(quotes = data) }
+        }
+    }
 
     // Moving to another node
 
@@ -486,6 +517,7 @@ class ThreadModel(
                     }
                     streamJob?.cancel()
                     streamJob = null
+                    refreshQuotesIfNeeded()
                     // Its write tool calls were kept while it was written: ask now.
                     scope.launch { approvals.refresh(autoOpen = true) }
                 } else {
@@ -780,6 +812,7 @@ class ThreadModel(
                 )
             }
         }
+        refreshQuotesIfNeeded()
         val updated = this.node ?: return
         if (updated.isLLM || updated.llmModel != null) return
         try {

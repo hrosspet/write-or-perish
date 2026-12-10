@@ -128,17 +128,26 @@ object MarkdownModel {
         return MdBlock.Table(header, rows)
     }
 
-    private fun inlines(parent: Node, depth: Int): List<MdInline> = children(parent).mapNotNull { inline(it, depth) }
+    /** A node's inlines, adjacent texts merged, then GFM autolink literals found (never inside a link's text). */
+    private fun inlines(parent: Node, depth: Int, insideLink: Boolean = false): List<MdInline> {
+        val merged = mutableListOf<MdInline>()
+        for (inline in children(parent).mapNotNull { inline(it, depth, insideLink) }) {
+            val last = merged.lastOrNull()
+            if (inline is MdInline.Text && last is MdInline.Text) merged[merged.size - 1] = MdInline.Text(last.text + inline.text) else merged += inline
+        }
+        if (insideLink) return merged
+        return merged.flatMap { if (it is MdInline.Text) AutolinkScanner.split(it.text) else listOf(it) }
+    }
 
-    private fun inline(node: Node, depth: Int): MdInline? {
+    private fun inline(node: Node, depth: Int, insideLink: Boolean = false): MdInline? {
         if (depth > MAX_DEPTH) return MdInline.Text(plainText(node))
         return when (node) {
             is Text -> MdInline.Text(node.literal)
-            is Emphasis -> MdInline.Emphasis(inlines(node, depth + 1))
-            is StrongEmphasis -> MdInline.Strong(inlines(node, depth + 1))
-            is Strikethrough -> MdInline.Strike(inlines(node, depth + 1))
+            is Emphasis -> MdInline.Emphasis(inlines(node, depth + 1, insideLink))
+            is StrongEmphasis -> MdInline.Strong(inlines(node, depth + 1, insideLink))
+            is Strikethrough -> MdInline.Strike(inlines(node, depth + 1, insideLink))
             is Code -> MdInline.Code(node.literal)
-            is Link -> MdInline.Link(node.destination, inlines(node, depth + 1))
+            is Link -> MdInline.Link(node.destination, inlines(node, depth + 1, insideLink = true))
             is Image -> MdInline.Image(node.destination, plainText(node))
             is SoftLineBreak -> MdInline.SoftBreak
             is HardLineBreak -> MdInline.HardBreak

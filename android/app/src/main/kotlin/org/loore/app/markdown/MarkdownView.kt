@@ -44,6 +44,7 @@ import org.loore.app.designsystem.LooreFonts
 import org.loore.app.designsystem.LooreRadius
 import org.loore.app.designsystem.LooreType
 import org.loore.core.markdown.MarkdownModel
+import androidx.compose.foundation.clickable
 import org.loore.core.markdown.MdBlock
 import org.loore.core.markdown.MdInline
 
@@ -77,6 +78,9 @@ private object HeadingMetrics {
     fun bottom(level: Int) = listOf(0.4f, 0.4f, 0.35f, 0.35f, 0.3f, 0.3f)[level.coerceIn(1, 6) - 1]
     fun weight(level: Int) = if (level <= 2) FontWeight.Bold else FontWeight.SemiBold
 }
+
+/** Set on the owner's focal entry: a tap on a task item's box toggles it (label, checked now). */
+val LocalTaskToggle = androidx.compose.runtime.staticCompositionLocalOf<((String, Boolean) -> Unit)?> { null }
 
 /**
  * Markdown basics in Compose (§3.24): paragraphs and line breaks, headings,
@@ -134,6 +138,7 @@ private fun Block(block: MdBlock, style: MarkdownStyle, onLink: (String) -> Unit
             Modifier.padding(vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(if (block.tight) 2.dp else maxOf(2f, style.paragraphMargin * em).dp),
         ) {
+            val toggle = LocalTaskToggle.current
             block.items.forEachIndexed { i, item ->
                 Row {
                     val marker = when {
@@ -142,10 +147,19 @@ private fun Block(block: MdBlock, style: MarkdownStyle, onLink: (String) -> Unit
                         block.ordered -> "${block.start + i}."
                         else -> "•"
                     }
+                    // The owner's checklists: a tick saves the entry with the item's
+                    // line toggled; the label is the item's plain text (MarkdownEdits).
+                    val checked = item.checked
+                    val label = (item.blocks.firstOrNull() as? MdBlock.Paragraph)?.let { MarkdownModel.plainText(it.inlines).trim() }
+                    val tick = if (checked != null && toggle != null && label != null) {
+                        Modifier.clickable(role = androidx.compose.ui.semantics.Role.Checkbox) { toggle(label, checked) }
+                    } else {
+                        Modifier
+                    }
                     Text(
                         marker,
                         style = baseStyle(style, c),
-                        modifier = Modifier.widthIn(min = 18.dp).padding(end = 6.dp),
+                        modifier = tick.widthIn(min = 18.dp).padding(end = 6.dp),
                     )
                     Column(Modifier.weight(1f)) { Blocks(item.blocks, style, onLink, tightListItem = block.tight) }
                 }
@@ -230,7 +244,13 @@ fun annotate(
                 is MdInline.Code -> withStyle(SpanStyle(fontFamily = LooreFonts.mono, fontSize = 0.9.em, background = c.bgDeep)) { append(i.text) }
                 is MdInline.Link -> withLink(LinkAnnotation.Clickable(i.destination, linkStyles) { onLink(i.destination) }) { walk(i.children) }
                 // Images other than Loore's own come with the full renderer; the alt text stands in.
-                is MdInline.Image -> withStyle(SpanStyle(color = c.textMuted)) { append(i.alt.ifEmpty { "Image" }) }
+                // Images do not load in this build: the iPhone's placeholder, which opens the image through the router.
+                is MdInline.Image -> {
+                    val host = org.loore.core.net.LooseUrl.parse(i.source).host ?: "Loore"
+                    withLink(LinkAnnotation.Clickable(i.source, linkStyles) { onLink(i.source) }) {
+                        append("Image from $host: ${i.alt}")
+                    }
+                }
                 MdInline.SoftBreak -> append(if (softBreakAsSpace) " " else "\n")
                 MdInline.HardBreak -> append("\n")
             }

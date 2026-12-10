@@ -284,28 +284,33 @@ private fun FocalSection(
                         prompt.todoVersion?.let { Text("· TODO v$it", style = meta, color = c.textMuted.copy(alpha = 0.7f)) }
                     }
                 }
-                if (model.isLLMPending) {
-                    PendingReply(model, state)
-                } else if (model.showProposal) {
-                    // The reply's own words around its proposal card (`splitProposalText`).
-                    val (before, after) = org.loore.core.feature.ProposalParser.splitProposalText(node.content, shareOnly = !model.isLLMNode)
-                    if (before.isNotEmpty()) {
-                        QuotedContent(content = before, style = MarkdownStyle.focal, onLink = onLink,
-                            shareGuidance = prompt.shareGuidance, externalGuidance = prompt.externalContentGuidance)
+                // The owner's checklists tick in place (#795).
+                val toggle: ((String, Boolean) -> Unit)? = if (model.isOwner) { label, checked -> model.toggleCheckbox(label, checked) } else null
+                androidx.compose.runtime.CompositionLocalProvider(org.loore.app.markdown.LocalTaskToggle provides toggle) {
+                    if (model.isLLMPending) {
+                        PendingReply(model, state)
+                    } else if (model.showProposal) {
+                        // The reply's own words around its proposal card (`splitProposalText`).
+                        val (before, after) = org.loore.core.feature.ProposalParser.splitProposalText(node.content, shareOnly = !model.isLLMNode)
+                        if (before.isNotEmpty()) {
+                            QuotedContent(content = before, style = MarkdownStyle.focal, onLink = onLink,
+                                shareGuidance = prompt.shareGuidance, externalGuidance = prompt.externalContentGuidance, quotes = state.quotes)
+                        }
+                        ProposalCard(model, node, app, models, onLink)
+                        if (after.isNotEmpty()) {
+                            QuotedContent(content = after, style = MarkdownStyle.focal, onLink = onLink,
+                                shareGuidance = prompt.shareGuidance, externalGuidance = prompt.externalContentGuidance, quotes = state.quotes)
+                        }
+                    } else {
+                        QuotedContent(
+                            content = node.content,
+                            style = MarkdownStyle.focal,
+                            onLink = onLink,
+                            shareGuidance = prompt.shareGuidance,
+                            externalGuidance = prompt.externalContentGuidance,
+                            quotes = state.quotes,
+                        )
                     }
-                    ProposalCard(model, node, app, models, onLink)
-                    if (after.isNotEmpty()) {
-                        QuotedContent(content = after, style = MarkdownStyle.focal, onLink = onLink,
-                            shareGuidance = prompt.shareGuidance, externalGuidance = prompt.externalContentGuidance)
-                    }
-                } else {
-                    QuotedContent(
-                        content = node.content,
-                        style = MarkdownStyle.focal,
-                        onLink = onLink,
-                        shareGuidance = prompt.shareGuidance,
-                        externalGuidance = prompt.externalContentGuidance,
-                    )
                 }
             }
             if (model.isOwner && !model.isLLMPending) {
