@@ -10,6 +10,10 @@
   button.ghost { background: none; color: #6b635a; border-color: #d9d2c8; }
   #last { margin-top: 12px; font-size: 12px; color: #6b635a; word-break: break-word; }
   #last.ok { color: #3f7a3f; } #last.err { color: #b3423f; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  #setup { margin-top: 10px; margin-bottom: 0; font-size: 12px; color: #6b635a; }
+  #note { margin: 10px 0 0; font-size: 11px; color: #8a8178; }
+  [hidden] { display: none !important; }
   a { color: #c4956a; font-size: 12px; }
   .foot { margin-top: 10px; display: flex; justify-content: space-between; }
   kbd { font: 11px ui-monospace, monospace; background: #efe9e1; padding: 1px 4px; border-radius: 3px; }
@@ -21,7 +25,13 @@
     <button id="close">Clip &amp; close <kbd>⌥⇧L</kbd></button>
     <button id="keep" class="ghost">Clip &amp; keep <kbd>⌥⇧K</kbd></button>
   </div>
+  <div id="setup" hidden>
+    Not connected to Loore yet. Sign in to Loore, create a token on the
+    <a id="tokenLink" href="#" target="_blank" rel="noopener">References page</a>,
+    then paste it in <a id="setupOptions" href="#">Options</a>.
+  </div>
   <div id="last"></div>
+  <p id="note">Pressing a button sends this page's address, title, author, date and text to your Loore account. Nothing is sent until you press.</p>
   <div class="foot">
     <a id="options" href="#">Options</a>
     <a id="import" href="#" target="_blank" rel="noopener">References in Loore</a>

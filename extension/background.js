@@ -6,9 +6,12 @@
 //
 // Permissions are deliberately narrow: `activeTab` is granted only at the
 // moment the user presses the shortcut or clicks the action, so the
-// extension can never read a page on its own.
+// extension can never read a page on its own. Its one network request
+// goes to the Loore address chosen in Options (loore.org by default).
 
-const DEFAULTS = { baseUrl: 'https://loore.org', token: '' };
+importScripts('instances.js');
+
+const DEFAULTS = { baseUrl: LooreInstances.PRODUCTION, token: '' };
 const BADGE_MS = 1800;
 
 const getSettings = () => chrome.storage.local.get(DEFAULTS);
@@ -56,7 +59,22 @@ function pdfLinkFromTab(tab) {
 async function clip(tab, closeAfter) {
   const { baseUrl, token } = await getSettings();
   if (!token) {
-    await fail('No token yet — open the extension options and paste one.');
+    await fail('Not connected to Loore yet. Sign in to Loore, create a token on the References page and paste it in Options.');
+    chrome.runtime.openOptionsPage();
+    return;
+  }
+  // Nothing is read from the page, and nothing is sent, to an address
+  // that is not one of Loore's.
+  const instance = LooreInstances.find(baseUrl);
+  if (!instance) {
+    await fail('The Loore address in Options is not one this extension may use.');
+    chrome.runtime.openOptionsPage();
+    return;
+  }
+  if (instance.optional && !(await chrome.permissions.contains({
+    origins: [LooreInstances.originPattern(instance)],
+  }))) {
+    await fail(`Chrome has not been allowed to reach ${instance.label}. Pick it again in Options.`);
     chrome.runtime.openOptionsPage();
     return;
   }
@@ -82,8 +100,9 @@ async function clip(tab, closeAfter) {
   }
   let res;
   try {
-    res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/external/clip`, {
+    res = await fetch(`${instance.url}/api/external/clip`, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
@@ -95,7 +114,7 @@ async function clip(tab, closeAfter) {
     return;
   }
   if (res.status === 401) {
-    await fail('Loore rejected the token — create a new one on the References page.', { url: page.url });
+    await fail('Loore did not accept the token. Sign in to Loore and create a new one on the References page.', { url: page.url });
     chrome.runtime.openOptionsPage();
     return;
   }

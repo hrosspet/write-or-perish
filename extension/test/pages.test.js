@@ -16,10 +16,18 @@ const read = (name) => fs.readFileSync(path.join(dir, name), 'utf8');
 
 const STORED = { baseUrl: 'https://staging.loore.org', token: 'loore_abc123' };
 
-// Loads a page's HTML, then runs its script in it (the page's own <script>
-// tag is not run by jsdom here). Returns the window, the storage writes and
-// any error the script raised, at once or in a promise.
+// The page's own scripts, in the order its <script src> tags list them
+// (options.html loads instances.js before options.js).
+function pageScripts(html) {
+  return [...read(html).matchAll(/<script src="([^"]+)"><\/script>/g)].map((m) => m[1]);
+}
+
+// Loads a page's HTML, then runs its scripts in it (the page's own <script>
+// tags are not run by jsdom here). Returns the window, the storage writes and
+// any error the scripts raised, at once or in a promise.
 async function openPage(html, script, stored = STORED) {
+  const scripts = pageScripts(html);
+  assert.ok(scripts.includes(script), `${html} loads ${script}`);
   const dom = new JSDOM(read(html), { runScripts: 'outside-only', url: 'chrome-extension://x/' + html });
   const { window } = dom;
   const writes = [];
@@ -36,9 +44,11 @@ async function openPage(html, script, stored = STORED) {
       onChanged: { addListener: () => {} },
     },
     runtime: { sendMessage: () => {}, openOptionsPage: () => {} },
+    // The optional hosts (staging, localhost) are granted here.
+    permissions: { request: async () => true, contains: async () => true },
   };
   try {
-    window.eval(read(script));
+    for (const name of scripts) window.eval(read(name));
   } catch (e) {
     errors.push(e);
   }
