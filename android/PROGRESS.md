@@ -106,6 +106,15 @@ code and the iPhone app disagree on what the app does, the iPhone app wins
   is that only ids are required. The tree needs `JsonElement` anyway (§3.21).
   Lists are all or nothing, as the iPhone's `tolerant(.x, default: [])`: one
   element without its id empties the list.
+- **Deep reply trees: the iPhone's scan, not `JsonElement`** (§3.21 said to
+  parse to `JsonElement`, "whose parser handles deep nesting"; it does not:
+  kotlinx.serialization refuses a 3,000-level thread as "too nested").
+  `NodeTreeDecoding` is a port of the iPhone's: one pass cuts each node's
+  `children` array out of the text, each node is parsed shallow, the tree is
+  rebuilt from the last node back. Same behaviour, the design's mechanism
+  changed.
+- **Robolectric runs the Compose tests on Android 14 (SDK 34):** its Android
+  16 sandbox needs Java 21, and the build stays on JDK 17 (§6).
 - **Open string values as value classes** (`AIUsage("none")`,
   `NodeType("brand_new_type")`): unknown values keep their raw string.
 - **The shared files are read in place:** the JSON fixtures by the tests and
@@ -130,5 +139,16 @@ code and the iPhone app disagree on what the app does, the iPhone app wins
   titles, images, autolinks), Search (M3); Home's cards (M4); recording, Voice,
   the lock screen (M5–M7); the workspace, Import, Export, Share, Commons, the
   rest of Account and the Waitlist's email form and prefill consent (M8).
+- On screens this build has: the Log's ⋯ menu (Rename thread, Delete thread)
+  and its Search magnifier; the thread's header (Voice Mode, Auto-generate),
+  the focal footer's pin, audio and download, and every action; Home's
+  greeting and cards (a placeholder for now); Account's email change, Connect
+  X, default model, Glean, the experimental switches, "Start from your
+  tweets", the thinking cue and account deletion; the waiting page's email
+  form, prefill consent and starting point (About and Logout are plain buttons
+  there, not the ⋯ menu); Download your data and account deletion on No
+  subscription and Account not active.
 - Restoring the tab stacks after the system ends the process (§4 row 6).
 - Reveal animations (the iPhone's fade-ins) are not ported.
+- The share of devices on Android 12 and later (§11 item 19) was not checked:
+  it is read from Android Studio's distribution chart, which needs Studio.
