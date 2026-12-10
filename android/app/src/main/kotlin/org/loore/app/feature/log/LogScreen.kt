@@ -19,10 +19,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,12 +53,52 @@ import org.loore.core.state.AppState
 fun LogScreen(app: AppState, model: LogModel, onOpenNode: (Int) -> Unit) {
     val state by model.state.collectAsState()
     val c = Loore.colors
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var searching by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    var renameTarget by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<org.loore.core.model.LogCard?>(null) }
+    var deleteTarget by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<org.loore.core.model.LogCard?>(null) }
     LaunchedEffect(Unit) { model.appear() }
+
+    if (searching) {
+        val search = androidx.compose.runtime.remember { org.loore.core.feature.SearchModel(app, scope, external = false) }
+        org.loore.app.feature.search.SearchSheet(app, search, onOpenNode) { searching = false }
+    }
+    renameTarget?.let { card ->
+        RenameThreadDialog(card.threadName ?: "", BubblePreviewTitle(card)) { name ->
+            if (name == null) {
+                renameTarget = null
+            } else {
+                scope.launch {
+                    val error = model.renameThread(card.threadRootId, name)
+                    if (error != null) app.toasts.show(error, 4.0) else renameTarget = null
+                }
+            }
+        }
+    }
+    deleteTarget?.let { card ->
+        org.loore.app.designsystem.LooreDialog("Delete entire thread?", { deleteTarget = null }) {
+            org.loore.app.designsystem.DialogBodyText(
+                "Your content in this thread will be removed. Your nodes remain as placeholders so other users' replies stay reachable (they own them).",
+            )
+            org.loore.app.designsystem.ChoiceButton("Delete thread", accent = true) {
+                deleteTarget = null
+                scope.launch { app.toasts.show(model.deleteThread(card.threadRootId), 4.0) }
+            }
+            org.loore.app.designsystem.ChoiceButton("Cancel") { deleteTarget = null }
+        }
+    }
 
     PullToRefreshBox(
         isRefreshing = state.refreshing,
         onRefresh = { model.refresh(pulled = true) },
-        modifier = Modifier.fillMaxSize().background(c.bgDeep).testTag("log"),
+        modifier = Modifier.fillMaxSize().background(c.bgDeep).testTag("log")
+            .onPreviewKeyEvent { event ->
+                // ⌘K / ctrl+K with a hardware keyboard opens Search.
+                val open = event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown &&
+                    event.key == androidx.compose.ui.input.key.Key.K && (event.isCtrlPressed || event.isMetaPressed)
+                if (open) searching = true
+                open
+            },
     ) {
         LazyColumn(
             Modifier.fillMaxSize(),
@@ -58,7 +107,15 @@ fun LogScreen(app: AppState, model: LogModel, onOpenNode: (Int) -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             item(key = "header") {
-                PageHeader("Log", Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(bottom = 24.dp))
+                PageHeader("Log", Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(bottom = 24.dp), trailing = {
+                    Text(
+                        "⌕",
+                        style = LooreType.sans(22f),
+                        color = c.textMuted,
+                        modifier = Modifier.clickable(role = Role.Button) { searching = true }.padding(8.dp)
+                            .semantics { contentDescription = "Search" }.testTag("log.search"),
+                    )
+                })
             }
             when {
                 state.loading -> item(key = "loading") { LoadingLine("Loading log...") }
@@ -79,6 +136,10 @@ fun LogScreen(app: AppState, model: LogModel, onOpenNode: (Int) -> Unit) {
                             BubbleCard(
                                 BubbleData.of(card),
                                 onOpen = { onOpenNode(card.newestNodeId ?: card.id) },
+                                actions = buildList {
+                                    if (card.canRename) add(BubbleAction("Rename thread") { renameTarget = card })
+                                    add(BubbleAction("Delete thread", destructive = true) { deleteTarget = card })
+                                },
                                 severalGleanSources = app.capabilities.choosesGleanSource,
                             )
                         }
@@ -87,6 +148,32 @@ fun LogScreen(app: AppState, model: LogModel, onOpenNode: (Int) -> Unit) {
                     item(key = "footer") { Footer(state, model) }
                 }
             }
+        }
+    }
+}
+
+/** The card's own title, the rename field's placeholder (`RenameThreadDialog`'s fallback). */
+private fun BubblePreviewTitle(card: org.loore.core.model.LogCard): String =
+    org.loore.core.text.BubblePreview.cardHeading(org.loore.core.text.BubblePreview.display(card.preview, null).heading)
+
+/** "Rename thread" (`RenameThreadDialog`): 120 characters; empty shows the entry's own title. [onDone] null = Cancel. */
+@Composable
+private fun RenameThreadDialog(current: String, fallbackTitle: String, onDone: (String?) -> Unit) {
+    var value by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(current) }
+    org.loore.app.designsystem.LooreDialog("Rename thread", { onDone(null) }) {
+        org.loore.app.designsystem.LooreTextField(
+            value = value,
+            onValueChange = { value = org.loore.core.text.JsText.prefix(it, LogModel.MAX_THREAD_NAME) },
+            placeholder = fallbackTitle.ifEmpty { "Thread name" },
+            modifier = Modifier.testTag("log.renameField"),
+        )
+        Text(
+            "Shown on this thread's Log card. Leave it empty to show the entry's own title.",
+            style = LooreType.sans(12.5f), color = Loore.colors.textMuted,
+        )
+        org.loore.app.designsystem.DialogButtons {
+            org.loore.app.designsystem.LooreButton("Cancel", { onDone(null) })
+            org.loore.app.designsystem.LooreButton("Save", { onDone(value.trim()) }, kind = org.loore.app.designsystem.ButtonKind.PRIMARY)
         }
     }
 }

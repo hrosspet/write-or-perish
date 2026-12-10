@@ -6,8 +6,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.loore.core.model.LogCard
 import org.loore.core.model.LogPage
+import org.loore.core.model.NodeDeleteResponse
+import org.loore.core.model.ThreadNameResponse
+import org.loore.core.text.JsText
 import org.loore.core.net.ApiClient
 import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
@@ -108,5 +113,32 @@ class LogModel(private val api: ApiClient, private val scope: CoroutineScope) {
     fun deleted(threadRootId: Int, pinnedIds: Collection<Int>) = _state.update { s ->
         val gone = pinnedIds.toSet()
         s.copy(cards = s.cards.filterNot { it.threadRootId == threadRootId || it.id in gone || it.threadRootId in gone })
+    }
+
+    /**
+     * "Rename thread": `PUT /api/nodes/<root>/thread-name` (at most 120
+     * characters; empty clears it). Null when saved, else the toast.
+     */
+    suspend fun renameThread(threadRootId: Int, name: String): String? = try {
+        val answer = api.put(ApiPath.threadName(threadRootId), buildJsonObject { put("thread_name", JsText.prefix(name, MAX_THREAD_NAME)) },
+            ThreadNameResponse::from)
+        renamed(threadRootId, answer.threadName?.takeIf { it.isNotEmpty() })
+        null
+    } catch (e: ApiError) {
+        e.userMessage("Error renaming thread.")
+    }
+
+    /** "Delete entire thread?": `DELETE /api/nodes/<root>?delete_descendants=true`. Returns the toast. */
+    suspend fun deleteThread(threadRootId: Int): String = try {
+        val answer = api.delete(ApiPath.node(threadRootId), listOf("delete_descendants" to "true"), NodeDeleteResponse::from)
+        deleted(threadRootId, answer.deletedPinnedIds)
+        val n = answer.scheduled ?: 1
+        "Deleted $n node${if (n == 1) "" else "s"}"
+    } catch (e: ApiError) {
+        e.userMessage("Error deleting thread.")
+    }
+
+    companion object {
+        const val MAX_THREAD_NAME = 120
     }
 }
