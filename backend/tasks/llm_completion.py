@@ -140,7 +140,8 @@ from backend.utils.share_guidance import (  # noqa: E402
     SHARE_GUIDANCE_PLACEHOLDER, SHARE_GUIDANCE_TEXT, share_enabled_for_user,
 )
 from backend.utils.external_guidance import (
-    EXTERNAL_GUIDANCE_PLACEHOLDER, archive_search_enabled,
+    EXTERNAL_GUIDANCE_PLACEHOLDER, REFERENCES_DIGEST_KIND,
+    REFERENCES_DIGEST_OFF_ERROR, archive_search_enabled,
     render_external_guidance, external_references_enabled_for_user,
 )
 
@@ -1053,6 +1054,13 @@ def get_user_artifacts_context(user_id, pinned_node=None, usage=None,
         kind: a for kind, a in artifacts.items()
         if a.ai_usage in AI_ALLOWED
     }
+    # The Saved References Digest is listed only while the user's saved
+    # references are open to the AI ("External references" on, under the
+    # killswitch). The same test is the render variant's `e` part, so a
+    # switch takes a fresh render-cache key and no cached index outlives
+    # it. The digest itself is kept.
+    if not _external_references_for_user(user_id):
+        artifacts.pop(REFERENCES_DIGEST_KIND, None)
 
     memory = artifacts.get("memory")
     scratchpad = artifacts.get("scratchpad")
@@ -1507,6 +1515,11 @@ def _retrieval_injection_text(tr, user_id, with_labels=False, licence=None):
         # (stored_version reads live versions only).
         artifact = stored_version(tr.get("artifact_id"), user_id)
         if artifact is None or artifact.ai_usage not in AI_ALLOWED:
+            return None
+        # A digest read in an earlier turn is not given again while
+        # "External references" is off (as read_artifact answers now).
+        if (artifact.kind == REFERENCES_DIGEST_KIND
+                and not _external_references_for_user(user_id)):
             return None
         if licence is not None:
             _note_artifact_content(licence, artifact)
@@ -2927,14 +2940,17 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                         # injection time; only the row id sits in tool meta.
                         result["status"] = "success"
                         result["todo_id"] = todo.id
+                elif (kind == REFERENCES_DIGEST_KIND
+                        and not _external_references_for_user(user_id)):
+                    # The saved-references topic map, like semantic_search's
+                    # reference matches, only while "External references"
+                    # is on; the index leaves it out then as well. The
+                    # digest is kept for when the switch is on again.
+                    result["kind"] = kind
+                    result["status"] = "error"
+                    result["error"] = REFERENCES_DIGEST_OFF_ERROR
                 else:
-                    # Any other readable kind, including 'external_digest'
-                    # — the saved-references topic map is NOT gated by the
-                    # "External references" toggle, unlike semantic_search's
-                    # reference matches and read_full on an external label.
-                    # It is the user's own data, so nothing leaks; the
-                    # guidance only points users with the toggle on at the
-                    # digest. Known asymmetry (#330 review), left as is.
+                    # Any other readable kind.
                     artifact = UserArtifact.latest_for(user_id, kind)
                     if (artifact is None
                             or artifact.ai_usage not in AI_ALLOWED):

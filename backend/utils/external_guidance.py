@@ -21,6 +21,15 @@ display routes can import it without pulling in the Celery task module.
 
 EXTERNAL_GUIDANCE_PLACEHOLDER = "{external_content_guidance}"
 
+# The Saved References Digest's artifact kind (tasks/external_digest
+# DIGEST_KIND, kept here so the prompt code need not import that task
+# module). The chat model sees it in the artifacts index and can open it
+# with read_artifact only while external_references_enabled_for_user.
+REFERENCES_DIGEST_KIND = "external_digest"
+REFERENCES_DIGEST_OFF_ERROR = (
+    "The user has switched External references off, so the Saved "
+    "References Digest is not available.")
+
 ARCHIVE_GUIDANCE_TEXT = """## Archive search
 
 You can search the user's own archive — their past entries and your past \
