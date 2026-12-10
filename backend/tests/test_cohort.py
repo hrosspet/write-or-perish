@@ -3447,14 +3447,13 @@ def _turns(app, parent, n):
     return parent
 
 
-def test_turns_count_from_the_reply_that_said_the_question(app):
+def test_turns_count_after_the_first_write(app):
     from backend.utils import free_period as fp
     _root, asked = _reflection_at_question(app)
     mara = _user("mara")
     usage = fp.reflection_usage(mara)
-    # Her "yes" before the question does not count.
+    # Her "yes" to "are you ready?" does not count.
     assert (usage.turns, usage.reached) == (0, False)
-    assert CohortInvitation.query.first().reflection_question_node_id == asked
     tip = _turns(app, asked, 5)
     assert fp.reflection_usage(_user("mara")).turns_left == 1
     # The sixth turn is the last; its reply is asked for and closes it.
@@ -3497,6 +3496,41 @@ def test_an_opening_that_asked_the_question_counts_from_the_first_turn(app):
     assert fp.reflection_usage(_user("mara")).turns == 1
 
 
+def test_a_late_question_never_lowers_the_count(app):
+    """The person talks before the question comes: those turns count
+    (the count only grows)."""
+    from backend.utils import free_period as fp
+    _not_started(app)
+    opened = _reflect(app)
+    tip = _turns(app, opened["opening_node_id"], 3)
+    assert fp.reflection_usage(_user("mara")).turns == 2
+    late = _ai_reply(_db.session.get(Node, tip).parent_id, QUESTION)
+    assert fp.reflection_usage(_user("mara")).turns == 2
+    _turns(app, late, 1)
+    assert fp.reflection_usage(_user("mara")).turns == 3
+
+
+def test_a_long_entry_in_parts_is_one_turn(app):
+    """An entry over the node cap is saved as a chain of parts
+    (utils/node_split): one turn, and its reply goes under its last part
+    as for any turn."""
+    from backend.utils import free_period as fp
+    from backend.utils.node_split import NODE_CHAR_CAP
+    _root, asked = _reflection_at_question(app)
+    r = _client(app, "mara").post("/api/nodes/", json={
+        "content": "word " * (NODE_CHAR_CAP // 5 * 2 + 10),
+        "privacy_level": "private", "ai_usage": "chat", "parent_id": asked})
+    assert r.status_code == 201, r.get_json()
+    parts = Node.query.filter(Node.node_type == "user",
+                              Node.id > asked).count()
+    assert parts >= 3
+    usage = fp.reflection_usage(_user("mara"))
+    assert usage.turns == 1
+    tip = max(n.id for n in Node.query.filter(Node.node_type == "user",
+                                                Node.id > asked))
+    assert fp.reply_allowed(_user("mara"), tip)
+
+
 def test_without_the_question_every_turn_after_the_first_counts(app):
     from backend.utils import free_period as fp
     _not_started(app)
@@ -3508,15 +3542,14 @@ def test_without_the_question_every_turn_after_the_first_counts(app):
 def test_recorded_minutes_reach_the_limit(app):
     from backend.utils import free_period as fp
     _root, asked = _reflection_at_question(app)
-    from backend.models import NodeTranscriptChunk
-
     def recorded(node_id, seconds):
-        # The recording's chunks, as a Voice turn's finalize leaves them on
-        # its entry (the real finalize: test_free_period_recorded_time.py).
-        for i, s in enumerate(seconds):
-            _db.session.add(NodeTranscriptChunk(
-                node_id=node_id, session_id=f"s{node_id}", chunk_index=i,
-                status="completed", audio_seconds=s))
+        # The transcription's cost rows, as the transcription task writes
+        # them (the real finalize: test_free_period_recorded_time.py).
+        for s in seconds:
+            _db.session.add(APICostLog(
+                user_id=_user("mara").id, model_id="gpt-4o-transcribe",
+                request_type="transcription", audio_duration_seconds=s,
+                cost_microdollars=1))
         _db.session.commit()
     r = _write(app, parent_id=asked)
     node = _db.session.get(Node, r.get_json()["id"])

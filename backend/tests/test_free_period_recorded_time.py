@@ -46,7 +46,7 @@ def _reflection(st):  # noqa: F811
     return mara, root, opening
 
 
-def _recording(user, sid, parent, chunks, seconds):
+def _recording(user, sid, parent, chunks, seconds, status="completed"):
     draft = Draft(user_id=user.id, session_id=sid, parent_id=parent.id,
                   label="Voice", streaming_status="finalizing",
                   ai_usage="chat", streaming_mime_type="audio/webm")
@@ -54,7 +54,7 @@ def _recording(user, sid, parent, chunks, seconds):
     _db.session.add(draft)
     for i in range(chunks):
         chunk = NodeTranscriptChunk(session_id=sid, chunk_index=i,
-                                    status="completed", audio_seconds=seconds,
+                                    status=status, audio_seconds=seconds,
                                     completed_at=datetime.utcnow())
         chunk.set_text(f"part {i}")
         _db.session.add(chunk)
@@ -62,30 +62,46 @@ def _recording(user, sid, parent, chunks, seconds):
     return draft
 
 
-def test_recorded_time_is_measured_from_the_recording_sessions(st):  # noqa: F811
+def test_recorded_time_is_measured_from_records_that_stay(st):  # noqa: F811
+    """The transcription's cost rows (written as each part is sent) and
+    the audio still waiting for its transcript: a real Voice finalize
+    changes neither, and nothing the person can remove (the draft, the
+    chunk rows) lowers it."""
+    from backend.models import APICostLog
     from backend.utils import free_period
     mara, root, opening = _reflection(st)
     _recording(mara, "sess-one", opening, chunks=3, seconds=14.0)
-    # Under way: its chunks count, 15 s at least each.
-    assert free_period.reflection_usage(mara).audio_seconds == 45.0
+    # The batch task's cost row for the three chunks (measured 42 s).
+    _db.session.add(APICostLog(
+        user_id=mara.id, model_id="gpt-4o-transcribe",
+        request_type="transcription", audio_duration_seconds=42.0,
+        cost_microdollars=1))
+    _db.session.commit()
+    assert free_period.reflection_usage(mara).audio_seconds == 42.0
     result = st.finalize_draft_streaming(
         MagicMock(), "sess-one", 3, label="Voice", user_id=mara.id,
         parent_id=opening.id, model="gpt-5")
     assert result["status"] == "completed", result
     turn = Node.query.filter_by(parent_id=opening.id,
                                 node_type="user").one()
-    # The turn carries no length of its own; its recording's chunks do.
+    # The turn carries no length of its own.
     assert turn.audio_duration_sec is None
-    assert NodeTranscriptChunk.query.filter_by(
-        node_id=turn.id).count() == 3
     usage = free_period.reflection_usage(_db.session.get(User, mara.id))
-    assert usage.audio_seconds == 45.0 and not usage.reached
+    assert usage.audio_seconds == 42.0 and not usage.reached
     # Its reply was asked for (the turn is within the limit).
     st._fake_llm.generate_llm_response.si.assert_called()
-    # A second recording takes the reflection past its minute.
-    _recording(mara, "sess-two", opening, chunks=2, seconds=20.0)
+    # The lingering draft and the chunk rows going changes nothing.
+    Draft.query.filter_by(session_id="sess-one").delete()
+    NodeTranscriptChunk.query.filter_by(node_id=turn.id).delete()
+    _db.session.commit()
     usage = free_period.reflection_usage(_db.session.get(User, mara.id))
-    assert usage.audio_seconds == 85.0 and usage.reached
+    assert usage.audio_seconds == 42.0
+    # A second recording, still waiting for its transcript (15 s a
+    # chunk), takes the reflection past its minute.
+    _recording(mara, "sess-two", opening, chunks=2, seconds=None,
+               status="stored")
+    usage = free_period.reflection_usage(_db.session.get(User, mara.id))
+    assert usage.audio_seconds == 72.0 and usage.reached
 
 
 def test_a_reply_before_the_start_runs_on_the_threads_model(st):  # noqa: F811
