@@ -1408,9 +1408,10 @@ from its share target (A.162); the Chrome clipper is the desktop's. A new target
 - A link goes to Save a link (`/api/external/save-link`). From Safari, `LoorePage.js` (the Chrome clipper's reader
   from `extension/`, written into the extension at build time, and `LooreShare/SafariPage.js`) reads the page as the
   person sees it, and it goes to `/api/external/clip` as the clipper sends it; no text, a 400, 413 or 5xx: its link
-  through Save a link. The page is saved under the address the system gives for the shared item; the reader's own
-  address counts only on the same site, a tweet author's lock only on X (a page may replace the built-ins the reader
-  uses).
+  through Save a link. The page is saved under the tab's own address (Safari hands over the reader's results alone,
+  with no URL attachment: checked in the simulator; the script reads the address from `location`, which a page cannot
+  replace); the reader's own address counts only on the same site, a tweet author's lock only on X (a page may
+  replace the built-ins the reader uses).
 - Sign-in (`ShareSignIn`, `ShareCommon/ShareCredential.swift`): while signed in and approved (not blocked, let in),
   the app asks `POST /api/external/share-token` after a sign-in, at launch and on returning to the foreground, when
   it holds no token for this account and server or the one it holds ends within a day, and keeps it with the

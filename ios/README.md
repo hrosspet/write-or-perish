@@ -272,8 +272,9 @@ sentence why not (with **Open Loore** when signing in would help). Nothing to ty
   sends it: Safari runs `LoorePage.js` in the page, which the build writes from the
   clipper's own reader in `extension/` and `LooreShare/SafariPage.js`. A page without text,
   or one Loore would not take as it is, is saved as its link. What the page's script
-  returns is the page's word: the page is saved under the address Safari gives for it, the
-  reader's own address only on the same site, and a tweet author's lock only on X.
+  returns is the page's word: the page is saved under the tab's own address (read from
+  `location`, which a page cannot replace; Safari attaches no URL to the reader's results),
+  the reader's own address only on the same site, and a tweet author's lock only on X.
 - **How it signs in.** An extension cannot use the app's cookies. While the app is signed
   in and approved, it asks Loore for a token that can only save a reference
   (`POST /api/external/share-token`, session only; `ShareSignIn`) and keeps it, with the
