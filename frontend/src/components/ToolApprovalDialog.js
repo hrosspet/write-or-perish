@@ -1,5 +1,6 @@
 import React, { useEffect } from "react";
 import DiffRows from "./DiffRows";
+import { ISSUE_PUBLIC_NOTICE } from "./ProposalInline";
 import { collapseUnchanged, refineWordDiffs } from "../utils/diff";
 
 // Peter, 2026-11-12: in a thread whose history holds text the user didn't
@@ -120,6 +121,9 @@ function ItemBody({ item }) {
   return (
     <>
       {item.stale && <p style={noteStyle}>Already applied or replaced.</p>}
+      {item.tool === "apply_github_issue" && !item.stale && (
+        <p style={noteStyle}>{ISSUE_PUBLIC_NOTICE}</p>
+      )}
       {item.proposal_text && (
         <div style={{ ...previewStyle, whiteSpace: "pre-wrap", ...noteStyle }}>
           {item.proposal_text}
