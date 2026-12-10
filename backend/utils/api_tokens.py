@@ -118,21 +118,24 @@ def revoke_share_token(user, plaintext):
 
 
 def revoke_sign_in_share_tokens(user_id, sign_in_id):
-    """This sign-in signs out (routes/auth._sign_out_this_browser): every
-    share-sheet token it asked for ends, also one made a moment before,
-    whatever the app did with it. Other sign-ins' tokens (another iPhone)
-    and the clipper's stay. Commits when one was revoked; returns how
-    many."""
+    """This sign-in signs out (routes/auth._sign_out_this_browser), or its
+    session signs in to another account (session_tokens.give_sign_in_id):
+    every share-sheet token it asked for ends, also one made a moment
+    before, whatever the app did with it. Other sign-ins' tokens (another
+    iPhone) and the clipper's stay. *user_id* None: whichever account
+    the sign-in was. Commits when one was revoked; returns how many."""
     from backend.models import ApiToken
     if not sign_in_id:
         return 0
-    count = ApiToken.query.filter(
-        ApiToken.user_id == user_id,
+    query = ApiToken.query.filter(
         ApiToken.scope == SCOPE_SAVE_REFERENCE,
         ApiToken.session_hash == hash_token(sign_in_id),
         ApiToken.revoked_at.is_(None),
-    ).update({ApiToken.revoked_at: datetime.utcnow()},
-             synchronize_session=False)
+    )
+    if user_id is not None:
+        query = query.filter(ApiToken.user_id == user_id)
+    count = query.update({ApiToken.revoked_at: datetime.utcnow()},
+                         synchronize_session=False)
     if count:
         db.session.commit()
     return count

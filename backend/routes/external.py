@@ -1542,7 +1542,7 @@ def share_token():
         return jsonify({"error": SHARE_TOKENS_PER_HOUR_MESSAGE,
                         "code": "too_many_share_tokens"}), 429
     plaintext, row = issue_share_token(
-        current_user, session_tokens.sign_in_id(create=True))
+        current_user, session_tokens.sign_in_id(user=current_user))
     return jsonify({
         "token": plaintext,
         "expires_at": iso_utc(row.created_at + SHARE_TOKEN_LIFETIME),

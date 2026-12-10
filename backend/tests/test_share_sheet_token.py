@@ -589,6 +589,63 @@ def _session_id_of(c):
         return sess.get(session_tokens.SIGN_IN_ID_KEY)
 
 
+def _sign_in_in_same_session(app, c, name):
+    """*c*'s session signs in as *name* without signing out first, as Sign
+    in with X does when another account is signed in: login_user in a
+    request that carries *c*'s session, its new session handed back."""
+    from flask import session as flask_session
+    from flask_login import login_user
+    cookie = c.get_cookie("session")
+    with app.test_request_context(
+            "/", headers={"Cookie": f"session={cookie.value}"}):
+        login_user(_user(name), remember=False)
+        response = app.response_class()
+        app.session_interface.save_session(
+            app, flask_session._get_current_object(), response)
+    for header in response.headers.getlist("Set-Cookie"):
+        key, _, value = header.split(";", 1)[0].partition("=")
+        if key == "session":
+            c.set_cookie("session", value)
+
+
+class TestSignInToAnotherAccountInTheSameSession:
+    def test_it_ends_the_first_accounts_tokens_of_that_sign_in(self, app):
+        phone = _by_link(app, "alice")
+        alices = _call(phone, "POST", "/api/external/share-token",
+                       json={}).get_json()["token"]
+        first = _session_id_of(phone)
+        _sign_in_in_same_session(app, phone, "bob")
+        assert _row(alices).revoked_at is not None
+        second = _session_id_of(phone)
+        assert second and second != first
+        # Bob's own token of this sign-in ends at his sign-out.
+        bobs = _call(phone, "POST", "/api/external/share-token",
+                     json={}).get_json()["token"]
+        assert _row(bobs).user_id == _user("bob").id
+        assert _call(phone, "GET", "/auth/logout").status_code == 302
+        assert _row(bobs).revoked_at is not None
+
+    def test_signing_in_again_to_the_same_account_keeps_them(self, app):
+        phone = _by_link(app, "alice")
+        token = _call(phone, "POST", "/api/external/share-token",
+                      json={}).get_json()["token"]
+        first = _session_id_of(phone)
+        _sign_in_in_same_session(app, phone, "alice")
+        assert _session_id_of(phone) == first
+        assert _row(token).revoked_at is None
+        assert _clip(app, token).status_code == 201
+
+    def test_a_sign_in_id_made_with_the_first_token_knows_its_account(
+            self, app):
+        """A sign-in from before A.171 gets its id with its first token;
+        a later sign-in to another account in that session ends it too."""
+        phone = _signed_in(app, "alice")
+        token = _call(phone, "POST", "/api/external/share-token",
+                      json={}).get_json()["token"]
+        _sign_in_in_same_session(app, phone, "bob")
+        assert _row(token).revoked_at is not None
+
+
 class TestEnding:
     def test_the_app_signing_out_ends_its_own(self, app):
         token = _issue(app)
