@@ -143,6 +143,7 @@ from backend.utils.external_guidance import (
     EXTERNAL_GUIDANCE_PLACEHOLDER, REFERENCES_DIGEST_KIND,
     REFERENCES_DIGEST_OFF_ERROR, archive_search_enabled,
     render_external_guidance, external_references_enabled_for_user,
+    external_references_switch_on,
 )
 
 
@@ -155,6 +156,23 @@ def _external_references_for_user(user_id):
     references (Account "External references" toggle under the env
     killswitch, #329). Own-archive search has no per-user gate."""
     return external_references_enabled_for_user(flask_app.config, user_id)
+
+
+def _digest_open_to_ai(user_id):
+    """Whether the AI may list, read and write the Saved References Digest
+    of *user_id*: their "External references" switch is on. The
+    SEMANTIC_SEARCH_AGENTIC killswitch plays no part (it takes the search
+    tools away, not the artifacts). The render variant carries it (`e`,
+    and `k` while the killswitch is off)."""
+    return external_references_switch_on(user_id)
+
+
+def _digest_kept_from_ai(row, user_id):
+    """Whether *row* is a version of the Saved References Digest while
+    "External references" is off for *user_id*: the AI then neither reads
+    nor writes it, and no answer shows its text."""
+    return (row is not None and row.kind == REFERENCES_DIGEST_KIND
+            and not _digest_open_to_ai(user_id))
 
 
 def _external_guidance_for_user(user_id):
@@ -183,16 +201,23 @@ def _render_variant(user_id):
     saw the artifact is never stored under a key from after the delete.
     The `x` part marks an account that has had an X API pre-fill (#689):
     its documents and index read as Chat, so a pre-fill after a render
-    takes a fresh key. Absent for everyone else."""
+    takes a fresh key. Absent for everyone else.
+    The `k` part is the "External references" switch while the killswitch
+    is off, when `e` reads 0 whatever the switch says: the artifacts index
+    lists the Saved References Digest by the switch alone
+    (_digest_open_to_ai). Absent while the killswitch is on, so those
+    keys stay as they were."""
     from backend.utils.artifact_deletion import deletion_stamp
     from backend.utils.privacy import x_api_account
     deleted = deletion_stamp(user_id)
-    return (f"a{int(archive_search_enabled(flask_app.config))}"
+    archive = archive_search_enabled(flask_app.config)
+    return (f"a{int(archive)}"
             f"u{_account_ai_usage(user_id)}"
             f"s{int(_share_enabled_for_user(user_id))}"
             f"e{int(_external_references_for_user(user_id))}"
             + (f"d{deleted}" if deleted else "")
-            + ("x" if x_api_account(user_id) else ""))
+            + ("x" if x_api_account(user_id) else "")
+            + ("k" if not archive and _digest_open_to_ai(user_id) else ""))
 
 
 def _system_render_variant(system_node, user_id, tools=None):
@@ -1054,12 +1079,12 @@ def get_user_artifacts_context(user_id, pinned_node=None, usage=None,
         kind: a for kind, a in artifacts.items()
         if a.ai_usage in AI_ALLOWED
     }
-    # The Saved References Digest is listed only while the user's saved
-    # references are open to the AI ("External references" on, under the
-    # killswitch). The same test is the render variant's `e` part, so a
-    # switch takes a fresh render-cache key and no cached index outlives
-    # it. The digest itself is kept.
-    if not _external_references_for_user(user_id):
+    # The Saved References Digest is listed only while "External
+    # references" is on (_digest_open_to_ai). The render variant carries
+    # the switch (`e`, and `k` under the killswitch), so a switch takes a
+    # fresh render-cache key and no cached index outlives it. The digest
+    # itself is kept.
+    if not _digest_open_to_ai(user_id):
         artifacts.pop(REFERENCES_DIGEST_KIND, None)
 
     memory = artifacts.get("memory")
@@ -1518,8 +1543,7 @@ def _retrieval_injection_text(tr, user_id, with_labels=False, licence=None):
             return None
         # A digest read in an earlier turn is not given again while
         # "External references" is off (as read_artifact answers now).
-        if (artifact.kind == REFERENCES_DIGEST_KIND
-                and not _external_references_for_user(user_id)):
+        if _digest_kept_from_ai(artifact, user_id):
             return None
         if licence is not None:
             _note_artifact_content(licence, artifact)
@@ -1786,6 +1810,7 @@ def _artifact_write_report(tr, user_id, licence=None, numbers=None,
         # (_artifact_current_text): the reason names that version.
         current = stored_version(tr.get("current_artifact_id"), user_id)
         if (current is None or current.ai_usage not in AI_ALLOWED
+                or _digest_kept_from_ai(current, user_id)
                 or current.id in known):
             return text
         _note(current)
@@ -1808,6 +1833,10 @@ def _artifact_write_report(tr, user_id, licence=None, numbers=None,
     if new.ai_usage not in AI_ALLOWED:
         return (f"'{kind}' {verb} v{number}. That version is kept away "
                 "from AI, so its text is not shown.")
+    if _digest_kept_from_ai(new, user_id):
+        # Its previous version is the same kind: no diff either.
+        return (f"'{kind}' {verb} v{number}. External references are "
+                "switched off, so its text is not shown.")
     new_text = new.get_content() or ""
     if prev_id is None:
         _note(new)
@@ -1861,7 +1890,8 @@ def _artifact_current_text(tr, user_id, licence=None):
                                     "rejected")):
         return None, None
     row = stored_version(tr.get("current_artifact_id"), user_id)
-    if row is None or row.ai_usage not in AI_ALLOWED:
+    if (row is None or row.ai_usage not in AI_ALLOWED
+            or _digest_kept_from_ai(row, user_id)):
         return None, None
     if licence is not None:
         _note_artifact_content(licence, row)
@@ -2785,6 +2815,13 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                         f"Invalid artifact kind: {kind!r}. Use a short "
                         "lowercase slug (letters, digits, dashes)."
                     )
+                elif (kind == REFERENCES_DIGEST_KIND
+                        and not _digest_open_to_ai(user_id)):
+                    # As read_artifact: with "External references" off the
+                    # digest is neither read nor written, and the refusal
+                    # names no version (no current text follows it).
+                    result["status"] = "error"
+                    result["error"] = REFERENCES_DIGEST_OFF_ERROR
                 else:
                     previous = UserArtifact.latest_for(user_id, kind)
                     if previous is not None and copies is not None:
@@ -2941,7 +2978,7 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                         result["status"] = "success"
                         result["todo_id"] = todo.id
                 elif (kind == REFERENCES_DIGEST_KIND
-                        and not _external_references_for_user(user_id)):
+                        and not _digest_open_to_ai(user_id)):
                     # The saved-references topic map, like semantic_search's
                     # reference matches, only while "External references"
                     # is on; the index leaves it out then as well. The

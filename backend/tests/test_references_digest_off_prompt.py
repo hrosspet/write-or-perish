@@ -1,16 +1,17 @@
-"""With "External references" off, the AI does not read the Saved
-References Digest.
+"""With "External references" off, the AI neither reads nor writes the
+Saved References Digest.
 
 - The artifacts index in the session instructions lists the digest only
   while the switch is on, also when a render from before the switch is in
-  the #192 render cache: the switch is the render variant's `e` part, so
-  the next reply takes a fresh key. Turned on again, the digest is listed
+  the #192 render cache: the render variant carries the switch, so the
+  next reply takes a fresh key. Turned on again, the digest is listed
   again. The digest itself is kept.
 - read_artifact on it answers that External references are switched off,
   and a digest read in an earlier turn is not given again.
-- The test the index uses and the `e` part of the variant are the same,
-  for each state of the switch and of the SEMANTIC_SEARCH_AGENTIC
-  killswitch.
+- update_artifact on it is refused the same way, names no version, and
+  no answer to a write (in its turn or replayed later) shows its text.
+- The index and the render key follow the user's switch alone, with the
+  SEMANTIC_SEARCH_AGENTIC killswitch on or off.
 
 The harness is test_retrieval_loop.py's (real generation loop, scripted
 provider) with test_prewarm_wait.py's fake Redis, as in
@@ -143,21 +144,29 @@ def test_render_system_message_leaves_it_out(app):  # noqa: F811
 
 
 @pytest.mark.parametrize("killswitch", [True, False])
-@pytest.mark.parametrize("switch", [True, False])
-def test_the_index_line_follows_the_variants_e_part(
-        app, killswitch, switch):  # noqa: F811
-    """The index lists the digest exactly when the render variant (the
-    render cache's key) carries e1, so no two renders that differ in this
-    line share a key."""
+def test_the_index_and_the_render_key_follow_the_switch(
+        app, killswitch):  # noqa: F811
+    """The index lists the digest by the user's switch alone, with the
+    SEMANTIC_SEARCH_AGENTIC killswitch on or off, and the render variant
+    (the render cache's key) differs between the two states of the switch
+    in both, so no two renders that differ in this line share a key. With
+    the killswitch on the keys are the ones they were (no `k` part)."""
     alice, *_ = _session("textmode")
     app.config["SEMANTIC_SEARCH_AGENTIC"] = killswitch
     try:
-        _switch(alice, switch)
-        variant = _llm_task_mod._render_variant(alice.id)
-        *_, index = _llm_task_mod.get_user_artifacts_context(alice.id)
-        assert ("e1" in variant) == (killswitch and switch)
-        assert (REFERENCES_DIGEST_KIND in index) == ("e1" in variant)
-        assert "reading-list" in index
+        seen = {}
+        for on in (True, False):
+            _switch(alice, on)
+            variant = _llm_task_mod._render_variant(alice.id)
+            *_, index = _llm_task_mod.get_user_artifacts_context(alice.id)
+            assert (REFERENCES_DIGEST_KIND in index) is on
+            assert "reading-list" in index
+            assert (_read_digest(alice)["status"] == "success") is on
+            if killswitch:
+                assert not variant.endswith("k")
+                assert ("e1" in variant) is on
+            seen[on] = variant
+        assert seen[True] != seen[False]
     finally:
         app.config["SEMANTIC_SEARCH_AGENTIC"] = True
 
@@ -207,6 +216,89 @@ def test_a_digest_read_earlier_is_not_given_again_while_off(
     _switch(alice, True)
     assert "# Topics" in _llm_task_mod._retrieval_injection_text(
         read, alice.id)
+
+
+def _write_digest(alice, **inp):
+    llm_node = MagicMock()
+    llm_node.llm_model = "gpt-5"
+    return _llm_task_mod._execute_tool_calls(
+        [{"name": "update_artifact",
+          "input": {"kind": REFERENCES_DIGEST_KIND, **inp}}],
+        llm_node, [], alice.id)[0]
+
+
+def _digest_versions(alice):
+    return UserArtifact.query.filter_by(
+        user_id=alice.id, kind=REFERENCES_DIGEST_KIND).count()
+
+
+def test_update_artifact_is_refused_and_shows_no_text_while_off(
+        app):  # noqa: F811
+    """The live path: the write is refused before the digest is looked
+    up, names no version, and the next round gets no current text."""
+    alice, *_ = _session("textmode")
+    _switch(alice, False)
+    for inp in ({"updated_content": "x"},
+                {"updated_content": "x", "base_version": 1}):
+        result = _write_digest(alice, **inp)
+        assert result["status"] == "error"
+        assert result["error"] == REFERENCES_DIGEST_OFF_ERROR
+        assert "current_artifact_id" not in result
+        assert _llm_task_mod._artifact_current_text(result, alice.id) == (
+            None, None)
+        report = _llm_task_mod._artifact_write_report(
+            result, alice.id, known=set())
+        assert "# Topics" not in report
+    assert _digest_versions(alice) == 1
+
+    # On, the same call is judged as any other write.
+    _switch(alice, True)
+    result = _write_digest(alice, updated_content="x")
+    assert result["status"] == "error"
+    assert result["current_artifact_id"]
+    text, _row = _llm_task_mod._artifact_current_text(result, alice.id)
+    assert "# Topics" in text
+
+
+def test_a_refusal_from_before_the_switch_replays_no_text(
+        app):  # noqa: F811
+    """The replay path, refusal: a write refused while the switch was on
+    named the digest's current version; with the switch off neither the
+    next round nor a later turn's replay shows its text."""
+    alice, *_ = _session("textmode")
+    refused = _write_digest(alice, updated_content="x")   # no base_version
+    assert refused["current_artifact_id"]
+    assert "# Topics" in _llm_task_mod._artifact_write_report(
+        refused, alice.id, known=set())
+
+    _switch(alice, False)
+    assert _llm_task_mod._artifact_current_text(refused, alice.id) == (
+        None, None)
+    replay = _llm_task_mod._artifact_write_report(
+        refused, alice.id, known=set())
+    assert "# Topics" not in replay
+    assert replay.startswith("update_artifact failed")
+
+
+def test_a_write_from_before_the_switch_replays_no_text(app):  # noqa: F811
+    """The replay path, a saved write: its answer shows the digest's new
+    text or a diff while the switch is on, and neither while it is off."""
+    alice, *_ = _session("textmode")
+    saved = _write_digest(alice, base_version=1,
+                          updated_content="# Topics\n- gardening\n- tea")
+    assert saved["status"] == "success"
+    assert "tea" in _llm_task_mod._artifact_write_report(saved, alice.id)
+
+    _switch(alice, False)
+    for known in (None, set()):
+        report = _llm_task_mod._artifact_write_report(
+            saved, alice.id, known=known)
+        assert "tea" not in report and "gardening" not in report
+        assert "External references are switched off" in report
+
+    _switch(alice, True)
+    assert "tea" in _llm_task_mod._artifact_write_report(
+        saved, alice.id, known=set())
 
 
 def test_the_kind_is_the_digest_tasks_own():
