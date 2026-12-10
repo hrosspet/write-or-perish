@@ -8,7 +8,13 @@ reflection to its limit before the start, through the real app's gate.
   published; withdrawing one from the AI stays possible.
 - A recording's calls name the thread they were started in; a Voice turn
   names the reflection; a draft's every id is in it.
-- Speech is made once a node before the start.
+- Speech is made once a node before the start; a run that failed is
+  asked for again once.
+- A new entry that is not private is refused with a sentence of its own.
+- A long entry in parts gets its reply under its last part only.
+- The Voice turn that takes recorded time past its allowance gets the
+  reply that closes the reflection.
+- The first message is compared with the question once.
 - Recorded time is measured from the recording sessions; one recording at
   a time; a recording's audio is taken while the recorded time lasts.
 - Interrupted recordings offered before the start are the reflection's.
@@ -170,22 +176,43 @@ def test_a_recordings_calls_name_the_thread_it_was_started_in(real_app):
                  json={"parent_id": opening.id, "content": "x"}) is None
 
 
+def _private_refusal(body):
+    """The refusal of an entry that is not private: a sentence that says
+    why, not the dialog's code."""
+    assert body is not None
+    assert body["code"] == "first_reflection_private", body
+    assert body["error"] == ("Before your free period starts, entries in "
+                             "your first reflection are private.")
+    return True
+
+
 def test_new_entries_stay_private_before_the_start(real_app):
     mara, root, opening = _held()
     sid = "p" * 16
     _session(mara, opening.id, sid, status="completed")
     for level in ("public", "circles"):
-        assert _refused(_gate(real_app, mara, "POST", "/api/nodes/", json={
-            "parent_id": opening.id, "content": "x",
-            "privacy_level": level}))
-        assert _refused(_gate(
+        assert _private_refusal(_gate(real_app, mara, "POST", "/api/nodes/",
+                                      json={"parent_id": opening.id,
+                                            "content": "x",
+                                            "privacy_level": level}))
+        assert _private_refusal(_gate(
             real_app, mara, "POST",
             f"/api/drafts/streaming/{sid}/save-as-node",
             json={"content": "x", "privacy_level": level}))
-        assert _refused(_gate(real_app, mara, "POST",
-                              "/api/drafts/streaming/init",
-                              json={"parent_id": opening.id,
-                                    "privacy_level": level}))
+        assert _private_refusal(_gate(real_app, mara, "POST",
+                                      "/api/drafts/streaming/init",
+                                      json={"parent_id": opening.id,
+                                            "privacy_level": level}))
+    # Through the app: 400, and nothing written.
+    before = Node.query.count()
+    r = _client(real_app, mara).post("/api/nodes/", json={
+        "parent_id": opening.id, "content": "x", "privacy_level": "public"})
+    assert r.status_code == 400, r.get_json()
+    assert r.get_json()["code"] == "first_reflection_private"
+    assert Node.query.count() == before
+    # Outside the thread it stays the dialog's refusal.
+    assert _refused(_gate(real_app, mara, "POST", "/api/nodes/", json={
+        "parent_id": 1, "content": "x", "privacy_level": "public"}))
     assert _gate(real_app, mara, "POST", "/api/nodes/", json={
         "parent_id": opening.id, "content": "x",
         "privacy_level": "private"}) is None
@@ -202,11 +229,27 @@ def test_speech_is_made_once_a_node_before_the_start(real_app):
     opening.tts_task_status = "processing"
     _db.session.commit()
     assert _gate(real_app, mara, "POST", path) is None
-    # A run that failed may be asked for again (a run makes only the
-    # parts not made yet).
+    # A run that failed may be asked for again once (a run makes only the
+    # parts not made yet); failed again, it is refused with a sentence,
+    # not the dialog.
     opening.tts_task_status = "failed"
     _db.session.commit()
     assert _gate(real_app, mara, "POST", path) is None
+    inv = CohortInvitation.query.first()
+    assert inv.reflection_speech_retried == [opening.id]
+    body = _gate(real_app, mara, "POST", path)
+    assert body["code"] == "speech_failed"
+    assert body["error"] == ("This entry's speech could not be made. Before "
+                             "your free period starts, it is tried again "
+                             "once.")
+    r = _client(real_app, mara).post(path)
+    assert r.status_code == 409, r.get_json()
+    # Another node's failed run still gets its one retry.
+    w = _write(mara, opening.id)
+    w.tts_task_status = "failed"
+    _db.session.commit()
+    assert _gate(real_app, mara, "POST", f"/api/nodes/{w.id}/tts") is None
+    opening = _db.session.get(Node, opening.id)
     opening.audio_tts_url = "/media/user/1/node/1/tts.mp3"
     opening.tts_task_status = "completed"
     _db.session.commit()
@@ -296,3 +339,98 @@ def test_interrupted_recordings_offered_are_the_reflections(real_app):
         data if isinstance(data, list) else data.get("drafts", [data]))
         if isinstance(d, dict)]
     assert "e" * 16 not in found
+
+
+def _at(node, when):
+    node.created_at = when
+    _db.session.commit()
+    return node
+
+
+def _llm(user, parent_id, when):
+    r = Node(user_id=user.id, human_owner_id=user.id, parent_id=parent_id,
+             node_type="llm", llm_task_status="completed", llm_model="gpt-5",
+             privacy_level="private", ai_usage="chat", created_at=when)
+    r.set_content("reply")
+    _db.session.add(r)
+    _db.session.commit()
+    return r
+
+
+def _cost_at(user, seconds, when):
+    _db.session.add(APICostLog(
+        user_id=user.id, model_id="gpt-4o-transcribe",
+        request_type="transcription", audio_duration_seconds=seconds,
+        cost_microdollars=1, created_at=when))
+    _db.session.commit()
+
+
+def test_the_voice_turn_that_crosses_the_recorded_time_gets_its_reply(
+        real_app):
+    from datetime import timedelta
+    from backend.utils import free_period
+    mara, root, opening = _held()
+    real_app.config["FIRST_REFLECTION_AUDIO_MINUTES"] = 1
+    now = datetime.utcnow()
+    # Turn 1: 40 s recorded (its batches logged before its entry exists),
+    # its entry, Loore's reply.
+    _cost_at(mara, 40.0, now + timedelta(seconds=1))
+    w1 = _at(_write(mara, opening.id), now + timedelta(seconds=2))
+    r1 = _llm(mara, w1.id, now + timedelta(seconds=3))
+    # Turn 2: 30 s recorded, cut at the allowance; its entry.
+    _cost_at(mara, 30.0, now + timedelta(seconds=4))
+    w2 = _at(_write(mara, r1.id), now + timedelta(seconds=5))
+    assert free_period.reflection_usage(mara).reached
+    # The turn that crossed gets the reply that closes the reflection.
+    assert free_period.reply_allowed(mara, w2.id)
+    assert free_period.reflection_note(mara.id, w2.id) == \
+        free_period.LIMIT_NOTE_LAST
+    # And nothing after it.
+    r2 = _llm(mara, w2.id, now + timedelta(seconds=6))
+    assert _refused(_gate(real_app, mara, "POST", "/api/nodes/",
+                          json={"parent_id": r2.id, "content": "x"}),
+                    "first_reflection_limit")
+    w3 = _at(_write(mara, r2.id), now + timedelta(seconds=7))
+    assert not free_period.reply_allowed(mara, w3.id)
+
+
+def test_a_long_entry_gets_its_reply_under_its_last_part_only(real_app):
+    from backend.utils import free_period
+    from backend.utils.node_split import PART_STEP
+    mara, root, opening = _held()
+    head = _write(mara, opening.id, "part one")
+    part = _write(mara, head.id, "part two")
+    part.created_at = head.created_at + PART_STEP
+    _db.session.commit()
+    assert not free_period.reply_allowed(mara, head.id)
+    assert free_period.reply_allowed(mara, part.id)
+    # Asked through Voice on the first part: no reply is made.
+    before = Node.query.filter_by(node_type="llm").count()
+    r = _client(real_app, mara).post(f"/api/voice/from-node/{head.id}",
+                                     json={})
+    assert r.status_code == 402, r.get_json()
+    assert Node.query.filter_by(node_type="llm").count() == before
+
+
+def test_the_first_message_is_compared_with_the_question_once(
+        real_app, monkeypatch):
+    from backend.utils import free_period
+    mara, root, opening = _held()
+    sid = "q" * 16
+    _session(mara, opening.id, sid, chunks=1, chunk_status="stored")
+    chunk = f"/api/drafts/streaming/{sid}/audio-chunk"
+    assert _gate(real_app, mara, "POST", chunk) is None
+    _db.session.expire_all()
+    inv = CohortInvitation.query.first()
+    assert inv.reflection_opening_checked_id == opening.id
+    assert inv.reflection_question_node_id is None
+
+    def read_again(*_a, **_k):
+        raise AssertionError("the first message was read again")
+    monkeypatch.setattr(free_period, "says_question", read_again)
+    monkeypatch.setattr(Node, "get_content", read_again)
+    mara = _db.session.get(User, mara.id)
+    for _ in range(3):
+        assert _gate(real_app, mara, "POST", chunk) is None
+    assert _gate(real_app, mara, "POST", "/api/nodes/", json={
+        "parent_id": opening.id, "content": "x"}) is None

@@ -4016,6 +4016,11 @@ class CohortInvitation(db.Model):
     # "free", so the free period applies to it (#849, A.180). NULL: not
     # known (an invitation from before, or one without an account yet).
     account_prepared = db.Column(db.Boolean, nullable=True)
+    # The first message that was compared with the question, matched or
+    # not (so it is read once), and the nodes whose speech failed and was
+    # asked for again before the start (once a node). Ids only.
+    reflection_opening_checked_id = db.Column(db.Integer, nullable=True)
+    reflection_speech_retried = db.Column(db.JSON, nullable=True)
     # The banner about the prepared profile is done with: the person
     # opened their profile page or dismissed it.
     profile_banner_done_at = db.Column(db.DateTime, nullable=True)

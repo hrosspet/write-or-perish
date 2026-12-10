@@ -1142,7 +1142,9 @@ def close_for_deleted_account(user_id, now=None, x_id=None):
          CohortInvitation.first_message: None,
          CohortInvitation.reflection_node_id: None,
          CohortInvitation.reflection_reply_node_id: None,
-         CohortInvitation.reflection_question_node_id: None},
+         CohortInvitation.reflection_question_node_id: None,
+         CohortInvitation.reflection_opening_checked_id: None,
+         CohortInvitation.reflection_speech_retried: None},
         synchronize_session=False)
     db.session.flush()
     return closed
@@ -1212,7 +1214,8 @@ def forget_reflection_texts(user_id, x_id=None):
         inv.first_message = None
         inv.first_question = None
         for column in ("reflection_node_id", "reflection_reply_node_id",
-                       "reflection_question_node_id"):
+                       "reflection_question_node_id",
+                       "reflection_opening_checked_id"):
             node_id = getattr(inv, column)
             if node_id and db.session.get(Node, node_id) is None:
                 setattr(inv, column, None)
