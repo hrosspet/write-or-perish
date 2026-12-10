@@ -26,7 +26,34 @@ and quotable in conversations, and it never enters your profile.
   extracted.
 - Content is capped at 100,000 characters, the same bound as a Loore entry.
 
+## What is sent, and when
+
+Only when you press a shortcut or a popup button, the extension sends one
+request to the Loore address chosen in Options (loore.org by default):
+
+- the page's address (the full URL; for a tweet, `https://x.com/i/status/<id>`),
+- its title, author and publish date when the page gives them,
+- its readable text as Markdown, up to 100,000 characters, with any text you
+  had selected on top,
+- for a tweet, the lock flag when the author's account is protected,
+- the token, as the `Authorization` header.
+
+The recipient is your own Loore account. The extension sends nothing anywhere
+else, loads no remote code, runs on no page by itself and keeps no history of
+pages. It stores, in this browser, the token, the chosen address and the
+result of the last press. The Options page's connection test sends only the
+token (and receives your username and your clipped-page count).
+
+## Install from the Chrome Web Store
+
+Not published yet. When it is: install it, open **Import** in Loore (with
+external references turned on in your account settings), create a token under
+**Chrome clipper**, and paste it in the extension's Options. Until you do, the
+popup says "Not connected to Loore yet" and the buttons are off.
+
 ## Install (unpacked)
+
+If you installed the unpacked copy earlier and then install the store copy, remove the unpacked one first: the store copy has a different extension ID, so it starts with no token (paste it again) and cannot take the shortcuts while the unpacked copy holds them.
 
 1. Open `chrome://extensions`, turn on **Developer mode**, click **Load
    unpacked**, and choose this `extension/` folder.
@@ -58,10 +85,21 @@ stored truncated, say), the stored text is replaced with the fuller one.
 - An account can save 500 new pages a day through the clipper; saving a page
   again is not counted.
 - Only the token's hash is stored server-side.
-- The extension asks for `activeTab`, not `<all_urls>`: it can read a page
-  only at the moment you press the shortcut or click its button.
-- Host access is limited to loore.org, staging.loore.org and localhost:3001.
+- Permissions: `activeTab` (read the current tab only at the press, not
+  `<all_urls>`), `scripting` (inject the bundled page reader into that tab),
+  `storage` (token, address, last result), and host access to
+  `https://loore.org/*`.
+- staging.loore.org and localhost:3001 are optional host permissions: Chrome
+  asks when you pick one in Options. Any other address is refused in code.
 - The token lives in `chrome.storage.local` on this machine (not synced).
+
+## Publishing (Chrome Web Store)
+
+`extension/package.sh` builds the upload zip from the committed files (HEAD)
+and prints its file list and size. The listing texts, permission
+justifications and privacy answers are in `extension/store/listing.md`. Every
+upload needs a higher `version` in `manifest.json`. Tests:
+`NODE_PATH=frontend/node_modules node --test extension/test/store.test.js extension/test/turndown-rules.test.js`.
 
 ## Known limits
 
