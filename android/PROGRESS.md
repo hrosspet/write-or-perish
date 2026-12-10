@@ -136,18 +136,66 @@ wrapper jar; backups leave the web views' store out.
   "Approve changes?" (opens by itself after the first load and after a reply
   finishes; Reject / Approve per call; Later decides nothing). The artifact
   diff shows every line; the iPhone folds unchanged runs (LineDiff, M8).
+- **Proposals:** `ProposalParser` (ported with all its cases) and the card
+  under an AI reply: Todo changes with ticks that move items, the priority
+  order, the GitHub issue, feedback and shares, each accept button's request
+  and its state kept in `tool_calls_meta`; "Apply again" when retryable.
+- **Markdown:** quote cards (`resolve-quotes`, again only when the markers
+  change), GFM autolinks (a port of `AutolinkScanner`), the owner's task
+  boxes ticking in place (#795), image placeholders opening through the
+  router.
 
-## M4 — Home (built, Text path)
+## M4 — Home, Glean and References (built, Text path)
 
 - Home's greeting and cards: Reflect and Glean with the Voice / Text switch
   remembered per card, or Voice, Text and Share without Glean. Voice opens
   the placeholder until Voice mode is built.
+- **Glean:** the Glean button and its source picker, "Glean for this
+  reflection", the gleaning's head on the system prompt, picks read and
+  marked, the empty day.
+- **References:** the list (paged, delete) and a reference's page (read
+  mark, feedback).
 
-## M8 — Account (partly built, ahead of the doc's order)
+## M8 — Workspace and account pages (built, except Import)
 
-- Email changes (send, resend, cancel, remove with X, paste the confirmation
-  link), the default model picker, External references and Public sharing,
-  the Glean switch, "Start from your tweets".
+- **Account:** email changes (send, resend, cancel, remove with X, paste
+  the confirmation link), the default model picker, External references and
+  Public sharing, the Glean switch, "Start from your tweets", and **Delete
+  my account** (the section, the dialog with the typed username, the
+  emailed link pasted or opened as `/confirm-account-deletion`, scheduled →
+  the deleted page). The section shows on the waiting, no-subscription and
+  not-active pages too.
+- **Workspace** (the Artifacts tab): the bubble row (Profile, Intentions,
+  Todo, built-in kinds, custom kinds by title, "+"), long press Edit and
+  Delete (#603), the unsaved-changes question when leaving an edit.
+  - **Todo:** sections, ticks and the row "+" saved on the shown version
+    (#795, undone with the iPhone's toast when refused), quick add to Today
+    (re-fetch, one retry on the newest list, #430), the editor's Save with
+    the revision it opened on and "Save mine anyway / Show the newest list
+    / Keep editing" (#476) with the person's text kept below; reloads on
+    `todoChanged` and on return to the foreground.
+  - **Artifacts:** built-in, custom and unknown kinds, Intentions as entries
+    (`IntentionsParser` ported with its tests), the create form (kind slug,
+    description required), Save with `base_content`: when the artifact
+    changed since the form opened nothing is saved and the text stays with
+    "Copy my text" (#799); delete; a deleted kind's link says so.
+  - **Profile:** the meta line (source mix), Save on the version the edit
+    started from, "A new version arrived" and "Regenerate audio?", and the
+    app-wide generation watcher (`/api/export/profile-progress`, 60 s / 5 s,
+    a late merge, the outcome toasts).
+  - **Version history** for all of them: `LineDiff` (the web's diff and
+    jsdiff's word diff, ported with their tests), Changes (n) / Full text,
+    folds, Revert.
+  - **Prompts** (craft mode): the list, a prompt's edit, the default banner,
+    the file default as v0.
+- **Welcome**, **Confirm email** (`/confirm-email`), the **prefill consent
+  card** and the **starting point** (#698) on Welcome, the waiting page and
+  No subscription.
+- **Export:** Export data (More, craft) and Download your data (No
+  subscription, Account not active) stream `GET /api/export/threads` into
+  `cacheDir/share/` and open the system chooser through a `FileProvider`
+  limited to that folder; the folder is emptied at launch and at sign-out.
+- **Share** and **Commons** (approved accounts with sharing on).
 
 ## Differences from the iPhone app
 
@@ -161,6 +209,9 @@ wrapper jar; backups leave the web views' store out.
 | First launch after an install | clears a Keychain record an earlier install left | nothing to clear | Android deletes the app's files with the app |
 | Dialogs (Logout, craft mode, invite question) | confirmation dialogs and the dialog card | Material alert dialogs in Loore's colours | platform |
 | A cookie set by an answer that arrives after Logout | stored: the next launch can be signed in again (unchanged in this PR) | not stored until the next sign-in begins | review of PR 876, finding 3 |
+| Account deletion's paste instruction | "touch and hold Review and confirm in the email, choose Copy Link" | "… in the email, copy the link" | mail apps on Android name the item differently |
+| Shared files (the export) | deleted when the share sheet closes | deleted at the next launch, at sign-out, or by a newer export | Android does not say when the receiving app has read the file (§3.31) |
+| Workspace bubble menu | context menu on a long press | a dropdown on a long press; Edit and Delete also as accessibility actions | platform |
 
 ## Shared with the iPhone (left as they are, from the review of PR 876)
 
@@ -237,20 +288,15 @@ Behaviours the iPhone app has too, kept the same on Android for now:
   from the writing form (the picker and the copy to cache want a phone to
   check), recovered recordings in a draft, Sign in with X, Connect X,
   Disconnect X and the other cookie web views (§3.5).
-- **CI-verifiable, not built yet (M3):** proposals (parser and card), the
-  complete markdown
-  (quote cards with `resolve-quotes`, node titles, images, the autolink
-  scanner, checklist toggles from the rendered text, selection across
-  paragraphs), the focal card's "Actions taken" and the system prompt's
-  gleaning head.
-- **CI-verifiable, not built yet (M4):** starting a glean (the Glean button and
-  its picker, "Glean for this reflection"), the gleaning page and verdicts,
-  References list and detail, the Glean card's source row.
-- **M8 not built:** account deletion and restore from Account, the workspace
-  (Profile, Todo, Artifacts, version history, Prompts), Import, Export,
-  Share, Commons, Welcome, Confirm email as its own screen, the waiting page's
-  email form, prefill consent and starting point; Download your data and
-  account deletion on No subscription and Account not active.
+- **CI-verifiable, not built yet (M3):** node titles for bare links, images
+  loaded in place, selection across paragraphs, reordering a proposal's
+  priority order and its row "+", the verdicts and read marks on reference
+  cards in the text.
+- **CI-verifiable, not built yet (M4):** the Glean card's source row.
+- **M8 not built:** Import (archives, references, clipper tokens; the file
+  picker wants a phone to check), the waiting page's "Get notified" email
+  form, the Profile's Listen (audio), the Account's X rows and the voice
+  cue (need a device).
 - Restoring the tab stacks after the system ends the process (§4 row 6).
 - Reveal animations (the iPhone's fade-ins) are not ported.
 - The share of devices on Android 12 and later (§11 item 19) was not checked:

@@ -174,6 +174,25 @@ None of this was checked on a device yet. The list for the first device run
 - Account: a new email (the pending notice, Resend, Cancel, pasting the link),
   the default model, the experimental switches, Glean, "Start from your
   tweets".
+- A proposal card under an AI reply (accept a Todo change, then the merged
+  list on the Todo page); a quote card opening its entry; Glean from Home's
+  card and from a thread; a reference's page.
+- The Artifacts tab: switching bubbles; long press Edit and Delete on a
+  custom artifact; leaving an edit with unsaved text (the question). Todo:
+  tick, the row "+", quick add, the editor's Save after changing the list on
+  the web meanwhile (the three choices; "Show the newest list" keeps your
+  text below). An artifact edited on the web while its form is open here
+  (the note and Copy my text). Profile: Save while a version is generated
+  (the question). History and Revert on each. Prompts with craft mode.
+- Delete my account on a test account without email (the deleted page, then
+  signing in again within the grace period gives the restore question); with
+  email: the link pasted into the app.
+- Export data (craft mode): the chooser opens with
+  `loore-export-<date>.txt`; save it to Files and open it; after a restart
+  of the app `cacheDir/share/` is empty again.
+- Welcome (`state` helpers or `/welcome`), the prefill consent card on an X
+  sign-in, Confirm email from a pasted link, Share (draft, publish, revoke)
+  and the Commons with pull to refresh.
 - Later milestones add the recording, Voice and lock-screen items (§7).
 
 ## Fonts
