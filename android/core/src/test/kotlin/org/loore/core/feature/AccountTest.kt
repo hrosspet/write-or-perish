@@ -57,6 +57,17 @@ class AccountSettingsTest : StubbedAppTest() {
         assertNull(AccountModel.confirmToken("short"))
         assertNull(AccountModel.confirmToken("https://loore.org/confirm-email?token="))
         assertNull(AccountModel.confirmToken("two words here and more"))
+        // Review B5: a stray `%` is not a link and does not crash.
+        assertNull(AccountModel.confirmToken("https://loore.org/confirm-email?token=abc%"))
+        assertNull(AccountModel.confirmToken("/confirm-email?token=%zz"))
+    }
+
+    /** Review B1: opening Account saves no model for an account that has none; a replaced saved model is saved. */
+    @Test
+    fun theDefaultModelPickersSuggestionIsSavedOnlyOverASavedModel() {
+        assertTrue(!AccountModel.savesSuggestedModel(saved = null, suggested = "claude-opus-5.5"))
+        assertTrue(AccountModel.savesSuggestedModel(saved = "claude-opus-4", suggested = "claude-opus-5.5"))
+        assertTrue(!AccountModel.savesSuggestedModel(saved = "claude-opus-5.5", suggested = "claude-opus-5.5"))
     }
 
     @Test

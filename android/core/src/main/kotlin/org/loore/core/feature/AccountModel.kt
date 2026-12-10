@@ -248,6 +248,13 @@ class AccountModel(private val app: AppState) {
     companion object {
         const val SAVE_FAILED = "Couldn't save your choice. Please try again."
 
+        /**
+         * The default model picker's own suggestion is saved only when it
+         * replaces a saved model (the iPhone's `old != nil || user.preferredModel != nil`);
+         * an account with no saved model keeps following the server's default.
+         */
+        fun savesSuggestedModel(saved: String?, suggested: String): Boolean = saved != null && suggested != saved
+
         /** The token of a pasted `/confirm-email?token=…` link (full URL, a path, or the bare token). */
         fun confirmToken(text: String): String? {
             val trimmed = text.trim()
@@ -257,8 +264,9 @@ class AccountModel(private val app: AppState) {
                 // Not one link (a sentence around it): as `URLComponents`, nothing.
                 if (candidate.any { it.isWhitespace() }) return null
                 val query = candidate.substringAfter('?', "").substringBefore('#')
-                return query.split('&').firstOrNull { it.startsWith("token=") }
-                    ?.removePrefix("token=")?.let { java.net.URLDecoder.decode(it, Charsets.UTF_8) }?.takeIf { it.isNotEmpty() }
+                val raw = query.split('&').firstOrNull { it.startsWith("token=") }?.removePrefix("token=") ?: return null
+                // A stray `%` is not a link (review B5): no crash, nothing to confirm.
+                return runCatching { java.net.URLDecoder.decode(raw, Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotEmpty() }
             }
             // A bare token: URL-safe characters only, no spaces.
             return trimmed.takeIf { it.length >= 16 && it.all { ch -> ch.isLetterOrDigit() || ch in "-_.~" } }

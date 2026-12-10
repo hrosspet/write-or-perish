@@ -142,17 +142,24 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
             AccountRow("Default model", helper = "Used for profile generation and LLM responses.") {
                 val catalog = remember(app) { org.loore.core.feature.ModelCatalog(app.api) }
                 var shown by remember(u.preferredModel) { mutableStateOf(u.preferredModel) }
-                // As the iPhone: a pick, and the server's replacement for a preference it no longer offers, are saved.
-                fun choose(id: String) {
+                // As the iPhone: a pick is saved; the server's suggestion is saved only when it replaces a
+                // saved model it no longer offers. An account with no saved model stays without one.
+                fun pick(id: String) {
                     shown = id
                     if (id != u.preferredModel) scope.launch { model.saveField("preferred_model", JsonPrimitive(id)) }
+                }
+                fun suggested(id: String) {
+                    shown = id
+                    if (AccountModel.savesSuggestedModel(u.preferredModel, id)) {
+                        scope.launch { model.saveField("preferred_model", JsonPrimitive(id)) }
+                    }
                 }
                 org.loore.app.feature.thread.ModelPickerButton(
                     catalog = catalog,
                     nodeId = null,
                     selected = shown,
-                    onSuggested = ::choose,
-                    onPick = ::choose,
+                    onSuggested = ::suggested,
+                    onPick = ::pick,
                     enabled = "preferred_model" !in state.savingFields,
                 )
             }
