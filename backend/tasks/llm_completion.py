@@ -610,7 +610,10 @@ VOICE_TOOLS = [
         "description": (
             "Create the previously proposed GitHub issue(s). Call this "
             "ONLY when the user explicitly confirms they want to create "
-            "the issue (e.g. 'yes create it', 'go ahead', 'file that'). "
+            "the issue (e.g. 'yes create it', 'go ahead', 'file that'), "
+            "after you have told them that the issue will be public on "
+            "GitHub and will show their Loore username; if you have not "
+            "told them yet, tell them and ask first, and do not call. "
             "When the reply proposed several issues, this creates only "
             "the last one unless you say which: pass issue_numbers for "
             "some (e.g. 'all except the marketing one': list the "

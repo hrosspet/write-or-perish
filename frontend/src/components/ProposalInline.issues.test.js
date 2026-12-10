@@ -66,6 +66,24 @@ test('a single issue shows one card, one button and no "Create all"', () => {
   expect(screen.queryByText('Create all issues')).not.toBeInTheDocument();
 });
 
+test('each issue card says, before the button is pressed, that the issue will be public', () => {
+  renderCard(THREE);
+  const notice = /public on GitHub and will show your Loore username/;
+  expect(screen.getAllByText(notice)).toHaveLength(3);
+  expect(api.post).not.toHaveBeenCalled();
+  const [button] = screen.getAllByText('Create issue');
+  expect(screen.getAllByText(notice)[0].compareDocumentPosition(button)
+    & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test('the notice goes once the issue is filed', async () => {
+  api.post.mockResolvedValue({ data: { issues: [{ index: 0, issue_url: 'https://x/1', issue_number: 1 }] } });
+  renderCard(ONE);
+  fireEvent.click(screen.getByText('Create issue'));
+  await waitFor(() => expect(screen.getByText(/Issue created/)).toBeInTheDocument());
+  expect(screen.queryByText(/public on GitHub/)).not.toBeInTheDocument();
+});
+
 test('each of several issues has its own button and files on its own', async () => {
   api.post.mockResolvedValue({ data: {
     status: 'partial', issue_url: 'https://github.com/o/r/issues/12', issue_number: 12,
