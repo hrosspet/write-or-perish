@@ -29,9 +29,14 @@ model ids and sentences, never text).
 
    Before every token count and every slice of windows sent, the profile
    pipeline's own check (profile_windows._Submission.may_reach, which
+   reads the account again, ``reading_refused`` and ``provider_now``, and
    asks ``allowed_providers`` again for a provider other than the
    account's own) decides whether the request may go out; a provider the
-   writing may not reach raises there. The windows are independent, so
+   writing may not reach raises there. Before a slice goes out, a window
+   holding an entry that may no longer be read since its render (deleted,
+   marked AI usage None or made private, an entry its text quotes
+   included: profile_windows.changed_windows) is rendered again without
+   it (``_Pass.unchanged``). The windows are independent, so
    they go out together through the Batch API, in slices of
    PROFILE_BATCH_MAX_BYTES. Each window lists every intention it gives
    evidence for, with dates, counts and an ending only where the writing
@@ -75,6 +80,14 @@ minute; the letter screen's beat moves its own drafts' runs too):
   batches are deleted then.
 - "merge": entered before the merge's request goes out, so it is sent at
   most once; the beat collects it and saves the list.
+
+While batches are out, each look of the beat reads the account again
+(``refusal_now``): once its writing may no longer be read (AI usage None, a
+deletion of it requested, the account being deleted), the run ends with
+its sentence and what it has out is cancelled and kept until what ran is
+costed (``collect_closing``). A batch Loore cancelled ends with requests
+that never ran; that is logged as Loore's cancel, never as a provider
+failure.
 
 A window without a usable list (failed, declined, cut off, empty) fails
 the run, with the cost of what ran logged. A window the provider's
@@ -136,6 +149,11 @@ LOCK_SECONDS = 3600
 # The rate in a window's header: tweets a month, a month as 30.4 days
 # (as the experiment's headers were written).
 DAYS_A_MONTH = 30.4
+# How many times the windows of a slice are rendered again because an
+# entry in one of them changed after its render (``_Pass.unchanged``);
+# past it the run fails with nothing of the slice sent. The bound the
+# one-call path had (its ENTRY_RERENDERS, #864).
+ENTRY_RERENDERS = 2
 
 PUBLIC_KEYS = ("note", "error", "phase", "models")
 
@@ -322,6 +340,10 @@ def public_view(run):
 
 DELETION = ("A deletion of this account's writing was requested, so "
             "nothing more of it is read or sent, and nothing is saved.")
+ENTRIES_CHANGED = ("Entries in the windows were deleted or set not to be "
+                   "read while the windows were read, and the windows "
+                   "could not be read again without them; nothing more "
+                   "was sent. Start the run again.")
 
 
 def deletion_requested(user_id, read_at=None):
@@ -366,6 +388,16 @@ def refusal(user, letter_draft_id=None, read_at=None):
         if refused is not None:
             return refused[1]
     return None
+
+
+def refusal_now(run, user):
+    """``refusal`` for a run under way, with the account read again from
+    the database (another request may have changed it since this session
+    loaded it) and the time the run began reading."""
+    if user is not None:
+        db.session.expire(user)
+    return refusal(user, run.letter_draft_id,
+                   read_at=_dt(_step(run).get("read_at")))
 
 
 def tweets_only(user):
@@ -484,23 +516,33 @@ def merge_model_now(user, step):
     return _same_provider(step, _merge_model(user))
 
 
-def submission(user, models, cross):
+def submission(user, models, cross, read_at=None):
     """The profile pipeline's check of what may go out for this account
-    (profile_windows._Submission): the providers its writing may reach,
-    asked again (``allowed_providers``) before anything goes to a provider
-    other than the account's own. Only its checks are used here; the
-    windows are sent by ``_flush``."""
+    (profile_windows._Submission): the account read again from the
+    database (``may_go_on``: its writing still readable from ``read_at``,
+    when the run began reading, by ``reading_refused``, and its chat
+    model still of the provider the run began with, ``provider_now``),
+    and the providers its writing may reach, asked again
+    (``allowed_providers``) before anything goes to a provider other than
+    the account's own. Only its checks are used here; the windows are
+    sent by ``_flush``."""
     from backend.tasks import profile_windows as pw
     providers = ({"anthropic", "openai"} if cross else {models.provider})
     recheck = ((lambda: pw.allowed_providers(user, models)) if cross
                else None)
-    return pw._Submission(_keys(), providers, recheck, own=models.provider)
+    sub = pw._Submission(_keys(), providers, recheck, own=models.provider,
+                         user=user)
+    if read_at is not None:
+        sub.read_at = read_at
+    return sub
 
 
 def may_send(sub, provider, user_id):
     """None while a request (or a token count) may go to *provider*, else
-    the sentence that ends the run. A provider the account's writing may
-    not reach at all is the hard line: never sent."""
+    the sentence that ends the run (WITHDRAWN when the check stopped the
+    submission; the caller asks ``refusal`` for the account's own
+    sentence). A provider the account's writing may not reach at all is
+    the hard line: never sent."""
     from backend.tasks import profile_windows as pw
     try:
         if sub.may_reach(provider, user_id):
@@ -957,6 +999,46 @@ def cancel_runs(user_id):
     return len(runs)
 
 
+def cancel_for_deletion(run):
+    """"Delete all my content" requested after this run read the writing
+    (user_purge.cancel_batches_read_before): each batch the run has out
+    is asked to cancel once, as the profile's jobs are
+    (user_purge.cancel_job_once): it is marked first (CANCEL_MARK, in the
+    run's record, under the run's row lock), and a batch already marked
+    is not asked again; the provider cancel keeps the results
+    (``keep_results``: an OpenAI batch's input file goes now, its output
+    and error files stay), so what ran is still costed. The run is left
+    under way: the beat's next look finds the deletion (``refusal``),
+    ends it with its sentence and closes what it has out (costed, then
+    deleted), and its collection counts a window that never ran as
+    Loore's cancel, not as a provider failure. Returns how many batches
+    the provider accepted to cancel. Commits."""
+    from backend.utils.user_purge import (
+        CANCEL_MARK, _cancel_provider_batch)
+    step = _fresh(run)
+    at = _iso(_now())
+    asked = []
+    batches = []
+    for b in step.get("batches") or []:
+        if b.get("id") and not b.get(CANCEL_MARK):
+            asked.append((b.get("key"), b["id"]))
+            b = dict(b, **{CANCEL_MARK: at})
+        batches.append(b)
+    merge = step.get("merge")
+    if merge and merge.get("id") and not merge.get(CANCEL_MARK):
+        asked.append((merge.get("key"), merge["id"]))
+        merge = dict(merge, **{CANCEL_MARK: at})
+    if not asked:
+        db.session.rollback()
+        return 0
+    _put(run, batches=batches, merge=merge)
+    db.session.commit()
+    return sum(1 for key, batch_id in asked
+               if key and _cancel_provider_batch(
+                   key, batch_id, keep_results=True,
+                   where="content deletion") is None)
+
+
 def batch_count(run):
     """How many batches the run has at the provider."""
     return len(batches_of(_step(run)))
@@ -1036,21 +1118,42 @@ def render(run_id, part):
 
 class _Slice:
     """The windows rendered since the last submission: the entries in
-    order (sent or not) and the requests to send."""
+    order (sent or not), the requests to send, and for each request what
+    its render read (``reads``: {custom_id: (the ids of every entry whose
+    text the window carries, quoted ones included; when its render
+    began)}, in memory only, for ``_Pass.unchanged``)."""
 
     def __init__(self, max_bytes):
+        self.max_bytes = max_bytes
+        self.clear()
+
+    def clear(self):
         self.entries = []
         self.requests = []
+        self.reads = {}
         self.size = 0
-        self.max_bytes = max_bytes
 
-    def add(self, entry, request=None):
-        import json
+    def add(self, entry, request=None, read=None):
         self.entries.append(entry)
         if request is not None:
             self.requests.append(request)
-            self.size += len(json.dumps(request, ensure_ascii=False)
-                             .encode("utf-8"))
+            self.size += self._bytes(request)
+            if read is not None:
+                self.reads[request["custom_id"]] = read
+
+    def replace(self, request, read):
+        """A window's request rendered again (the same custom id)."""
+        cid = request["custom_id"]
+        for i, old in enumerate(self.requests):
+            if old["custom_id"] == cid:
+                self.size += self._bytes(request) - self._bytes(old)
+                self.requests[i] = request
+        self.reads[cid] = read
+
+    @staticmethod
+    def _bytes(request):
+        import json
+        return len(json.dumps(request, ensure_ascii=False).encode("utf-8"))
 
     @property
     def full(self):
@@ -1083,7 +1186,7 @@ def _flush(run, sl, provider, keys, cursor=None, check=None):
             if entry.get("custom_id"):
                 entry["key"], entry["batch"] = key, batch_id
     stopped = _record_slice(run, sl.entries, batch, cursor)
-    sl.entries, sl.requests, sl.size = [], [], 0
+    sl.clear()
     return stopped
 
 
@@ -1207,13 +1310,17 @@ class _Pass:
         self.rho = pw._exports.tokens_per_unit(user, models.version)
         self.max_units = max_units_for_cap(self.cap, self.rho)
         self.scope = pw._PassScope(user, [cursor])
-        self.sub = submission(user, models, cross)
+        self.sub = submission(user, models, cross,
+                              read_at=_dt(_step(run).get("read_at")))
         self.deadline = time.monotonic() + int(_setting(
             "PROFILE_WINDOW_RENDER_SECONDS", pw.DEFAULT_RENDER_SECONDS))
         self.slice = _Slice(int(_setting("PROFILE_BATCH_MAX_BYTES",
                                          pw.DEFAULT_BATCH_MAX_BYTES)))
         self.n = len(_step(run).get("windows") or [])
         self.rendered = 0
+        # The sentence of a check that refused a token count inside
+        # fit_window (``_may_count``).
+        self.refused = None
 
     def blocked(self, start, end):
         """A range the provider's filter blocked for the profile: not sent
@@ -1249,19 +1356,43 @@ class _Pass:
             return PROVIDER_CHANGED
         return may_send(self.sub, self.provider, self.user.id)
 
+    def _may_count(self):
+        """fit_window's question before each token count of a window (a
+        window over the cap is rendered smaller and counted again): the
+        same check as before the window (``may_send``), its sentence kept
+        in ``refused`` for the caller."""
+        self.refused = self.may_send()
+        return self.refused is None
+
+    def _fit(self, cur, budget, end):
+        """(fit_window's result, when its render began), the check asked
+        before each token count."""
+        rendered_at = _now()
+        return self.pw.fit_window(
+            self.user, self.models.version, self.keys, self.cap, cur,
+            budget, end, lambda chunk: window_prompt(self.template, chunk),
+            self.rho, scope=self.scope,
+            may_count=self._may_count), rendered_at
+
+    def _request(self, cid, prompt):
+        request = self.pw._request(self.models, self.models.version, cid, [
+            {"role": "user", "content": [{"type": "text", "text": prompt}]}])
+        # Which Loore account the request is for (its safety identifier
+        # at OpenAI), as for every batch request.
+        request["user_id"] = self.user.id
+        return request
+
     def window(self, cur, end):
         """The next window after ``cur``, sized by the planner and fitted
         to the cap, added to the slice. Returns where it ends, or None
-        when nothing renders after ``cur``."""
+        when nothing renders after ``cur`` or a check before a token
+        count refused (``refused`` then holds its sentence)."""
         from backend.utils.chunk_plan import next_window_budget
         pw, models = self.pw, self.models
         _k, _size, budget = next_window_budget(
             self.scope.units(cur, end), max_units=self.max_units)
-        fitted = pw.fit_window(
-            self.user, models.version, self.keys, self.cap, cur, budget, end,
-            lambda chunk: window_prompt(self.template, chunk), self.rho,
-            scope=self.scope)
-        if fitted is None:
+        fitted, rendered_at = self._fit(cur, budget, end)
+        if fitted is None or self.refused:
             return None
         chunk, prompt, tokens, fits = fitted
         self.n += 1
@@ -1286,28 +1417,83 @@ class _Pass:
         else:
             cid = f"intw-{self.run.id}-{self.n}"
             entry["custom_id"] = cid
-            request = pw._request(models, models.version, cid, [
-                {"role": "user", "content": [{"type": "text",
-                                              "text": prompt}]}])
-            # Which Loore account the request is for (its safety
-            # identifier at OpenAI), as for every batch request.
-            request["user_id"] = self.user.id
-            self.slice.add(entry, request)
+            self.slice.add(entry, self._request(cid, prompt),
+                           read=(pw.rows_read(chunk), rendered_at))
         return chunk["latest_node_created_at"]
+
+    def unchanged(self):
+        """Before a slice goes out: a window holding an entry that may no
+        longer be read since its render began (profile_windows
+        .changed_windows: deleted, marked AI usage None or made private
+        since, an entry its text quotes included; one query for the
+        slice) is rendered again over its own range, up to its cutoff,
+        without that entry, and counted again (``_may_count`` before each
+        count). At most ENTRY_RERENDERS times; then, or when a window
+        holds nothing readable any more, the run fails and nothing of the
+        slice is sent. Returns None, or the sentence that ends the run."""
+        for attempt in range(ENTRY_RERENDERS + 1):
+            cids = list(self.slice.reads)
+            flags = self.pw.changed_windows(
+                self.user.id, [self.slice.reads[c] for c in cids])
+            changed = [c for c, flag in zip(cids, flags) if flag]
+            if not changed:
+                return None
+            if attempt == ENTRY_RERENDERS:
+                break
+            logger.info("Intentions run %s: %d window(s) hold an entry that "
+                        "changed after they were rendered; rendering them "
+                        "again", self.run.id, len(changed))
+            # The commit expires what the session loaded, so the render
+            # reads the entries as they are now (as the one-call path did).
+            db.session.commit()
+            for cid in changed:
+                sentence = self._rerender(cid)
+                if sentence:
+                    return sentence
+        return ENTRIES_CHANGED
+
+    def _rerender(self, cid):
+        """The window ``cid`` rendered again over its own range (after its
+        start, up to its cutoff, inclusive), its request and what it read
+        replaced in the slice; its start and cutoff stay, so the windows
+        still meet. Returns None, or the sentence that ends the run."""
+        entry = next(e for e in self.slice.entries
+                     if e.get("custom_id") == cid)
+        after, cutoff = _dt(entry.get("after")), _dt(entry.get("cutoff"))
+        # Read through the pass's scope, which reads the writing again
+        # when the account's rows changed since its last read.
+        if self.scope.units(after, cutoff) <= 0:
+            return ENTRIES_CHANGED
+        budget = max(self.max_units, int(entry.get("units") or 0), 1)
+        fitted, rendered_at = self._fit(after, budget, cutoff)
+        if self.refused:
+            return self.refused
+        if fitted is None or not fitted[3]:
+            return ENTRIES_CHANGED
+        chunk, prompt, _tokens, _fits = fitted
+        entry.update(
+            first=_iso(chunk.get("earliest_node_created_at")),
+            last=_iso(chunk.get("latest_node_created_at")),
+            posts=chunk.get("node_count") or 0,
+            units=chunk.get("unit_count") or 0)
+        self.slice.replace(self._request(cid, prompt),
+                           (self.pw.rows_read(chunk), rendered_at))
+        return None
 
     def check(self):
         """None while the run may go on, else the sentence that ends it,
         before each slice goes out: the run still under way, ``check_run``
         (the account's rule, a deletion request, the models), then
         ``may_send`` (the account's provider read again, the profile's
-        provider check)."""
+        provider check), then ``unchanged`` (no window sent with an entry
+        that may no longer be read)."""
         if not still_running(self.run):
             return STOPPED
         try:
             check_run(self.run, self.user)
         except Refused as e:
             return str(e)
-        return self.may_send()
+        return self.may_send() or self.unchanged()
 
     def flush(self, cursor=None):
         return _flush(self.run, self.slice, self.provider, self.keys,
@@ -1346,13 +1532,16 @@ def _render_piece(p, part, start, end):
             # of this part, so every part moves the run on).
             return _continue(p, part, cur)
         refused = p.may_send()
+        if not refused:
+            cutoff = p.window(cur, end)
+            # A check before one of the window's token counts refused.
+            refused = p.refused
         if refused:
             if refused == WITHDRAWN:
                 # The account's own sentence when its rule is what changed
-                # (a person signed in, a yes withdrawn).
+                # (a person signed in, a yes withdrawn, AI usage None).
                 refused = p.check() or refused
             return _fail(p.run, refused, out="close")
-        cutoff = p.window(cur, end)
         if cutoff is None:
             break
         cur = cutoff
@@ -1519,7 +1708,10 @@ def collect_closing(run):
                    and _now() - run.closing_since > STEP_TIMEOUT)
         keys = _keys()
         try:
-            read = _read_windows(closing, keys)
+            # Every closing batch was cancelled by Loore: requests that
+            # never ran are expected (logged as Loore's cancel).
+            read = _read_windows(closing, keys,
+                                 cancelled={c.get("id") for c in closing})
         except Exception as e:  # noqa: BLE001 - the next look tries again
             soft_limit.reraise(e)
             logger.warning("Intentions run %s: closing batches not read "
@@ -1627,12 +1819,19 @@ def _delete_collected(collected, keys):
                                      abd.INTENTIONS_RUN_SOURCE)
 
 
-def _read_windows(batches, keys):
+def _read_windows(batches, keys, cancelled=()):
     """(results, blocked, collected) of the run's window batches once all
     of them have ended (their status read first, so nothing is downloaded
-    while any runs), else None."""
+    while any runs), else None. ``cancelled``: the ids of batches Loore
+    asked to cancel, with those marked so (``cancel_for_deletion``): that
+    such a batch ended with requests that never ran is expected, and is
+    logged as Loore's cancel, not as a provider failure
+    (llm_batch.batch_check_and_collect)."""
     from backend.utils.llm_batch import (
         batch_check_and_collect, batch_ended, blocked_items, retrieve_batch)
+    from backend.utils.user_purge import CANCEL_MARK
+    ours = set(cancelled) | {b.get("id") for b in batches
+                             if b.get(CANCEL_MARK)}
     known = {}
     for b in batches:
         batch = retrieve_batch(b["key"], b["id"], keys)
@@ -1642,7 +1841,8 @@ def _read_windows(batches, keys):
     results, blocked, collected = {}, {}, []
     for b in batches:
         found, pending, _durations = batch_check_and_collect(
-            {b["key"]: b["id"]}, keys, known=known)
+            {b["key"]: b["id"]}, keys, known=known,
+            cancelled={b["id"]} & ours)
         if pending:
             return None
         results.update(found)
@@ -1674,11 +1874,20 @@ def _check_lists(windows, results, blocked):
 def _collect_windows(run, step):
     """Every window batch ended: their costs logged, their lists checked,
     the account's rule checked again, the merge's input counted and the
-    merge sent; the window batches are deleted then. Waits while any
-    batch runs."""
+    merge sent; the window batches are deleted then. While any batch
+    runs, the account is read again (``refusal_now``): once its writing
+    may no longer be read, the run ends with its sentence and its batches
+    are cancelled and kept until what ran is costed (as the profile's
+    advance cancels the batches of an account it finds so,
+    profile_windows.cancel_dropped_batches); else it waits."""
+    from backend.utils.user_purge import CANCEL_MARK
     keys = _keys()
-    read = _read_windows(step.get("batches") or [], keys)
+    batches = step.get("batches") or []
+    read = _read_windows(batches, keys)
     if read is None:
+        sentence = refusal_now(run, _account(run))
+        if sentence is not None:
+            return _fail(run, sentence, out="close")
         return "waiting"
     results, blocked, collected = read
     _log_window_costs(run, step, results)
@@ -1696,6 +1905,11 @@ def _collect_windows(run, step):
                        read_at=_dt(step.get("read_at")))
     if sentence is not None:
         outcome = _fail(run, sentence)
+    elif any(b.get(CANCEL_MARK) for b in batches):
+        # Loore cancelled them for a deletion requested since (and taken
+        # back meanwhile): a window that never ran is not a provider's
+        # failure.
+        outcome = _fail(run, DELETION)
     elif problems:
         outcome = _fail(run, "Missing window lists (" + "; ".join(problems)
                         + "). Start the run again.")
@@ -1766,8 +1980,9 @@ def _send_merge(run, step, user, windows, lists, keys):
         return _fail(run, f"The merge model {model_id} is not offered here.")
     models = pw.Models(provider=step.get("provider") or _provider(model_id),
                        version=step["models"]["windows"], merge=model_id)
-    sub = submission(user, models, bool(step.get("cross")))
-    refused = may_send(sub, cfg["provider"], user.id)
+    sub = submission(user, models, bool(step.get("cross")),
+                     read_at=_dt(step.get("read_at")))
+    refused = _merge_refusal(run, step, user, sub, cfg["provider"])
     if refused:
         return _fail(run, refused)
     base = own_base(user)
@@ -1781,6 +1996,11 @@ def _send_merge(run, step, user, windows, lists, keys):
             f"The window lists come to about {tokens:,} tokens, more than "
             f"the {limit:,} {model_id} reads with room for its answer. "
             f"Nothing was sent to it."))
+    # The account read again just before the merge goes out: its own
+    # lists were read and the input counted since the check above.
+    refused = _merge_refusal(run, step, user, sub, cfg["provider"])
+    if refused:
+        return _fail(run, refused)
     run_id = run.id
     custom_id = f"intm-{run_id}"
     sending = {"custom_id": custom_id, "submitted_at": _iso(_now()),
@@ -1825,6 +2045,24 @@ def _send_merge(run, step, user, windows, lists, keys):
     logger.info("Intentions run %s: merge submitted (%s, %d own lists)",
                 run_id, batch_id, len(own))
     return "merge sent"
+
+
+def _merge_refusal(run, step, user, sub, provider):
+    """None while the merge may go to *provider*, else the sentence that
+    ends the run; before its token count and again before its request.
+    The account read again: its rule (``refusal_now``: AI usage None, a
+    deletion requested, the account being deleted...), its model still
+    of the provider the run started with (``merge_model_now``), then the
+    profile's check (``may_send``: ``reading_refused``, ``provider_now``
+    and the providers its writing may reach)."""
+    sentence = refusal_now(run, user)
+    if sentence is not None:
+        return sentence
+    try:
+        merge_model_now(user, step)
+    except Refused as e:
+        return str(e)
+    return may_send(sub, provider, user.id)
 
 
 def _record_merge(run, run_id, merge, note):
@@ -1876,10 +2114,16 @@ def _delete_merge_batch(merge, keys):
 
 
 def _collect_merge(run, step):
-    """The merge's batch: nothing while it runs; a failure as a sentence;
+    """The merge's batch: nothing while it runs, but the account read
+    again (``refusal_now``: once its writing may no longer be read, the
+    run ends and the merge is cancelled and kept until what ran is
+    costed); a failure as a sentence (a merge Loore cancelled for a
+    deletion, ``cancel_for_deletion``, is not the provider's failure);
     else the list saved (``_save_merge``) and the batch deleted."""
     from backend.utils.llm_batch import (
-        BatchItemFailed, anthropic_batch_collect_one, openai_batch_collect_one)
+        BatchItemCancelled, BatchItemFailed, anthropic_batch_collect_one,
+        openai_batch_collect_one)
+    from backend.utils.user_purge import CANCEL_MARK
     merge = step.get("merge") or {}
     if not merge.get("id"):
         # The merge was being sent and its batch never recorded (the
@@ -1898,12 +2142,24 @@ def _collect_merge(run, step):
             _status, resp = openai_batch_collect_one(
                 keys.get("openai"), merge["id"], merge["custom_id"])
     except BatchItemFailed as e:
-        logger.warning("Intentions run %s: merge %s failed (%s)", run.id,
-                       merge.get("id"), type(e).__name__)
+        sentence = None
+        if isinstance(e, BatchItemCancelled):
+            # Cancelled before it ran (not billed): by Loore, when the
+            # merge is marked so or the account refuses now.
+            sentence = refusal_now(run, _account(run)) or (
+                DELETION if merge.get(CANCEL_MARK) else None)
+        logger.warning("Intentions run %s: merge %s %s (%s)", run.id,
+                       merge.get("id"),
+                       "cancelled by Loore" if sentence else "failed",
+                       type(e).__name__)
         _delete_merge_batch(merge, keys)
-        return _fail(run, "The merge did not come back from the provider "
-                          "(the batch item failed). Start the run again.")
+        return _fail(run, sentence or (
+            "The merge did not come back from the provider (the batch "
+            "item failed). Start the run again."))
     if resp is None:
+        sentence = refusal_now(run, _account(run))
+        if sentence is not None:
+            return _fail(run, sentence, out="close")
         return "waiting"
     outcome = _save_merge(run, step, resp)
     _delete_merge_batch(merge, keys)

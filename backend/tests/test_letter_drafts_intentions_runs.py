@@ -794,3 +794,356 @@ def test_a_run_ends_after_its_timeout(app, stubs, tweets):
     assert iw.poll() == {"failed": 1}
     run = iw.run_of(run.id)
     assert run.state == "failed" and "48 hours" in run.details["error"]
+
+
+# ── The account read again before each step that sends (#864) ──────────
+# Each change is written as another request writes it (its own session),
+# so the run's loaded account keeps the value it began with until it reads
+# the account again.
+
+def _elsewhere(uid, **values):
+    from sqlalchemy.orm import Session
+    with Session(_db.engine) as other:
+        user = other.get(User, uid)
+        for name, value in values.items():
+            setattr(user, name, value)
+        other.commit()
+
+
+def _account_deletion(user_id):
+    """A requested account deletion, waiting its grace period."""
+    from backend.models import UserDataPurge
+    now = datetime.utcnow() + timedelta(seconds=1)
+    job = UserDataPurge(user_id=user_id, source="self", scope="all",
+                        delete_account=True, status="scheduled",
+                        requested_at=now, first_requested_at=now,
+                        scheduled_for=now + timedelta(days=30))
+    _db.session.add(job)
+    _db.session.commit()
+    return job
+
+
+# (what the change does, a word of the sentence the run ends with)
+CHANGES = {
+    "AI usage None": (
+        lambda uid: _elsewhere(uid, default_ai_usage="none"), "opted out"),
+    "provider": (
+        lambda uid: _elsewhere(uid, preferred_model="gpt-6.2-astra"),
+        "another provider"),
+    "account deletion": (_account_deletion, "deleted or being deleted"),
+    "Delete all my content": (_content_deletion, "deletion of this account"),
+}
+
+
+@pytest.mark.parametrize("where", ["between windows", "inside a fitting"])
+@pytest.mark.parametrize("change", ["AI usage None", "provider"])
+def test_a_change_while_a_part_renders_stops_before_the_next_count(
+        app, stubs, tweets, monkeypatch, change, where):
+    """The account is set to AI usage None, or moves to another provider,
+    right after a window's first token count: no further count goes out,
+    also not the count of the same window rendered smaller to fit its cap
+    ("inside a fitting"), nothing is sent, and the run ends with its
+    sentence."""
+    import backend.llm_providers as lp
+    tweets.rows = _Tweets(400, 5_000).rows
+    user = _account("wren_rc")
+    uid = user.id
+    iw = _iw()
+    run = iw.start_run(user)
+    assert run.details["models"]["windows"] == "claude-haiku-5.5"
+    calls = []
+
+    def count_then_change(model_id, messages, keys):
+        calls.append(model_id)
+        if len(calls) == 1:
+            CHANGES[change][0](uid)
+            if where == "inside a fitting":
+                return 10**9    # over the cap: rendered smaller, counted again
+        return None
+    monkeypatch.setattr(lp.LLMProvider, "count_tokens",
+                        staticmethod(count_then_change))
+    assert iw.render(run.id, 0) == "failed"
+    run = iw.run_of(run.id)
+    _db.session.refresh(run)
+    assert calls == ["claude-haiku-5.5"]
+    assert stubs["window_batches"] == []
+    assert run.state == "failed" and CHANGES[change][1] in run.details["error"]
+
+
+@pytest.mark.parametrize("change", [
+    "AI usage None", "account deletion", "Delete all my content"])
+def test_a_change_while_the_windows_are_out_cancels_them_and_costs_what_ran(
+        app, stubs, tweets, change):
+    """The account changes while its window batches run: the beat's next
+    look ends the run with its sentence and cancels them at the provider,
+    keeping them until what ran is read; once they end, each result's cost
+    is logged, the batch is collected as Loore's cancel (not a provider
+    failure) and deleted. No merge is sent and nothing is saved."""
+    tweets.rows = _Tweets(40).rows
+    user = _account("wren_wo")
+    uid = user.id
+    iw = _iw()
+    run = iw.start_run(user)
+    stubs["windows_ended"] = False
+    assert iw.render(run.id, 0) == "sent"
+    assert iw.poll() == {"waiting": 1}    # out, and nothing changed
+    CHANGES[change][0](uid)
+    assert iw.poll() == {"failed": 1}
+    run = iw.run_of(run.id)
+    _db.session.refresh(run)
+    assert run.state == "failed" and CHANGES[change][1] in run.details["error"]
+    assert stubs["cancelled"] == ["winbatch_1"]
+    assert [c["id"] for c in run.details["closing"]] == ["winbatch_1"]
+    stubs["windows_ended"] = True
+    assert iw.poll() == {"closed": 1}
+    assert stubs["collected_as_cancelled"] == ["winbatch_1"]
+    assert APICostLog.query.filter_by(
+        user_id=uid, request_type="intentions_window").count() == 1
+    assert not [s for s in stubs["submitted"]
+                if s["custom_id"].startswith("intm-")]
+    assert UserArtifact.latest_for(uid, "intentions") is None
+
+
+@pytest.mark.parametrize("change", ["AI usage None", "Delete all my content"])
+def test_a_change_while_the_merge_is_out_cancels_it_and_costs_what_ran(
+        app, stubs, tweets, change):
+    """The account changes while the merge runs: the next look ends the
+    run and cancels the merge, kept until it is read; it ran before the
+    cancel landed, so its cost is logged, and nothing is saved."""
+    tweets.rows = _Tweets(40).rows
+    user = _account("wren_mo")
+    uid = user.id
+    iw = _iw()
+    run = iw.start_run(user)
+    assert iw.render(run.id, 0) == "sent"
+    iw.poll()
+    assert iw.run_of(run.id).details["phase"] == "merge"
+    assert iw.poll() == {"waiting": 1}
+    CHANGES[change][0](uid)
+    assert iw.poll() == {"failed": 1}
+    run = iw.run_of(run.id)
+    _db.session.refresh(run)
+    assert run.state == "failed" and CHANGES[change][1] in run.details["error"]
+    assert stubs["cancelled"] == ["msgbatch_merge_1"]
+    _merge_done(stubs)
+    assert iw.poll() == {"closed": 1}
+    assert stubs["collected_as_cancelled"] == ["msgbatch_merge_1"]
+    assert APICostLog.query.filter_by(
+        user_id=uid, request_type="intentions_infer").count() == 1
+    assert UserArtifact.latest_for(uid, "intentions") is None
+
+
+@pytest.mark.parametrize("change", ["AI usage None", "provider"])
+def test_a_change_after_the_merges_count_sends_no_merge(
+        app, stubs, tweets, monkeypatch, change):
+    """The account changes between the merge's token count and its
+    request: the request does not go out, to either provider."""
+    import backend.llm_providers as lp
+    tweets.rows = _Tweets(400, 5_000).rows
+    user = _account("wren_mc")
+    uid = user.id
+    iw = _iw()
+    run = iw.start_run(user)
+    assert run.details["models"] == {"windows": "claude-haiku-5.5",
+                                     "merge": "claude-opus-5.5"}
+    assert iw.render(run.id, 0) == "sent"
+    merge_counts = []
+
+    def count(model_id, messages, keys):
+        if model_id == "claude-opus-5.5":
+            merge_counts.append(model_id)
+            CHANGES[change][0](uid)
+        return None
+    monkeypatch.setattr(lp.LLMProvider, "count_tokens", staticmethod(count))
+    assert iw.poll() == {"failed": 1}
+    run = iw.run_of(run.id)
+    _db.session.refresh(run)
+    assert merge_counts == ["claude-opus-5.5"]
+    assert not [s for s in stubs["submitted"]
+                if s["custom_id"].startswith("intm-")]
+    assert run.state == "failed" and CHANGES[change][1] in run.details["error"]
+
+
+# ── An entry changed after its window was rendered (#864) ───────────────
+
+def _entry(user, text, at, tokens=50, usage="chat"):
+    node = Node(user_id=user.id, human_owner_id=user.id, node_type="user",
+                privacy_level="private", ai_usage=usage, token_count=tokens,
+                created_at=at, updated_at=at)
+    node.set_content(text)
+    _db.session.add(node)
+    _db.session.commit()
+    return node
+
+
+def _change_entry(node_id, how):
+    from sqlalchemy.orm import Session
+    with Session(_db.engine) as other:
+        node = other.get(Node, node_id)
+        if how == "AI usage None":
+            node.ai_usage = "none"
+        else:
+            node.deleted_at = datetime.utcnow()
+        other.commit()
+
+
+def _window_texts(stubs):
+    return [m["content"][0]["text"] for b in stubs["window_batches"]
+            for r in b["requests"] for m in r["messages"]]
+
+
+@pytest.mark.parametrize("how", ["AI usage None", "deleted"])
+def test_an_entry_changed_after_its_window_was_rendered_is_not_sent(
+        app, stubs, monkeypatch, how):
+    """The real render: an entry is marked None (or deleted) right after
+    its window was rendered and counted, before the window goes out. The
+    window is rendered again without it and counted again; the request
+    carries the other entry and not this one."""
+    import backend.llm_providers as lp
+    user = _account("wren_ec", private=False)
+    _entry(user, "KEEP-ENTRY about the harbour", datetime(2024, 1, 1))
+    gone = _entry(user, "GONE-ENTRY about a secret", datetime(2024, 1, 2))
+    gone_id = gone.id
+    calls = []
+
+    def count_then_change(model_id, messages, keys):
+        calls.append(messages[0]["content"][0]["text"])
+        if len(calls) == 1:
+            _change_entry(gone_id, how)
+        return None
+    monkeypatch.setattr(lp.LLMProvider, "count_tokens",
+                        staticmethod(count_then_change))
+    iw = _iw()
+    run = iw.start_run(user)
+    assert iw.render(run.id, 0) == "sent", iw.run_of(run.id).details
+    assert len(calls) == 2 and "GONE-ENTRY" in calls[0]
+    assert "GONE-ENTRY" not in calls[1]
+    texts = _window_texts(stubs)
+    assert texts and any("KEEP-ENTRY" in t for t in texts)
+    assert not any("GONE-ENTRY" in t for t in texts)
+
+
+def test_an_entry_only_quoted_in_a_window_and_marked_none_is_not_sent(
+        app, stubs, monkeypatch):
+    """An older entry, sent in the first window, is quoted by a newer one
+    in the second. It is marked None after the second window was rendered
+    and before it goes out: the second window is rendered again, and the
+    quoted text is not in it."""
+    import backend.llm_providers as lp
+    app.config["PROFILE_BATCH_MAX_BYTES"] = 1     # every window its own slice
+    user = _account("wren_qe", private=False)
+    old = _entry(user, "OLDQUOTED secret words", datetime(2024, 1, 1),
+                 tokens=150_000)
+    old_id = old.id
+    _entry(user, f"NEWENTRY quoting {{quote:{old_id}}}",
+           datetime(2024, 6, 1), tokens=150_000)
+    calls = []
+
+    def count_then_change(model_id, messages, keys):
+        text = messages[0]["content"][0]["text"]
+        calls.append(text)
+        if "NEWENTRY" in text and len(calls) == 2:
+            _change_entry(old_id, "AI usage None")
+        # Each entry's stored size is large, its text short: the count
+        # says it fits.
+        return 1_000
+    monkeypatch.setattr(lp.LLMProvider, "count_tokens",
+                        staticmethod(count_then_change))
+    iw = _iw()
+    run = iw.start_run(user)
+    assert iw.render(run.id, 0) == "sent", iw.run_of(run.id).details
+    first, second = stubs["window_batches"]
+    first_text = first["requests"][0]["messages"][0]["content"][0]["text"]
+    second_text = second["requests"][0]["messages"][0]["content"][0]["text"]
+    # The first window went out before the change; the quote in the
+    # second was resolved before it, and not when it went out.
+    assert "OLDQUOTED" in first_text and "NEWENTRY" not in first_text
+    assert "OLDQUOTED" in calls[1]
+    assert "NEWENTRY" in second_text and "OLDQUOTED" not in second_text
+
+
+# ── A batch Loore cancelled is no provider failure (#864) ───────────────
+
+def _cancel_asked(monkeypatch):
+    """user_purge's provider cancel, recorded with its arguments."""
+    from backend.tests.test_letter_drafts import _purge_stubs
+    up = _purge_stubs(monkeypatch, [])
+    asked = []
+    monkeypatch.setattr(up, "_cancel_provider_batch",
+                        lambda provider, batch_id, key_type="chat", **kw:
+                        asked.append((provider, batch_id, kw)))
+    return up, asked
+
+
+def _restored(job):
+    """The person takes the deletion back."""
+    job.status = "cancelled"
+    job.cancelled_at = datetime.utcnow()
+    _db.session.commit()
+
+
+def test_delete_all_my_content_asks_each_batch_once_and_keeps_what_ran(
+        app, stubs, tweets, monkeypatch):
+    """"Delete all my content" asks the provider to cancel the run's
+    window batch once, keeping its results for the cost rows (an OpenAI
+    batch's output stays). The deletion is taken back before the beat
+    looks, and the window never ran: the batch is collected as Loore's
+    cancel, and the run ends with the deletion's sentence, not as a
+    provider's failure ("Missing window lists")."""
+    up, asked = _cancel_asked(monkeypatch)
+    tweets.rows = _Tweets(40).rows
+    user = _account("wren_dc", model="gpt-6.2-astra")
+    iw = _iw()
+    run = iw.start_run(user)
+    stubs["windows_ended"] = False
+    assert iw.render(run.id, 0) == "sent"
+    key = iw.run_of(run.id).details["batches"][0]["key"]
+    assert key.startswith("openai")
+    job = _content_deletion(user.id)
+    assert up.cancel_batches_read_before(user.id, job.id,
+                                         job.requested_at) == 1
+    assert asked == [(key, "winbatch_1", {"keep_results": True,
+                                          "where": "content deletion"})]
+    # Asked once: a second request does not reach the batch again.
+    assert up.cancel_batches_read_before(user.id, job.id,
+                                         job.requested_at) == 0
+    assert len(asked) == 1
+    _restored(job)
+    stubs["windows_ended"] = True
+    stubs["window_result"] = lambda cid: None      # it never ran
+    assert iw.poll() == {"failed": 1}
+    run = iw.run_of(run.id)
+    _db.session.refresh(run)
+    assert run.details["error"] == iw.DELETION
+    assert stubs["collected_as_cancelled"] == ["winbatch_1"]
+    assert not [s for s in stubs["submitted"]
+                if s["custom_id"].startswith("intm-")]
+
+
+def test_a_merge_loore_cancelled_is_not_a_provider_failure(
+        app, stubs, tweets, monkeypatch):
+    """"Delete all my content" cancels the merge before it ran; the
+    deletion is taken back before the beat looks. The run ends with the
+    deletion's sentence, not "did not come back from the provider", and
+    nothing is costed for a merge that never ran."""
+    from backend.utils.llm_batch import BatchItemCancelled
+    up, asked = _cancel_asked(monkeypatch)
+    tweets.rows = _Tweets(40).rows
+    user = _account("wren_mx")
+    iw = _iw()
+    run = iw.start_run(user)
+    assert iw.render(run.id, 0) == "sent"
+    iw.poll()
+    assert iw.run_of(run.id).details["phase"] == "merge"
+    job = _content_deletion(user.id)
+    assert up.cancel_batches_read_before(user.id, job.id,
+                                         job.requested_at) == 1
+    assert [a[1] for a in asked] == ["msgbatch_merge_1"]
+    _restored(job)
+    stubs["merge_collect"] = BatchItemCancelled("canceled before it ran")
+    assert iw.poll() == {"failed": 1}
+    run = iw.run_of(run.id)
+    _db.session.refresh(run)
+    assert run.details["error"] == iw.DELETION
+    assert APICostLog.query.filter_by(
+        user_id=user.id, request_type="intentions_infer").count() == 0

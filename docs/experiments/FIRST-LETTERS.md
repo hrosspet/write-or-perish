@@ -332,6 +332,7 @@ Known limits (from the experiment): an intention visible only in the newest post
 | 25 hours | an intentions run's rendering task that Celery has no answer for fails the run (the step timeout above, moved into the run, A.161) | `intentions_windows.TASK_TIMEOUT` |
 | 1 hour | how long the lock on one intentions run is held at most (the rendering task's hard limit) | `intentions_windows.LOCK_SECONDS` |
 | 30 s | a render part that finds the run's lock held is queued again after this long | `intentions_windows.RENDER_RETRY_SECONDS` |
+| 2 | how many times the windows of a slice are rendered again because an entry in one of them was deleted or set not to be read after its render; past it the run fails with nothing of the slice sent (the bound the one-call path had, #864) | `intentions_windows.ENTRY_RERENDERS` |
 | 48 hours | cancelled batches of an ended run that have not ended by then are dropped without cost rows | `intentions_windows.collect_closing` (`STEP_TIMEOUT`) |
 | 30.4 days | a month, for the tweets-a-month rate in a window's header (as the experiment wrote it) | `intentions_windows.DAYS_A_MONTH` |
 | the profile's rule | the windows' model: GPT-6 Luna for public-only writing or a yes to both providers, else the account's chat model (one window) or its provider's version model (A.161; until then GPT-6 Luna for every prepared account, `WINDOW_MODEL`, removed) | `profile_windows.pass_models`, `PROFILE_VERSION_MODEL_*` |

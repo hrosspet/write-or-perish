@@ -1932,19 +1932,17 @@ def cancel_batches_read_before(user_id, job_id, cutoff):
         for draft in _letter_batches(user_id):
             if _cancel_provider_batch("anthropic", draft.batch_id) is None:
                 cancelled += 1
-        # An intentions run that read the writing before the request: its
-        # batches cancelled the same way, the run left as it is; the beat
-        # collects what ran, logs its cost and ends the run, which saves
-        # nothing over the deletion (tasks/intentions._save).
+        # An intentions run that read the writing before the request: each
+        # batch it has out asked to cancel once, its results kept for the
+        # cost rows (intentions_windows.cancel_for_deletion, as
+        # cancel_job_once); the beat's next look ends the run, collects
+        # what ran, logs its cost and saves nothing over the deletion.
         from backend.utils import intentions_windows
         for run in _intentions_runs(user_id):
             read_at = item_read_at(run.details or {})
             if read_at is None or read_at > cutoff:
                 continue
-            for key, batch_id in intentions_windows.batches_of(
-                    run.details or {}):
-                if _cancel_provider_batch(key, batch_id) is None:
-                    cancelled += 1
+            cancelled += intentions_windows.cancel_for_deletion(run)
     if cancelled:
         logger.info("content deletion of user %s: %d provider batch(es) "
                     "asked to cancel", user_id, cancelled)

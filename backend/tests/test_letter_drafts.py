@@ -296,11 +296,23 @@ def _intentions_stubs(patch, s):
     patch("backend.utils.llm_batch", "batch_ended",
           lambda key, batch: s["windows_ended"])
 
-    def check_and_collect(batch_ids, keys, known=None):
+    def check_and_collect(batch_ids, keys, known=None, cancelled=()):
         from backend.utils.llm_batch import CollectedResults
+        # The batches the caller said Loore cancelled (logged as such).
+        s.setdefault("collected_as_cancelled", []).extend(sorted(cancelled))
         res = CollectedResults()
         for key, batch_id in batch_ids.items():
-            sent = next(b for b in s["window_batches"] if b["id"] == batch_id)
+            sent = next((b for b in s["window_batches"]
+                         if b["id"] == batch_id), None)
+            if sent is None:
+                # A merge's batch (one closing after a cancel): its one
+                # result, if it ran.
+                _status, resp = s["merge_collect"] or (None, None)
+                for sub in s["submitted"]:
+                    if sub["custom_id"].startswith("intm-") and resp:
+                        res[sub["custom_id"]] = resp
+                res.anthropic_batches.append(batch_id)
+                continue
             for req in sent["requests"]:
                 cid = req["custom_id"]
                 if cid in s["blocked"]:
@@ -1408,7 +1420,7 @@ def _purge_stubs(monkeypatch, cancelled):
     monkeypatch.setattr(up, "_profile_batch_lock", lock)
     monkeypatch.setattr(up, "_recent_context_batch_lock", lock)
     monkeypatch.setattr(up, "_cancel_provider_batch",
-                        lambda provider, batch_id, key_type="chat":
+                        lambda provider, batch_id, key_type="chat", **kw:
                         cancelled.append((provider, batch_id)))
     return up
 
