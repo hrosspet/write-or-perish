@@ -79,7 +79,7 @@ object Gates {
 class AppState(
     val api: ApiClient,
     val auth: AuthService,
-    private val prefs: DevicePrefs,
+    val prefs: DevicePrefs,
     private val scope: CoroutineScope,
     private val deviceZone: () -> String = { ZoneId.systemDefault().id },
     /** Clears what the platform keeps outside the jar (web view cookies and storage). */
@@ -90,6 +90,9 @@ class AppState(
     val environment get() = api.environment
     val toasts = ToastCenter(scope)
     val signals = AppSignals()
+
+    /** Whether the phone has a network; the app updates it from the system's network callback. */
+    val online = MutableStateFlow(true)
 
     private val _phase = MutableStateFlow<Phase>(Phase.Launching)
     val phase: StateFlow<Phase> = _phase.asStateFlow()

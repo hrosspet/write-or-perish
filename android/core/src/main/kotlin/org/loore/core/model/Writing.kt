@@ -1,0 +1,291 @@
+package org.loore.core.model
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import org.loore.core.json.bool
+import org.loore.core.json.instant
+import org.loore.core.json.int
+import org.loore.core.json.obj
+import org.loore.core.json.requireInt
+import org.loore.core.json.string
+import org.loore.core.net.ApiError
+import java.time.Instant
+
+// Writing: drafts, the answers of the routes that save entries, and the rules
+// for long and shared threads (`Drafts.swift`, `Nodes.swift`, `Replies.swift`,
+// `ThreadLength.swift`, `SharedThread.swift`, `LLMRequestError.swift`).
+
+/** The most characters one entry may hold, counted as JavaScript counts (UTF-16 code units). */
+const val NODE_CHAR_CAP = 100_000
+
+/**
+ * `GET/POST /api/drafts/` (typed-text autosave). A draft from an unfinished
+ * recording also carries [sessionId] and [hasStoredChunks].
+ */
+data class Draft(
+    val id: Int,
+    val content: String = "",
+    val nodeId: Int? = null,
+    val parentId: Int? = null,
+    val createdAt: Instant? = null,
+    val updatedAt: Instant? = null,
+    val parentDeleted: Boolean = false,
+    val warning: String? = null,
+    val sessionId: String? = null,
+    val hasStoredChunks: Boolean = false,
+    /** An edit draft last saved before its entry changed (#761): not loaded in place of the entry's text. */
+    val olderThanEntry: Boolean = false,
+    /** When the entry last changed (set with [olderThanEntry] or [olderDraft]). */
+    val entryUpdatedAt: Instant? = null,
+    /** An older edit kept beside this newer draft (#766). */
+    val olderDraft: OlderEdit? = null,
+) {
+    /** An edit draft saved before its entry last changed (#761, #766). */
+    data class OlderEdit(val id: Int, val content: String, val updatedAt: Instant?) {
+        companion object {
+            fun from(o: JsonObject) = OlderEdit(o.requireInt("id"), o.string("content", ""), o.instant("updated_at"))
+        }
+    }
+
+    companion object {
+        fun from(o: JsonObject) = Draft(
+            id = o.requireInt("id"),
+            content = o.string("content", ""),
+            nodeId = o.int("node_id"),
+            parentId = o.int("parent_id"),
+            createdAt = o.instant("created_at"),
+            updatedAt = o.instant("updated_at"),
+            parentDeleted = o.bool("parent_deleted", false),
+            warning = o.string("warning"),
+            sessionId = o.string("session_id"),
+            hasStoredChunks = o.bool("has_stored_chunks", false),
+            olderThanEntry = o.bool("older_than_entry", false),
+            entryUpdatedAt = o.instant("entry_updated_at"),
+            olderDraft = o.obj("older_draft")?.let { runCatching { OlderEdit.from(it) }.getOrNull() },
+        )
+    }
+}
+
+/** `POST /api/nodes/` answer. [tipId] is the node to open when a long entry was split into a chain. */
+data class NodeCreateResponse(
+    val id: Int,
+    val privacyLevel: PrivacyLevel? = null,
+    val aiUsage: AIUsage? = null,
+    val splitInto: Int? = null,
+    val tipId: Int? = null,
+) {
+    companion object {
+        fun from(o: JsonObject) = NodeCreateResponse(
+            id = o.requireInt("id"),
+            privacyLevel = o.string("privacy_level")?.let(::PrivacyLevel),
+            aiUsage = o.string("ai_usage")?.let(::AIUsage),
+            splitInto = o.int("split_into"),
+            tipId = o.int("tip_id"),
+        )
+    }
+}
+
+/** `PUT /api/nodes/<id>` answer. */
+data class NodeUpdateResponse(
+    val node: NodeDetail,
+    val descendantsUpdated: Int = 0,
+    /** Replies "apply to my replies" left at Chat: written from X posts (#689). */
+    val keptFromTrain: Int = 0,
+) {
+    companion object {
+        fun from(o: JsonObject) = NodeUpdateResponse(
+            node = NodeDetail.from(o.obj("node") ?: throw IllegalArgumentException("missing node")),
+            descendantsUpdated = o.int("descendants_updated", 0),
+            keptFromTrain = o.int("kept_from_train", 0),
+        )
+    }
+}
+
+/** `POST /api/nodes/<id>/llm` answer (202): [nodeId] is the new pending reply. */
+data class LLMRequestResponse(val nodeId: Int, val status: TaskStatus? = null) {
+    companion object {
+        fun from(o: JsonObject) = LLMRequestResponse(o.requireInt("node_id"), o.string("status")?.let(::TaskStatus))
+    }
+}
+
+/** `POST /api/textmode/start` and `/api/textmode/from-node/<id>` (202). */
+data class TextmodeStartResponse(
+    val conversationId: Int? = null,
+    val promptNodeId: Int? = null,
+    val userNodeId: Int,
+    /** start only: the entry's last part when it was split into a chain (the reply sits under it). */
+    val tipId: Int? = null,
+    val llmNodeId: Int? = null,
+    val spendCapped: Boolean = false,
+    val spendCapLiftsWithPayment: Boolean = false,
+    val llmError: String? = null,
+    val subscriptionRequired: Boolean = false,
+    val subscriptionMessage: String? = null,
+    /** Why the reply was skipped, as a code: `thread_too_long` (#648), `auto_generate_off`. */
+    val llmErrorCode: String? = null,
+) {
+    /** Payments on, no AI replies (#438): the message to show, or null. */
+    val subscriptionNotice: String?
+        get() = if (subscriptionRequired) subscriptionMessage ?: ApiError.DEFAULT_SUBSCRIPTION_MESSAGE else null
+
+    companion object {
+        fun from(o: JsonObject) = TextmodeStartResponse(
+            conversationId = o.int("conversation_id"),
+            promptNodeId = o.int("prompt_node_id"),
+            userNodeId = o.requireInt("user_node_id"),
+            tipId = o.int("tip_id"),
+            llmNodeId = o.int("llm_node_id"),
+            spendCapped = o.bool("spend_capped", false),
+            spendCapLiftsWithPayment = o.bool("spend_cap_lifts_with_payment", false),
+            llmError = o.string("llm_error"),
+            subscriptionRequired = o.bool("subscription_required", false),
+            subscriptionMessage = o.string("subscription_message"),
+            llmErrorCode = o.string("llm_error_code"),
+        )
+    }
+}
+
+/** `DELETE /api/nodes/<id>` answer. */
+data class NodeDeleteResponse(
+    val scheduled: Int? = null,
+    val orphanedPromptDeleted: Int? = null,
+    val deletedPinnedIds: List<Int> = emptyList(),
+) {
+    companion object {
+        fun from(o: JsonObject) = NodeDeleteResponse(
+            scheduled = o.int("scheduled"),
+            orphanedPromptDeleted = o.int("orphaned_prompt_deleted"),
+            deletedPinnedIds = (o["deleted_pinned_ids"] as? JsonArray)
+                ?.let { array -> array.map { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() } }
+                ?.takeIf { ids -> ids.all { it != null } }?.filterNotNull() ?: emptyList(),
+        )
+    }
+}
+
+/**
+ * `thread_length` on `GET /api/nodes/<id>` (owner only, #648): how close the
+ * next AI reply under the node is to the limit. No price, token counts or
+ * percentages are shown.
+ */
+enum class ThreadLength(val raw: String) {
+    /** From 90 % of the limit: a calm notice above the reply form. */
+    NOTICE("notice"),
+    /** At the limit: no AI reply here; the form offers a new thread. */
+    LIMIT("limit");
+
+    companion object {
+        /** The refusal's error code (409, `llm_error_code`, `warning_code`, `error_code`). */
+        const val CODE = "thread_too_long"
+        const val NOTICE_TEXT = "This thread is getting long. Each AI reply reads all of it, so AI replies here " +
+            "will stop soon. You can start a new thread to keep going."
+        const val LIMIT_TEXT = "This thread is too long for another AI reply. Each reply reads the whole thread, " +
+            "including what it quotes, and this one has grown too large. You can still write here. " +
+            "To keep talking with AI, start a new thread."
+        const val NEW_THREAD_LABEL = "Start a new thread"
+
+        /** Unknown values (a later server) are no state. */
+        fun from(raw: String?): ThreadLength? = entries.firstOrNull { it.raw == raw }
+
+        fun isRefusal(code: String?): Boolean = code == CODE
+
+        /** A server text trimmed, or null when there is none to show. */
+        fun message(raw: String?): String? = raw?.trim()?.takeIf { it.isNotEmpty() }
+    }
+}
+
+/**
+ * People other than the owner can read a node with this privacy: anything
+ * but private. Loore never replies by itself in such a thread (2026-11-12).
+ */
+val PrivacyLevel?.isSharedWithOthers: Boolean
+    get() {
+        val raw = this?.raw ?: return false
+        return raw.isNotEmpty() && raw != PrivacyLevel.PRIVATE.raw
+    }
+
+/** AI replies in shared threads (`SharedThread.swift`). */
+object SharedThread {
+    const val AUTO_GENERATE_OFF_CODE = "auto_generate_off"
+    const val REPLY_IN_PROGRESS_CODE = "reply_in_progress"
+    const val AUTO_GENERATE_OFF_HINT = "Auto-generate is off in public and shared threads."
+    const val AUTO_GENERATE_LOCKED_FORM_TEXT = AUTO_GENERATE_OFF_HINT +
+        " You can tap LLM Response on the created node; the reply stays private until you change it."
+    const val PRIVATE_REPLY_NOTE = "Only you see this reply"
+
+    /** A private AI reply of its owner's answering a node others can read. */
+    fun showsPrivateReplyNote(
+        isAIReply: Boolean,
+        owned: Boolean,
+        deleted: Boolean = false,
+        privacy: PrivacyLevel?,
+        parentPrivacy: PrivacyLevel?,
+    ): Boolean = isAIReply && owned && !deleted && privacy == PrivacyLevel.PRIVATE && parentPrivacy.isSharedWithOthers
+}
+
+val ApiError.isAutoGenerateOff: Boolean get() = status == 409 && code == SharedThread.AUTO_GENERATE_OFF_CODE
+val ApiError.isReplyInProgress: Boolean get() = status == 409 && code == SharedThread.REPLY_IN_PROGRESS_CODE
+val ApiError.isThreadTooLong: Boolean get() = status == 409 && code == ThreadLength.CODE
+val ApiError.isSpendCap: Boolean get() = this is ApiError.SpendCapReached
+
+/** The server's "the text changed since the screen showed it" (#795, #799). */
+val ApiError.isContentChanged: Boolean get() = status == 409 && code == "content_changed"
+
+/**
+ * 409 `quotes_not_public`: something about to be public quotes an entry that
+ * isn't. Nothing was saved; the answer names each quoted entry.
+ */
+data class QuotesNotPublic(val message: String, val quoted: List<Quoted>) {
+    data class Quoted(
+        val id: Int,
+        val canOpen: Boolean,
+        val preview: String? = null,
+        val permalink: String? = null,
+        val privacyLevel: PrivacyLevel? = null,
+    ) {
+        /** The dialog row's text (web `QuotesNotPublicDialog`). */
+        val rowText: String
+            get() = when {
+                !canOpen -> "An entry you can't open (#$id). Remove its quote to publish."
+                !preview.isNullOrEmpty() -> preview
+                else -> "Entry #$id"
+            }
+    }
+
+    companion object {
+        const val CODE = "quotes_not_public"
+        const val FALLBACK_MESSAGE = "This can't be made public yet: it quotes an entry that isn't public. " +
+            "Make the quoted entry public first, then try again."
+
+        /** The refusal in [error], or null for any other error. */
+        fun from(error: Throwable): QuotesNotPublic? {
+            val apiError = error as? ApiError ?: return null
+            if (apiError.status != 409 || apiError.code != CODE) return null
+            val body = apiError.body
+            val text = body?.error ?: ""
+            val quoted = (body?.extra?.get("quoted") as? JsonArray).orEmpty().mapNotNull { element ->
+                val o = element as? JsonObject ?: return@mapNotNull null
+                val id = o.int("id") ?: return@mapNotNull null
+                Quoted(id, o.bool("can_open", false), o.string("preview"), o.string("permalink"),
+                    o.string("privacy_level")?.let(::PrivacyLevel))
+            }
+            return QuotesNotPublic(text.ifEmpty { FALLBACK_MESSAGE }, quoted)
+        }
+    }
+}
+
+/**
+ * A request for an AI reply that failed or was refused (#747): a toast with
+ * the server's sentence, unless the page already says it another way.
+ */
+object LLMRequestError {
+    const val FALLBACK_MESSAGE = "Error requesting LLM response."
+
+    fun toastMessage(error: Throwable): String? {
+        val apiError = error as? ApiError ?: return FALLBACK_MESSAGE
+        if (apiError.isSpendCap) return null
+        // No AI replies on the account (#438): the banner says it (#776).
+        if (apiError is ApiError.SubscriptionRequired) return null
+        if (apiError.isAutoGenerateOff || apiError.isThreadTooLong) return null
+        return apiError.userMessage(FALLBACK_MESSAGE)
+    }
+}

@@ -22,6 +22,8 @@ data class SystemPromptFields(
     val todoVersion: Int? = null,
     val shareGuidance: String? = null,
     val externalContentGuidance: String? = null,
+    /** `context_artifacts.prompt`: the node carries a prompt, so an edit asks "Edit prompt for this thread only?". */
+    val hasPromptArtifact: Boolean = false,
 ) {
     companion object {
         fun from(o: JsonObject): SystemPromptFields {
@@ -35,6 +37,7 @@ data class SystemPromptFields(
                 todoVersion = context?.obj("todo")?.int("version_number"),
                 shareGuidance = context?.obj("share_guidance")?.string("content"),
                 externalContentGuidance = context?.obj("external_content_guidance")?.string("content"),
+                hasPromptArtifact = context?.obj("prompt") != null,
             )
         }
     }
@@ -62,6 +65,8 @@ data class AncestorNode(
     val aiUsage: AIUsage? = null,
     val privacyLevel: PrivacyLevel? = null,
     val systemPrompt: SystemPromptFields = SystemPromptFields(),
+    /** Fetched through the X API: the editor offers no Train (#689). */
+    val trainRefused: Boolean = false,
 ) {
     companion object {
         fun from(o: JsonObject) = AncestorNode(
@@ -79,6 +84,7 @@ data class AncestorNode(
             aiUsage = o.string("ai_usage")?.let(::AIUsage),
             privacyLevel = o.string("privacy_level")?.let(::PrivacyLevel),
             systemPrompt = SystemPromptFields.from(o),
+            trainRefused = o.bool("train_refused", false),
         )
     }
 }
@@ -107,6 +113,7 @@ class TreeNode(
     val privacyLevel: PrivacyLevel? = null,
     val aiUsage: AIUsage? = null,
     val systemPrompt: SystemPromptFields = SystemPromptFields(),
+    val trainRefused: Boolean = false,
     val children: List<TreeNode> = emptyList(),
 ) {
     override fun toString(): String = "TreeNode($id, ${children.size} children)"
@@ -131,6 +138,7 @@ class TreeNode(
             privacyLevel = o.string("privacy_level")?.let(::PrivacyLevel),
             aiUsage = o.string("ai_usage")?.let(::AIUsage),
             systemPrompt = SystemPromptFields.from(o),
+            trainRefused = o.bool("train_refused", false),
             children = children,
         )
 
@@ -175,32 +183,75 @@ class TreeNode(
 }
 
 /**
- * The focal node of `GET /api/nodes/<id>` with its ancestors and whole reply
- * tree (port of `NodeDetail`, the fields a read-only thread uses).
+ * `tool_calls_meta` entry: what a reply did (`name`, `status`, …), kept whole
+ * because each tool adds its own fields.
  */
-class NodeDetail(
+data class ToolCallMeta(val name: String, val raw: JsonObject) {
+    val isInternal: Boolean get() = name.startsWith("_")
+    val status: String? get() = raw.string("status")
+    /** "started" | "completed" | "failed" for proposal apply flows. */
+    val applyStatus: String? get() = raw.string("apply_status")
+    val applyError: String? get() = raw.string("apply_error")
+
+    companion object {
+        fun from(o: JsonObject) = ToolCallMeta(o.string("name", ""), o)
+    }
+}
+
+/**
+ * The focal node of `GET /api/nodes/<id>` with its ancestors and whole reply
+ * tree (port of `NodeDetail`). A data class so a page can change one field
+ * (an edit, a pin, a finished reply) with `copy`; its children are
+ * [TreeNode]s, compared by identity.
+ */
+data class NodeDetail(
     val id: Int,
     val content: String,
-    val nodeType: NodeType,
-    val createdAt: Instant?,
-    val user: NodeAuthor?,
-    val privacyLevel: PrivacyLevel,
-    val aiUsage: AIUsage,
-    val pinnedAt: Instant?,
-    val llmModel: String?,
-    val origin: String?,
-    val llmTaskStatus: TaskStatus?,
-    val llmTaskError: String?,
-    val hasOriginalAudio: Boolean,
-    val streamingContent: String?,
-    val systemPrompt: SystemPromptFields,
-    val childCount: Int,
-    val ancestors: List<AncestorNode>,
-    val children: List<TreeNode>,
-    val parentUserId: Int?,
+    val nodeType: NodeType = NodeType.USER,
+    val createdAt: Instant? = null,
+    val updatedAt: Instant? = null,
+    val permalink: String? = null,
+    val user: NodeAuthor? = null,
+    val privacyLevel: PrivacyLevel = PrivacyLevel.PRIVATE,
+    val aiUsage: AIUsage = AIUsage.OFF,
+    /** Fetched through the X API: the AI usage selector offers no Train (#689). */
+    val trainRefused: Boolean = false,
+    val pinnedAt: Instant? = null,
+    val llmModel: String? = null,
+    val origin: String? = null,
+    val llmTaskStatus: TaskStatus? = null,
+    val llmTaskError: String? = null,
+    val hasOriginalAudio: Boolean = false,
+    val hasTTS: Boolean = false,
+    val streamingContent: String? = null,
+    val toolCallsMeta: List<ToolCallMeta>? = null,
+    val feedPicksCount: Int? = null,
+    val systemPrompt: SystemPromptFields = SystemPromptFields(),
+    val readReply: Boolean = false,
+    val readWindow: JsonObject? = null,
+    val gleanSource: String? = null,
+    val newsWindow: JsonObject? = null,
+    val worldRisksWindow: JsonObject? = null,
+    val childCount: Int = 0,
+    val ancestors: List<AncestorNode> = emptyList(),
+    val children: List<TreeNode> = emptyList(),
+    val parentUserId: Int? = null,
+    val inReadThread: Boolean = false,
+    val readReplyAbove: Boolean = false,
+    /** The AI usage a reply under this node starts with (else [aiUsage]). */
+    val replyAIUsage: AIUsage? = null,
+    /** The thread was started from the Glean card. */
+    val gleanThread: Boolean = false,
+    /** `pending_approvals`, read by the tool approvals model. */
+    val pendingApprovals: List<JsonObject> = emptyList(),
+    /** How close the next AI reply here is to the thread's limit (owner only, #648). */
+    val threadLength: ThreadLength? = null,
+    val threadLengthMessage: String? = null,
 ) {
     val isLLM: Boolean get() = nodeType == NodeType.LLM
     val authorUsername: String get() = user?.username ?: ""
+
+    override fun toString(): String = "NodeDetail($id, ${children.size} children)"
 
     companion object {
         /** [children] already built (by [NodeTreeDecoding]), or read from [o]'s own `children`. */
@@ -209,21 +260,39 @@ class NodeDetail(
             content = o.string("content", ""),
             nodeType = o.string("node_type")?.let(::NodeType) ?: NodeType.USER,
             createdAt = o.instant("created_at"),
+            updatedAt = o.instant("updated_at"),
+            permalink = o.string("permalink"),
             user = o.obj("user")?.let { u -> u.int("id")?.let { NodeAuthor(it, u.string("username", "")) } },
             privacyLevel = o.string("privacy_level")?.let(::PrivacyLevel) ?: PrivacyLevel.PRIVATE,
             aiUsage = o.string("ai_usage")?.let(::AIUsage) ?: AIUsage.OFF,
+            trainRefused = o.bool("train_refused", false),
             pinnedAt = o.instant("pinned_at"),
             llmModel = o.string("llm_model"),
             origin = o.string("origin"),
             llmTaskStatus = o.string("llm_task_status")?.let(::TaskStatus),
             llmTaskError = o.string("llm_task_error"),
             hasOriginalAudio = o.bool("has_original_audio", false),
+            hasTTS = o.bool("has_tts", false),
             streamingContent = o.string("streaming_content"),
+            toolCallsMeta = if (o["tool_calls_meta"] is JsonArray) o.list("tool_calls_meta", ToolCallMeta::from) else null,
+            feedPicksCount = o.int("feed_picks_count"),
             systemPrompt = SystemPromptFields.from(o),
+            readReply = o.bool("read_reply", false),
+            readWindow = o.obj("read_window"),
+            gleanSource = o.string("glean_source"),
+            newsWindow = o.obj("news_window"),
+            worldRisksWindow = o.obj("world_risks_window"),
             childCount = o.int("child_count", 0),
             ancestors = o.list("ancestors", AncestorNode::from),
             children = children ?: TreeNode.buildForest(o["children"] as? JsonArray),
             parentUserId = o.int("parent_user_id"),
+            inReadThread = o.bool("in_read_thread", false),
+            readReplyAbove = o.bool("read_reply_above", false),
+            replyAIUsage = o.string("reply_ai_usage")?.let(::AIUsage),
+            gleanThread = o.bool("glean_thread", false),
+            pendingApprovals = (o["pending_approvals"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList(),
+            threadLength = ThreadLength.from(o.string("thread_length")),
+            threadLengthMessage = ThreadLength.message(o.string("thread_length_message")),
         )
 
         /** Parses the answer at any depth of replies ([NodeTreeDecoding]). */

@@ -14,6 +14,9 @@ object JsText {
     /** JS `String.prototype.trim()`. */
     fun trim(s: String): String = s.trim { it.isWhitespace() || it == '﻿' || it == ' ' }
 
+    /** "100,000" (JS `toLocaleString()` in en-US). */
+    fun localeNumber(n: Int): String = String.format(java.util.Locale.US, "%,d", n)
+
     /** JS `str.substring(0, n)` without leaving half a character (a surrogate pair or a combined emoji). */
     fun prefix(s: String, n: Int): String {
         if (s.length <= n) return s
