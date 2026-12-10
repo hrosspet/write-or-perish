@@ -87,9 +87,10 @@ def app():
 
 def _user(name, model=ANTHROPIC_MODEL, answer=False):
     """answer: False ("one provider"), True ("both") or None (never
-    answered)."""
+    answered). External references on: the provider answer is what
+    decides whether their references are embedded."""
     user = User(username=name, preferred_model=model,
-                default_ai_usage="chat",
+                default_ai_usage="chat", external_content_enabled=True,
                 profile_both_providers=bool(answer),
                 profile_both_providers_answered_at=(
                     None if answer is None else datetime.utcnow()))

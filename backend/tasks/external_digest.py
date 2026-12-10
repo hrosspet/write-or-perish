@@ -8,7 +8,9 @@ deciding to search it — and it costs nothing in contexts that never look
 (most Loore contexts don't need external content).
 
 Rebuilt ONCE A NIGHT, in the user's own night, and only when their
-corpus changed since the last rebuild. The digest is a single LLM call
+corpus changed since the last rebuild, and only while the account has
+"External references" on (Account page; with them off the last digest
+is kept and nothing is read). The digest is a single LLM call
 over a capped, compact rendering of the WHOLE corpus, so its cost scales
 with the corpus, not with what just arrived: riding individual saves
 cost $26 in one day of clipping (30 rebuilds x ~77k input tokens of a
@@ -678,6 +680,10 @@ def _due_accounts(now):
         late = now >= started + timedelta(hours=1)
         if not (
             user.id in in_use   # #647: paused while nobody uses it
+            # "External references" off (Account page): their references
+            # are not read. The last digest is kept; turned on again, the
+            # account is due on its next night.
+            and user.external_content_enabled
             and account_allows_ai(user)   # #346
             # Payments on: no background model call for an account
             # without the paid set (#438), one the admin blocked (#697)
@@ -1147,6 +1153,8 @@ def rebuild_external_digest(self, user_id, force=False):
         user = User.query.get(user_id)
         if user is None:
             return {"status": "no_user"}
+        if not user.external_content_enabled:   # as on the nightly path
+            return {"status": "references_off"}
         if not account_allows_ai(user):   # #346
             return {"status": "ai_opt_out"}
         # Payments on: no paid set (#438), or blocked by the admin (#697)

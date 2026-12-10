@@ -212,8 +212,9 @@ export default function ClipperConnectPage() {
         account, <strong style={{ fontWeight: 400, color: 'var(--text-primary)' }}>{user.username}</strong>?
       </p>
       <p style={textStyle}>
-        Connected, it can save the pages you choose to your references, and
-        replace a page saved before with a fuller copy. It cannot read your
+        Connected, it can save the pages you choose to your references while
+        External references are on in your account, and replace a page saved
+        before with a fuller copy. It cannot read your
         entries or your saved pages. It gets a token of its own, listed on
         the Import page as “{tokenNameFor()}”, where you can revoke it at
         any time.

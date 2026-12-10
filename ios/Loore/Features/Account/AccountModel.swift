@@ -283,6 +283,15 @@ final class AccountModel {
     /// The line under a switch whose change did not save, when the server gives no words.
     static let saveFailed = "Couldn't save your choice. Please try again."
 
+    /// External references' helper text up to its link to the Import page (the view
+    /// adds the link and ". Experimental."), the web's words.
+    static let externalReferencesHelperLead =
+        "Let Loore also search your saved external references (imported tweets, bookmarks and clipped web "
+        + "pages) during conversations, and quote what it finds. Your own archive is always searchable; this "
+        + "switch only adds references. When it is off, the Chrome clipper does not save pages, and Loore does "
+        + "not index your saved references or read them for its nightly digest; they stay on your References "
+        + "page. Import bookmarks or set up the Chrome clipper on the "
+
     // MARK: On/off settings (Peter, 2026-12-04: one switch design for every on/off)
 
     /// The Account screen's on/off settings besides Glean, in the web's order. Each
