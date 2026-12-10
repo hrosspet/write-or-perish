@@ -35,7 +35,9 @@ enum AppRoute: Hashable, Sendable {
     case artifacts(kind: String?)
     /// `/artifacts?create=1`: the new-artifact form.
     case newArtifact
-    case references
+    /// `anchor` is the web hash of the "Add from other sources" part:
+    /// `sources`, `x-bookmarks` or `clipper`; it opens that part.
+    case references(anchor: String?)
     /// `fromNode`: the reply whose quote card opened it; the page logs its
     /// open mark against that reply (#352). nil from the list or search.
     case reference(id: Int, fromNode: Int? = nil)
@@ -43,7 +45,8 @@ enum AppRoute: Hashable, Sendable {
     case prompt(key: String)
     /// `anchor` is the web hash: email, x, model, references, ai-usage, craft.
     case account(anchor: String?)
-    case importData(anchor: String?)
+    /// The Import page: the person's own writing only.
+    case importData
     case share
     case commons
     case admin
@@ -118,14 +121,21 @@ enum AppRoute: Hashable, Sendable {
         case ("artifacts", 1): return query["create"] == "1" ? .newArtifact : .artifacts(kind: nil)
         case ("artifacts", 2): return .artifacts(kind: parts[1])
         case ("ai-preferences", 1): return .artifacts(kind: "ai_preferences")
-        case ("references", 1): return .references
+        case ("references", 1):
+            // The X connect callback (`?x_connect=ok|failed`) opens the X Bookmarks card.
+            return .references(anchor: anchor ?? (query["x_connect"] != nil ? "x-bookmarks" : nil))
         case ("references", 2):
             if let id = Int(parts[1]) { return .reference(id: id) }
-            return .references
+            return .references(anchor: nil)
         case ("prompts", 1): return .prompts
         case ("prompts", 2): return .prompt(key: parts[1])
         case ("account", 1): return .account(anchor: anchor)
-        case ("import", 1): return .importData(anchor: anchor)
+        case ("import", 1):
+            // The X Bookmarks card moved to References: old "X disconnected"
+            // notifications link `/import#x-bookmarks`, and an X connect that
+            // started before the move comes back to `/import?x_connect=…`.
+            if anchor == "x-bookmarks" || query["x_connect"] != nil { return .references(anchor: "x-bookmarks") }
+            return .importData
         case ("share", 1): return .share
         case ("commons", 1): return .commons
         case ("admin", 1): return .admin

@@ -102,12 +102,12 @@ extension AppRoute {
         case .todo: return "/todo"
         case .artifacts(let kind): return kind.map { "/artifacts/\($0)" } ?? "/artifacts"
         case .newArtifact: return "/artifacts?create=1"
-        case .references: return "/references"
+        case .references(let anchor): return "/references" + (anchor.map { "#\($0)" } ?? "")
         case .reference(let id, _): return "/references/\(id)"
         case .prompts: return "/prompts"
         case .prompt(let key): return "/prompts/\(key)"
         case .account(let anchor): return "/account" + (anchor.map { "#\($0)" } ?? "")
-        case .importData(let anchor): return "/import" + (anchor.map { "#\($0)" } ?? "")
+        case .importData: return "/import"
         case .share: return "/share"
         case .commons: return "/commons"
         case .admin: return "/admin"

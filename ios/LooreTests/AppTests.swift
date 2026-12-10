@@ -25,7 +25,15 @@ final class AppRouteTests: XCTestCase {
 
     func testWebPaths() {
         XCTAssertEqual(AppRoute.parse("/account#model", environment: env), .account(anchor: "model"))
-        XCTAssertEqual(AppRoute.parse("/import#x-bookmarks", environment: env), .importData(anchor: "x-bookmarks"))
+        XCTAssertEqual(AppRoute.parse("/import", environment: env), .importData)
+        // The X Bookmarks card moved to References: old notification links and the
+        // X connect callback of a flow started before the move land there.
+        XCTAssertEqual(AppRoute.parse("/import#x-bookmarks", environment: env), .references(anchor: "x-bookmarks"))
+        XCTAssertEqual(AppRoute.parse("/import?x_connect=ok", environment: env), .references(anchor: "x-bookmarks"))
+        XCTAssertEqual(AppRoute.parse("/references", environment: env), .references(anchor: nil))
+        XCTAssertEqual(AppRoute.parse("/references#clipper", environment: env), .references(anchor: "clipper"))
+        XCTAssertEqual(AppRoute.parse("/references?x_connect=failed", environment: env),
+                       .references(anchor: "x-bookmarks"))
         XCTAssertEqual(AppRoute.parse("/dashboard", environment: env), .profile)
         XCTAssertEqual(AppRoute.parse("/feed", environment: env), .log)
         XCTAssertEqual(AppRoute.parse("/ai-preferences", environment: env), .artifacts(kind: "ai_preferences"))

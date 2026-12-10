@@ -85,16 +85,16 @@ struct RouteDestination: View {
             TextModeView(glean: glean)
         case .profile, .todo, .artifacts, .newArtifact:
             WorkspaceView(pinned: route.workspaceDocument)
-        case .references:
-            ReferencesView()
+        case .references(let anchor):
+            ReferencesView(anchor: anchor)
         case .reference(let id, let fromNode):
             ReferenceDetailView(itemId: id, fromNode: fromNode)
         case .prompts:
             PromptsView()
         case .prompt(let key):
             PromptDetailView(promptKey: key)
-        case .importData(let anchor):
-            ImportView(anchor: anchor)
+        case .importData:
+            ImportView()
         case .share:
             ShareView()
         case .commons:

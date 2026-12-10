@@ -306,7 +306,7 @@ final class AccountModel {
         }
 
         /// The web's helper text under the row, unchanged. External references' has a
-        /// link to the Import page, so the view writes it (`AccountForm.externalHelper`).
+        /// link to the References page, so the view writes it (`AccountForm.externalHelper`).
         /// "Experimental" stays in the helper, as the web has it; the select's
         /// "On (experimental)" option has no place on a switch.
         var helper: String? {
