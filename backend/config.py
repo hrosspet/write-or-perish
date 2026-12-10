@@ -641,6 +641,12 @@ class Config:
     # tweets"). Unset or off, nothing reads the storage and nothing loads.
     PREFILL_BUNDLE_LOCATION = (
         os.environ.get("PREFILL_BUNDLE_LOCATION") or "").strip()
+    # PREFILL_BUNDLE_KEY_B64: a read-only key of the server's own for that
+    # bucket, the base64 of a service-account key file on one line
+    # (staging). Unset, a bucket is read with the machine's default
+    # credentials. A secret: never logged; errors name the setting only.
+    PREFILL_BUNDLE_KEY_B64 = (
+        os.environ.get("PREFILL_BUNDLE_KEY_B64") or "").strip() or None
     PREFILL_BUNDLES_ENABLED = (
         os.environ.get("PREFILL_BUNDLES_ENABLED") or "false"
     ).lower() in ("1", "true", "yes")

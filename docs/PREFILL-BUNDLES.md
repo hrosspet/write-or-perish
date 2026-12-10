@@ -36,6 +36,7 @@ The bundles hold members' public tweets and the profiles drafted from them. They
 - **Object versioning off**, for the same reason.
 - **The lab** writes: its service account gets `roles/storage.objectAdmin` **on this bucket only** (create, overwrite, delete). The lab never holds production credentials.
 - **Production** reads: its service account gets `roles/storage.objectViewer` **on this bucket only** (read and list). Check that this account has no project-wide storage role (the default compute account has a broad project role; if production runs as it, the bucket grant does not limit it, and a dedicated account or narrower scopes do).
+- **Staging** reads with a key of its own: a dedicated service account with `roles/storage.objectViewer` **on this bucket only** and no other role, its key in staging's env file as `PREFILL_BUNDLE_KEY_B64` (see below). With the key set, staging reads the bucket without the machine's credentials.
 - The VMs' access scopes must allow it: storage read-write on the lab, at least storage read-only on production. Scopes change only while a VM is stopped.
 - Google encrypts the objects at rest by default; nothing else reads them.
 
@@ -61,7 +62,8 @@ gcloud storage buckets get-iam-policy gs://<BUCKET> --format=json > bucket-polic
 # member; drop a binding that is left with no members.
 gcloud storage buckets set-iam-policy gs://<BUCKET> bucket-policy.json
 # Check: no public access, uniform access on, soft delete off, and only the
-# lab's grant, production's grant and the project owners' legacy roles.
+# lab's grant, production's grant, staging's grant (once it is set up) and
+# the project owners' legacy roles.
 gcloud storage buckets describe gs://<BUCKET> \
   --format="yaml(public_access_prevention,uniform_bucket_level_access,soft_delete_policy)"
 gcloud storage buckets get-iam-policy gs://<BUCKET>
@@ -73,8 +75,25 @@ gcloud storage buckets get-iam-policy gs://<BUCKET>
 |---|---|---|
 | `PREFILL_BUNDLE_LOCATION` | `gs://<BUCKET>` | `gs://<BUCKET>` |
 | `PREFILL_BUNDLES_ENABLED` | not needed | `true` once the export is checked |
+| `PREFILL_BUNDLE_KEY_B64` | not set | not set (the VM's service account) |
 
 Both unset or off: nothing reads the storage and nothing loads. Switching `PREFILL_BUNDLES_ENABLED` off pauses loads under way; they continue when it is on again.
+
+`PREFILL_BUNDLE_KEY_B64`, when set, is a service-account key that the web app, both Celery workers and `prefill_bundles.py` use for the bucket instead of the machine's default credentials. The value is the base64 of the key file on one line. A value that is not such a key makes every storage call fail with an error that names the setting (the admin's Check shows it); the value itself is never logged or shown.
+
+**Staging** reads the bucket with a read-only key of its own. `<STAGING_SA>` is a new service account's email; it gets the read role on this bucket only:
+
+```bash
+gcloud iam service-accounts create <STAGING_SA_NAME> --project=<PROJECT> \
+  --display-name="Staging: read pre-fill bundles"
+gcloud storage buckets add-iam-policy-binding gs://<BUCKET> \
+  --member=serviceAccount:<STAGING_SA> --role=roles/storage.objectViewer
+gcloud iam service-accounts keys create staging-bundle-key.json --iam-account=<STAGING_SA>
+base64 < staging-bundle-key.json | tr -d '\n'   # the value, on one line
+rm staging-bundle-key.json
+```
+
+Put the value into `.env.staging` on the VM as `PREFILL_BUNDLE_KEY_B64=…`, beside `PREFILL_BUNDLE_LOCATION=gs://<BUCKET>` (and `PREFILL_BUNDLES_ENABLED=true` to try loads), then deploy staging again: the Compose file passes all three to the backend and both workers. Never commit the key or paste it anywhere else. To replace it, create a new key, deploy with it, then delete the old one (`gcloud iam service-accounts keys list` / `keys delete --iam-account=<STAGING_SA>`).
 
 **Code on the lab:** check out the branch with this code and install the requirements (`google-cloud-storage` is new). Do not run `deploy.sh` there (it generates and pushes migrations). The export reads no new tables, but the models of the newer code read every column they map: when the lab's schema is older than the code, add the missing columns first (additively, as the lab's schema sync does; never `flask db migrate`). An `export --dry-run` stops at once with "column … does not exist" when one is missing.
 
