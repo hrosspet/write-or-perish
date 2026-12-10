@@ -1,0 +1,143 @@
+# Loore for Android
+
+A native Kotlin and Jetpack Compose app that behaves as the iPhone app, with
+Android's own conventions where they differ. The design is in
+[`docs/ANDROID-APP.md`](../docs/ANDROID-APP.md); what is built, the
+differences from the iPhone app and the known gaps are in
+[`PROGRESS.md`](PROGRESS.md).
+
+Contents: [Requirements](#requirements) · [Gradle wrapper](#gradle-wrapper) ·
+[Build and test](#build-and-test) · [Run on an emulator](#run-on-an-emulator) ·
+[Install on a phone](#install-on-a-phone) · [Backends](#backends) ·
+[Debug launch extras](#debug-launch-extras) · [CI](#ci) ·
+[Only a real phone can test](#only-a-real-phone-can-test) · [Fonts](#fonts)
+
+## Requirements
+
+- JDK 17 and the Android SDK (Android Studio brings both). The project
+  compiles against API 37.2 and runs on Android 12 (API 31) and later.
+- Gradle 9.9.4, pinned in `gradle/wrapper/gradle-wrapper.properties`.
+
+## Gradle wrapper
+
+`gradlew` and `gradlew.bat` are in the repository; `gradle-wrapper.jar` is not
+yet (it was not made where the project was started). Android Studio opens the
+project without it: it reads the pinned version from
+`gradle-wrapper.properties`. For the command line, make the jar once with any
+installed Gradle:
+
+```sh
+cd android
+gradle wrapper --gradle-version 9.9.4 \
+  --gradle-distribution-sha256-sum b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b \
+  --distribution-type bin
+```
+
+This rewrites the scripts and properties identically (CI checks that they are
+exactly what Gradle writes) and adds the jar, which can then be committed.
+
+## Build and test
+
+```sh
+cd android
+./gradlew :core:test                 # the JVM tests (seconds, no emulator)
+./gradlew :app:testDebugUnitTest     # Android-bound tests under Robolectric
+./gradlew :app:assembleDebug         # app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:lintDebug
+python3 scripts/check_terms_text.py  # from the repo root: Terms text == TermsModal.js
+```
+
+The JSON fixtures are the iPhone app's, read in place from
+`ios/LooreTests/Fixtures/`; the fonts and their licences come from
+`ios/Loore/Resources/Fonts/` at build time.
+
+## Run on an emulator
+
+Start the local backend (`make dev` in the repo root), then run the `app`
+configuration in Android Studio on an emulator with Android 12 or later. A
+debug build on the emulator talks to the local backend, which the emulator
+reaches as `10.0.2.2` (`http://10.0.2.2:5010`, frontend `:3001`).
+
+Sign in as the test user only (user 5, `seowriter`): paste a link from
+
+```sh
+ios/scripts/local_backend.sh magic-link
+```
+
+or start the app already signed in:
+
+```sh
+adb shell am start -n org.loore.app/.MainActivity \
+  --es loore.environment local \
+  --es loore.sessionCookie "$(ios/scripts/local_backend.sh session-cookie)"
+```
+
+`ios/scripts/local_backend.sh state …` switches the test user's state for the
+gates (terms out of date, unapproved, an unread notification).
+
+## Install on a phone
+
+```sh
+cd android && ./gradlew :app:installDebug   # phone connected with USB debugging on
+```
+
+A debug build on a phone talks to production unless the environment is
+switched: touch and hold the version line at the bottom of Account. For the
+local backend from a phone on the same Wi-Fi, set the local URLs there to the
+Mac's address (for example `http://192.168.1.20:5010`).
+
+## Backends
+
+| Environment | Backend | Frontend |
+|---|---|---|
+| production | `https://loore.org` | same |
+| staging | `https://staging.loore.org` | same |
+| local | `http://10.0.2.2:5010` | `http://10.0.2.2:3001` |
+
+Release builds use production only. Plain HTTP is allowed only in debug
+builds (`src/debug/res/xml/network_security_config.xml`).
+
+## Debug launch extras
+
+Debug builds read these intent extras (release builds read none):
+
+| Extra | Effect |
+|---|---|
+| `loore.environment` `local\|staging\|production` | backend for this launch |
+| `loore.sessionCookie <value>` | a Flask `session` cookie signed in the backend container |
+| `loore.route /node/123` | open a screen once the user can see the app |
+| `loore.theme light\|dark` | force the theme for this launch |
+| `loore.skipUpdates true` | do not fetch the Updates at launch (screenshots) |
+
+## CI
+
+`.github/workflows/android.yml` runs on pull requests that touch `android/**`,
+the workflow, the shared fixtures or fonts, or the web's Terms text: the
+Terms check, the wrapper check, `:core:test`, `:app:testDebugUnitTest`,
+`:app:assembleDebug` and `:app:lintDebug`. No emulator in CI. A push that only
+changes `android/**` does not deploy production (`deploy.yml` `paths-ignore`).
+
+## Only a real phone can test
+
+None of this was checked on a device yet. The list for the first device run
+(the iPhone's list in `ios/README.md` adapted, §7 of the design):
+
+- Sign in with a pasted email link; close and reopen the app (still signed
+  in); Logout; sign in again after a restart of the phone (the Keystore key
+  and the encrypted sign-in record).
+- The Log: paging to the end, pull to refresh, opening a thread from a card
+  (the spinner, then the thread without a loading page), Back to the Log.
+- The thread page: ancestors, the focal card, replies with their indents,
+  the scroll to the focal node, links in the text, selecting and copying text.
+- Light and dark: Light mode in More, and the system setting before any
+  choice; the status bar icons readable in both.
+- Each gate: Terms (`state terms_old`), the waiting page (`state unapproved`),
+  the Updates sheet (`state add_notification`).
+- The largest font size and TalkBack on Sign in, the Log, a thread and More.
+- Later milestones add the recording, Voice and lock-screen items (§7).
+
+## Fonts
+
+Cormorant Garamond (variable) and Outfit (static faces), SIL Open Font
+License; the licence texts ship in the app's assets (`licenses/`). The
+reading text uses the system serif, as the iPhone uses its own.

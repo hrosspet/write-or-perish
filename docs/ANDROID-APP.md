@@ -1,7 +1,7 @@
 # Loore Android app — design
 
 **Date:** 2026-11-22
-**Status:** design only; nothing is built. The Android app is the lowest-priority item before the Beta.
+**Status:** M1 and M2 built (PR #876, 2026-12-10), green in CI, not yet run on an emulator or a phone; what is built and the differences found while building are in `android/PROGRESS.md`. The Android app is the lowest-priority item before the Beta.
 **Requirement (Peter):** "The android app should behave the same as the iPhone app, only with some idiomatic differences."
 **Reference:** the SwiftUI iPhone app in `ios/` on `origin/main` at `df79cad8` (2026-11-22), and the backend routes it calls. Swift paths below are relative to `ios/`.
 

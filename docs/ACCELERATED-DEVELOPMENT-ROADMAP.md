@@ -243,6 +243,14 @@ Feature 1 (Journaling) is production-ready and significantly expanded — see FO
 
 **Status (2026-10-01):** M1–M5 built on `ios-app` and checked in the simulator against the local backend (334 unit tests, XCUITest flows, screenshots beside the web). Every member screen is native; Admin and public pages are web views; parity table in `ios/PROGRESS.md`. Left: Peter's iPhone (locked-phone turns, AirPods, calls, 60-minute recording, background upload) and a staging pass (streaming voice TTS, Commons, real X OAuth, read picks), both listed in `ios/README.md`; then review and merge.
 
+#### A.179 Native Android app (PR #876) — 🔧 in progress, M1 and M2 built, not yet on a device
+
+**What:** A Kotlin and Jetpack Compose Android app that behaves as the iPhone app, with Android's own conventions where they differ (`android/`; design `docs/ANDROID-APP.md`, PR #749, which PR #876 contains).
+
+**Why:** The iPhone app's reason holds on Android: a Voice conversation has to keep running with the screen off, which a web page in Chrome cannot do (a foreground service and a media session).
+
+**Status (2026-12-10):** M1 (sign in by a pasted email link, the Log) and M2 (tabs and links, every gate with the full Terms text, the Updates sheet, More, Account basics, reading a thread with markdown basics, nodes opening without a loading page) built and green in CI (`.github/workflows/android.yml`: JVM and Robolectric unit tests, debug build, lint, the Terms text and Gradle wrapper checks). Nothing has run on an emulator or a phone yet: the builder's Mac has no JDK or Android SDK. Not built: Sign in with X and the signed-in web views, writing and the full thread (M3), Home's cards and Glean (M4), recording and Voice (M5–M7), the workspace and account pages (M8). Next: Peter's permission for a local JDK and SDK (emulator runs), then the M1b recording spike on a phone. A push that only changes `android/` does not deploy production.
+
 #### A.2 Basic Monitoring (Alpha Requirement)
 
 **What:** Minimal monitoring to catch issues before users report them.
@@ -750,7 +758,7 @@ Phase A (A.1–A.19) and B.1 are complete — see tables above for details.
 8bw. 🧪 **EXPERIMENT (in review, dark):** The letter screen's intentions read in windows on GPT-6 Luna, then one merge on the account's own model, each intention with the span of its evidence; step 5 on by default in "Run steps 2–6" (A.157, #846; both Peter, 2026-12-07) — next: a first run on one prepared account
 8bx. 🧪 **EXPERIMENT (in review, dark):** The first reflection without a wait (A.158): a prompt of its own without tools, the first message drafted on the person's own model and edited by the founder, made with its audio into the person's account when the invitation is made, opened at the press with no request — next: restart the workers after the deploy (new task module), then draft one first message on staging and listen to it
 8bp. ✅ **DONE (in review):** Sign-ins carry the account's token and can be ended: Sign out everywhere on the Account page; a confirmed email change and a restore end the other sign-ins; a sign-in link opened while another account is signed in asks first; nobody is signed out by the deploy (A.153) — next: `ACCEPT_BARE_SESSION_IDS=false` from 2027-01-15
-8cq. 📝 **DESIGNED (in review):** Native Android app that behaves as the iPhone app, with Android's own lock-screen, background and back conventions (`docs/ANDROID-APP.md`) — lowest priority before the Beta; the build starts with M1 (sign in, Log, open a thread) once Peter answers the document's "Needs Peter" items
+8cq. 🔧 **IN PROGRESS (draft PR #876):** Native Android app that behaves as the iPhone app, with Android's own lock-screen, background and back conventions (A.179; design `docs/ANDROID-APP.md`, contained in the PR) — M1 (sign in by a pasted link, the Log) and M2 (shell, gates with the Terms text, Updates, More, Account basics, reading a thread) built and green in CI; not yet run on an emulator or a phone — next: Peter's permission for a local JDK and Android SDK, then the M1b recording spike on a phone; lowest priority before the Beta
 9. **NEXT:** Alchemical Mode (spec'd 2026-07-01, authoritative spec in FOUR-FEATURE-ECOSYSTEM.md) — LLM readiness/safety checker over recent user data → opt-in with strong experimental disclaimers → gated Alchemy home card with hidden source prompt; sources pluggable (Meditationbook.page PoC first, Chapman corpus + Petr's book later). Note: Intention Market deferred until more users (maintainer decision 2026-07-01).
 10. **THEN:** Phase B remaining (B.2 backend tests + B.3 frontend tests) — can run parallel
 11. **THEN:** Phase C infrastructure, leading to Phase D parallelization
