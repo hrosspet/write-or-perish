@@ -104,7 +104,7 @@ fun WorkspaceScreen(app: AppState, models: SessionModels, onLink: (String) -> Un
     val requested = editRequest == document
     val taken = { if (editRequest == document) editRequest = null }
     when (val d = document) {
-        WorkspaceDocument.Profile -> ProfilePlaceholder(nav)
+        WorkspaceDocument.Profile -> ProfileScreen(app, models.scope, nav, requested, taken, onLink)
         WorkspaceDocument.Todo -> TodoScreen(app, models.scope, nav, requested, taken, onLink)
         is WorkspaceDocument.Artifact -> key(d.kind) {
             ArtifactScreen(app, store, models.scope, d.kind, nav, requested, taken, onDirty = { dirty ->
@@ -147,15 +147,5 @@ fun WorkspaceScreen(app: AppState, models: SessionModels, onLink: (String) -> Un
             ChoiceButton("Delete", accent = true) { delete(target) }
             ChoiceButton("Cancel") { deleteTarget = null }
         }
-    }
-}
-
-/** Profile until its page is built: the placeholder's words, inside the workspace. */
-@Composable
-private fun ProfilePlaceholder(nav: WorkspaceNav) {
-    WorkspaceScroll(nav, tag = "profile") {
-        DocTitleRow("Profile")
-        DocDivider()
-        Text("This part of Loore isn't in the app yet. It works on the web in the meantime.", style = LooreType.body, color = Loore.colors.textMuted)
     }
 }

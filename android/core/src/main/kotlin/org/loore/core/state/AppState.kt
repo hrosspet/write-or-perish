@@ -92,6 +92,20 @@ class AppState(
     val toasts = ToastCenter(scope)
     val signals = AppSignals()
 
+    /** Follows a profile build while it runs; the Profile page shows its progress. */
+    val profileWatcher = org.loore.core.feature.ProfileGenerationWatcher(scope).also { w ->
+        w.showToast = { text, seconds -> toasts.show(text, seconds) }
+        w.clearUserFlags = {
+            _user.value = _user.value?.copy(profileGenerationTaskId = null, profileBatchPending = false, profileMergePending = false)
+        }
+        w.fetch = { taskId, mergeId ->
+            api.get(
+                ApiPath.PROFILE_PROGRESS, org.loore.core.feature.ProfileGenerationWatcher.query(taskId, mergeId), poll = true,
+                read = org.loore.core.feature.ProfileProgress::from,
+            )
+        }
+    }
+
     /** Whether the phone has a network; the app updates it from the system's network callback. */
     val online = MutableStateFlow(true)
 
@@ -192,6 +206,7 @@ class AppState(
         if (newUser.spendBlocked) _spendCapped.value = true
         SpendCap.liftsWithPayment = newUser.spendBlocked && newUser.spendCapLiftsWithPayment
         applyPayments(newUser)
+        if (newUser.approved && !newUser.notLetIn) profileWatcher.userLoaded(newUser)
         syncTimezoneIfNeeded()
         fetchUpdatesIfNeeded()
         openLandingIfReady()
@@ -413,6 +428,7 @@ class AppState(
         pendingUpdates.value = null
         updatesFetched = false
         timezoneJob?.cancel()
+        profileWatcher.stop()
         router.reset()
         toasts.clear()
         onSessionReset?.invoke()
