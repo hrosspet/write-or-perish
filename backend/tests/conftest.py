@@ -104,28 +104,36 @@ def align_package_attributes():
     and one that names a copy of a module that is not in sys.modules (a
     file imported it afresh and removed it again) is removed, so the next
     import loads the module as a new process would."""
-    for name, module in list(sys.modules.items()):
-        if not name.startswith("backend.") or not module_guard.loaded_module(
-                module):
+    modules = sys.modules
+    packages = []
+    for name, module in list(modules.items()):
+        if not name.startswith("backend") or not isinstance(
+                module, types.ModuleType):
+            continue
+        own = module.__dict__
+        if "__path__" in own and (name == "backend"
+                                  or name.startswith("backend.")):
+            packages.append((name, module, own))
+        # Only a module the import system loaded (a module object made
+        # by hand as a stand-in has no spec).
+        if not name.startswith("backend.") or own.get("__spec__") is None:
             continue
         parent_name, _, child = name.rpartition(".")
-        parent = sys.modules.get(parent_name)
+        parent = modules.get(parent_name)
         if not isinstance(parent, types.ModuleType):
             continue
         current = parent.__dict__.get(child)
         if current is not module and (
                 current is None or isinstance(current, types.ModuleType)):
             setattr(parent, child, module)
-    for parent_name, parent in list(sys.modules.items()):
-        if not (parent_name == "backend" or parent_name.startswith(
-                "backend.")) or not module_guard.loaded_module(parent):
-            continue
-        for child, current in list(parent.__dict__.items()):
-            full = parent_name + "." + child
-            if isinstance(current, types.ModuleType) and \
-                    getattr(current, "__name__", None) == full and \
-                    full not in sys.modules:
-                delattr(parent, child)
+    for package_name, package, own in packages:
+        for child, current in list(own.items()):
+            if not isinstance(current, types.ModuleType):
+                continue
+            full = package_name + "." + child
+            if full not in modules and current.__dict__.get(
+                    "__name__") == full:
+                delattr(package, child)
 
 
 @pytest.hookimpl(tryfirst=True)

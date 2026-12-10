@@ -129,9 +129,9 @@ def leaked_test_objects():
 
 
 def leak_lines(leaked):
-    return ["%s.%s holds %s: a module imported for the first time while a "
-            "test had patched what it imports keeps the patch; import it "
-            "before patching" % (module, attr, defined_in)
+    return ["%s.%s holds %s (set without monkeypatch, or bound by a module "
+            "first imported while a test had patched what it imports: "
+            "import that module before patching)" % (module, attr, defined_in)
             for (module, attr), defined_in in sorted(leaked.items())]
 
 
