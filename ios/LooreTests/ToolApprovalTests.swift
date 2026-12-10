@@ -410,3 +410,16 @@ final class ToolApprovalDialogRenderingTests: StubbedAppTestCase {
         }
     }
 }
+
+final class ToolApprovalIssueNoticeTests: XCTestCase {
+    func testOnlyAnIssueFilingItemCarriesThePublicNotice() throws {
+        let issue = try decode(ToolApproval.self, """
+        {"id":50,"turn_node_id":77,"tool":"apply_github_issue","kinds":["other_user"],"stale":false,
+         "title":"File the proposed GitHub issue: Crash on save","proposal_node_id":76,
+         "proposal_text":"### Issue Title\\nCrash on save"}
+        """)
+        XCTAssertTrue(issue.isIssueFiling)
+        XCTAssertFalse(try decode(ToolApproval.self, todoItemJSON).isIssueFiling)
+        XCTAssertTrue(ProposalCard.issuePublicNotice.contains("public on GitHub"))
+    }
+}
