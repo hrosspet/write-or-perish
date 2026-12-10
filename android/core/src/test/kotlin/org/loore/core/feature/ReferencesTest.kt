@@ -17,7 +17,7 @@ class ReferencesTest : StubbedAppTest() {
         backend.stub { r ->
             when {
                 r.method == "DELETE" -> json(200, """{"deleted":true}""")
-                r.query?.contains("page=2") == true -> json(200, """{"items":[{"id":3,"source":"twitter_bookmark","preview":"c"}],"has_more":false}""")
+                r.query?.contains("&page=2&") == true -> json(200, """{"items":[{"id":3,"source":"twitter_bookmark","preview":"c"}],"has_more":false}""")
                 else -> json(200, """{"items":[{"id":1,"source":"web_clip","preview":"a","url":"https://youtu.be/x"},{"id":2,"source":"read_pick","preview":"b","read_at":"2026-12-01T10:00:00Z"}],"has_more":true}""")
             }
         }
