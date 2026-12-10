@@ -201,7 +201,6 @@ def test_the_first_reflections_own_calls_are_open(real_app):
     uid = mara.id
     open_calls = [
         ("GET", f"/api/nodes/{root.id}"), ("GET", f"/api/nodes/{opening.id}"),
-        ("PUT", f"/api/nodes/{opening.id}"),
         ("GET", f"/api/nodes/{opening.id}/llm-status"),
         ("GET", f"/api/nodes/{opening.id}/tts-chapters"),
         ("GET", f"/api/nodes/{opening.id}/audio"),
@@ -225,6 +224,11 @@ def test_the_first_reflections_own_calls_are_open(real_app):
     ]
     for method, path in open_calls:
         assert _gate(real_app, mara, method, path) is None, (method, path)
+    # An edit only withdraws an entry from the AI (the rest:
+    # test_free_period_limit_rules.py).
+    assert _gate(real_app, mara, "PUT", f"/api/nodes/{opening.id}",
+                 json={"content": opening.get_content(),
+                       "ai_usage": "none"}) is None
     writes = [
         ("POST", "/api/nodes/", {"parent_id": opening.id, "content": "x"}),
         ("POST", "/api/drafts/", {"parent_id": opening.id, "content": "x"}),

@@ -209,12 +209,13 @@ def refuse_not_let_in(user):
     # An account whose free period has not started (#849, D2): its letter
     # and its first reflection, within its limit, and nothing else; the
     # clients open the dialog that starts the period on this code.
+    # Its recordings are the first reflection's: the gate finishes them
+    # itself (their session calls are open, and their audio is taken while
+    # the reflection's recorded time lasts), so finishes_recording_in_
+    # progress is not asked.
     from backend.utils import free_period
     if free_period.before_start(user):
-        refused = free_period.refuse_before_start(user, request)
-        if refused is None or finishes_recording_in_progress(user, request):
-            return None
-        return refused
+        return free_period.refuse_before_start(user, request)
     if finishes_recording_in_progress(user, request):
         return None
     return no_subscription_response()

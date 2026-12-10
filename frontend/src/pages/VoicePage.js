@@ -475,11 +475,6 @@ export default function VoicePage() {
   // Continue was chosen on an interrupted recording while blocked: the
   // session stays mounted to finish it, and its ready phase shows the block.
   const [finishing, setFinishing] = useState(false);
-  // First letters (#849): before the free period starts, Voice opens only
-  // on the first reflection (the server refuses any other thread); once
-  // its limit is reached, the record button gives way to a button that
-  // opens the dialog, and the thread is read on its page.
-  const reflectionClosed = useFirstReflectionLimit(user, !!threadId, threadId);
 
   useEffect(() => {
     if (!threadId) {
@@ -516,13 +511,6 @@ export default function VoicePage() {
     navigate('/voice', { replace: true });
   }, [navigate]);
 
-  if (reflectionClosed && !recovery.interruptedDraft) {
-    return (
-      <div style={containerStyle}>
-        <FirstReflectionClosed readPath={`/node/${threadId}`} style={{ margin: '0 auto' }} />
-      </div>
-    );
-  }
   const accountRefuses = !threadId && !!user && !isAiAllowed(user.default_ai_usage);
   const shown = accountRefuses ? 'account' : refusal;
   if (shown === undefined || (shown && !recovery.checked)) {
@@ -611,6 +599,10 @@ function VoiceSession({
 
   const { user, markHasOwnEntries } = useUser();
   const selectedModel = user?.preferred_model || null;
+  // First letters (#849): the first reflection's limit, asked when the
+  // screen opens on a thread and again after each reply (useFirstReflectionLimit).
+  const [reflectionKey, setReflectionKey] = useState(threadId);
+  const reflectionClosed = useFirstReflectionLimit(user, !!threadId, reflectionKey);
   // A fresh session asks the welcome question until the user's first entry
   // (#391); a continued thread keeps the everyday one.
   const question = threadId ? EVERYDAY_QUESTION : entryQuestion(user);
@@ -705,6 +697,9 @@ function VoiceSession({
     },
     onLLMComplete: (nodeId, content) => {
       lastLlmNodeIdRef.current = nodeId;
+      // First letters (#849): the first reflection's limit is asked again
+      // after each reply (the one that closes it ends it).
+      setReflectionKey(nodeId);
       // Calls this reply made that wait for the user's approval.
       refreshApprovals(nodeId, { open: false });
       setGleanAnchor(getThreadParentIdRef.current?.() ?? nodeId);
@@ -1033,6 +1028,22 @@ function VoiceSession({
   // finished or could not be resumed, or once a reply took the thread to
   // its limit. A change still waiting keeps its line and dialog here: it is
   // decided first.
+  // First letters (#849): before the free period starts, Voice opens only
+  // on the first reflection (the server refuses any other thread). Once its
+  // limit is reached, and the reply that closed it has played, the record
+  // button gives way to a button that opens the dialog; the conversation is
+  // read on its page.
+  if (reflectionClosed && phase === 'ready') {
+    return (
+      <div style={containerStyle}>
+        <FirstReflectionClosed
+          readPath={`/node/${getThreadParentId?.() || threadId}`}
+          style={{ margin: '0 auto' }}
+        />
+      </div>
+    );
+  }
+
   if (blockedHere && phase === 'ready') {
     return (
       <>

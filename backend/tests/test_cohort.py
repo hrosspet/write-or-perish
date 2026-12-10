@@ -3508,18 +3508,24 @@ def test_without_the_question_every_turn_after_the_first_counts(app):
 def test_recorded_minutes_reach_the_limit(app):
     from backend.utils import free_period as fp
     _root, asked = _reflection_at_question(app)
+    from backend.models import NodeTranscriptChunk
+
+    def recorded(node_id, seconds):
+        # The recording's chunks, as a Voice turn's finalize leaves them on
+        # its entry (the real finalize: test_free_period_recorded_time.py).
+        for i, s in enumerate(seconds):
+            _db.session.add(NodeTranscriptChunk(
+                node_id=node_id, session_id=f"s{node_id}", chunk_index=i,
+                status="completed", audio_seconds=s))
+        _db.session.commit()
     r = _write(app, parent_id=asked)
     node = _db.session.get(Node, r.get_json()["id"])
-    node.audio_original_url = "/media/x/original.webm"
-    node.audio_duration_sec = 59 * 60.0
-    _db.session.commit()
+    recorded(node.id, [59 * 60.0])
     assert not fp.reflection_usage(_user("mara")).reached
     reply = _ai_reply(node.id, "An answer.")
     node2 = _db.session.get(Node, _write(app, parent_id=reply).get_json()[
         "id"])
-    node2.audio_original_url = "/media/x/original.webm"
-    node2.audio_duration_sec = 61.0
-    _db.session.commit()
+    recorded(node2.id, [61.0])
     usage = fp.reflection_usage(_user("mara"))
     assert usage.turns == 2 and usage.reached
     reply2 = _ai_reply(node2.id, "Closing.")

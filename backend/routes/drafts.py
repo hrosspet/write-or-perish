@@ -437,6 +437,12 @@ def get_interrupted_drafts():
     )
 
     drafts = query.order_by(Draft.updated_at.desc()).all()
+    # Before the free period starts (#849) only the first reflection's.
+    from backend.utils.subscriptions import in_first_reflection
+    from backend.utils.free_period import before_start
+    if before_start(current_user):
+        drafts = [d for d in drafts
+                  if in_first_reflection(current_user, d.parent_id)]
 
     # Resolve all referenced parent_ids in one query so we can apply the
     # plan §17 rules without N+1 lookups.

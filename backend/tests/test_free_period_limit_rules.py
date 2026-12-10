@@ -1,0 +1,213 @@
+"""The free period that starts per person (#849): what holds the first
+reflection to its limit before the start, through the real app's gate.
+
+- The limit is counted per account, over every first-reflection thread
+  it has (deleted ones included), so a thread made again starts where the
+  last one ended.
+- Before the start, the reflection's entries cannot be edited, deleted or
+  published; withdrawing one from the AI stays possible.
+- A recording's calls name the thread they were started in; a Voice turn
+  names the reflection; a draft's every id is in it.
+- Speech is made once a node before the start.
+- Recorded time is measured from the recording sessions; one recording at
+  a time; a recording's audio is taken while the recorded time lasts.
+- Interrupted recordings offered before the start are the reflection's.
+"""
+from datetime import datetime
+
+from backend.tests.test_free_period_gate import (  # noqa: F401 (fixture)
+    _client, _gate, _held, real_app,
+)
+from backend.extensions import db as _db
+from backend.models import (
+    CohortInvitation, Draft, Node, NodeTranscriptChunk, User,
+)
+
+
+def _write(user, parent_id, text="a turn"):
+    w = Node(user_id=user.id, human_owner_id=user.id, parent_id=parent_id,
+             node_type="user", privacy_level="private", ai_usage="chat")
+    w.set_content(text)
+    _db.session.add(w)
+    _db.session.commit()
+    return w
+
+
+def _refused(body, reason=None):
+    assert body is not None
+    assert body["error"] == "free_period_not_started", body
+    assert body.get("reason") == reason
+    return True
+
+
+def test_the_limit_is_counted_per_account_not_per_thread(real_app):
+    from backend.utils import free_period
+    from backend.utils.cohort import forget_cohort_cache
+    mara, root, opening = _held()
+    inv = CohortInvitation.query.first()
+    inv.set_first_message("Welcome. Are you ready for the question?")
+    _db.session.commit()
+    real_app.config["FIRST_REFLECTION_TURNS"] = 1
+    parent = opening.id
+    for _ in range(2):
+        parent = _write(mara, parent).id
+    assert free_period.reflection_usage(mara).reached
+    # Its thread cannot be deleted before the start.
+    r = _client(real_app, mara).delete(f"/api/nodes/{root.id}")
+    assert r.status_code == 402
+    assert _db.session.get(Node, root.id).deleted_at is None
+    # Were it gone all the same, a thread made again starts where the old
+    # one ended.
+    _db.session.get(Node, root.id).deleted_at = datetime.utcnow()
+    _db.session.commit()
+    r = _client(real_app, mara).post("/api/cohort/reflection/start",
+                                     json={"mode": "text"})
+    assert r.status_code in (200, 202), r.get_json()
+    forget_cohort_cache()
+    _db.session.expire_all()
+    mara = _db.session.get(User, mara.id)
+    inv = CohortInvitation.query.first()
+    assert inv.reflection_node_id != root.id
+    assert free_period.reflection_usage(mara).reached
+    assert _refused(_gate(real_app, mara, "POST", "/api/nodes/",
+                          json={"parent_id": inv.reflection_reply_node_id,
+                                "content": "x"}), "first_reflection_limit")
+    w = _write(mara, inv.reflection_reply_node_id)
+    assert not free_period.reply_allowed(mara, w.id)
+
+
+def test_entries_cannot_be_edited_deleted_or_published(real_app):
+    mara, root, opening = _held()
+    w = _write(mara, opening.id, "my words")
+    for body in ({"content": "my words", "privacy_level": "public"},
+                 {"content": "my words", "privacy_level": "circles"},
+                 {"content": "other words"},
+                 {"content": "my words", "ai_usage": "train"},
+                 {"content": "my words", "regenerate_tts": True}):
+        assert _refused(_gate(real_app, mara, "PUT", f"/api/nodes/{w.id}",
+                              json=body)), body
+    assert _refused(_gate(real_app, mara, "PUT", f"/api/nodes/{root.id}",
+                          json={"content": "a new prompt",
+                                "detach_prompt": True}))
+    assert _refused(_gate(real_app, mara, "DELETE", f"/api/nodes/{w.id}"))
+    assert _refused(_gate(real_app, mara, "GET",
+                          f"/api/nodes/{w.id}/delete-impact"))
+    # Through the real app: nothing changed.
+    r = _client(real_app, mara).put(f"/api/nodes/{w.id}", json={
+        "content": "my words", "privacy_level": "public"})
+    assert r.status_code == 402
+    _db.session.expire_all()
+    assert _db.session.get(Node, w.id).privacy_level == "private"
+    # Withdrawing an entry from the AI stays possible.
+    assert _gate(real_app, mara, "PUT", f"/api/nodes/{w.id}",
+                 json={"content": "my words", "ai_usage": "none"}) is None
+
+
+def _session(user, parent_id, sid, status="recording", chunks=0,
+             seconds=15.0):
+    draft = Draft(user_id=user.id, session_id=sid, parent_id=parent_id,
+                  label="Voice", streaming_status=status, ai_usage="chat",
+                  streaming_mime_type="audio/webm")
+    draft.set_content("")
+    _db.session.add(draft)
+    for i in range(chunks):
+        chunk = NodeTranscriptChunk(session_id=sid, chunk_index=i,
+                                    status="completed", audio_seconds=seconds,
+                                    completed_at=datetime.utcnow())
+        chunk.set_text("words")
+        _db.session.add(chunk)
+    _db.session.commit()
+    return draft
+
+
+def test_a_recordings_calls_name_the_thread_it_was_started_in(real_app):
+    mara, root, opening = _held()
+    sid = "s" * 16
+    _session(mara, opening.id, sid)
+    path = f"/api/drafts/streaming/{sid}/finalize"
+    assert _refused(_gate(real_app, mara, "POST", path,
+                          json={"total_chunks": 1, "label": "Voice",
+                                "parent_id": 1}))
+    assert _gate(real_app, mara, "POST", path,
+                 json={"total_chunks": 1, "label": "Voice"}) is None
+    assert _gate(real_app, mara, "POST", path,
+                 json={"total_chunks": 1, "label": "Voice",
+                       "parent_id": opening.id}) is None
+    # A Voice turn names the reflection: a recording of it, sent without
+    # a thread, would make a new one.
+    assert _refused(_gate(real_app, mara, "POST", "/api/voice/",
+                          json={"content": "x", "session_id": sid}))
+    assert _gate(real_app, mara, "POST", "/api/voice/",
+                 json={"content": "x", "session_id": sid,
+                       "parent_id": opening.id}) is None
+    # A draft's every id is in the thread.
+    assert _refused(_gate(real_app, mara, "POST", "/api/drafts/",
+                          json={"parent_id": opening.id, "node_id": 1,
+                                "content": "x"}))
+    assert _refused(_gate(real_app, mara, "GET",
+                          f"/api/drafts/?parent_id={opening.id}&node_id=1"))
+    assert _gate(real_app, mara, "POST", "/api/drafts/",
+                 json={"parent_id": opening.id, "content": "x"}) is None
+
+
+def test_speech_is_made_once_a_node_before_the_start(real_app):
+    mara, root, opening = _held()
+    path = f"/api/nodes/{opening.id}/tts"
+    assert _gate(real_app, mara, "POST", path) is None
+    opening = _db.session.get(Node, opening.id)
+    opening.tts_task_status = "processing"
+    _db.session.commit()
+    assert _gate(real_app, mara, "POST", path) is None
+    opening.tts_task_status = "failed"
+    _db.session.commit()
+    assert _refused(_gate(real_app, mara, "POST", path))
+    opening.audio_tts_url = "/media/user/1/node/1/tts.mp3"
+    opening.tts_task_status = "completed"
+    _db.session.commit()
+    assert _gate(real_app, mara, "POST", path) is None
+
+
+def test_recorded_time_one_recording_and_its_audio(real_app):
+    from backend.utils import free_period
+    mara, root, opening = _held()
+    real_app.config["FIRST_REFLECTION_AUDIO_MINUTES"] = 1
+    # A recording under way counts, from its chunks (15 s at least each).
+    _session(mara, opening.id, "a" * 16, chunks=2, seconds=5.0)
+    assert free_period.reflection_usage(mara).audio_seconds == 30.0
+    # One recording at a time.
+    r = _client(real_app, mara).post("/api/drafts/streaming/init", json={
+        "parent_id": opening.id, "label": "Voice"})
+    assert r.status_code == 429, r.get_json()
+    assert r.get_json()["code"] == "too_many_recordings"
+    # Its audio is taken while the recorded time lasts, then refused as a
+    # recording past its bound is: the apps stop it and keep what came.
+    chunk = f"/api/drafts/streaming/{'a' * 16}/audio-chunk"
+    assert _gate(real_app, mara, "POST", chunk) is None
+    _session(mara, opening.id, "b" * 16, status="completed", chunks=2,
+             seconds=20.0)
+    assert free_period.reflection_usage(mara).reached
+    body = _gate(real_app, mara, "POST", chunk)
+    assert body["code"] == "recording_too_large"
+    assert body["reason"] == "first_reflection_limit"
+    # And no new recording or write starts.
+    assert _refused(_gate(real_app, mara, "POST", "/api/drafts/streaming/init",
+                          json={"parent_id": opening.id}),
+                    "first_reflection_limit")
+
+
+def test_interrupted_recordings_offered_are_the_reflections(real_app):
+    mara, root, opening = _held()
+    elsewhere = Node(user_id=mara.id, human_owner_id=mara.id,
+                     node_type="user", privacy_level="private")
+    elsewhere.set_content("not the reflection")
+    _db.session.add(elsewhere)
+    _db.session.commit()
+    _session(mara, elsewhere.id, "e" * 16, chunks=1)
+    _session(mara, opening.id, "r" * 16, chunks=1)
+    r = _client(real_app, mara).get("/api/drafts/interrupted")
+    assert r.status_code == 200, r.get_json()
+    data = r.get_json()
+    found = [d.get("session_id") for d in (
+        data if isinstance(data, list) else data.get("drafts", [data]))
+        if isinstance(d, dict)]
+    assert "e" * 16 not in found
