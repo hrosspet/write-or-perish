@@ -193,6 +193,65 @@ class EncryptedFileStoreTest {
         keys.clear() // a new key: the old record does not decrypt
         assertNull(store.data("cookies.production"))
     }
+
+    /** A keystore that is busy for a moment reads nothing now and keeps the sign-in. */
+    @Test
+    fun passingKeystoreTroubleKeepsTheRecord() {
+        var busy = false
+        val store = EncryptedFileStore(folder.root, KeyProvider { alias ->
+            if (busy) throw java.security.KeyStoreException("busy")
+            provider.key(alias)
+        })
+        store.set("cookies.production", "value".toByteArray())
+        busy = true
+        assertNull(store.data("cookies.production"))
+        assertFalse(store.set("cookies.production", "other".toByteArray()))
+        assertTrue("kept", folder.root.listFiles()!!.single().exists())
+        busy = false
+        assertArrayEquals("value".toByteArray(), store.data("cookies.production"))
+    }
+
+    /** A key entry that cannot be loaded is replaced once, with its record, so saving works again. */
+    @Test
+    fun aBrokenKeyEntryIsReplacedOnce() {
+        var broken = false
+        val deleted = mutableListOf<String>()
+        val brokenProvider = object : KeyProvider {
+            override fun key(alias: String): SecretKey {
+                if (broken) throw java.security.UnrecoverableKeyException("bad key blob")
+                return provider.key(alias)
+            }
+
+            override fun delete(alias: String) {
+                deleted += alias
+                keys.remove(alias)
+                broken = false
+            }
+        }
+        val store = EncryptedFileStore(folder.root, brokenProvider)
+        store.set("cookies.production", "value".toByteArray())
+        broken = true
+        assertNull(store.data("cookies.production"))
+        assertEquals(listOf("org.loore.app.auth.cookies.production"), deleted)
+        assertTrue("the record sealed with the broken key is gone", folder.root.listFiles()!!.isEmpty())
+        assertTrue(store.set("cookies.production", "new".toByteArray()))
+        assertArrayEquals("new".toByteArray(), store.data("cookies.production"))
+    }
+
+    @Test
+    fun aKeyThatStaysBrokenIsNotReplacedAgainAndAgain() {
+        var deletes = 0
+        val store = EncryptedFileStore(folder.root, object : KeyProvider {
+            override fun key(alias: String): SecretKey = throw java.security.UnrecoverableKeyException("bad key blob")
+            override fun delete(alias: String) {
+                deletes += 1
+            }
+        })
+        assertFalse(store.set("cookies.production", "value".toByteArray()))
+        assertFalse(store.set("cookies.production", "value".toByteArray()))
+        assertNull(store.data("cookies.production"))
+        assertEquals(1, deletes)
+    }
 }
 
 /** Port of `MagicLinkTests` and `InviteMismatchTests`. */

@@ -31,6 +31,12 @@ class KeystoreKeyProvider : KeyProvider {
         return generator.generateKey()
     }
 
+    /** Deletes a key entry that cannot be loaded, so [key] makes a new one. */
+    @Synchronized
+    override fun delete(alias: String) {
+        KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }.deleteEntry(alias)
+    }
+
     private companion object {
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
     }
