@@ -158,7 +158,8 @@ val ToolCallMeta.approvalActionName: String
  */
 class ToolApprovalsModel(
     private val api: ApiClient,
-    private val nodeId: Int,
+    /** A node of the thread, to list its calls with. The Voice screen moves it along as the conversation goes on. */
+    var nodeId: Int,
     private val scope: CoroutineScope,
     private val autoOpenDelayMs: Long = 600,
 ) {
@@ -181,6 +182,8 @@ class ToolApprovalsModel(
     var onApproved: (ToolApproval) -> Unit = {}
     /** A reply's last call was decided: its "Actions taken" are new. */
     var onGroupDone: () -> Unit = {}
+    /** A decision changed what waits (the Voice conversation lets Record go again once nothing does). */
+    var onPendingChanged: (List<ToolApproval>) -> Unit = {}
 
     fun update(items: List<ToolApproval>, autoOpen: Boolean) {
         _state.update { s ->
@@ -254,6 +257,7 @@ class ToolApprovalsModel(
             }
         }
         val after = _state.value
+        onPendingChanged(after.pending)
         if (after.shownTurnId == turn && after.pending.none { it.turnNodeId == turn }) {
             _state.update { it.copy(shownTurnId = null) }
             onGroupDone()

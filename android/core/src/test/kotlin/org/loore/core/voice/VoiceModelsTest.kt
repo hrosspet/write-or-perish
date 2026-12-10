@@ -155,14 +155,6 @@ class VoiceModelsTest {
     }
 
     @Test
-    fun timeFormats() {
-        assertEquals("0:00", AudioTimeFormat.clock(Double.NaN))
-        assertEquals("1:05", AudioTimeFormat.clock(65.9))
-        assertEquals("00:00", AudioTimeFormat.recording(-1.0))
-        assertEquals("61:01", AudioTimeFormat.recording(3661.0))
-    }
-
-    @Test
     fun aResumedSessionCountsTheChunksAlreadyStored() {
         assertEquals(3, UploadOutcome(produced = 2, stored = 2, failed = emptyList(), prior = 1).totalForFinalize)
         assertEquals(6, UploadOutcome(produced = 3, stored = 2, failed = listOf(5), prior = 4).totalForFinalize)

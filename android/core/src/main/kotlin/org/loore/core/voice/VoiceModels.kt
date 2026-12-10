@@ -16,7 +16,6 @@ import org.loore.core.json.string
 import org.loore.core.model.TaskStatus
 import org.loore.core.net.SseEvent
 import java.time.Instant
-import java.util.Locale
 
 // The payloads of a voice turn (ports of `Drafts.swift`, `Replies.swift` and
 // `StreamEvents.swift`), read by hand as the rest of :core reads JSON: only
@@ -317,19 +316,4 @@ object ChapterTitle {
     val roman = listOf("I", "II", "III", "IV", "V", "VI", "VII", "VIII")
 
     fun numeral(index: Int): String = roman.getOrNull(index) ?: "${index + 1}"
-}
-
-/** `m:ss` (web `formatTime`); `00:00` for the recording timer (web `formatDuration`). */
-object AudioTimeFormat {
-    fun clock(seconds: Double): String {
-        if (!seconds.isFinite() || seconds < 0) return "0:00"
-        val s = seconds.toInt()
-        return "${s / 60}:" + String.format(Locale.ROOT, "%02d", s % 60)
-    }
-
-    fun recording(seconds: Double): String {
-        if (!seconds.isFinite() || seconds < 0) return "00:00"
-        val s = seconds.toInt()
-        return String.format(Locale.ROOT, "%02d:%02d", s / 60, s % 60)
-    }
 }

@@ -201,7 +201,7 @@ interface VoiceQueue {
     fun append(url: String, duration: Double?, chapterTitle: String?): Boolean
 
     /** Renames the chapter that starts at chunk [index]. */
-    fun renameChapter(atChunk: Int, title: String)
+    fun renameChapter(chunkIndex: Int, title: String)
 
     /** Stops playing; the queue stays loaded (replayable). */
     fun stop()

@@ -215,6 +215,20 @@ class LiveVoiceBackendTest {
     }
 
     @Test
+    fun theRefusalClipIsAskedForByItsCode() = runBlocking {
+        backend.stub { r ->
+            if (r.path == "/api/voice/refusal/ai_usage_none.mp3") {
+                MockResponse().setHeader("Content-Type", "audio/mpeg").setBody("ID3")
+            } else {
+                backend.json(503, """{"error":"The sentence is not available."}""")
+            }
+        }
+        assertEquals("ID3", voice.refusalClip(SpokenRefusal.AI_USAGE)?.let { String(it) })
+        assertNull("not made: the device says it", voice.refusalClip(SpokenRefusal.USAGE_LIMIT))
+        assertEquals("audio/mpeg", backend.server.takeRequest().getHeader("Accept"))
+    }
+
+    @Test
     fun theScreensChecks() = runBlocking {
         backend.stub { r ->
             when (r.path) {

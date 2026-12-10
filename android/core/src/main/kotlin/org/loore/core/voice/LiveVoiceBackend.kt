@@ -1,8 +1,11 @@
 package org.loore.core.voice
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -19,6 +22,8 @@ import org.loore.core.net.ApiPath
 import org.loore.core.net.ApiRequest
 import org.loore.core.net.SseClient
 import org.loore.core.net.SseMessage
+import org.loore.core.net.await
+import java.io.IOException
 
 /**
  * Voice routes the shared [ApiPath] does not list yet (kept here so the
@@ -162,6 +167,25 @@ class LiveVoiceBackend(
     } catch (e: Exception) {
         emptyList()
     }
+
+    /**
+     * `GET /api/voice/refusal/<code>.mp3`: the refusal's sentence in the
+     * replies' voice (`AudioCenter.refusalClip`), for [RefusalVoice.fetch]; null
+     * when offline, refused, not made, empty, or slower than [SpokenRefusal.CLIP_WAIT].
+     */
+    suspend fun refusalClip(refusal: SpokenRefusal): ByteArray? =
+        withTimeoutOrNull((SpokenRefusal.CLIP_WAIT * 1000).toLong()) {
+            val client = api()
+            val request = ApiRequest("GET", refusal.clipPath, accept = "audio/mpeg")
+            try {
+                client.clientFor(request).newCall(client.buildRequest(request)).await().use { response ->
+                    if (response.code != 200) return@use null
+                    withContext(Dispatchers.IO) { response.body.bytes() }.takeIf { it.isNotEmpty() }
+                }
+            } catch (e: IOException) {
+                null
+            }
+        }
 
     /** `POST …/release` for a recording this phone left mid-way (#753), with its device key. */
     fun streamingRelease(sessionId: String): ApiRequest =
