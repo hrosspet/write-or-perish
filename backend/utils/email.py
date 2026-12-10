@@ -747,3 +747,32 @@ def send_admin_prefill_complete_notification(username, handle, versions,
           f"Admin pre-fill-complete notification sent for user {username}",
           f"Failed to send admin pre-fill-complete notification for user {username}",
           best_effort=True)
+
+
+def send_admin_feedback_notice(created_at, category, waiting):
+    """One heads-up per private feedback entry (Peter, 2026-12-10). The text
+    never leaves Loore: only the time, the category (a fixed list) and the
+    number of entries waiting, with a link to the Feedback tab. Never the
+    text, an excerpt, a username, an id or the person's address."""
+    base = (current_app.config.get("PUBLIC_BASE_URL")
+            or current_app.config.get("FRONTEND_URL") or "https://loore.org")
+    admin_url = base.rstrip("/") + "/admin/feedback"
+    when = (created_at or datetime.utcnow()).strftime("%Y-%m-%d %H:%M UTC")
+    category = escape(str(category or "general"))
+    text_body = (
+        f"New private feedback in Loore\n\n"
+        f"Time: {when}\n"
+        f"Category: {category}\n"
+        f"Waiting (new): {waiting}\n\n"
+        f"The text stays in Loore. Read it in the admin panel, Feedback "
+        f"tab:\n{admin_url}\n"
+    )
+    html_body = _card(
+        "New private feedback",
+        [f"Time: {when}", f"Category: {category}",
+         f"Waiting (new): {waiting}",
+         "The text stays in Loore."],
+        "Open the Feedback tab", admin_url)
+    _send("signup@loore.org", "New private feedback in Loore", text_body,
+          html_body, "Admin feedback notice sent",
+          "Failed to send the admin feedback notice", best_effort=True)
