@@ -126,6 +126,8 @@ fun AccountDeletedScreen(app: AppState, deleteOn: Instant?) {
 fun NoSubscriptionScreen(app: AppState) {
     val scope = rememberCoroutineScope()
     MessagePage("Your account has no active subscription yet.", "", "noSubscription") {
+        // "Start from your tweets?" (#697): with payments on, a new account comes here.
+        Column(Modifier.widthIn(max = 420.dp).padding(bottom = 12.dp)) { PrefillConsentCard(app, eyebrow = "Already on X?") }
         LooreButton("Sign out", kind = ButtonKind.LINK, onClick = { scope.launch { app.signOut() } })
         // Every account can delete itself.
         Column(Modifier.widthIn(max = 420.dp).padding(top = 28.dp)) { DeleteAccountSection(app) }
@@ -144,9 +146,9 @@ fun AccountNotActiveScreen(app: AppState) {
 
 /**
  * The waiting page (`WaitlistView`, web `/beta-thank-you`): the waiting
- * text, what happens meanwhile, the vision, About and Logout. The email form,
- * the prefill consent card and the starting point follow with the account
- * pages.
+ * text, the prefill consent card (and the starting point after a Yes), what
+ * happens meanwhile, the vision, account deletion, About and Logout. The
+ * "Get notified" email form is not built yet.
  */
 @Composable
 fun WaitlistScreen(app: AppState) {
@@ -165,6 +167,7 @@ fun WaitlistScreen(app: AppState) {
                 modifier = Modifier.padding(bottom = 24.dp).semantics { heading() })
             Text(WAITING_TEXT, style = LooreType.sans(16.8f).copy(lineHeight = 29.sp), color = c.textSecondary, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(bottom = 48.dp))
+            Column(Modifier.padding(bottom = 40.dp)) { PrefillConsentCard(app) }
             Text(
                 "In the meantime — you might notice yourself already paying closer attention to the story you're living. That's the process beginning.",
                 style = LooreType.serif(19.2f, italic = true).copy(lineHeight = 27.sp), color = c.textMuted, textAlign = TextAlign.Center,
