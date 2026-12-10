@@ -8,6 +8,7 @@ import SpendCapBanner from "./components/SpendCapBanner";
 import SubscriptionBanner from "./components/SubscriptionBanner";
 import DataDeletionBanner from "./components/DataDeletionBanner";
 import TermsModal from "./components/TermsModal";
+import TermsPage from "./pages/TermsPage";
 import SubscribePage from "./pages/SubscribePage";
 import InvitePage from "./pages/InvitePage";
 import InviteMismatchPage from "./pages/InviteMismatchPage";
@@ -220,6 +221,12 @@ function App() {
         </Routes>
       </>
     );
+  }
+
+  // The terms and the privacy text: a public page for everyone, with no
+  // navigation bar and no acceptance dialog over it.
+  if (pathname === '/terms' || pathname === '/privacy') {
+    return <TermsPage />;
   }
 
   if (noSubscription) {
