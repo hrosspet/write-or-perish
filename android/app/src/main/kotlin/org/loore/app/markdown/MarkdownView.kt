@@ -251,14 +251,14 @@ private fun ParagraphBlock(inlines: List<MdInline>, style: MarkdownStyle, onLink
         var run = mutableListOf<MdInline>()
         for (i in inlines) {
             if (i is MdInline.Image) {
-                if (run.isNotEmpty()) out += run
+                if (run.isNotEmpty()) out.add(run)
                 run = mutableListOf()
-                out += i
+                out.add(i)
             } else {
-                run += i
+                run.add(i)
             }
         }
-        if (run.isNotEmpty()) out += run
+        if (run.isNotEmpty()) out.add(run)
         out
     }
     Column(modifier.fillMaxWidth()) {
