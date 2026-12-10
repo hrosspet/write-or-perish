@@ -464,6 +464,7 @@ class AuthServiceTest {
         backend.enqueue(backend.json(200, "{}", "Set-Cookie" to "remember_token=5|late; Path=/; Max-Age=2592000"))
         backend.client.get("/api/payments") { it }
         assertFalse("the late answer stores nothing", backend.vault.hasRecord)
+        assertFalse("nor does the jar keep it for this process", backend.auth.hasAuthCookies)
 
         backend.enqueue(
             MockResponse().setResponseCode(302)
@@ -473,6 +474,66 @@ class AuthServiceTest {
         )
         backend.auth.verifyMagicLink("https://loore.org/auth/magic-link/verify?token=$token")
         assertTrue("the next sign-in is stored", backend.vault.hasRecord)
+    }
+
+    /** A pasted link starts from an empty jar: a cookie left from before the sign-out is not carried into it. */
+    @Test
+    fun aSignInStartsFromAnEmptyJar() = runBlocking {
+        backend.auth.startObservingCookies()
+        backend.auth.signOut()
+        backend.client.cookieJar.set(
+            Cookie.Builder().name("remember_token").value("5|stale").hostOnlyDomain("127.0.0.1").path("/").build(),
+        )
+        backend.enqueue(
+            MockResponse().setResponseCode(302).addHeader("Location", "https://loore.org/welcome")
+                .addHeader("Set-Cookie", "session=s3; Path=/; HttpOnly"),
+        )
+        backend.auth.verifyMagicLink(token)
+        assertEquals(null, backend.take().getHeader("Cookie"))
+        assertEquals(setOf("session"), backend.vault.load()?.cookies?.map { it.name }?.toSet())
+    }
+
+    /** A refused link or a failed invite choice leaves no sign-in cookie, in the jar or stored, and later ones are refused. */
+    @Test
+    fun aFailedSignInAttemptLeavesNoSignInCookie() = runBlocking {
+        backend.auth.startObservingCookies()
+        backend.auth.signOut()
+        backend.enqueue(
+            MockResponse().setResponseCode(302).addHeader("Location", "https://loore.org/login?error=link_expired")
+                .addHeader("Set-Cookie", "session=flash; Path=/; HttpOnly"),
+        )
+        try {
+            backend.auth.verifyMagicLink(token)
+            fail()
+        } catch (e: AuthFailure) {
+            // expected
+        }
+        assertFalse(backend.auth.hasAuthCookies)
+        assertFalse(backend.vault.hasRecord)
+        backend.enqueue(backend.json(200, "{}", "Set-Cookie" to "remember_token=5|late; Path=/; Max-Age=2592000"))
+        backend.client.get("/api/x") { it }
+        assertFalse(backend.auth.hasAuthCookies)
+
+        // The invite choice: the held sign-in is kept for it, and goes when continuing fails.
+        backend.enqueue(
+            MockResponse().setResponseCode(302).addHeader("Location", "https://loore.org/invite-mismatch?for=x")
+                .addHeader("Set-Cookie", "session=held; Path=/; HttpOnly"),
+        )
+        try {
+            backend.auth.verifyMagicLink(token)
+            fail()
+        } catch (e: InviteMismatch) {
+            assertTrue("held for the choice", backend.auth.hasAuthCookies)
+        }
+        backend.enqueue(backend.json(410, """{"error":"This sign-in has expired."}"""))
+        try {
+            backend.auth.continueWithoutInvite()
+            fail()
+        } catch (e: AuthFailure) {
+            assertEquals("This sign-in has expired.", e.message)
+        }
+        assertFalse(backend.auth.hasAuthCookies)
+        assertFalse(backend.vault.hasRecord)
     }
 
     /** A debug session cookie signs this process in and is never stored, nor is anything collected after it. */

@@ -16,9 +16,15 @@ class MemoryCookieJar(private val now: () -> Long = System::currentTimeMillis) :
     @Volatile
     var onChanged: (() -> Unit)? = null
 
+    /** Cookies an answer may not set now (while signed out: the sign-in cookies, review of PR 876). */
+    @Volatile
+    var rejects: ((Cookie) -> Boolean)? = null
+
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-        if (cookies.isEmpty()) return
-        synchronized(this) { cookies.forEach(::putLocked) }
+        val reject = rejects
+        val kept = if (reject == null) cookies else cookies.filterNot(reject)
+        if (kept.isEmpty()) return
+        synchronized(this) { kept.forEach(::putLocked) }
         onChanged?.invoke()
     }
 
@@ -37,6 +43,9 @@ class MemoryCookieJar(private val now: () -> Long = System::currentTimeMillis) :
     }
 
     fun clear() = synchronized(this) { jar.clear() }
+
+    /** Removes the cookies [predicate] picks. */
+    fun removeAll(predicate: (Cookie) -> Boolean) = synchronized(this) { jar.removeAll(predicate) }
 
     private fun putLocked(cookie: Cookie) {
         jar.removeAll {

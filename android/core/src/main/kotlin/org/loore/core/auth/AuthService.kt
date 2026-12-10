@@ -39,21 +39,42 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
         private set
 
     /**
-     * False from a sign-out until the next sign-in begins: an answer to a
-     * request made before the sign-out that sets a cookie must not store the
-     * sign-in again (review finding 3; the iPhone behaves as before).
+     * False from a sign-out until the next sign-in begins (review of PR 876,
+     * finding 3; the iPhone behaves as before). Meanwhile an answer to a
+     * request made before the sign-out cannot set a sign-in cookie: the jar
+     * rejects it, so it is neither used for the rest of the process nor
+     * stored for the next launch.
      */
     @Volatile
     private var capturing = true
+
+    init {
+        api.cookieJar.rejects = { cookie -> !capturing && isBackendAuthCookie(cookie) }
+    }
+
+    private fun isBackendAuthCookie(cookie: Cookie): Boolean =
+        cookie.name in CookieVault.AUTH_COOKIE_NAMES && CookieVault.appliesTo(cookie, vault.host)
 
     fun captureCookies() {
         if (!storesSignIn || !capturing) return
         vault.capture(api.backendCookies())
     }
 
-    /** A sign-in starts (a pasted link, a web sign-in): its cookies are stored again. */
-    private fun beginSignIn() {
+    /**
+     * A sign-in starts: its cookies are taken and stored again. A pasted link
+     * or a web sign-in starts from an empty jar ([fresh]); the invite choice
+     * keeps the held sign-in the link's answer set.
+     */
+    private fun beginSignIn(fresh: Boolean) {
+        if (fresh) api.cookieJar.clear()
         capturing = true
+    }
+
+    /** A sign-in attempt failed: back to signed out, without any sign-in cookie it collected. */
+    private fun signInFailed() {
+        capturing = false
+        api.cookieJar.removeAll(::isBackendAuthCookie)
+        vault.clear()
     }
 
     /** Puts the stored cookies back into the jar. False when there is no valid sign-in. */
@@ -98,7 +119,19 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
      */
     suspend fun verifyMagicLink(pasted: String): String? {
         val token = MagicLink.extractToken(pasted) ?: throw AuthFailure(MagicLink.NOT_A_LINK)
-        beginSignIn()
+        beginSignIn(fresh = true)
+        return try {
+            verify(pasted, token)
+        } catch (e: InviteMismatch) {
+            // The held sign-in rides in the session cookie this answer set: kept for the choice.
+            throw e
+        } catch (e: Throwable) {
+            signInFailed()
+            throw e
+        }
+    }
+
+    private suspend fun verify(pasted: String, token: String): String? {
         val request = ApiRequest(
             "GET", ApiPath.MAGIC_LINK_VERIFY, listOf("token" to token),
             accept = "text/html,application/json;q=0.9,*/*;q=0.8",
@@ -133,30 +166,36 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
 
     /** Continue without the invitation: the held sign-in finishes. Returns the landing path. */
     suspend fun continueWithoutInvite(): String? {
-        beginSignIn()
-        val redirect = try {
-            api.post(ApiPath.INVITE_CHOICE_CONTINUE, JsonObject(emptyMap())) { it.string("redirect") }
-        } catch (e: ApiError) {
-            if (e.isOffline) throw AuthFailure("Couldn't reach Loore. Check your connection and try again.")
-            throw AuthFailure(e.userMessage("This sign-in has expired. Please sign in again."))
+        beginSignIn(fresh = false)
+        try {
+            val redirect = try {
+                api.post(ApiPath.INVITE_CHOICE_CONTINUE, JsonObject(emptyMap())) { it.string("redirect") }
+            } catch (e: ApiError) {
+                if (e.isOffline) throw AuthFailure("Couldn't reach Loore. Check your connection and try again.")
+                throw AuthFailure(e.userMessage("This sign-in has expired. Please sign in again."))
+            }
+            captureCookies()
+            if (!hasAuthCookies) {
+                throw AuthFailure("Loore accepted the link but the sign-in cookie didn't arrive. Please try again.")
+            }
+            return MagicLink.landingPath(redirect)
+        } catch (e: Throwable) {
+            signInFailed()
+            throw e
         }
-        captureCookies()
-        if (!hasAuthCookies) {
-            throw AuthFailure("Loore accepted the link but the sign-in cookie didn't arrive. Please try again.")
-        }
-        return MagicLink.landingPath(redirect)
     }
 
     /** Sign in differently: the held sign-in is forgotten; nothing was made. */
     suspend fun cancelInviteChoice() {
         runCatching { api.send(ApiRequest.json("POST", ApiPath.INVITE_CHOICE_CANCEL, JsonObject(emptyMap()))) }
+        signInFailed()
     }
 
     /** Copies the auth cookies a web sign-in collected into the jar (Sign in with X). */
     fun adoptWebLoginCookies(cookies: List<Cookie>) {
         val auth = CookieVault.authCookies(cookies, vault.host)
         if (auth.isEmpty()) throw AuthFailure("Sign in with X did not finish. Please try again.")
-        beginSignIn()
+        beginSignIn(fresh = true)
         auth.forEach(api.cookieJar::set)
         if (storesSignIn) vault.capture(auth)
     }
