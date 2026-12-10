@@ -82,7 +82,7 @@ fun MainTabs(container: AppContainer, models: SessionModels) {
                             if (tab == selected) router.popToRoot(tab) else router.select(tab)
                         },
                         icon = { TabIcon(tab) },
-                        label = { Text(tab.title, style = LooreType.sans(11f, androidx.compose.ui.text.font.FontWeight.Normal)) },
+                        label = { TabLabel(tab.title) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = c.accent,
                             selectedTextColor = c.accent,
@@ -169,6 +169,32 @@ private fun TabIcon(tab: AppTab) {
         Icon(glyph, contentDescription = null, modifier = Modifier.size(24.dp))
     }
 }
+
+/**
+ * Found on the first emulator run: at the largest font size the labels broke
+ * inside words ("Artifac / ts", "Comm / ons"). They now grow with the font
+ * size up to [TAB_LABEL_MAX_FONT_SCALE] and stay on one line; the iPhone's
+ * tab bar labels do not grow at all. Every other text grows as before.
+ */
+@Composable
+internal fun TabLabel(title: String) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val capped = androidx.compose.ui.unit.Density(density.density, tabLabelFontScale(density.fontScale))
+    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides capped) {
+        Text(
+            title,
+            style = LooreType.sans(11f, androidx.compose.ui.text.font.FontWeight.Normal),
+            maxLines = 1,
+            softWrap = false,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** The largest font scale a tab label follows: "Artifacts" still fits a fifth of a 360 dp wide phone. */
+internal const val TAB_LABEL_MAX_FONT_SCALE = 1.3f
+
+internal fun tabLabelFontScale(system: Float): Float = system.coerceAtMost(TAB_LABEL_MAX_FONT_SCALE)
 
 /** The back arrow above a pushed screen (system Back does the same). */
 @Composable
