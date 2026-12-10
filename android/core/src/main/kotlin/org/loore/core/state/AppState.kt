@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.loore.core.auth.AuthService
+import org.loore.core.json.bool
 import org.loore.core.json.int
 import org.loore.core.json.obj
 import org.loore.core.json.string
@@ -441,6 +442,16 @@ class AppState(
     fun notifySubscriptionRequired(message: String? = null) {
         _subscriptionRequired.value = true
         subscriptionBannerMessage.value = message ?: subscriptionBannerMessage.value ?: ApiError.DEFAULT_SUBSCRIPTION_MESSAGE
+    }
+
+    /** An email route's answer: the account's email, the pending address and whether its link expired. */
+    fun applyEmailState(state: JsonObject) {
+        val user = _user.value ?: return
+        _user.value = user.copy(
+            email = state.string("email"),
+            pendingEmail = state.string("pending_email"),
+            pendingEmailExpired = state.bool("pending_email_expired", false),
+        )
     }
 
     /** Debug builds: unit tests sign in a user without a server. */

@@ -94,10 +94,42 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                     )
                 }
             }
-            AccountRow("Email", helper = model.emailHelper) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            AccountRow("Email", helper = model.emailHelper, message = state.emailMessage) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PlainField(model.emailText)
-                    model.pendingNotice?.let { Text(it, style = helperStyle(), color = c.textMuted) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        LooreTextField(
+                            value = state.emailInput,
+                            onValueChange = model::setEmailInput,
+                            placeholder = "New email address",
+                            keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Email, autoCorrectEnabled = false),
+                            modifier = Modifier.weight(1f).testTag("account.emailField"),
+                        )
+                        LooreButton(
+                            if (state.emailSaving) "Sending..." else "Send confirmation link",
+                            kind = ButtonKind.PRIMARY,
+                            enabled = !state.emailSaving && state.emailInput.isNotBlank(),
+                            onClick = { scope.launch { model.sendEmailLink(state.emailInput) } },
+                        )
+                    }
+                    model.pendingNotice?.let { notice ->
+                        Text(notice, style = helperStyle(), color = c.textMuted)
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            LooreButton(model.resendTitle, {
+                                scope.launch { model.sendEmailLink(u.pendingEmail ?: "", resend = true) }
+                            }, enabled = !state.emailSaving)
+                            LooreButton("Cancel", { scope.launch { model.cancelPendingEmail() } }, enabled = !state.emailSaving)
+                        }
+                        var link by remember { mutableStateOf("") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            LooreTextField(link, { link = it }, placeholder = "Paste the link", modifier = Modifier.weight(1f))
+                            LooreButton("Confirm", { scope.launch { model.confirmPastedLink(link) } },
+                                enabled = !state.emailSaving && AccountModel.confirmToken(link) != null)
+                        }
+                    }
+                    if (model.showsRemoveEmail) {
+                        LooreButton("Remove email", { scope.launch { model.removeEmail() } }, kind = ButtonKind.QUIET, enabled = !state.emailSaving)
+                    }
                 }
             }
             AccountRow("X", helper = model.xHelper) {
@@ -107,6 +139,23 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
 
             Text("Settings", style = LooreType.serif(18.4f), color = c.textPrimary, modifier = Modifier.padding(top = 12.dp, bottom = 20.dp).semantics { heading() })
 
+            AccountRow("Default model", helper = "Used for profile generation and LLM responses.") {
+                val catalog = remember(app) { org.loore.core.feature.ModelCatalog(app.api) }
+                var shown by remember(u.preferredModel) { mutableStateOf(u.preferredModel) }
+                // As the iPhone: a pick, and the server's replacement for a preference it no longer offers, are saved.
+                fun choose(id: String) {
+                    shown = id
+                    if (id != u.preferredModel) scope.launch { model.saveField("preferred_model", JsonPrimitive(id)) }
+                }
+                org.loore.app.feature.thread.ModelPickerButton(
+                    catalog = catalog,
+                    nodeId = null,
+                    selected = shown,
+                    onSuggested = ::choose,
+                    onPick = ::choose,
+                    enabled = "preferred_model" !in state.savingFields,
+                )
+            }
             AccountRow("Default privacy", helper = "Default visibility for new entries.") {
                 Choices(
                     options = listOf("private" to "Private", "public" to "Public"),
@@ -114,12 +163,28 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                     enabled = "default_privacy_level" !in state.savingFields,
                 ) { scope.launch { model.saveField("default_privacy_level", JsonPrimitive(it)) } }
             }
+            listOf(AccountModel.Switch.EXTERNAL_REFERENCES, AccountModel.Switch.PUBLIC_SHARING).filter(model::shows).forEach { setting ->
+                SettingSwitch(model, state, setting) { on -> scope.launch { model.saveSwitch(setting, on) } }
+            }
             AccountRow("Default AI usage", helper = "Controls how AI can use your new entries by default.") {
                 Choices(
                     options = listOf("none" to "None", "chat" to "Chat", "train" to "Train"),
                     selected = u.defaultAIUsage.raw,
                     enabled = "default_ai_usage" !in state.savingFields,
                 ) { scope.launch { model.saveField("default_ai_usage", JsonPrimitive(it)) } }
+            }
+            if (model.showsTweetSeed) {
+                AccountRow("Start from your tweets", helper = AccountModel.tweetSeedHelp(u)) {
+                    Column {
+                        // Nothing is selected until the person answers.
+                        Choices(
+                            options = listOf("yes" to "Yes", "no" to "No"),
+                            selected = u.prefillConsent?.raw ?: "",
+                            enabled = "prefill_consent" !in state.savingFields,
+                        ) { scope.launch { model.saveTweetSeed(org.loore.core.model.PrefillConsent(it)) } }
+                        state.tweetSeedError?.let { Text(it, style = helperStyle(), color = c.error) }
+                    }
+                }
             }
             val craft = app.capabilities.craftMode
             AccountRow("Craft mode", helper = AccountModel.CRAFT_HELPER) {
@@ -137,6 +202,9 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                     Text(if (craft) "On" else "Off", style = LooreType.sans(15f), color = c.textPrimary, modifier = Modifier.weight(1f))
                     PillSwitch(craft)
                 }
+            }
+            if (model.shows(AccountModel.Switch.GLEAN)) {
+                SettingSwitch(model, state, AccountModel.Switch.GLEAN) { on -> scope.launch { model.saveSwitch(AccountModel.Switch.GLEAN, on) } }
             }
             state.fieldError?.let { Text(it.text, style = helperStyle(), color = c.error, modifier = Modifier.padding(bottom = 12.dp)) }
             AccountRow("AI Preferences", helper = "Tone, style, boundaries. Updated automatically during Voice sessions.") {
@@ -178,6 +246,28 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
 }
 
 private fun helperStyle() = LooreType.sans(12.8f).copy(lineHeight = 18.sp)
+
+/** An on/off setting: the switch shows the saved value; a refusal says why under it. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SettingSwitch(model: AccountModel, state: AccountModel.State, setting: AccountModel.Switch, onChange: (Boolean) -> Unit) {
+    val c = Loore.colors
+    val on = model.isOn(setting)
+    val saving = setting.field in state.savingFields
+    AccountRow(setting.title, helper = setting.helper) {
+        Column {
+            Row(
+                Modifier.fillMaxWidth().combinedClickable(enabled = !saving, role = Role.Switch, onClick = { onChange(!on) })
+                    .padding(vertical = 4.dp).testTag("account.${setting.name.lowercase()}"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(if (on) "On" else "Off", style = LooreType.sans(15f), color = c.textPrimary, modifier = Modifier.weight(1f))
+                PillSwitch(on)
+            }
+            state.switchErrors[setting.field]?.let { Text(it, style = helperStyle(), color = c.error) }
+        }
+    }
+}
 
 @Composable
 private fun AccountRow(label: String, helper: String? = null, message: AccountModel.Message? = null, content: @Composable () -> Unit) {
