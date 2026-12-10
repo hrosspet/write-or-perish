@@ -25,6 +25,12 @@ struct ShareTokenAnswer: Decodable, Sendable {
 /// - Logout: `end` asks Loore to end it, then forgets it;
 /// - a sign-in Loore refused, a deletion, no sign-in at launch: `forget`.
 ///
+/// A sign-out while Loore is still answering a request for a token: `end`
+/// and `forget` start a new generation, and the answer of a request from an
+/// earlier one is not kept but ended at once (`end` waits for it, so the
+/// session can still end it). The server also ends every token a sign-in
+/// asked for when that sign-in signs out, whatever the app did with it.
+///
 /// A build without the share extension (project.yml's include switched off)
 /// names no Keychain group, and this does nothing.
 @MainActor
@@ -35,7 +41,11 @@ final class ShareSignIn {
 
     let storage: ShareCredentialStorage
     let enabled: Bool
-    private var asking = false
+    /// The request for a token under way, if any (one at a time).
+    private var asking: Task<Void, Never>?
+    /// Raised by every sign-out (`end`, `forget`): an answer to a request made
+    /// before it is not kept.
+    private var generation = 0
     private let log = Logger(subsystem: "org.loore.app", category: "share")
 
     init(storage: ShareCredentialStorage = ShareKeychain(),
@@ -62,47 +72,76 @@ final class ShareSignIn {
     /// One request at a time; a failure leaves things as they were (the next
     /// launch or return to the app tries again). The answer goes past the
     /// client's events: a refusal here signs nothing out by itself.
-    func ensure(api: APIClient, account: Int, now: Date = Date()) async {
-        guard enabled, !asking, !holdsCurrent(account: account, environment: api.environment, now: now) else { return }
-        asking = true
-        defer { asking = false }
+    ///
+    /// The token is kept only when, once Loore has answered, no sign-out came
+    /// in between and `isCurrent` (the app: still signed in as `account` on the
+    /// same server) holds; otherwise it is ended at once and nothing is kept.
+    func ensure(api: APIClient, account: Int, now: Date = Date(),
+                isCurrent: @escaping @MainActor () -> Bool = { true }) async {
+        guard enabled, asking == nil,
+              !holdsCurrent(account: account, environment: api.environment, now: now) else { return }
+        let started = generation
+        let task = Task { @MainActor in
+            await self.ask(api: api, account: account, generation: started, isCurrent: isCurrent)
+        }
+        asking = task
+        await task.value
+        if asking == task { asking = nil }
+    }
+
+    private func ask(api: APIClient, account: Int, generation started: Int,
+                     isCurrent: @MainActor () -> Bool) async {
         let replaced = storage.load()
         let request = api.urlRequest(for: .json(.post, Self.path, .object([:])))
+        let answer: ShareTokenAnswer
         do {
             let (data, response) = try await api.session.data(for: request)
             guard let http = response as? HTTPURLResponse, http.statusCode == 201 else {
                 log.info("share token not issued: status \((response as? HTTPURLResponse)?.statusCode ?? -1)")
                 return
             }
-            let answer = try api.decoder.decode(ShareTokenAnswer.self, from: data)
-            let credential = ShareCredential(token: answer.token, server: Self.origin(api.environment),
-                                             account: account, expiresAt: answer.expiresAt)
-            guard storage.save(credential) else {
-                log.error("share token could not be stored")
-                await revoke(answer.token, api: api)
-                return
-            }
-            // An older token of the same account on this server, replaced now.
-            if let replaced, replaced.account == account, replaced.server == credential.server,
-               replaced.token != credential.token {
-                await revoke(replaced.token, api: api)
-            }
+            answer = try api.decoder.decode(ShareTokenAnswer.self, from: data)
         } catch {
             log.info("share token request failed")
+            return
+        }
+        // Signed out, or another account or server, while Loore answered.
+        guard generation == started, isCurrent() else {
+            log.info("share token arrived after a sign-out: ended")
+            await revoke(answer.token, api: api)
+            return
+        }
+        let credential = ShareCredential(token: answer.token, server: Self.origin(api.environment),
+                                         account: account, expiresAt: answer.expiresAt)
+        guard storage.save(credential) else {
+            log.error("share token could not be stored")
+            await revoke(answer.token, api: api)
+            return
+        }
+        // An older token of the same account on this server, replaced now.
+        if let replaced, replaced.account == account, replaced.server == credential.server,
+           replaced.token != credential.token {
+            await revoke(replaced.token, api: api)
         }
     }
 
     /// Logout: Loore ends the token now (with the session, before it ends),
     /// and it is forgotten here first, so the extension stops using it at once.
+    /// A request for a token still under way is waited for: its answer is
+    /// ended too, while the session still works.
     func end(api: APIClient) async {
+        generation += 1
+        if let asking { await asking.value }
         guard let held = storage.load() else { return }
         storage.remove()
         guard held.server == Self.origin(api.environment) else { return }
         await revoke(held.token, api: api)
     }
 
-    /// Forget the token without asking Loore: the sign-in is over already.
+    /// Forget the token without asking Loore: the sign-in is over already. A
+    /// request under way keeps nothing of its answer.
     func forget() {
+        generation += 1
         storage.remove()
     }
 

@@ -370,6 +370,67 @@ final class ShareSignInTests: XCTestCase {
         XCTAssertEqual(calls, ["POST /api/external/share-token"])
     }
 
+    /// Loore answers the token request slowly; everything else at once.
+    private func slowIssue() {
+        StubURLProtocol.install { request in
+            guard request.httpMethod == "POST" else { return .json(200, #"{"revoked":true}"#) }
+            var stub = StubResponse.json(201, self.issued)
+            stub.chunkDelay = 0.4
+            return stub
+        }
+    }
+
+    private var ended: [String] {
+        StubURLProtocol.requests.filter { $0.httpMethod == "DELETE" }
+            .compactMap { json($0)?["token"] as? String }
+    }
+
+    func testLogoutWhileLooreAnswersKeepsNothingAndEndsTheAnswer() async throws {
+        slowIssue()
+        async let asking: Void = signIn.ensure(api: api, account: 5)
+        try await Task.sleep(for: .milliseconds(100))   // the request is under way
+        await signIn.end(api: api)
+        // Logout waited for the answer, then ended it with the session.
+        XCTAssertNil(storage.credential)
+        XCTAssertEqual(ended, ["loore_new"])
+        await asking
+        XCTAssertNil(storage.credential)
+        XCTAssertEqual(calls, ["POST /api/external/share-token", "DELETE /api/external/share-token"])
+    }
+
+    func testASignInRefusedWhileLooreAnswersKeepsNothing() async throws {
+        slowIssue()
+        async let asking: Void = signIn.ensure(api: api, account: 5)
+        try await Task.sleep(for: .milliseconds(100))
+        signIn.forget()
+        await asking
+        XCTAssertNil(storage.credential)
+        XCTAssertEqual(ended, ["loore_new"], "ended at once, as far as the session still allows")
+    }
+
+    func testAnotherAccountWhileLooreAnswersKeepsNothing() async throws {
+        slowIssue()
+        var signedInAs = 5
+        async let asking: Void = signIn.ensure(api: api, account: 5, isCurrent: { signedInAs == 5 })
+        try await Task.sleep(for: .milliseconds(100))
+        signedInAs = 6
+        await asking
+        XCTAssertNil(storage.credential)
+        XCTAssertEqual(ended, ["loore_new"])
+    }
+
+    func testAfterASignOutTheNextSignInAsksAgain() async throws {
+        slowIssue()
+        async let asking: Void = signIn.ensure(api: api, account: 5)
+        try await Task.sleep(for: .milliseconds(100))
+        await signIn.end(api: api)
+        await asking
+        StubURLProtocol.reset()
+        StubURLProtocol.install { _ in .json(201, #"{"token":"loore_next","expires_at":"2027-01-09T12:00:00Z"}"#) }
+        await signIn.ensure(api: api, account: 5)
+        XCTAssertEqual(storage.credential?.token, "loore_next")
+    }
+
     func testAnotherAccountOrServerGetsItsOwn() async {
         storage.save(credential(token: "loore_ann", account: 6))
         StubURLProtocol.install { _ in .json(201, self.issued) }

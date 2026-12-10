@@ -295,7 +295,16 @@ final class AppState {
         guard phase == .signedIn, let user, user.approved, !user.accountBlocked, !user.notLetIn else { return }
         let api = api
         let account = user.id
-        Task { await shareSignIn.ensure(api: api, account: account) }
+        let environment = environment
+        Task {
+            // Kept only if, when Loore answers, the app is still signed in as
+            // this account on this server (a sign-out meanwhile ends it).
+            await shareSignIn.ensure(api: api, account: account) { [weak self] in
+                guard let self else { return false }
+                return self.phase == .signedIn && self.user?.id == account
+                    && self.environment == environment && self.api === api
+            }
+        }
     }
 
     /// Replaces the user after a `PUT /api/dashboard/user` (the web's `setUser(res.data.user)`).
