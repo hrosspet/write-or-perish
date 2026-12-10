@@ -32,14 +32,24 @@ export const DEFAULT_SUBSCRIPTION_MESSAGE =
 export function rememberSubscription(user) {
   _paymentsEnabled = !!(user && user.payments_enabled);
   const sub = user && user.subscription;
-  _required = !!(_paymentsEnabled && sub && sub.ai_replies === false);
+  // A person whose free period has not started (first letters, #849) has
+  // the replies of their first reflection; the server keeps them there.
+  _required = !!(_paymentsEnabled && sub && sub.ai_replies === false
+    && !freePeriodNotStarted(user));
 }
 
 // Payments on and the account was never let in (no subscription yet, or
-// its first payment failed): the app shows only the subscribe page.
+// its first payment failed): the app shows only the subscribe page. Not a
+// person whose free period has not started (#849): their letter and first
+// reflection are open, and the dialog starts the rest (App).
 export function notLetIn(user) {
   return !!(user && user.approved && user.payments_enabled
-    && user.subscription && user.subscription.state === 'none');
+    && user.subscription && user.subscription.state === 'none'
+    && !freePeriodNotStarted(user));
+}
+
+function freePeriodNotStarted(user) {
+  return !!(user && user.free_period && user.free_period.state === 'not_started');
 }
 
 export function paymentsEnabled() {

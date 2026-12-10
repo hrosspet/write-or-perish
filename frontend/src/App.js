@@ -48,6 +48,10 @@ import ProfileGenerationWatcher from "./components/ProfileGenerationWatcher";
 import UpdatesModal from "./components/UpdatesModal";
 import InvitationPage from "./pages/InvitationPage";
 import CohortProfileBanner from "./components/cohort/CohortProfileBanner";
+import FreePeriodDialog from "./components/FreePeriodDialog";
+import FreePeriodAccount from "./components/FreePeriodAccount";
+import FreePeriodNotice from "./components/FreePeriodNotice";
+import useFreePeriodGate from "./hooks/useFreePeriodGate";
 import BothProvidersDialog from "./components/BothProvidersDialog";
 import PromptsPage from "./pages/PromptsPage";
 import PromptDetailPage from "./pages/PromptDetailPage";
@@ -166,12 +170,17 @@ function App() {
   // Payments on (#438): an account that never had a subscription sees
   // only the subscribe page; nothing else of the app loads for it.
   const noSubscription = notLetIn(user);
+  // First letters (#849): a person whose free period has not started has
+  // their letter and their first reflection; any other page shows the
+  // dialog that starts the period instead (useFreePeriodGate).
+  const freePeriod = useFreePeriodGate(user, setUser, showTerms);
+  const quiet = noSubscription || freePeriod.notStarted;
   const [updates, clearUpdates] = useSessionUpdates(
-    noSubscription ? null : user, pathname);
+    quiet ? null : user, pathname);
   // The both-providers question (#599) on opening Loore: never over
   // another dialog, a recording, or a Voice or Text session.
   const [askProviders, closeAskProviders] = useBothProvidersQuestion(
-    noSubscription ? null : user, pathname,
+    quiet ? null : user, pathname,
     showTerms || !!updates || showNewEntry || showSearch || !!openingNode);
 
   // When the user info is loaded, check if they have accepted the terms.
@@ -257,6 +266,8 @@ function App() {
         <DataDeletionBanner />
         {/* First letters: the prepared profile, asked about once. */}
         <CohortProfileBanner />
+        {/* The free period ends soon (#849). */}
+        <FreePeriodNotice />
         {showNewEntry && (
           <NodeFormModal
             title="Write New Entry"
@@ -305,9 +316,15 @@ function App() {
         <BothProvidersDialog onClose={closeAskProviders} />
       )}
 
+        {freePeriod.open && <FreePeriodDialog {...freePeriod.dialogProps} />}
         <ProfileGenerationWatcher />
         <PendingDestination />
-        <Routes>
+        {freePeriod.hideRoutes ? (
+          // Outside the letter and the first reflection before the free
+          // period starts: the dialog alone, over the app's frame.
+          <div style={{ minHeight: '60vh' }} />
+        ) : (
+        <Routes key={freePeriod.routesKey}>
           <Route path="/" element={<RootRoute />} />
           <Route path="/landing" element={<LandingPage />} />
           <Route path="/login" element={<LoginPage />} />
@@ -369,7 +386,11 @@ function App() {
           <Route path="/artifacts/:kind" element={<ProtectedRoute><ArtifactsPage /></ProtectedRoute>} />
           <Route path="/share" element={<ProtectedRoute><SharePage /></ProtectedRoute>} />
           <Route path="/commons" element={<ProtectedRoute><CommonsPage /></ProtectedRoute>} />
-          <Route path="/account" element={<ProtectedRoute><AccountPage /></ProtectedRoute>} />
+          {/* Before the free period starts (#849): what is open of the
+              Account page (FreePeriodAccount). */}
+          <Route path="/account" element={<ProtectedRoute>
+            {freePeriod.notStarted ? <FreePeriodAccount /> : <AccountPage />}
+          </ProtectedRoute>} />
           <Route path="/node/:id" element={<NodeRoute />} />
           {/* /admin/<tab>: each tab has its own address, so a reload stays
               on it; the bare /admin shows the default tab (AdminPanel). */}
@@ -378,6 +399,7 @@ function App() {
           <Route path="/:atName/:slug" element={<AtRoute />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        )}
         </div>
       </div>
     </AudioProvider>

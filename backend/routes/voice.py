@@ -119,7 +119,9 @@ def create_voice_from_node(node_id):
         # entry points, so nothing is written.
         from backend.utils.subscriptions import (
             ai_replies_allowed, subscription_required_response)
-        if not ai_replies_allowed(current_user):
+        # The first reflection of an account whose free period has not
+        # started gets its reply, within its limit (#849).
+        if not ai_replies_allowed(current_user, parent_id=node.id):
             return subscription_required_response(current_user)
         from backend.utils.tool_approvals import waiting_in_thread
         if waiting_in_thread(current_user.id, node):
@@ -290,7 +292,13 @@ def create_voice_session():
         SubscriptionRequired, ai_replies_allowed,
         subscription_required_response,
     )
-    replies = ai_replies_allowed(current_user)
+    # The first reflection of an account whose free period has not
+    # started is open (#849); its reply is asked for again, with its
+    # limit, by create_llm_placeholder.
+    from backend.utils.subscriptions import in_first_reflection
+    replies = (ai_replies_allowed(current_user)
+               or in_first_reflection(
+                   current_user, parent_node.id if parent_node else None))
     if not replies:
         from backend.models import Draft
         recorded = bool(session_id) and Draft.query.filter_by(
@@ -483,10 +491,15 @@ def approval_announcement_info():
     (utils/announcement_audio), or null when count is 0 or the clip can't
     be made. Asked when the reply is played, so a replay after the user
     decided has no announcement. A node that is not the user's reply
-    answers 404, like one that does not exist."""
-    refused = _announcement_access_refusal()
-    if refused is not None:
-        return refused
+    answers 404, like one that does not exist. In the first reflection of
+    an account whose free period has not started (#849) the paid set is
+    not asked: that thread has no tools, so nothing waits and no clip is
+    made."""
+    from backend.utils.subscriptions import in_first_reflection
+    if not in_first_reflection(current_user, request.args.get("node")):
+        refused = _announcement_access_refusal()
+        if refused is not None:
+            return refused
     from backend.utils.announcement_audio import ensure_clip, variant_for
     from backend.utils.privacy import can_user_access_node
     from backend.utils.tool_approvals import announcement_count

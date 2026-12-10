@@ -486,6 +486,16 @@ def claim():
         db.session.refresh(inv)
         if not bound and inv.user_id != current_user.id:
             raise ch.CohortError(ch.TAKEN, 409, code="cohort_taken")
+        if bound:
+            # The free period is the person's own since #849: offered now
+            # with the cohort's length, started when they choose to, in the
+            # dialog (utils/free_period).
+            from backend.utils import free_period
+            if free_period.offer(current_user._get_current_object(),
+                                 free_period.SOURCE_COHORT,
+                                 ch.cohort_free_days(db.session.get(
+                                     Cohort, inv.cohort_id))):
+                db.session.commit()
         _reconcile_free_ceiling([current_user.id])
         if bound:
             _letter_event(inv, "accepted")
@@ -549,6 +559,8 @@ def start_reflection():
     if not account_allows_ai(user):
         return jsonify({"error": ch.AI_OFF_REFLECTION,
                         "code": "ai_usage_none"}), 403
+    # Before the free period starts, Voice is open in the first reflection
+    # (#849: User.has_voice_mode).
     if mode == "voice" and not user.has_voice_mode:
         return jsonify({"error": "Voice mode is not available on this "
                                  "account. Choose text.",
@@ -684,11 +696,54 @@ def _owned_cohort_or_404(cohort_id):
     return cohort
 
 
+def _signed_in_times(invitation_ids):
+    """{invitation id: the first time its invited reader came back from
+    X} (the reading record's ``signed_in``). Times only."""
+    if not invitation_ids:
+        return {}
+    from backend.models import LetterEvent
+    rows = db.session.query(
+        LetterEvent.invitation_id, db.func.min(LetterEvent.at)).filter(
+        LetterEvent.invitation_id.in_(list(invitation_ids)),
+        LetterEvent.kind == "signed_in",
+        LetterEvent.reader == "invited").group_by(
+        LetterEvent.invitation_id).all()
+    return {iid: at for iid, at in rows}
+
+
+def _funnel(invitations, users, signed_in):
+    """The founder's funnel (#849): how many letters were opened, how many
+    of their people signed in, started the first reflection, reached its
+    limit before the free period (Loore's reply closed it), and started
+    the free period. Counts only, from times on the rows."""
+    funnel = {"invitations": len(invitations), "opened": 0,
+              "signed_in": 0, "reflection_started": 0,
+              "reflection_finished": 0, "free_period_started": 0}
+    for inv in invitations:
+        user = users.get(inv.user_id)
+        if inv.first_opened_at:
+            funnel["opened"] += 1
+        if signed_in.get(inv.id) or inv.claimed_at:
+            funnel["signed_in"] += 1
+        if inv.reflection_started_at:
+            funnel["reflection_started"] += 1
+        if inv.reflection_limit_at:
+            funnel["reflection_finished"] += 1
+        if user is not None and user.free_period_started_at is not None \
+                and user.free_period_source:
+            funnel["free_period_started"] += 1
+    return funnel
+
+
 def _admin_cohort_json(cohort):
     counts = {}
-    for inv in CohortInvitation.query.filter_by(cohort_id=cohort.id):
+    invitations = CohortInvitation.query.filter_by(cohort_id=cohort.id).all()
+    for inv in invitations:
         state = ch.invitation_state(inv)
         counts[state] = counts.get(state, 0) + 1
+    user_ids = {i.user_id for i in invitations if i.user_id}
+    users = ({u.id: u for u in User.query.filter(User.id.in_(user_ids))}
+             if user_ids else {})
     return {
         "id": cohort.id,
         "name": cohort.name,
@@ -696,22 +751,54 @@ def _admin_cohort_json(cohort):
         "about": cohort.about,
         "founder_name": cohort.founder_name,
         "founder": ch.founder_name(cohort),
+        # The free period's length in days (#849): each person's starts
+        # when they start it.
+        "free_days": ch.cohort_free_days(cohort),
+        # The date of the invitations accepted before #849, which keep it.
         "free_until": (cohort.free_until.isoformat()
                        if cohort.free_until else None),
         "created_at": iso_utc(cohort.created_at),
         "state_counts": counts,
+        "funnel": _funnel(invitations, users,
+                          _signed_in_times([i.id for i in invitations])),
     }
 
 
 _TIMESTAMPS = ("created_at", "first_opened_at", "claimed_at",
-               "reflection_started_at", "declined_at", "closed_at")
+               "reflection_started_at", "reflection_limit_at",
+               "declined_at", "closed_at")
 
 
-def _admin_invitation_json(inv, cohort=None):
+def _free_period_json(inv, user, cohort):
+    """The person's free period, for the founder's row (#849): "by_date"
+    for an invitation accepted before #849 (its cohort's Free until),
+    else "not_started" / "running" / "ended" with its start and end;
+    null before acceptance. Times only."""
+    if user is None or not ch.is_claimed(inv):
+        return None
+    if not user.free_period_source:
+        until = cohort.free_until if cohort else None
+        return {"state": "by_date",
+                "until": until.isoformat() if until else None}
+    started = user.free_period_started_at
+    ends = user.free_period_ends_at
+    if started is None:
+        state = "not_started"
+    elif ends is not None and datetime.utcnow() < ends:
+        state = "running"
+    else:
+        state = "ended"
+    return {"state": state, "days": user.free_period_days,
+            "started_at": iso_utc(started), "ends_at": iso_utc(ends)}
+
+
+def _admin_invitation_json(inv, cohort=None, signed_in=None):
     """States, timestamps and the founder's own letter in its four parts
     (he wrote them; these routes are his alone). No node id, no node
     text, nothing the person wrote."""
     user = db.session.get(User, inv.user_id) if inv.user_id else None
+    if cohort is None:
+        cohort = db.session.get(Cohort, inv.cohort_id)
     claimed = ch.is_claimed(inv)
     out = {
         "id": inv.id,
@@ -731,9 +818,16 @@ def _admin_invitation_json(inv, cohort=None):
         "first_message": (None if claimed
                           else inv.get_first_message() or None),
         "first_message_audio": None if claimed else fr.audio_state(inv),
+        # The person's free period (#849): not started / started on /
+        # ends on.
+        "free_period": _free_period_json(inv, user, cohort),
     }
     for name in _TIMESTAMPS:
         out[name] = iso_utc(getattr(inv, name))
+    if signed_in is None:
+        signed_in = _signed_in_times([inv.id])
+    # The first time the invited person came back from X with the link.
+    out["signed_in_at"] = iso_utc(signed_in.get(inv.id))
     return out
 
 
@@ -765,7 +859,27 @@ def _day(data, key):
         raise _BadField(f"{key} must be a date (YYYY-MM-DD).")
 
 
-_COHORT_FIELDS = ("name", "about", "founder_name", "free_until")
+def _days(data, key):
+    """A free period's length: whole days, 1 to free_period.MAX_DAYS;
+    absent or empty: the trial's days."""
+    from backend.utils.free_period import MAX_DAYS, default_days
+    value = data.get(key)
+    if value in (None, ""):
+        return default_days()
+    if isinstance(value, bool):
+        raise _BadField(f"{key} must be a number of days.")
+    try:
+        days = int(value)
+    except (TypeError, ValueError):
+        raise _BadField(f"{key} must be a number of days.")
+    if str(days) != str(value).strip() or not 1 <= days <= MAX_DAYS:
+        raise _BadField(f"{key} must be whole days, 1 to {MAX_DAYS}.")
+    return days
+
+
+# free_until stays for the invitations accepted before #849 (D7); the
+# founder's form sends free_days.
+_COHORT_FIELDS = ("name", "about", "founder_name", "free_until", "free_days")
 
 
 def _apply_cohort_fields(cohort, data, creating=False):
@@ -783,16 +897,18 @@ def _apply_cohort_fields(cohort, data, creating=False):
             cohort.founder_name = _text(data, key, MAX_FOUNDER_NAME_CHARS)
         elif key == "free_until":
             cohort.free_until = _day(data, key)
+        elif key == "free_days":
+            cohort.free_days = _days(data, key)
 
 
 @cohort_admin_bp.route("", methods=["GET"])
 def admin_list_cohorts():
+    from backend.utils.free_period import default_days
     return jsonify({"cohorts": [_admin_cohort_json(c) for c in
                                 ch.owned_cohorts(current_user.id)],
                     # The free period's length by default: the trial's
-                    # (Peter, 2026-11-30); the form fills Free until with it.
-                    "free_days": int(current_app.config.get(
-                        "SUBSCRIPTION_TRIAL_DAYS", 14) or 0)}), 200
+                    # (Peter, 2026-11-30; #849: a length, per person).
+                    "free_days": default_days()}), 200
 
 
 @cohort_admin_bp.route("", methods=["POST"])
@@ -823,20 +939,28 @@ def admin_update_cohort(cohort_id):
     cohort = _owned_cohort_or_404(cohort_id)
     data = request.get_json(silent=True) or {}
     old_free_until = cohort.free_until
+    old_free_days = cohort.free_days
     try:
         _apply_cohort_fields(cohort, data)
     except _BadField as e:
         db.session.rollback()
         return jsonify({"error": str(e)}), 400
     db.session.commit()
+    live_users = [uid for (uid,) in db.session.query(
+        CohortInvitation.user_id).filter(
+        CohortInvitation.cohort_id == cohort.id,
+        CohortInvitation.user_id.isnot(None),
+        CohortInvitation.declined_at.is_(None),
+        CohortInvitation.closed_at.is_(None))]
+    if cohort.free_days != old_free_days:
+        # A new length reaches the people who have not started theirs; a
+        # period running keeps the length it started with.
+        from backend.utils.free_period import set_days_before_start
+        set_days_before_start(live_users, ch.cohort_free_days(cohort))
+        db.session.commit()
     if cohort.free_until != old_free_until:
         # The free period's ceiling follows its dates at once.
-        _reconcile_free_ceiling([uid for (uid,) in db.session.query(
-            CohortInvitation.user_id).filter(
-            CohortInvitation.cohort_id == cohort.id,
-            CohortInvitation.user_id.isnot(None),
-            CohortInvitation.declined_at.is_(None),
-            CohortInvitation.closed_at.is_(None))])
+        _reconcile_free_ceiling(live_users)
     return jsonify({"cohort": _admin_cohort_json(cohort)}), 200
 
 
@@ -849,9 +973,10 @@ def admin_list_invitations(cohort_id):
                       CohortInvitation.id.asc()).all())
     came = [dict(r, came_at=iso_utc(r["came_at"]))
             for r in ch.came_through_rows(cohort)]
-    return jsonify({"invitations": [_admin_invitation_json(i, cohort)
-                                    for i in rows],
-                    "came_through": came}), 200
+    signed_in = _signed_in_times([i.id for i in rows])
+    return jsonify({"invitations": [
+        _admin_invitation_json(i, cohort, signed_in) for i in rows],
+        "came_through": came}), 200
 
 
 def _letter_parts(data, partial=False):

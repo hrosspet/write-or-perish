@@ -1085,7 +1085,20 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
     # no-op without a query.
     from backend.utils.subscriptions import check_ai_replies, payments_enabled
     if payments_enabled():
-        check_ai_replies(db.session.get(User, human_owner_id))
+        # With the parent: the first reflection of an account whose free
+        # period has not started gets its replies, within its limit (#849),
+        # on the model the thread's own rule gives it, never another one
+        # named in the request.
+        owner = db.session.get(User, human_owner_id)
+        check_ai_replies(owner, parent_id=parent_node_id)
+        from backend.utils import free_period
+        if (owner is not None and not owner.on_paid_plan
+                and not getattr(owner, "is_admin", False)
+                and free_period.before_start(owner)
+                and model_id != free_period.reflection_model(
+                    owner, parent_node_id)):
+            from backend.utils.subscriptions import SubscriptionRequired
+            raise SubscriptionRequired(owner)
 
     # Race A guard: lock the parent row and reject if soft-deleted. The
     # locking is what closes the create-vs-soft-delete race under READ

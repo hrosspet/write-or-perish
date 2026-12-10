@@ -1,0 +1,192 @@
+// The free period that starts per person, in a dialog (first letters,
+// #849; the server's backend/utils/free_period.py). The current user's
+// `free_period`: null, or { state: 'not_started' | 'running' | 'ended',
+// days, started_at, ends_at, ending_soon, price: {cents, currency} | null,
+// paths?: {letter, reflection} } (paths only before the start). The key is
+// there only while COHORT_V1 is on, and the value only while payments are
+// on, for an account without access of its own.
+import api from '../api';
+import { formatPrice } from './subscription';
+
+// The window event api.js raises on a 402 `free_period_not_started`: the
+// backstop that opens the dialog wherever a call outside the letter and
+// the first reflection was refused. `detail.reason` is
+// 'first_reflection_limit' for a write after the reflection's limit.
+export const FREE_PERIOD_EVENT = 'loore:free-period-not-started';
+export const FREE_PERIOD_CODE = 'free_period_not_started';
+export const LIMIT_REASON = 'first_reflection_limit';
+
+export function freePeriodOf(user) {
+  return (user && user.free_period) || null;
+}
+
+export function freePeriodNotStarted(user) {
+  const fp = freePeriodOf(user);
+  return !!(fp && fp.state === 'not_started');
+}
+
+export function freePeriodRunning(user) {
+  const fp = freePeriodOf(user);
+  return !!(fp && fp.state === 'running');
+}
+
+export function freePeriodEnded(user) {
+  const fp = freePeriodOf(user);
+  return !!(fp && fp.state === 'ended');
+}
+
+// Pages a person before the start opens without the dialog: the account's
+// own (Account: the free period's line, the data download, deleting it;
+// the deletion and restore steps), the public about pages, and the
+// sign-in steps. A thread (/node/<id>) and Voice on a thread are the
+// server's to decide: the first reflection opens, anything else answers
+// `free_period_not_started`, which opens the dialog (the backstop).
+const OPEN_PAGES = [
+  '/account', '/confirm-account-deletion', '/account-deleted',
+  '/account-restore', '/prepared-account', '/switch-account',
+  '/beta-thank-you', '/alpha-thank-you', '/confirm-email',
+  '/vision', '/why-loore', '/how-to', '/landing', '/login',
+];
+
+export function opensBeforeStart(pathname, search = '') {
+  if (!pathname) return true;
+  if (pathname.startsWith('/invitation/')) return true;
+  if (/^\/node\/\d+\/?$/.test(pathname)) return true;
+  if (pathname === '/voice' || pathname === '/voice/') {
+    // Voice on a thread (the first reflection's, the server decides); a
+    // fresh Voice session would start a new thread, which is outside.
+    const params = new URLSearchParams(search || '');
+    return !!(params.get('parent') || params.get('resume'));
+  }
+  return OPEN_PAGES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+}
+
+// The period's last day as the dialog shows it ("24 December"): today, in
+// the person's own time, plus the days. With *iso*, that moment's day.
+export function endDayText(days, now = new Date()) {
+  const end = new Date(now.getTime());
+  end.setDate(end.getDate() + (Number(days) || 0));
+  return dayMonth(end);
+}
+
+export function dayMonth(date) {
+  try {
+    return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long' })
+      .format(date);
+  } catch (e) {
+    return date.toDateString();
+  }
+}
+
+// The end of a period that runs or ran, in the person's own time.
+export function endsOnText(fp) {
+  if (!fp || !fp.ends_at) return null;
+  const at = new Date(fp.ends_at);
+  if (Number.isNaN(at.getTime())) return null;
+  return dayMonth(at);
+}
+
+// Where "Not now" leads: the place in the first reflection the person last
+// was (the caller's), else the first reflection's thread, else the letter.
+export function notNowPath(fp, lastOpen, cohort) {
+  if (lastOpen) return lastOpen;
+  const paths = (fp && fp.paths) || {};
+  if (paths.reflection) return paths.reflection;
+  if (paths.letter) return paths.letter;
+  if (cohort && cohort.code) return `/invitation/${cohort.code}`;
+  return '/account';
+}
+
+// ── The dialog's words (Peter's design, 2026-12-10) ─────────────────────
+export function dialogTitle(days) {
+  return `Start your ${days} free days`;
+}
+
+export const DIALOG_INTRO = 'Your letter and your first reflection are yours '
+  + 'either way. The rest of Loore opens when you start your free period: ';
+
+export function dialogIntroStrong(days) {
+  return `${days} days of everything, with no card.`;
+}
+
+// O1 (open): with the price (Standard's, from the server's config) or
+// without it.
+export function priceWords(price) {
+  if (!price || !price.cents) return null;
+  return formatPrice(price.cents, price.currency || 'usd');
+}
+
+export const PRICE_BEFORE = 'Before the days end, Loore tells you and offers '
+  + 'a subscription, ';
+export const PRICE_AFTER = ' plus tax where it applies. Nothing is charged '
+  + 'unless you choose it then.';
+export const NO_PRICE_TEXT = 'Loore is a paid product. Before the days end, '
+  + 'it tells you the price and offers a subscription. Nothing is charged '
+  + 'unless you choose it then.';
+
+export function startLabel(days) {
+  return `Start the ${days} days`;
+}
+
+export const NOT_NOW_LABEL = 'Not now';
+export const NOT_NOW_NOTE = '"Not now" takes you back to your first '
+  + 'reflection. Loore asks again the next time you open another part.';
+// Before the reflection was opened from the letter, "Not now" leads to the
+// letter (#849, the brief), so the note says so.
+export const NOT_NOW_NOTE_LETTER = '"Not now" takes you back to your letter. '
+  + 'Loore asks again the next time you open another part.';
+export const START_FAILED = "Couldn't start your free period. Please try again.";
+
+// The Account page's subscription section and the subscribe page, for the
+// free days (#849; no card before or during them, D5).
+export function freePeriodRunningText(fp) {
+  const day = endsOnText(fp);
+  return `Your free period runs until ${day || 'its last day'}. Before it `
+    + 'ends, Loore tells you and offers a subscription here. Nothing is '
+    + 'charged unless you choose it then.';
+}
+
+export function freePeriodEndedText(fp) {
+  const day = endsOnText(fp);
+  const days = (fp && fp.days) || 14;
+  return `Your ${days} free days ended${day ? ` on ${day}` : ''}, so the `
+    + 'first payment is due at checkout.';
+}
+
+export const ENDED_TITLE = 'Your free days have ended';
+export const ENDED_LINE = 'Loore opens again as soon as a subscription '
+  + 'starts. What you wrote is kept, and you can download it below.';
+
+// The Account page before the start (#849): a line with a button that opens
+// the dialog.
+export function notStartedAccountText(fp) {
+  const days = (fp && fp.days) || 14;
+  return `Your ${days} free days have not started. Your letter and your `
+    + 'first reflection are open; the rest of Loore opens when you start '
+    + 'them.';
+}
+
+// After the first reflection's limit (D4): where the reply or the record
+// button was.
+export const LIMIT_LINE = 'Your first reflection is complete for now. The '
+  + 'rest of it, and of Loore, opens when you start your free period.';
+export const LIMIT_BUTTON = 'Start your free period';
+
+export function startFreePeriod() {
+  return api.post('/free-period/start', {});
+}
+
+export function fetchFreePeriod() {
+  return api.get('/free-period');
+}
+
+// Open the dialog from anywhere (a page's own button).
+export function askToStart(reason = null) {
+  try {
+    window.dispatchEvent(new CustomEvent(FREE_PERIOD_EVENT, {
+      detail: { reason, message: null },
+    }));
+  } catch (e) {
+    // CustomEvent unavailable: nothing opens.
+  }
+}

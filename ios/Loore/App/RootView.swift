@@ -57,7 +57,11 @@ struct RootView: View {
         case .accountDeleted(let deleteOn):
             AccountDeletedView(deleteOn: deleteOn)
         case .signedIn:
-            if app.isApproved, Self.showsNoSubscription(user: app.user,
+            if app.isApproved, Self.showsFreePeriodStart(user: app.user) {
+                // First letters (#849): the free period has not started; only
+                // the letter and the first reflection (on the web) are open.
+                FreePeriodView()
+            } else if app.isApproved, Self.showsNoSubscription(user: app.user,
                                                         recordingInProgress: app.audio.recordingInProgress) {
                 // Payments on, no subscription yet (#438).
                 NoSubscriptionView()
@@ -80,6 +84,14 @@ struct RootView: View {
     /// not-let-in screen shows.
     static func showsNoSubscription(user: CurrentUser?, recordingInProgress: Bool) -> Bool {
         user?.notLetIn == true && !recordingInProgress
+    }
+
+    /// First letters (#849): an account offered a free period that has not
+    /// started it gets the dialog that starts it, and its screen. Before the
+    /// not-let-in check: such an account is in the subscription state "none"
+    /// too, but the server keeps its letter and first reflection open.
+    static func showsFreePeriodStart(user: CurrentUser?) -> Bool {
+        user?.approved == true && user?.freePeriodNotStarted == true
     }
 
     /// The Updates sheet shows only when nothing blocks it (never over Terms).

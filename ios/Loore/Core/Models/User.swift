@@ -69,6 +69,9 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     /// Payments on (#697): the admin blocked this account. Nobody else waits for
     /// approval then, so it gets `AccountNotActiveView`, not the waitlist.
     var accountBlocked: Bool
+    /// First letters (#849): the free period the person starts in a dialog;
+    /// nil when it does not apply (or from a server without it).
+    var freePeriod: FreePeriodState?
 
     enum CodingKeys: String, CodingKey {
         case id, username, email, plan, timezone
@@ -109,6 +112,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case paymentsEnabled = "payments_enabled"
         case subscription
         case accountBlocked = "account_blocked"
+        case freePeriod = "free_period"
     }
 
     init(from decoder: Decoder) throws {
@@ -155,6 +159,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         paymentsEnabled = c.tolerant(.paymentsEnabled, default: false)
         subscription = c.tolerant(.subscription)
         accountBlocked = c.tolerant(.accountBlocked, default: false)
+        freePeriod = c.tolerant(.freePeriod)
     }
 
     /// Payments on and no AI replies on this account (#438): Voice refuses a
@@ -164,6 +169,11 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     /// Payments on and the account never had a subscription (or its first
     /// payment failed): it is not let in, and gets `NoSubscriptionView` only.
     var notLetIn: Bool { approved && paymentsEnabled && subscription?.state == "none" }
+
+    /// First letters (#849): offered a free period and not started it. The
+    /// server opens only the letter and the first reflection (both on the
+    /// web) until the person starts it; the app shows `FreePeriodView`.
+    var freePeriodNotStarted: Bool { freePeriod?.notStarted == true }
 
     /// Payments on, a payment failed on an account that paid before: it keeps
     /// its writing, and the app says so on load (no way to pay here).

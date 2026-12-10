@@ -486,7 +486,10 @@ def checkout_session_params(user, level, price_id, config=None,
         if trial_end is not None:
             subscription_data["trial_end"] = int(
                 trial_end.replace(tzinfo=timezone.utc).timestamp())
-    elif trial_days > 0 and not user.subscription_trial_used:
+    elif (trial_days > 0 and not user.subscription_trial_used
+            and getattr(user, "free_period_started_at", None) is None):
+        # A free period the person started (#849) was their trial (Peter,
+        # 2026-11-30: "the free period is the trial"): no 14 days on top.
         subscription_data["trial_period_days"] = trial_days
     return {
         "mode": "subscription",
