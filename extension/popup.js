@@ -12,14 +12,16 @@ async function renderLast() {
     last: null, baseUrl: 'https://loore.org', token: '',
   });
   $('import').href = `${baseUrl}/import`;
-  $('tokenLink').href = `${baseUrl}/import`;
-  // No token yet: say what to do instead of letting a press fail.
+  // No token yet: offer Connect instead of letting a press fail.
   $('setup').hidden = !!token;
   $('close').disabled = !token;
   $('keep').disabled = !token;
   const el = $('last');
   if (!last) { el.textContent = token ? 'Nothing clipped yet.' : ''; el.className = ''; return; }
-  if (last.ok) {
+  if (last.ok && last.connected) {
+    el.textContent = `Connected to ${last.instance || 'Loore'} as ${last.username} ${ago(last.at)}.`;
+    el.className = 'ok';
+  } else if (last.ok) {
     const what = last.source === 'twitter_bookmark' ? 'tweet' : (last.pdf ? 'PDF link' : 'page');
     const verb = last.created ? 'Saved' : (last.updated ? 'Updated' : 'Already saved');
     el.textContent = `${verb} ${what} “${last.title || last.url}” ${ago(last.at)}`
@@ -44,6 +46,15 @@ $('close').addEventListener('click', () => send(true));
 $('keep').addEventListener('click', () => send(false));
 const openOptions = (e) => { e.preventDefault(); chrome.runtime.openOptionsPage(); };
 $('options').addEventListener('click', openOptions);
-$('setupOptions').addEventListener('click', openOptions);
+// Connect to Loore: the service worker opens Loore's Connect page.
+$('connect').addEventListener('click', () => {
+  $('connect').disabled = true;
+  chrome.runtime.sendMessage({ type: 'connect-start' }, (answer) => {
+    if (answer && answer.ok) { window.close(); return; }
+    $('connect').disabled = false;
+    $('last').textContent = (answer && answer.message) || 'Could not start connecting.';
+    $('last').className = 'err';
+  });
+});
 chrome.storage.onChanged.addListener(renderLast);
 renderLast();

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Loore Clipper",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Save the page you are reading to your own Loore account with one key press, then close the tab.",
   "permissions": ["activeTab", "scripting", "storage"],
   "host_permissions": ["https://loore.org/*"],
