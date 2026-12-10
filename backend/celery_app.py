@@ -71,8 +71,9 @@ celery.conf.update(
             'task': 'backend.tasks.disk_monitor.check_disk_usage',
             'schedule': 3600.0,  # every hour
         },
-        # The server's locked Python packages looked up in the OSV
-        # advisory database (backend/utils/dependency_check.py): an email
+        # The server's locked Python packages and the web app's locked
+        # packages looked up in the OSV advisory database
+        # (backend/utils/dependency_check.py): an email
         # to the admin when the findings change, and once a week while
         # any remain; the results never go to GitHub. Production only;
         # DEPENDENCY_CHECK_ENABLED=false turns it off. A fixed time
