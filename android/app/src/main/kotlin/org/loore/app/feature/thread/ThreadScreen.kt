@@ -123,7 +123,28 @@ fun ThreadScreen(
     DisposableEffect(model) {
         model.appeared(again = appearedBefore)
         appearedBefore = true
-        onDispose { model.stop() }
+        // Review B4: a pending reply's polling and stream stop while the app is in the
+        // background (foreground-only work, as on the iPhone) and pick up again on return.
+        var backgrounded = false
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    backgrounded = true
+                    model.stop()
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_START -> if (backgrounded) {
+                    backgrounded = false
+                    model.appeared(again = true)
+                }
+                else -> {}
+            }
+        }
+        val process = androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle
+        process.addObserver(observer)
+        onDispose {
+            process.removeObserver(observer)
+            model.stop()
+        }
     }
     val node = state.node
     Box(Modifier.fillMaxSize().background(c.bgDeep).testTag("thread")) {

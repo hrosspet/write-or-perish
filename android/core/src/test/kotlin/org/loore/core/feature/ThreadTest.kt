@@ -293,6 +293,21 @@ class ThreadPageTest : StubbedAppTest() {
         model.stop()
     }
 
+    /** Review B4: stopped in the background, the page picks the pending reply up again on return. */
+    @Test
+    fun aStoppedPageResumesWatchingItsPendingReply() = test {
+        val model = watch("""{"node_id":77,"status":"processing"}""")
+        assertTrue(eventually { calls.count { it == "GET /api/nodes/77/llm-status" } >= 1 })
+        model.stop()
+        val stopped = calls.count { it == "GET /api/nodes/77/llm-status" }
+        delay(2_300)
+        assertEquals("no polling in the background", stopped, calls.count { it == "GET /api/nodes/77/llm-status" })
+        model.appeared(again = true)
+        assertTrue(eventually { calls.count { it == "GET /api/nodes/77/llm-status" } > stopped })
+        assertEquals(77, model.state.value.llmTaskNodeId)
+        model.stop()
+    }
+
     @Test
     fun aCompletedReplyIsPatchedInPlace() = test {
         val model = watch("""{"node_id":77,"status":"completed","content":"Final text","tool_calls_meta":[],"thread_length":"notice"}""")
