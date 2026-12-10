@@ -444,6 +444,20 @@ class AppState(
         subscriptionBannerMessage.value = message ?: subscriptionBannerMessage.value ?: ApiError.DEFAULT_SUBSCRIPTION_MESSAGE
     }
 
+    /** The source Glean reads by default for this person: shown at once, saved, the answer taken if still current. */
+    fun setGleanSource(key: String) {
+        val user = _user.value ?: return
+        _user.value = user.copy(gleanSource = key)
+        scope.launch {
+            val answer = try {
+                api.put(ApiPath.USER, buildJsonObject { put("glean_source", key) }) { CurrentUser.from(it.obj("user") ?: throw IllegalArgumentException("missing user")) }
+            } catch (e: ApiError) {
+                return@launch
+            }
+            if (_user.value?.gleanSource == key) replaceUser(answer)
+        }
+    }
+
     /** An email route's answer: the account's email, the pending address and whether its link expired. */
     fun applyEmailState(state: JsonObject) {
         val user = _user.value ?: return

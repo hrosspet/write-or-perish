@@ -103,6 +103,17 @@ object ApiPath {
     const val TEXTMODE_START = "/api/textmode/start"
     fun textmodeFromNode(id: Int) = "/api/textmode/from-node/$id"
 
+    // Glean and references
+    fun readFromNode(id: Int) = "/api/read/from-node/$id"
+    fun readNewsFromNode(id: Int) = "/api/read/news/from-node/$id"
+    fun readWorldRisksFromNode(id: Int) = "/api/read/world-risks/from-node/$id"
+    fun feedPicksRead(id: Int) = "/api/nodes/$id/feed-picks/read"
+    fun feedPickVerdict(nodeId: Int, itemId: Int) = "/api/nodes/$nodeId/feed-picks/$itemId/verdict"
+    const val EXTERNAL_ITEMS = "/api/external/items"
+    fun externalItem(id: Int) = "/api/external/items/$id"
+    fun externalItemRead(id: Int) = "/api/external/items/$id/read"
+    fun externalItemFeedback(id: Int) = "/api/external/items/$id/feedback"
+
     // Proposals
     const val TODO_APPLY_DRAFT = "/api/todo/apply-draft"
     const val GITHUB_CREATE_ISSUE = "/api/github/create-issue"

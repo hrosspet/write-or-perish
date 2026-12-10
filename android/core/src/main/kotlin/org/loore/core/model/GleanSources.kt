@@ -55,4 +55,31 @@ object GleanSources {
         if (source == PEOPLE && !several) return "Glean"
         return "Glean: ${names[source] ?: source}"
     }
+
+    /** The Glean button's hint for a source other than People. */
+    val titles = mapOf(
+        NEWS to "Read the last day of news against this thread, your profile and your intentions",
+        WORLD_RISKS to "Read the Sentinel monitor's latest digest against this thread, your profile and your intentions",
+    )
+
+    /** "Glean", or with several sources "Glean: <name>". */
+    fun label(sources: List<GleanSourceRow>, key: String?): String {
+        if (sources.size <= 1) return "Glean"
+        val name = sources.firstOrNull { it.key == key }?.name ?: key?.let { names[it] } ?: ""
+        return "Glean: $name"
+    }
+
+    /** The route that starts a glean of [source] under [nodeId] (web `gleanPath`). */
+    fun path(source: String?, nodeId: Int): String = when (source) {
+        NEWS -> org.loore.core.net.ApiPath.readNewsFromNode(nodeId)
+        WORLD_RISKS -> org.loore.core.net.ApiPath.readWorldRisksFromNode(nodeId)
+        else -> org.loore.core.net.ApiPath.readFromNode(nodeId)
+    }
+
+    /** What one pick of a gleaning of [source] is called. */
+    fun pickNoun(source: String?): String = when (source) {
+        NEWS -> "article"
+        WORLD_RISKS -> "item"
+        else -> "tweet"
+    }
 }

@@ -12,7 +12,11 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.contentOrNull
 import org.loore.core.json.instant
+import org.loore.core.json.int
+import org.loore.core.json.obj
+import org.loore.core.model.isSpendCap
 import org.loore.core.markdown.MarkdownEdits
 import org.loore.core.model.AIUsage
 import org.loore.core.model.AncestorNode
@@ -651,6 +655,162 @@ class ThreadModel(
         }
     }
 
+    // Glean (#435; the product name is Glean, the routes say "read")
+
+    private val _readLoading = MutableStateFlow(false)
+    val readLoading: StateFlow<Boolean> = _readLoading.asStateFlow()
+
+    /** The Glean button's own model (read models only); null until its picker fills it in. */
+    val readModel = MutableStateFlow<String?>(null)
+
+    /** A source chosen in the list beside Glean on this page. */
+    private var pickedSource: String? = null
+
+    val gleanEnabled: Boolean get() = app.capabilities.gleanEnabled
+    val gleanThread: Boolean get() = node?.gleanThread ?: false
+    val gleanSources: List<org.loore.core.model.GleanSourceRow> get() = app.capabilities.gleanSources
+    private val gleanKeys: List<String> get() = gleanSources.map { it.key }
+
+    /** The user's own source: the one chosen on this page, else the one remembered for them. */
+    val userSource: String? get() = pickedSource?.takeIf { it in gleanKeys } ?: app.capabilities.gleanSource
+
+    /** The node's own source: a glean's reply names it, a glean's entry by its prompt. */
+    val nodeSource: String?
+        get() {
+            val node = node ?: return null
+            node.gleanSource?.let { return it }
+            if (!node.systemPrompt.isSystemPrompt) return null
+            return org.loore.core.model.GleanSources.sourceOfPromptKey[node.systemPrompt.promptKey ?: return null]
+        }
+
+    /** What Glean in the action row gleans: chosen here, else this node's own, else the user's. */
+    val groupSource: String?
+        get() = pickedSource?.takeIf { it in gleanKeys } ?: nodeSource?.takeIf { it in gleanKeys } ?: userSource
+
+    val readLabel: String get() = org.loore.core.model.GleanSources.label(gleanSources, groupSource)
+
+    val readTitle: String
+        get() {
+            val source = groupSource
+            if (source == null || source == org.loore.core.model.GleanSources.PEOPLE) {
+                return if ((node?.readReplyAbove ?: false) || isReadReply) GLEAN_AGAIN_TITLE else GLEAN_TITLE
+            }
+            return org.loore.core.model.GleanSources.titles[source] ?: GLEAN_TITLE
+        }
+
+    /** A source chosen beside Glean: Glean here gleans it, and it is remembered for the user. */
+    fun chooseGleanSource(key: String) {
+        if (key !in gleanKeys || key == groupSource) return
+        pickedSource = key
+        app.setGleanSource(key)
+    }
+
+    /** The Glean entry: the prompt a glean attaches, while its source is one the user has. */
+    val isGleanEntry: Boolean
+        get() {
+            val node = node ?: return false
+            if (!node.systemPrompt.isSystemPrompt) return false
+            val source = org.loore.core.model.GleanSources.sourceOfPromptKey[node.systemPrompt.promptKey ?: ""] ?: return false
+            return source in gleanKeys
+        }
+
+    /** The Glean button in the action row: every turn of a Glean-card thread, and the Glean entry. */
+    fun readActions(): Boolean {
+        val node = node ?: return false
+        return isOwner && gleanEnabled && (gleanThread || isGleanEntry) && node.aiUsage != AIUsage.OFF &&
+            !isLLMPending && (!node.systemPrompt.isSystemPrompt || isGleanEntry) && !atThreadLimit
+    }
+
+    /** "Glean for this reflection" in an entry's kebab: in threads not started from the Glean card. */
+    fun offersGleanInMenu(owned: Boolean, deleted: Boolean, isSystemPrompt: Boolean, aiUsage: AIUsage?, pending: Boolean = false): Boolean =
+        gleanEnabled && !gleanThread && owned && !deleted && !isSystemPrompt && aiUsage != AIUsage.OFF && !pending
+
+    /** A failed reply is never read: a glean on one starts from its parent. */
+    val gleanTarget: Int
+        get() {
+            val node = node
+            val parent = parentAncestor
+            if (node != null && node.isLLM && node.llmTaskStatus == TaskStatus.FAILED && parent != null && !parent.deleted) return parent.id
+            return nodeId
+        }
+
+    /** The action row's Glean: on the model picked beside it, of the source it names. */
+    fun gleanHere() = glean(gleanTarget, readModel.value, groupSource)
+
+    /** "Glean for this reflection": the user's own source, on the server's default model. */
+    fun gleanFromMenu(targetId: Int) = glean(targetId, null, userSource)
+
+    /**
+     * `POST /api/read/from-node/<id>` (or the source's route; billed, a live
+     * call): lands on the pending gleaning, which its page watches.
+     */
+    fun glean(targetId: Int, model: String?, source: String?) {
+        if (_readLoading.value || prefetch?.isPending?.value == true) return
+        _readLoading.value = true
+        scope.launch {
+            try {
+                val body = buildJsonObject { if (!model.isNullOrEmpty()) put("model", model) }
+                val openId = app.api.post(org.loore.core.model.GleanSources.path(source, targetId), body) {
+                    it.int("llm_node_id") ?: it.int("prompt_node_id")
+                }
+                _readLoading.value = false
+                openId?.let { openThread(it, null) }
+            } catch (e: ApiError) {
+                _readLoading.value = false
+                if (e.isSpendCap) return@launch
+                app.toasts.show(e.userMessage("Could not start the glean."), 6.0)
+            }
+        }
+    }
+
+    // The gleaning's head
+
+    /** A gleaning's picks: its `{quote_ext:N}` markers, in order, once each. */
+    val readPickIds: List<Int>
+        get() {
+            if (!isReadReply) return emptyList()
+            return Regex("""\{quote_ext:(\d+)\}""").findAll(node?.content ?: "").map { it.groupValues[1].toInt() }.distinct().toList()
+        }
+
+    val readPicksLoaded: Boolean get() = _state.value.quotes.loaded && readPickIds.all { it in _state.value.quotes.external.keys }
+
+    val readPicksUnread: Int get() = readPickIds.count { id -> _state.value.quotes.external[id]?.let { it.readAt == null } ?: false }
+
+    val gleaningDone: Boolean get() = isReadReply && node?.llmTaskStatus == TaskStatus.COMPLETED
+
+    val gleaningFailed: Boolean get() = isReadReply && node?.llmTaskStatus == TaskStatus.FAILED
+
+    /** A finished gleaning with no picks: an empty day. */
+    val gleaningEmpty: Boolean
+        get() = gleaningDone && node?.readWindow != null && readPickIds.isEmpty() && (node?.feedPicksCount ?: 0) <= 0
+
+    val gleaningsSubline: String?
+        get() = if (!gleaningDone) null else gleaningsSubline(readPickIds.size, org.loore.core.model.GleanSources.pickNoun(node?.gleanSource))
+
+    /** "Mark all as read": `POST /api/nodes/<id>/feed-picks/read` → `{read_at: {item_id: iso}}`. */
+    fun markAllPicksRead() {
+        scope.launch {
+            val readAt = try {
+                app.api.post(ApiPath.feedPicksRead(nodeId)) { o ->
+                    o.obj("read_at")?.entries?.mapNotNull { (k, v) ->
+                        val id = k.toIntOrNull() ?: return@mapNotNull null
+                        val at = (v as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.let(org.loore.core.model.LooreDate::parse)
+                        id to at
+                    }?.toMap() ?: emptyMap()
+                }
+            } catch (e: ApiError) {
+                app.toasts.show("Could not mark the list as read.", 4.0)
+                return@launch
+            }
+            _state.update { s ->
+                s.copy(quotes = s.quotes.copy(external = s.quotes.external.mapValues { (id, item) ->
+                    val at = readAt[id]
+                    if (item != null && at != null) item.copy(readAt = at) else item
+                }))
+            }
+        }
+    }
+
     // Pin
 
     val canPin: Boolean get() = isOwner && node?.privacyLevel != PrivacyLevel.PRIVATE
@@ -903,6 +1063,25 @@ class ThreadModel(
         const val NOT_SHARED = "This entry isn't shared with you. It may be private, or it may have been deleted."
         const val FETCH_FAILED = "Error fetching node details."
         const val AUTO_GENERATE_TURNED_OFF = "Turning off auto-generate. AI usage on some nodes is turned off."
+        const val GLEAN_AGAIN_TITLE = "Another pass over today's tweets, against everything in this thread so far — your marks on the earlier picks included."
+        const val GLEAN_TITLE = "Loore reads today's Community Archive tweets and shows you those relevant for this thread."
+        const val GLEAN_MENU_LABEL = "Glean for this reflection"
+        const val GLEANINGS_TITLE = "Today's gleanings"
+
+        fun gleaningsSubline(picks: Int, noun: String = "tweet"): String? =
+            if (picks <= 0) null else "$picks ${if (picks == 1) noun else noun + "s"} from today, chosen for what you said."
+
+        /** The empty day's small line, from the reply's `read_window.tweets`. */
+        fun emptyDayDetail(tweetsRead: Int): String =
+            if (tweetsRead > 0) "Loore read all ${JsText.localeNumber(tweetsRead)} of today's tweets in the archive." else "The archive had no new tweets today."
+
+        /** "n unread" / "u of n unread", or "All read."; null while loading or empty. */
+        fun readStateText(unread: Int, total: Int, loaded: Boolean): String? = when {
+            !loaded || total <= 0 -> null
+            unread == 0 -> "All read."
+            unread == total -> "$total unread"
+            else -> "$unread of $total unread"
+        }
 
         /** A tick or "+" refused because the entry changed elsewhere (#795). */
         const val NEWER_ENTRY_MESSAGE =

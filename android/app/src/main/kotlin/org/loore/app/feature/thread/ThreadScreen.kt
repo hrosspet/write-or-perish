@@ -173,7 +173,8 @@ private fun ThreadContent(
                     BubbleData.of(ancestor).copy(privateReplyNote = model.showsPrivateReplyNote(index)),
                     onOpen = { openNode(ancestor.id) },
                     actions = actions(model, model.target(ancestor),
-                        model.ownedByMe(ancestor.userId, ancestor.parentUserId, ancestor.nodeType) && !ancestor.deleted),
+                        model.ownedByMe(ancestor.userId, ancestor.parentUserId, ancestor.nodeType) && !ancestor.deleted,
+                        ancestor.systemPrompt.isSystemPrompt),
                     severalGleanSources = severalGleanSources,
                 )
             }
@@ -240,11 +241,14 @@ private fun Header(model: ThreadModel, node: NodeDetail, craftMode: Boolean, aut
 }
 
 /** A card's kebab: Reply for everyone; Edit and Delete for its owner. */
-private fun actions(model: ThreadModel, target: NodeTarget, owned: Boolean): List<BubbleAction> = buildList {
+private fun actions(model: ThreadModel, target: NodeTarget, owned: Boolean, isSystemPrompt: Boolean = false): List<BubbleAction> = buildList {
     add(BubbleAction("Reply") { model.beginReply(target) })
     if (owned) {
         add(BubbleAction("Edit") { model.beginEdit(target) })
         add(BubbleAction("Delete", destructive = true) { model.beginDelete(target) })
+    }
+    if (model.offersGleanInMenu(owned, deleted = false, isSystemPrompt = isSystemPrompt, aiUsage = target.aiUsage)) {
+        add(BubbleAction(ThreadModel.GLEAN_MENU_LABEL) { model.gleanFromMenu(target.id) })
     }
 }
 
@@ -287,6 +291,7 @@ private fun FocalSection(
                 // The owner's checklists tick in place (#795).
                 val toggle: ((String, Boolean) -> Unit)? = if (model.isOwner) { label, checked -> model.toggleCheckbox(label, checked) } else null
                 androidx.compose.runtime.CompositionLocalProvider(org.loore.app.markdown.LocalTaskToggle provides toggle) {
+                        if (model.isReadReply && !model.isLLMPending) GleaningHead(model, node)
                     if (model.isLLMPending) {
                         PendingReply(model, state)
                     } else if (model.showProposal) {
@@ -315,10 +320,13 @@ private fun FocalSection(
             }
             if (model.isOwner && !model.isLLMPending) {
                 Box(Modifier.padding(top = 18.dp)) {
-                    KebabMenu(listOf(
-                        BubbleAction("Edit") { model.beginEdit(model.target(node)) },
-                        BubbleAction("Delete", destructive = true) { model.beginDelete(model.target(node)) },
-                    ))
+                    KebabMenu(buildList {
+                        add(BubbleAction("Edit") { model.beginEdit(model.target(node)) })
+                        add(BubbleAction("Delete", destructive = true) { model.beginDelete(model.target(node)) })
+                        if (model.offersGleanInMenu(true, false, node.systemPrompt.isSystemPrompt, node.aiUsage, model.isLLMPending)) {
+                            add(BubbleAction(ThreadModel.GLEAN_MENU_LABEL) { model.gleanFromMenu(model.gleanTarget) })
+                        }
+                    })
                 }
             } else {
                 Box(Modifier.width(26.dp))
@@ -397,6 +405,57 @@ private fun ReplyActions(
             }
         }
     }
+    // Glean with its own picker (read models only), on every turn of a Glean-card thread and the Glean entry.
+    if (model.readActions()) {
+        val readLoading by model.readLoading.collectAsState()
+        val readModel by model.readModel.collectAsState()
+        Row(Modifier.padding(start = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            LooreButton(
+                model.readLabel, model::gleanHere, kind = ButtonKind.PRIMARY, enabled = !readLoading,
+                modifier = Modifier.semantics { contentDescription = model.readTitle }.testTag("thread.glean"),
+            )
+            ModelPickerButton(
+                catalog = models.modelCatalog,
+                nodeId = model.gleanTarget,
+                selected = readModel,
+                onSuggested = { model.readModel.value = it },
+                onPick = { model.readModel.value = it },
+                purpose = org.loore.core.feature.ModelPurpose.READ,
+            )
+        }
+    }
+}
+
+/** A gleaning's head (`ReadReplyViews.swift`): "Today's gleanings", the count line or the empty day, the read state. */
+@Composable
+private fun GleaningHead(model: ThreadModel, node: NodeDetail) {
+    val c = Loore.colors
+    Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        when {
+            model.gleaningFailed -> {
+                Text("This gleaning didn't come through.", style = LooreType.serif(20f), color = c.textPrimary)
+                node.llmTaskError?.takeIf { it.isNotEmpty() }?.let { Text(it, style = LooreType.sans(13.6f), color = c.textMuted) }
+            }
+            model.gleaningEmpty -> {
+                Text("Nothing worth your time today.", style = LooreType.serif(20f), color = c.textPrimary)
+                val tweets = (node.readWindow?.get("tweets") as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: 0
+                Text(ThreadModel.emptyDayDetail(tweets), style = LooreType.sans(13.6f), color = c.textMuted)
+            }
+            model.gleaningDone -> {
+                Text(ThreadModel.GLEANINGS_TITLE, style = LooreType.serif(20f), color = c.textPrimary)
+                model.gleaningsSubline?.let { Text(it, style = LooreType.sans(13.6f), color = c.textMuted) }
+                val ids = model.readPickIds
+                ThreadModel.readStateText(model.readPicksUnread, ids.size, model.readPicksLoaded)?.let { line ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(line, style = LooreType.sans(13f), color = c.textSecondary)
+                        if (model.readPicksUnread > 0 && model.isOwner) {
+                            LooreButton("Mark all as read", model::markAllPicksRead, kind = ButtonKind.LINK)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** How close the next AI reply is to the thread's limit (#648): the notice, or the limit with a new thread. */
@@ -441,7 +500,8 @@ private fun ReplyRow(model: ThreadModel, row: ChildRow, openNode: (Int) -> Unit,
                     BubbleData.of(node).copy(privateReplyNote = model.showsPrivateReplyNote(node, row.parentPrivacy)),
                     onOpen = { openNode(node.id) },
                     actions = actions(model, model.target(node),
-                        model.ownedByMe(node.userId, node.parentUserId, node.nodeType) && !node.deleted && !node.inaccessible),
+                        model.ownedByMe(node.userId, node.parentUserId, node.nodeType) && !node.deleted && !node.inaccessible,
+                        node.systemPrompt.isSystemPrompt),
                     severalGleanSources = severalGleanSources,
                 )
             }
