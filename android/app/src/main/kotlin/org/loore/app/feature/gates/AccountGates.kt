@@ -39,6 +39,7 @@ import org.loore.app.designsystem.LooreLogo
 import org.loore.app.designsystem.LooreRadius
 import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreType
+import org.loore.app.feature.account.DeleteAccountSection
 import org.loore.core.feature.AccountRestoreModel
 import org.loore.core.nav.AppRoute
 import org.loore.core.state.AppState
@@ -119,14 +120,15 @@ fun AccountDeletedScreen(app: AppState, deleteOn: Instant?) {
 
 /**
  * Payments on, no subscription yet (`NoSubscriptionView`): no price, no
- * link, no way to buy. Download and account deletion follow with Export and
- * the Account page.
+ * link, no way to buy; account deletion. "Download your data" follows with Export.
  */
 @Composable
 fun NoSubscriptionScreen(app: AppState) {
     val scope = rememberCoroutineScope()
     MessagePage("Your account has no active subscription yet.", "", "noSubscription") {
         LooreButton("Sign out", kind = ButtonKind.LINK, onClick = { scope.launch { app.signOut() } })
+        // Every account can delete itself.
+        Column(Modifier.widthIn(max = 420.dp).padding(top = 28.dp)) { DeleteAccountSection(app) }
     }
 }
 
@@ -136,6 +138,7 @@ fun AccountNotActiveScreen(app: AppState) {
     val scope = rememberCoroutineScope()
     MessagePage("This account is not active. Write to info@loore.org.", "", "accountNotActive") {
         LooreButton("Sign out", kind = ButtonKind.LINK, onClick = { scope.launch { app.signOut() } })
+        Column(Modifier.widthIn(max = 420.dp).padding(top = 28.dp)) { DeleteAccountSection(app) }
     }
 }
 
@@ -169,6 +172,8 @@ fun WaitlistScreen(app: AppState) {
             )
             Text("You can learn more about where Loore is headed.", style = LooreType.body, color = c.textSecondary, textAlign = TextAlign.Center)
             LooreButton("Read the vision →", kind = ButtonKind.LINK, onClick = { app.open(AppRoute.WebPage("/vision")) })
+            // The server lets a waiting account through to the deletion routes (#464).
+            Column(Modifier.widthIn(max = 420.dp).padding(top = 28.dp)) { DeleteAccountSection(app) }
             Column(Modifier.padding(top = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 LooreButton("Why Loore", kind = ButtonKind.QUIET, onClick = { app.open(AppRoute.WebPage("/why-loore")) })
                 LooreButton("How To", kind = ButtonKind.QUIET, onClick = { app.open(AppRoute.WebPage("/how-to")) })

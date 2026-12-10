@@ -372,6 +372,17 @@ class AppState(
         resetSessionState()
     }
 
+    /**
+     * The person's own deletion was scheduled (`status: scheduled`): the
+     * "deleted" page shows and everything local goes. Answers still on their
+     * way from the old session change nothing (a 401 only acts while signed in).
+     */
+    suspend fun accountDeletionScheduled(deleteOn: Instant?) {
+        resetSessionState(Phase.AccountDeleted(deleteOn))
+        auth.clearLocalSession()
+        clearPlatformSession()
+    }
+
     /** Leaves the restore question or the "deleted" page for the sign-in screen. */
     suspend fun leaveAccountDeletionScreen() {
         if (_phase.value is Phase.AccountDeleted) {

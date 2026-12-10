@@ -222,6 +222,7 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                     Text("View", style = LooreType.sans(15f), color = c.accent)
                 }
             }
+            DeleteAccountSection(app)
             Text(
                 versionLine(app),
                 style = LooreType.meta,
