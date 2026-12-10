@@ -397,6 +397,19 @@ class AuthServiceTest {
         assertEquals("signed-in", backend.vault.load()?.cookie("session")?.value)
     }
 
+    /** A debug session cookie signs this process in and is never stored, nor is anything collected after it. */
+    @Test
+    fun anInjectedSessionCookieIsNeverStored() = runBlocking {
+        backend.auth.startObservingCookies()
+        backend.auth.injectSessionCookie("debug-session")
+        assertTrue(backend.auth.hasAuthCookies)
+        assertFalse(backend.vault.hasRecord)
+        backend.enqueue(backend.json(200, "{}", "Set-Cookie" to "remember_token=5|abc; Path=/; Max-Age=2592000"))
+        backend.client.get("/api/x") { it }
+        assertTrue(backend.auth.hasAuthCookies)
+        assertFalse("a later cookie does not store the sign-in", backend.vault.hasRecord)
+    }
+
     @Test
     fun signOutCallsLogoutAndForgetsEverything() = runBlocking {
         backend.auth.startObservingCookies()

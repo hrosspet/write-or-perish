@@ -11,5 +11,5 @@ class LooreApplication : Application() {
 
     /** The app's objects, made at the first launch with that launch's debug options. */
     fun container(intent: Intent?): AppContainer =
-        container ?: AppContainer(this, LaunchOptions.from(intent)).also { container = it }
+        container ?: AppContainer(this, LaunchOptions.from(intent, LaunchOptions.markerPresent(this))).also { container = it }
 }

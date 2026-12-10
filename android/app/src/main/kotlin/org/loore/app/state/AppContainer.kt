@@ -62,7 +62,7 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         prefs = prefs,
         scope = scope,
         clearPlatformSession = ::clearWebData,
-        debugSessionCookie = options.sessionCookie,
+        debugSessionCookie = LaunchOptions.sessionCookie(options, environment),
     )
 
     init {

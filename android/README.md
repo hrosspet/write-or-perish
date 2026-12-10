@@ -64,7 +64,8 @@ Sign in as the test user only (user 5, `seowriter`): paste a link from
 ios/scripts/local_backend.sh magic-link
 ```
 
-or start the app already signed in:
+or start the app already signed in (once per install, allow the launch
+extras first: [Debug launch extras](#debug-launch-extras)):
 
 ```sh
 adb shell am start -n org.loore.app/.MainActivity \
@@ -99,12 +100,23 @@ builds (`src/debug/res/xml/network_security_config.xml`).
 
 ## Debug launch extras
 
-Debug builds read these intent extras (release builds read none):
+Debug builds read these intent extras (release builds read none), and only
+from the debugger: while a marker file exists that only `adb` can create.
+Create it once after installing the debug build (it goes when the app's data
+is cleared; delete it to stop the extras):
+
+```sh
+adb shell run-as org.loore.app sh -c 'mkdir -p no_backup && touch no_backup/debug-launch-options'
+# and to stop: adb shell run-as org.loore.app rm no_backup/debug-launch-options
+```
+
+Without the marker, and when the app is opened again from Recents, the
+extras are ignored.
 
 | Extra | Effect |
 |---|---|
 | `loore.environment` `local\|staging\|production` | backend for this launch |
-| `loore.sessionCookie <value>` | a Flask `session` cookie signed in the backend container |
+| `loore.sessionCookie <value>` | local backend only: a Flask `session` cookie signed in the backend container; this sign-in lasts until the app's process ends and is never stored |
 | `loore.route /node/123` | open a screen once the user can see the app |
 | `loore.theme light\|dark` | force the theme for this launch |
 | `loore.skipUpdates true` | do not fetch the Updates at launch (screenshots) |

@@ -34,7 +34,12 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
         api.cookieJar.onChanged = { captureCookies() }
     }
 
+    /** False once a debug session cookie was put in the jar: that sign-in lives in this process only. */
+    var storesSignIn = true
+        private set
+
     fun captureCookies() {
+        if (!storesSignIn) return
         vault.capture(api.backendCookies())
     }
 
@@ -49,12 +54,16 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
     val hasAuthCookies: Boolean
         get() = api.backendCookies().any { it.name in CookieVault.AUTH_COOKIE_NAMES }
 
-    /** Debug `loore.sessionCookie`: a Flask `session` cookie signed in the backend container. */
+    /**
+     * Debug `loore.sessionCookie` (local backend only): a Flask `session`
+     * cookie signed in the backend container. It is never stored, and neither
+     * is any cookie this process collects afterwards.
+     */
     fun injectSessionCookie(value: String) {
+        storesSignIn = false
         val cookie = StoredCookie(name = "session", value = value, domain = vault.host, isSecure = environment.usesHttps)
             .toCookie(sessionOnly = true)
         api.cookieJar.set(cookie)
-        vault.capture(listOf(cookie))
     }
 
     /** `POST /auth/magic-link/send`. Returns the server's message (200 for any valid address). */
@@ -133,7 +142,7 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
         val auth = CookieVault.authCookies(cookies, vault.host)
         if (auth.isEmpty()) throw AuthFailure("Sign in with X did not finish. Please try again.")
         auth.forEach(api.cookieJar::set)
-        vault.capture(auth)
+        if (storesSignIn) vault.capture(auth)
     }
 
     /**

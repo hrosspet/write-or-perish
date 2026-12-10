@@ -48,7 +48,10 @@ code and the iPhone app disagree on what the app does, the iPhone app wins
   the tab bar (Home, Artifacts, Log, Commons with the flag, More) with one
   stack per tab and system Back, the Log (paging as the last card appears,
   pull to refresh, reload on `nodeCreated`/`logChanged`), More with Logout.
-- **Debug:** `loore.environment`, `loore.sessionCookie`, `loore.theme`.
+- **Debug:** `loore.environment`, `loore.sessionCookie`, `loore.theme`, read
+  only from the debugger (the marker file in README "Debug launch extras")
+  and never from a launch out of Recents; the session cookie only for the
+  local backend, never stored.
 
 ## M2 — Shell, gates and reading a thread (built)
 

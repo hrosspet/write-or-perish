@@ -1,0 +1,66 @@
+package org.loore.app
+
+import android.content.Intent
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.loore.app.state.LaunchOptions
+import org.loore.core.state.AppEnvironment
+import java.io.File
+
+/** Debug launch options come only from the debugger, and the session cookie only for the local backend. */
+@RunWith(AndroidJUnit4::class)
+class LaunchOptionsTest {
+    private fun intent(flags: Int = 0) = Intent(Intent.ACTION_MAIN).apply {
+        addFlags(flags)
+        putExtra(LaunchOptions.EXTRA_ENVIRONMENT, "staging")
+        putExtra(LaunchOptions.EXTRA_SESSION_COOKIE, "cookie")
+        putExtra(LaunchOptions.EXTRA_ROUTE, "/node/1")
+    }
+
+    @Test
+    fun withoutTheMarkerNoExtraIsRead() {
+        assertEquals(LaunchOptions(), LaunchOptions.from(intent(), markerPresent = false))
+    }
+
+    @Test
+    fun aLaunchFromRecentsReadsNoExtra() {
+        assertEquals(
+            LaunchOptions(),
+            LaunchOptions.from(intent(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY), markerPresent = true),
+        )
+    }
+
+    @Test
+    fun withTheMarkerTheExtrasAreRead() {
+        val options = LaunchOptions.from(intent(), markerPresent = true)
+        assertEquals(AppEnvironment.STAGING, options.environment)
+        assertEquals("/node/1", options.route)
+        assertEquals("cookie", options.sessionCookie)
+    }
+
+    @Test
+    fun theSessionCookieCountsOnlyForTheLocalBackend() {
+        val options = LaunchOptions.from(intent(), markerPresent = true)
+        assertNull(LaunchOptions.sessionCookie(options, AppEnvironment.STAGING))
+        assertNull(LaunchOptions.sessionCookie(options, AppEnvironment.PRODUCTION))
+        assertEquals("cookie", LaunchOptions.sessionCookie(options, AppEnvironment.LOCAL))
+    }
+
+    @Test
+    fun theMarkerIsAFileTheAppNeverWrites() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val marker = File(context.noBackupFilesDir, LaunchOptions.MARKER_FILE)
+        marker.delete()
+        assertFalse(LaunchOptions.markerPresent(context))
+        marker.parentFile?.mkdirs()
+        marker.writeText("")
+        assertTrue(LaunchOptions.markerPresent(context))
+        marker.delete()
+    }
+}
