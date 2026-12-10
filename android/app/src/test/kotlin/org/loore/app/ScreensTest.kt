@@ -1,0 +1,99 @@
+package org.loore.app
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.loore.app.designsystem.LooreTheme
+import org.loore.app.designsystem.ThemeChoice
+import org.loore.app.feature.log.BubbleCard
+import org.loore.app.feature.log.BubbleData
+import org.loore.app.feature.signin.SignInScreen
+import org.loore.core.auth.AuthService
+import org.loore.core.auth.CookieVault
+import org.loore.core.auth.InMemorySecureStore
+import org.loore.core.feature.SignInModel
+import org.loore.core.model.LogCard
+import org.loore.core.nav.AppRoute
+import org.loore.core.net.ApiClient
+import org.loore.core.state.AppEnvironment
+import org.loore.core.state.AppState
+import org.loore.core.state.InMemoryPrefs
+import java.time.Instant
+
+/**
+ * Compose screens under Robolectric (no emulator): the sign-in steps and a
+ * Log card. These check structure and texts, not how the screens look.
+ */
+@RunWith(AndroidJUnit4::class)
+class ScreensTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private fun signInModel(): SignInModel {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        // Pointed at a closed port: nothing here reaches a server.
+        val api = ApiClient(AppEnvironment.PRODUCTION, originOverride = "http://127.0.0.1:9")
+        val app = AppState(api, AuthService(api, CookieVault(InMemorySecureStore(), AppEnvironment.PRODUCTION)), InMemoryPrefs(), scope)
+        return SignInModel(app, scope)
+    }
+
+    @Test
+    fun signInStepsFromStartToEmailAndPaste() {
+        val model = signInModel()
+        val opened = mutableListOf<AppRoute>()
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) { SignInScreen(model, openRoute = { opened.add(it) }) }
+        }
+        compose.onNodeWithText("Welcome back").assertIsDisplayed()
+        compose.onNodeWithText("Sign in to continue your lore").assertIsDisplayed()
+
+        compose.onNodeWithTag("signin.email").performClick()
+        compose.onNodeWithText("EMAIL ADDRESS").assertIsDisplayed()
+        compose.onNodeWithTag("signin.send").assertIsNotEnabled()
+        compose.onNodeWithTag("signin.emailField").performTextInput("a@example.com")
+        assertEquals("a@example.com", model.state.value.email)
+
+        model.show(SignInModel.Step.PASTE)
+        compose.onNodeWithText("PASTE THE LINK FROM THE EMAIL").assertIsDisplayed()
+        compose.onNodeWithTag("signin.submitLink").assertIsNotEnabled()
+        compose.onNodeWithText("Send me a new link").assertIsDisplayed()
+
+        compose.onNodeWithText("Vision").performClick()
+        assertEquals(listOf<AppRoute>(AppRoute.WebPage("/vision")), opened)
+    }
+
+    @Test
+    fun aLogCardShowsItsTitleBodyFooterAndTags() {
+        val card = LogCard(
+            id = 7,
+            preview = "# 2026-09-05 12:12:01 Voice note\nFirst line of the transcript.",
+            username = "seowriter",
+            childCount = 2,
+            createdAt = Instant.parse("2026-09-12T07:05:00Z"),
+            pinnedAt = Instant.parse("2026-09-13T07:05:00Z"),
+            promptKey = "read_thread",
+        )
+        var opened = 0
+        compose.setContent {
+            LooreTheme(ThemeChoice.LIGHT) { BubbleCard(BubbleData.of(card), onOpen = { opened += 1 }) }
+        }
+        compose.onNodeWithText("2026-09-05 12:12:01 Voice note").assertIsDisplayed().performClick()
+        compose.onNodeWithText("First line of the transcript.").assertIsDisplayed()
+        compose.onNodeWithText("seowriter").assertIsDisplayed()
+        compose.onNodeWithText("PINNED").assertIsDisplayed()
+        compose.onNodeWithText("GLEAN").assertIsDisplayed()
+        assertEquals(1, opened)
+    }
+}

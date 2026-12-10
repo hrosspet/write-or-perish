@@ -1,0 +1,58 @@
+package org.loore.core.model
+
+import kotlinx.serialization.json.JsonObject
+import org.loore.core.json.string
+
+/** One source the Glean menus offer: `{key, name}` in `glean_sources`. */
+data class GleanSourceRow(val key: String, val name: String = GleanSources.names[key] ?: key) {
+    companion object {
+        fun from(o: JsonObject): GleanSourceRow {
+            val key = o.string("key", "")
+            val name = o.string("name")?.takeIf { it.isNotEmpty() }
+            return GleanSourceRow(key, name ?: GleanSources.names[key] ?: key)
+        }
+    }
+}
+
+/**
+ * Glean's sources (port of the parts of `GleanSources.swift` the shell needs;
+ * web `utils/gleanSources.js`).
+ */
+object GleanSources {
+    const val PEOPLE = "people"
+    const val NEWS = "news"
+    const val WORLD_RISKS = "world_risks"
+
+    /** The server's order. */
+    val order = listOf(PEOPLE, NEWS, WORLD_RISKS)
+
+    val names = mapOf(PEOPLE to "People", NEWS to "News", WORLD_RISKS to "World risks")
+
+    /** The prompt a glean of each source attaches (web `SOURCE_OF_PROMPT_KEY`). */
+    val sourceOfPromptKey = mapOf(
+        "read" to PEOPLE, "read_thread" to PEOPLE, "read_news" to NEWS, "read_world_risks" to WORLD_RISKS,
+    )
+
+    /** The sources the Glean menus offer: the server's list, else People while Glean is on. */
+    fun sources(sent: List<GleanSourceRow>?, gleanEnabled: Boolean): List<GleanSourceRow> {
+        if (sent != null) return sent.filter { it.key in order }
+        return if (gleanEnabled) listOf(GleanSourceRow(PEOPLE)) else emptyList()
+    }
+
+    /** The source the Glean button gleans: the user's choice while offered, else the first. */
+    fun chosen(choice: String?, among: List<GleanSourceRow>): String? {
+        if (choice != null && among.any { it.key == choice }) return choice
+        return among.firstOrNull()?.key
+    }
+
+    /**
+     * The tag a glean's prompt entry wears in a card: "Glean", or with its
+     * source ("Glean: News"); People is "Glean: People" when the viewer has
+     * several sources. Null for any other prompt.
+     */
+    fun promptTag(promptKey: String, several: Boolean = false): String? {
+        val source = sourceOfPromptKey[promptKey] ?: return null
+        if (source == PEOPLE && !several) return "Glean"
+        return "Glean: ${names[source] ?: source}"
+    }
+}

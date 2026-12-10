@@ -1,0 +1,102 @@
+package org.loore.core.model
+
+import kotlinx.serialization.json.JsonObject
+import org.loore.core.json.bool
+import org.loore.core.json.instant
+import org.loore.core.json.string
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+/**
+ * `subscription` on the signed-in user (#438), sent only while payments are
+ * on. The app shows it and nothing else: no way to buy, no link, no mention
+ * of where to buy (port of `Subscription.swift`).
+ */
+data class SubscriptionState(
+    /** "standard", "supporter", "discounted"; null without a subscription. */
+    val level: String? = null,
+    /** "none", "trialing", "active", "past_due", "ended". */
+    val status: String = "none",
+    /** "set_by_hand", "active", "lapsed", "none"; null from an older server. */
+    val state: String? = null,
+    val currentPeriodEnd: Instant? = null,
+    val trialEnd: Instant? = null,
+    val cancelAtPeriodEnd: Boolean = false,
+    val planSetByHand: Boolean = false,
+    val aiReplies: Boolean = true,
+    val alphaTester: Boolean = false,
+    val freeMonthUpcoming: Boolean = false,
+    val freeMonthActive: Boolean = false,
+    val freeMonthStart: Instant? = null,
+    val freeMonthUntil: Instant? = null,
+) {
+    val levelName: String?
+        get() = when (level) {
+            "standard" -> "Standard"
+            "supporter" -> "Supporter"
+            "discounted" -> "Reduced"
+            else -> null
+        }
+
+    /** The Settings row: level, state and date, with nothing about buying. */
+    fun statusText(plan: String): String {
+        val live = status in setOf("trialing", "active", "past_due")
+        if (alphaTester && freeMonthUpcoming && !live) {
+            val from = freeMonthStart?.let(::day) ?: "—"
+            return "Free month from $from to ${freeMonthUntil?.let(::day) ?: "—"}."
+        }
+        if (planSetByHand && !live) {
+            return "Included with your plan (${capitalized(plan)})."
+        }
+        if (alphaTester && !live) {
+            if (freeMonthActive) return "Free month until ${freeMonthUntil?.let(::day) ?: "—"}."
+            return "Free month ended. Your writing, reading and export stay; AI replies, Voice mode and profile updates are paused."
+        }
+        val name = levelName ?: "Subscription"
+        val end = currentPeriodEnd?.let(::day)
+        val trial = (trialEnd ?: currentPeriodEnd)?.let(::day)
+        return when (status) {
+            "trialing" -> when {
+                alphaTester && cancelAtPeriodEnd -> "$name, cancelled. Free month until ${trial ?: "—"}."
+                alphaTester -> "$name. Free month until ${trial ?: "—"}."
+                cancelAtPeriodEnd -> "$name trial, cancelled. It ends on ${trial ?: "—"}."
+                else -> "$name trial until ${trial ?: "—"}."
+            }
+            "active" ->
+                if (cancelAtPeriodEnd) "$name, cancelled. It ends on ${end ?: "—"}." else "$name. Renews on ${end ?: "—"}."
+            "past_due" ->
+                "$name. The last payment didn't go through, so AI replies, Voice mode and profile updates are paused."
+            "ended" -> "Ended. Your writing, reading and export stay; AI replies, Voice mode and profile updates are paused."
+            else -> "No subscription."
+        }
+    }
+
+    companion object {
+        private val dayFormat = DateTimeFormatter.ofPattern("MMMM d, yyyy", Locale.US).withZone(ZoneOffset.UTC)
+
+        /** "November 5, 2026" in UTC. */
+        fun day(instant: Instant): String = dayFormat.format(instant)
+
+        /** Swift's `String.capitalized`: each word's first letter upper case, the rest lower. */
+        private fun capitalized(s: String): String =
+            s.split(" ").joinToString(" ") { w -> w.lowercase().replaceFirstChar { it.uppercaseChar() } }
+
+        fun from(o: JsonObject) = SubscriptionState(
+            level = o.string("level"),
+            status = o.string("status", "none"),
+            state = o.string("state"),
+            currentPeriodEnd = o.instant("current_period_end"),
+            trialEnd = o.instant("trial_end"),
+            cancelAtPeriodEnd = o.bool("cancel_at_period_end", false),
+            planSetByHand = o.bool("plan_set_by_hand", false),
+            aiReplies = o.bool("ai_replies", true),
+            alphaTester = o.bool("alpha_tester", false),
+            freeMonthUpcoming = o.bool("free_month_upcoming", false),
+            freeMonthActive = o.bool("free_month_active", false),
+            freeMonthStart = o.instant("free_month_start"),
+            freeMonthUntil = o.instant("free_month_until"),
+        )
+    }
+}

@@ -1,0 +1,105 @@
+package org.loore.app.state
+
+import android.content.Context
+import android.os.Build
+import android.webkit.CookieManager
+import android.webkit.WebStorage
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import org.loore.app.BuildConfig
+import org.loore.core.auth.AuthService
+import org.loore.core.auth.CookieVault
+import org.loore.core.auth.EncryptedFileStore
+import org.loore.core.net.ApiClient
+import org.loore.core.net.MemoryCookieJar
+import org.loore.core.state.AppEnvironment
+import org.loore.core.state.AppState
+import org.loore.core.state.ThemeManager
+import java.io.File
+
+/**
+ * The application-scoped objects (§2): preferences, the client with its
+ * in-memory cookie jar, the encrypted session store, and [AppState]. Made once
+ * per process, from the first launch's options.
+ */
+class AppContainer(context: Context, val options: LaunchOptions) {
+    private val appContext = context.applicationContext
+
+    /** The main-thread scope everything app-wide runs in. */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** Preference writes, one at a time in order. */
+    private val prefsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+
+    val prefs = DataStorePrefs.load(appContext, prefsScope)
+    val environment: AppEnvironment = LaunchOptions.resolveEnvironment(options, prefs)
+    val theme = ThemeManager(prefs, forced = options.theme)
+
+    val api = ApiClient(
+        environment = environment,
+        cookieJar = MemoryCookieJar(),
+        userAgent = ApiClient.userAgent(BuildConfig.VERSION_NAME, Build.VERSION.RELEASE),
+    )
+
+    /** The sign-in record: AES-256-GCM with a Keystore key, in noBackupFilesDir (§3.6). */
+    private val sessionStore = EncryptedFileStore(File(appContext.noBackupFilesDir, "auth"), KeystoreKeyProvider())
+
+    val auth = AuthService(api, CookieVault(sessionStore, environment))
+
+    val app = AppState(
+        api = api,
+        auth = auth,
+        prefs = prefs,
+        scope = scope,
+        clearPlatformSession = ::clearWebData,
+        debugSessionCookie = options.sessionCookie,
+    )
+
+    private val _session = MutableStateFlow(SessionModels(app))
+
+    /** The screens' models for the current sign-in session; new ones at every sign-out. */
+    val session: StateFlow<SessionModels> = _session.asStateFlow()
+
+    private var started = false
+
+    /** Restores the sign-in and loads the user, once per process. */
+    fun start() {
+        if (started) return
+        started = true
+        scope.launch {
+            app.session.drop(1).collect {
+                _session.value.close()
+                _session.value = SessionModels(app)
+            }
+        }
+        scope.launch { app.start() }
+        // Payments (#438): a subscription started or ended on the web shows
+        // when the app comes back, not only at the next launch.
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) {
+                scope.launch { app.refreshPayments() }
+            }
+        })
+    }
+
+    /**
+     * WebView cookies and storage are shared by every web view in the process
+     * and kept on disk: removed at sign-out (§3.5, §3.6).
+     */
+    private fun clearWebData() {
+        runCatching {
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+            WebStorage.getInstance().deleteAllData()
+        }
+    }
+}

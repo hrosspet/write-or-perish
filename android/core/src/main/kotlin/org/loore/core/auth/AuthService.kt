@@ -1,0 +1,157 @@
+package org.loore.core.auth
+
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.Cookie
+import org.loore.core.json.string
+import org.loore.core.net.ApiClient
+import org.loore.core.net.ApiError
+import org.loore.core.net.ApiPath
+import org.loore.core.net.ApiRequest
+import org.loore.core.state.AppEnvironment
+import java.time.Instant
+
+/** A sign-in step that failed, with the text to show. */
+class AuthFailure(override val message: String) : Exception(message)
+
+/** The pasted link came with an invite made for someone else (#439): the sign-in waits for the person's choice. */
+class InviteMismatch(val kind: String?) : Exception("invite mismatch") {
+    val text: String get() = MagicLink.inviteMismatchText(kind)
+}
+
+/**
+ * Sign-in, cookie persistence and sign-out (port of `AuthService.swift`).
+ * Auth is cookie-only: the Flask `session` and `remember_token` cookies live in
+ * the client's in-memory jar while the app runs and in the encrypted store
+ * ([CookieVault]) between launches.
+ */
+class AuthService(val api: ApiClient, val vault: CookieVault) {
+    val environment: AppEnvironment get() = api.environment
+
+    /** Keeps the stored copy current whenever the server sets new cookies. */
+    fun startObservingCookies() {
+        api.cookieJar.onChanged = { captureCookies() }
+    }
+
+    fun captureCookies() {
+        vault.capture(api.backendCookies())
+    }
+
+    /** Puts the stored cookies back into the jar. False when there is no valid sign-in. */
+    fun restoreStoredCookies(now: Instant = Instant.now()): Boolean {
+        val cookies = vault.cookiesToRestore(now)
+        cookies.forEach(api.cookieJar::set)
+        return cookies.isNotEmpty()
+    }
+
+    /** Whether the jar holds a sign-in cookie for the backend. */
+    val hasAuthCookies: Boolean
+        get() = api.backendCookies().any { it.name in CookieVault.AUTH_COOKIE_NAMES }
+
+    /** Debug `loore.sessionCookie`: a Flask `session` cookie signed in the backend container. */
+    fun injectSessionCookie(value: String) {
+        val cookie = StoredCookie(name = "session", value = value, domain = vault.host, isSecure = environment.usesHttps)
+            .toCookie(sessionOnly = true)
+        api.cookieJar.set(cookie)
+        vault.capture(listOf(cookie))
+    }
+
+    /** `POST /auth/magic-link/send`. Returns the server's message (200 for any valid address). */
+    suspend fun sendMagicLink(email: String): String {
+        val body = buildJsonObject { put("email", email.trim()) }
+        return try {
+            api.post(ApiPath.MAGIC_LINK_SEND, body) { it.string("message") ?: "" }
+        } catch (e: ApiError) {
+            if (e.isOffline) throw AuthFailure("Network error. Please try again.")
+            throw AuthFailure(e.userMessage("Something went wrong. Please try again."))
+        }
+    }
+
+    /**
+     * Verifies a pasted link or token: `GET /auth/magic-link/verify` with
+     * redirects off, then reads the 302's `Location`. On success the auth
+     * cookies are in the jar and the store; returns the link's landing path
+     * when it is not the default ([MagicLink.landingPath]).
+     */
+    suspend fun verifyMagicLink(pasted: String): String? {
+        val token = MagicLink.extractToken(pasted) ?: throw AuthFailure(MagicLink.NOT_A_LINK)
+        val request = ApiRequest(
+            "GET", ApiPath.MAGIC_LINK_VERIFY, listOf("token" to token),
+            accept = "text/html,application/json;q=0.9,*/*;q=0.8",
+        )
+        val response = try {
+            api.execute(request)
+        } catch (e: ApiError) {
+            if (e.isOffline) throw AuthFailure("Couldn't reach Loore. Check your connection and try again.")
+            throw AuthFailure(MagicLink.GENERIC_FAILURE)
+        }
+        val location = response.header("Location")
+        return when (val outcome = MagicLink.outcome(response.status, location)) {
+            MagicLink.VerifyOutcome.Success -> {
+                captureCookies()
+                if (!hasAuthCookies) {
+                    throw AuthFailure("Loore accepted the link but the sign-in cookie didn't arrive. Please try again.")
+                }
+                MagicLink.landingPath(location)
+            }
+            is MagicLink.VerifyOutcome.Failure -> {
+                var message = MagicLink.message(outcome.code)
+                val host = MagicLink.linkHost(pasted)
+                if (host != null && host != environment.host && host != environment.frontendHost) {
+                    message += " (This link is for $host; the app is using ${environment.displayName}.)"
+                }
+                throw AuthFailure(message)
+            }
+            // The held sign-in rides in the session cookie this 302 set; nothing was made.
+            is MagicLink.VerifyOutcome.InviteMismatch -> throw InviteMismatch(outcome.kind)
+        }
+    }
+
+    /** Continue without the invitation: the held sign-in finishes. Returns the landing path. */
+    suspend fun continueWithoutInvite(): String? {
+        val redirect = try {
+            api.post(ApiPath.INVITE_CHOICE_CONTINUE, JsonObject(emptyMap())) { it.string("redirect") }
+        } catch (e: ApiError) {
+            if (e.isOffline) throw AuthFailure("Couldn't reach Loore. Check your connection and try again.")
+            throw AuthFailure(e.userMessage("This sign-in has expired. Please sign in again."))
+        }
+        captureCookies()
+        if (!hasAuthCookies) {
+            throw AuthFailure("Loore accepted the link but the sign-in cookie didn't arrive. Please try again.")
+        }
+        return MagicLink.landingPath(redirect)
+    }
+
+    /** Sign in differently: the held sign-in is forgotten; nothing was made. */
+    suspend fun cancelInviteChoice() {
+        runCatching { api.send(ApiRequest.json("POST", ApiPath.INVITE_CHOICE_CANCEL, JsonObject(emptyMap()))) }
+    }
+
+    /** Copies the auth cookies a web sign-in collected into the jar (Sign in with X). */
+    fun adoptWebLoginCookies(cookies: List<Cookie>) {
+        val auth = CookieVault.authCookies(cookies, vault.host)
+        if (auth.isEmpty()) throw AuthFailure("Sign in with X did not finish. Please try again.")
+        auth.forEach(api.cookieJar::set)
+        vault.capture(auth)
+    }
+
+    /**
+     * `GET /auth/logout` with redirects off and a 10 s timeout, only when
+     * sign-in cookies exist; errors ignored. Then everything local is cleared.
+     */
+    suspend fun signOut() {
+        if (hasAuthCookies) {
+            runCatching {
+                api.send(ApiRequest("GET", ApiPath.LOGOUT, accept = "text/html,*/*", timeoutSeconds = 10))
+            }
+        }
+        clearLocalSession()
+    }
+
+    /** Forgets every credential on this device (the app also clears web view data). */
+    fun clearLocalSession() {
+        vault.clear()
+        api.cookieJar.clear()
+    }
+}

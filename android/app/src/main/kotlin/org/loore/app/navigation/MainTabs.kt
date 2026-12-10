@@ -1,0 +1,163 @@
+package org.loore.app.navigation
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import org.loore.app.designsystem.Loore
+import org.loore.app.designsystem.LooreGlyphs
+import org.loore.app.designsystem.LooreLogo
+import org.loore.app.designsystem.LooreType
+import org.loore.app.feature.log.LogScreen
+import org.loore.app.feature.more.MoreScreen
+import org.loore.app.state.SessionModels
+import org.loore.core.nav.AppRoute
+import org.loore.core.nav.AppTab
+import org.loore.core.state.AppState
+
+/**
+ * The tab shell (`MainTabView.swift`): Home, Artifacts, Log, Commons (with
+ * `share_v1_enabled`), More; one back stack per tab, kept while switching.
+ * No badges or counts. System Back pops the current tab, at another tab's
+ * root selects Home, at Home's root leaves the app (§3.1).
+ */
+@Composable
+fun MainTabs(app: AppState, models: SessionModels) {
+    val router = app.router
+    val c = Loore.colors
+    val selected by router.selectedTab.collectAsState()
+    val paths by router.paths.collectAsState()
+    val user by app.user.collectAsState()
+    val showsCommons = app.capabilities.showsCommons
+    val tabs = AppTab.entries.filter { it != AppTab.COMMONS || showsCommons }
+    val stateHolder = rememberSaveableStateHolder()
+
+    LaunchedEffect(showsCommons, user) {
+        if (!showsCommons && selected == AppTab.COMMONS) router.select(AppTab.REFLECT)
+    }
+    val stack = paths[selected].orEmpty()
+    BackHandler(enabled = stack.isNotEmpty() || selected != AppTab.REFLECT) { router.back() }
+
+    Scaffold(
+        containerColor = c.bgDeep,
+        bottomBar = {
+            NavigationBar(containerColor = c.bgSurface, tonalElevation = 0.dp) {
+                tabs.forEach { tab ->
+                    NavigationBarItem(
+                        selected = tab == selected,
+                        onClick = {
+                            // A second tap on the selected tab returns to its root.
+                            if (tab == selected) router.popToRoot(tab) else router.select(tab)
+                        },
+                        icon = { TabIcon(tab) },
+                        label = { Text(tab.title, style = LooreType.sans(11f, androidx.compose.ui.text.font.FontWeight.Normal)) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = c.accent,
+                            selectedTextColor = c.accent,
+                            unselectedIconColor = c.textMuted,
+                            unselectedTextColor = c.textMuted,
+                            indicatorColor = c.accentSubtle,
+                        ),
+                        modifier = Modifier.testTag("tab.${tab.name.lowercase()}"),
+                    )
+                }
+            }
+        },
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            val top = stack.lastOrNull()
+            // Each tab root and each pushed screen keeps its own saved state.
+            stateHolder.SaveableStateProvider("${selected.name}/${stack.size}") {
+                if (top == null) {
+                    TabRoot(selected, app, models)
+                } else {
+                    Column(Modifier.fillMaxSize().background(c.bgDeep)) {
+                        BackRow(onBack = { router.pop() })
+                        Box(Modifier.weight(1f)) { RouteScreen(top, app, models) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabIcon(tab: AppTab) {
+    val glyph: ImageVector? = when (tab) {
+        AppTab.REFLECT -> null
+        AppTab.ARTIFACTS -> LooreGlyphs.document
+        AppTab.LOG -> LooreGlyphs.book
+        AppTab.COMMONS -> LooreGlyphs.people
+        AppTab.MORE -> LooreGlyphs.more
+    }
+    if (glyph == null) {
+        // The Loore mark, tinted like the other icons.
+        LooreLogo(size = 24.dp, color = androidx.compose.material3.LocalContentColor.current)
+    } else {
+        Icon(glyph, contentDescription = null, modifier = Modifier.size(24.dp))
+    }
+}
+
+/** The back arrow above a pushed screen (system Back does the same). */
+@Composable
+private fun BackRow(onBack: () -> Unit) {
+    val c = Loore.colors
+    Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .size(48.dp)
+                .clickable(role = Role.Button, onClick = onBack)
+                .semantics { contentDescription = "Back" }
+                .testTag("nav.back"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(LooreGlyphs.back, contentDescription = null, tint = c.accent, modifier = Modifier.size(22.dp))
+        }
+    }
+}
+
+/** A tab's root screen. */
+@Composable
+private fun TabRoot(tab: AppTab, app: AppState, models: SessionModels) {
+    when (tab) {
+        AppTab.REFLECT -> PlaceholderScreen(AppRoute.Home, app.capabilities.showsCommons)
+        AppTab.ARTIFACTS -> PlaceholderScreen(AppRoute.Profile, app.capabilities.showsCommons)
+        AppTab.LOG -> LogScreen(app, models.log, onOpenNode = { app.open(AppRoute.Thread(it)) })
+        AppTab.COMMONS -> PlaceholderScreen(AppRoute.Commons, app.capabilities.showsCommons)
+        AppTab.MORE -> MoreScreen(app)
+    }
+}
+
+/** Maps a pushed route to its screen; routes without a native screen yet get the placeholder. */
+@Composable
+private fun RouteScreen(route: AppRoute, app: AppState, models: SessionModels) {
+    when (route) {
+        AppRoute.Log -> LogScreen(app, models.log, onOpenNode = { app.open(AppRoute.Thread(it)) })
+        else -> PlaceholderScreen(route, app.capabilities.showsCommons)
+    }
+}

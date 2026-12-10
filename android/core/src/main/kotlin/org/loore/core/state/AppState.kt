@@ -1,0 +1,388 @@
+package org.loore.core.state
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.loore.core.auth.AuthService
+import org.loore.core.json.int
+import org.loore.core.json.string
+import org.loore.core.nav.AppRoute
+import org.loore.core.nav.Router
+import org.loore.core.model.AccountDeletion
+import org.loore.core.model.CurrentUser
+import org.loore.core.model.DashboardResponse
+import org.loore.core.model.DeletedAccount
+import org.loore.core.model.UserCapabilities
+import org.loore.core.net.ApiClient
+import org.loore.core.net.ApiError
+import org.loore.core.net.ApiEvent
+import org.loore.core.net.ApiPath
+import org.loore.core.text.SpendCap
+import java.time.Instant
+import java.time.ZoneId
+
+/** Where the app is in its sign-in life (port of `AppState.Phase`). */
+sealed interface Phase {
+    /** Restoring cookies and loading the user. */
+    data object Launching : Phase
+    data object SignedOut : Phase
+    data object SignedIn : Phase
+    /** Cookies exist but the backend could not be reached (or answered 5xx). */
+    data class Unreachable(val message: String) : Phase
+    /** A sign-in reached an account in its deletion grace period (#269). */
+    data object RestoreOffer : Phase
+    /** The user's own deletion was just scheduled; [deleteOn] is the day. */
+    data class AccountDeleted(val deleteOn: Instant?) : Phase
+}
+
+/** The top-level screen for a phase and user (`RootView.content`). */
+enum class RootScreen { LAUNCH, SIGN_IN, UNREACHABLE, RESTORE_OFFER, ACCOUNT_DELETED, NO_SUBSCRIPTION, TABS, ACCOUNT_NOT_ACTIVE, WAITLIST }
+
+object Gates {
+    /**
+     * Signed in: (1) approved, not let in and no recording under way → No
+     * subscription; (2) approved → the tabs; (3) blocked → Account not active;
+     * (4) otherwise → Waitlist.
+     */
+    fun rootScreen(phase: Phase, user: CurrentUser?, recordingInProgress: Boolean = false): RootScreen = when (phase) {
+        Phase.Launching -> RootScreen.LAUNCH
+        Phase.SignedOut -> RootScreen.SIGN_IN
+        is Phase.Unreachable -> RootScreen.UNREACHABLE
+        Phase.RestoreOffer -> RootScreen.RESTORE_OFFER
+        is Phase.AccountDeleted -> RootScreen.ACCOUNT_DELETED
+        Phase.SignedIn -> when {
+            user != null && user.approved && user.notLetIn && !recordingInProgress -> RootScreen.NO_SUBSCRIPTION
+            user != null && user.approved -> RootScreen.TABS
+            user != null && user.accountBlocked -> RootScreen.ACCOUNT_NOT_ACTIVE
+            else -> RootScreen.WAITLIST
+        }
+    }
+
+    /** The Terms screen covers everything while terms are out of date, except for a blocked account. */
+    fun needsTerms(phase: Phase, user: CurrentUser?): Boolean =
+        phase == Phase.SignedIn && user != null && !user.termsUpToDate && !user.accountBlocked
+}
+
+/**
+ * The app's one shared state (port of `AppState.swift`): environment and
+ * clients, the signed-in user, the phase, spend cap and payments banners,
+ * toasts and cross-screen signals. Screens own their view models.
+ */
+class AppState(
+    val api: ApiClient,
+    val auth: AuthService,
+    private val prefs: DevicePrefs,
+    private val scope: CoroutineScope,
+    private val deviceZone: () -> String = { ZoneId.systemDefault().id },
+    /** Clears what the platform keeps outside the jar (web view cookies and storage). */
+    private val clearPlatformSession: () -> Unit = {},
+    /** Debug builds: a session cookie to use instead of the stored sign-in. */
+    private val debugSessionCookie: String? = null,
+) {
+    val environment get() = api.environment
+    val toasts = ToastCenter(scope)
+    val signals = AppSignals()
+
+    private val _phase = MutableStateFlow<Phase>(Phase.Launching)
+    val phase: StateFlow<Phase> = _phase.asStateFlow()
+
+    private val _user = MutableStateFlow<CurrentUser?>(null)
+    val user: StateFlow<CurrentUser?> = _user.asStateFlow()
+
+    /** Session flag: block cost actions up front. */
+    private val _spendCapped = MutableStateFlow(false)
+    val spendCapped: StateFlow<Boolean> = _spendCapped.asStateFlow()
+
+    /** The "LIMIT REACHED" banner text while it shows. */
+    val spendCapBannerMessage = MutableStateFlow<String?>(null)
+
+    /** Payments on and no AI replies on this account (#438). */
+    private val _subscriptionRequired = MutableStateFlow(false)
+    val subscriptionRequired: StateFlow<Boolean> = _subscriptionRequired.asStateFlow()
+
+    /** The "REPLIES PAUSED" banner text while it shows: the server's words, no link. */
+    val subscriptionBannerMessage = MutableStateFlow<String?>(null)
+
+    /** Where the pasted sign-in link pointed, opened once the user can see the app. */
+    @Volatile
+    var pendingLandingPath: String? = null
+        private set
+
+    /** Tabs, their stacks and the web page to show. */
+    val router = Router()
+
+    private var timezoneJob: Job? = null
+
+    init {
+        api.eventHandler = { event -> scope.launch { handle(event) } }
+    }
+
+    // Derived state
+
+    val capabilities: UserCapabilities
+        get() = _user.value?.let { UserCapabilities.of(it, prefs.bool(PrefKey.CRAFT_MODE) ?: false) } ?: UserCapabilities()
+
+    val isApproved: Boolean get() = _user.value?.approved == true
+    val needsTerms: Boolean get() = Gates.needsTerms(_phase.value, _user.value)
+
+    // Launch
+
+    /** Restores the sign-in and loads the user. Called once at launch. */
+    suspend fun start() {
+        auth.startObservingCookies()
+        if (debugSessionCookie != null) auth.injectSessionCookie(debugSessionCookie) else auth.restoreStoredCookies()
+        if (!auth.hasAuthCookies) {
+            DeviceChoices.signedOutAtLaunch(prefs)
+            _phase.value = Phase.SignedOut
+            return
+        }
+        loadUser()
+    }
+
+    /** `GET /api/dashboard/?profile=0`, the app's "who am I" call. */
+    suspend fun loadUser() {
+        try {
+            val dashboard = api.get(ApiPath.DASHBOARD, listOf("profile" to "0"), read = DashboardResponse::from)
+            didLoad(dashboard.user)
+        } catch (e: ApiError.Unauthorized) {
+            signOutLocally(e.deleted)
+        } catch (e: ApiError) {
+            if (_phase.value != Phase.SignedIn) {
+                _phase.value = Phase.Unreachable(
+                    if (e.isOffline) "Couldn't reach Loore. Check your connection."
+                    else "Loore didn't answer as expected. Please try again in a moment.",
+                )
+            }
+        }
+    }
+
+    /** Applies a fresh user and runs the once-per-launch steps. */
+    fun didLoad(newUser: CurrentUser) {
+        // Before any form reads them: remembered choices stay with their account.
+        DeviceChoices.signedIn(newUser.id, prefs)
+        _user.value = newUser
+        _phase.value = Phase.SignedIn
+        // Waiting for approval, the account cannot open the page its link pointed to (#704).
+        if (!newUser.approved) pendingLandingPath = null
+        newUser.craftMode?.let { prefs.setBool(PrefKey.CRAFT_MODE, it) }
+        if (newUser.spendBlocked) _spendCapped.value = true
+        SpendCap.liftsWithPayment = newUser.spendBlocked && newUser.spendCapLiftsWithPayment
+        applyPayments(newUser)
+        syncTimezoneIfNeeded()
+        openLandingIfReady()
+    }
+
+    /** Replaces the user after `PUT /api/dashboard/user`. */
+    fun replaceUser(newUser: CurrentUser) {
+        _user.value = newUser
+        newUser.craftMode?.let { prefs.setBool(PrefKey.CRAFT_MODE, it) }
+        applyPayments(newUser)
+    }
+
+    private fun applyPayments(newUser: CurrentUser) {
+        ApiError.paymentsEnabled = newUser.paymentsEnabled
+        _subscriptionRequired.value = newUser.aiRepliesPaused
+        if (newUser.paymentFailed && subscriptionBannerMessage.value == null) {
+            subscriptionBannerMessage.value = PAYMENT_FAILED_MESSAGE
+        }
+    }
+
+    /** Payments on: read the user again when the app returns to the foreground. */
+    suspend fun refreshPayments() {
+        if (_phase.value != Phase.SignedIn || _user.value?.paymentsEnabled != true) return
+        val dashboard = try {
+            api.get(ApiPath.DASHBOARD, listOf("profile" to "0"), read = DashboardResponse::from)
+        } catch (e: ApiError) {
+            return
+        }
+        replaceUser(dashboard.user)
+        if (!dashboard.user.aiRepliesPaused) subscriptionBannerMessage.value = null
+    }
+
+    /** `PATCH /api/dashboard/timezone` when the device zone differs (approved users only). */
+    private fun syncTimezoneIfNeeded() {
+        val user = _user.value ?: return
+        if (!user.approved) return
+        val zone = deviceZone()
+        if (zone == user.timezone || timezoneJob?.isActive == true) return
+        timezoneJob = scope.launch {
+            try {
+                val answer = api.patch(ApiPath.TIMEZONE, buildJsonObject { put("timezone", zone) }) {
+                    it.string("timezone")
+                }
+                if (answer != null) _user.value = _user.value?.copy(timezone = answer)
+            } catch (_: ApiError) {
+                // Non-fatal.
+            }
+        }
+    }
+
+    private fun openLandingIfReady() {
+        val user = _user.value ?: return
+        if (!user.approved || !user.termsUpToDate) return
+        val path = pendingLandingPath ?: return
+        pendingLandingPath = null
+        AppRoute.parse(path, environment)?.let(::open)
+    }
+
+    // Navigation
+
+    fun open(route: AppRoute) {
+        if (route is AppRoute.WebPage && _phase.value == Phase.SignedIn && isApproved) {
+            val permalink = AppRoute.permalink(route.path)
+            if (permalink != null) {
+                openPermalink(permalink.first, permalink.second, route.path)
+                return
+            }
+        }
+        router.open(route, environment, capabilities.showsCommons)
+    }
+
+    /**
+     * `/@username/slug`: a signed-in member gets the thread of the resolved
+     * node; anything that does not resolve opens the public page instead.
+     */
+    private fun openPermalink(username: String, slug: String, path: String) {
+        scope.launch {
+            val nodeId = try {
+                api.get(ApiPath.commonsPermalink(username, slug)) { it.int("node_id") }
+            } catch (_: ApiError) {
+                null
+            }
+            val route: AppRoute = nodeId?.let { AppRoute.Thread(it) } ?: AppRoute.WebPage(path)
+            router.open(route, environment, capabilities.showsCommons)
+        }
+    }
+
+    /** A tapped link: false for links the caller should leave to the system. */
+    fun openLink(link: String): Boolean {
+        val route = AppRoute.parse(link, environment) ?: return false
+        open(route)
+        return true
+    }
+
+    // Terms
+
+    /** `POST /api/terms/accept`; then the terms are current. */
+    suspend fun acceptTerms() {
+        api.post(ApiPath.TERMS_ACCEPT) { it }
+        _user.value = _user.value?.copy(termsUpToDate = true)
+        openLandingIfReady()
+    }
+
+    // Sign-in and sign-out
+
+    /**
+     * After a successful link verify (or web sign-in). [landing] is the link's
+     * page; `/account-restore` is not a sign-in: the restore question shows.
+     */
+    suspend fun signInCompleted(landing: String? = null) {
+        if (AccountDeletion.isRestoreLanding(landing)) {
+            pendingLandingPath = null
+            _phase.value = Phase.RestoreOffer
+            return
+        }
+        pendingLandingPath = landing
+        _phase.value = Phase.Launching
+        loadUser()
+    }
+
+    /** Logout: `GET /auth/logout`, then forget everything local. */
+    suspend fun signOut() {
+        auth.signOut()
+        clearPlatformSession()
+        resetSessionState()
+    }
+
+    /** Forget everything local without calling the server (a 401, or leaving the restore question). */
+    suspend fun signOutLocally(deleted: DeletedAccount? = null) {
+        auth.clearLocalSession()
+        clearPlatformSession()
+        resetSessionState()
+    }
+
+    /** Leaves the restore question or the "deleted" page for the sign-in screen. */
+    suspend fun leaveAccountDeletionScreen() {
+        if (_phase.value is Phase.AccountDeleted) {
+            _phase.value = Phase.SignedOut
+            return
+        }
+        signOutLocally()
+    }
+
+    /**
+     * Raised at every sign-out: screens keep their state in view models keyed
+     * by it, so the next sign-in (perhaps another account) starts fresh.
+     */
+    private val _session = MutableStateFlow(0)
+    val session: StateFlow<Int> = _session.asStateFlow()
+
+    private fun resetSessionState(newPhase: Phase = Phase.SignedOut) {
+        _session.value += 1
+        _user.value = null
+        _phase.value = newPhase
+        _spendCapped.value = false
+        spendCapBannerMessage.value = null
+        _subscriptionRequired.value = false
+        subscriptionBannerMessage.value = null
+        ApiError.paymentsEnabled = false
+        SpendCap.liftsWithPayment = false
+        pendingLandingPath = null
+        timezoneJob?.cancel()
+        router.reset()
+        toasts.clear()
+        onSessionReset?.invoke()
+    }
+
+    /** Screens and stores that hold per-account data (navigation, caches) reset here. */
+    @Volatile
+    var onSessionReset: (() -> Unit)? = null
+
+    // API events
+
+    suspend fun handle(event: ApiEvent) {
+        when (event) {
+            is ApiEvent.Unauthorized -> {
+                if (_phase.value == Phase.SignedIn) signOutLocally(event.deleted)
+            }
+            is ApiEvent.SpendCapped -> {
+                _spendCapped.value = true
+                spendCapBannerMessage.value = event.message
+            }
+            is ApiEvent.SubscriptionRequired -> {
+                notifySubscriptionRequired(event.message)
+                refreshPayments()
+            }
+            ApiEvent.NotLetIn -> refreshPayments()
+            ApiEvent.NotApproved -> loadUser()
+        }
+    }
+
+    /** Marks the session as capped and shows the banner, for cost actions refused before they start. */
+    fun notifySpendBlocked(liftsWithPayment: Boolean? = null) {
+        _spendCapped.value = true
+        liftsWithPayment?.let { SpendCap.liftsWithPayment = it }
+        if (spendCapBannerMessage.value == null) spendCapBannerMessage.value = ApiError.spendCapFallbackMessage
+    }
+
+    /** Payments on, no AI replies: the flag and the banner with the server's message. */
+    fun notifySubscriptionRequired(message: String? = null) {
+        _subscriptionRequired.value = true
+        subscriptionBannerMessage.value = message ?: subscriptionBannerMessage.value ?: ApiError.DEFAULT_SUBSCRIPTION_MESSAGE
+    }
+
+    /** Debug builds: unit tests sign in a user without a server. */
+    fun useForTesting(user: CurrentUser?) {
+        _user.value = user
+        _phase.value = if (user == null) Phase.SignedOut else Phase.SignedIn
+    }
+
+    companion object {
+        const val PAYMENT_FAILED_MESSAGE = "Your last payment didn't go through, so Loore doesn't reply for now."
+    }
+}
