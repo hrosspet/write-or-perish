@@ -96,6 +96,15 @@ fun MainTabs(container: AppContainer, models: SessionModels) {
             }
         },
     ) { padding ->
+        // Markdown's links to nodes show their titles, and Loore's images load, for this session.
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val markdownEnv = androidx.compose.runtime.remember(models) {
+            org.loore.app.markdown.MarkdownEnvironment(
+                app.environment, models.nodeTitles,
+                org.loore.app.markdown.looreImageLoader(context, app.api.clientFor(org.loore.core.net.ApiRequest("GET", "/media"))),
+            )
+        }
+        androidx.compose.runtime.CompositionLocalProvider(org.loore.app.markdown.LocalMarkdownEnvironment provides markdownEnv) {
         Box(Modifier.fillMaxSize().padding(padding)) {
             val top = stack.lastOrNull()
             // Each tab root and each pushed screen keeps its own saved state.
@@ -110,6 +119,7 @@ fun MainTabs(container: AppContainer, models: SessionModels) {
                 }
             }
             NodeOpeningSpinner(models, Modifier.align(Alignment.Center))
+        }
         }
     }
     LaunchedEffect(paths) { models.prune(paths) }

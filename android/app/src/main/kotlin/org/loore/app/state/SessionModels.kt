@@ -54,6 +54,19 @@ class SessionModels(val app: AppState) {
     /** LLM Response requests on their way, by node: a page opened again does not send a second one. */
     val llmInFlight = org.loore.core.feature.LLMRequestsInFlight()
 
+    /**
+     * Titles of nodes that bare links point at, kept for the session. Its own
+     * scope on `Dispatchers.Main` (not `immediate`), so the asks of one frame
+     * share one request.
+     */
+    private val titleScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    val nodeTitles = org.loore.core.markdown.NodeTitleStore(titleScope) { ids ->
+        app.api.get(
+            org.loore.core.net.ApiPath.NODE_TITLES, listOf("ids" to ids.joinToString(",")),
+            read = org.loore.core.markdown.NodeTitle::titles,
+        )
+    }
+
     /** The artifact list behind the workspace's bubbles, kept for the session. */
     val artifacts = org.loore.core.feature.ArtifactsStore(app.api)
 
@@ -98,5 +111,6 @@ class SessionModels(val app: AppState) {
     fun close() {
         prefetch.reset()
         scope.cancel()
+        titleScope.cancel()
     }
 }

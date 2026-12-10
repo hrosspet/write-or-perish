@@ -76,7 +76,19 @@ object MarkdownModel {
 
     private val htmlComment = Regex("^\\s*<!--.*?-->\\s*$", RegexOption.DOT_MATCHES_ALL)
 
-    fun parse(markdown: String): List<MdBlock> = blocks(parser.parse(markdown), 0)
+    /** Parsed documents, the last 256 (the iPhone's render-tree cache): lists re-render the same texts. */
+    private val cache = object : LinkedHashMap<String, List<MdBlock>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MdBlock>>?) = size > CACHE_SIZE
+    }
+    private const val CACHE_SIZE = 256
+
+    /** The clipper's linked images repaired first ([MarkdownLinkedImages]). */
+    fun parse(markdown: String): List<MdBlock> {
+        synchronized(cache) { cache[markdown] }?.let { return it }
+        val blocks = blocks(parser.parse(MarkdownLinkedImages.normalize(markdown)), 0)
+        synchronized(cache) { cache[markdown] = blocks }
+        return blocks
+    }
 
     private fun children(node: Node): List<Node> {
         val out = mutableListOf<Node>()

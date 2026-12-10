@@ -19,7 +19,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -47,6 +52,8 @@ import org.loore.core.markdown.MarkdownModel
 import androidx.compose.foundation.clickable
 import org.loore.core.markdown.MdBlock
 import org.loore.core.markdown.MdInline
+import org.loore.core.markdown.NodeLinks
+import org.loore.core.markdown.NodeTitleRecord
 
 /**
  * How a markdown body looks where it is used (`MarkdownStyle`): the focal
@@ -115,7 +122,7 @@ private fun Block(block: MdBlock, style: MarkdownStyle, onLink: (String) -> Unit
     val em = style.fontSize
     val margin = if (tightListItem) 0f else style.paragraphMargin * em
     when (block) {
-        is MdBlock.Paragraph -> InlineText(
+        is MdBlock.Paragraph -> ParagraphBlock(
             block.inlines, style, onLink, softBreakAsSpace = tightListItem || style.flowText,
             modifier = Modifier.padding(top = if (first) 0.dp else margin.dp, bottom = if (last) 0.dp else margin.dp),
         )
@@ -167,17 +174,7 @@ private fun Block(block: MdBlock, style: MarkdownStyle, onLink: (String) -> Unit
                 }
             }
         }
-        is MdBlock.CodeBlock -> Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(vertical = (0.75f * em).dp)
-                .background(c.bgDeep, RoundedCornerShape(LooreRadius.small))
-                .border(1.dp, c.border, RoundedCornerShape(LooreRadius.small))
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = (0.9f * em).dp, vertical = (0.675f * em).dp),
-        ) {
-            Text(block.code, style = TextStyle(fontFamily = LooreFonts.mono, fontSize = (0.9f * em).sp, color = c.textPrimary))
-        }
+        is MdBlock.CodeBlock -> CodeBlockView(block.code, em)
         MdBlock.Rule -> Box(Modifier.padding(vertical = 20.dp).fillMaxWidth().height(1.dp).background(c.border))
         is MdBlock.Table -> Box(Modifier.padding(vertical = 8.dp).horizontalScroll(rememberScrollState())) {
             Column(Modifier.border(1.dp, c.border)) {
@@ -203,6 +200,99 @@ private fun Block(block: MdBlock, style: MarkdownStyle, onLink: (String) -> Unit
     }
 }
 
+/** A code block with its Copy button ("Copied" for a moment after). */
+@Composable
+private fun CodeBlockView(code: String, em: Float) {
+    val c = Loore.colors
+    val copy = org.loore.app.feature.write.rememberCopier()
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            kotlinx.coroutines.delay(1_500)
+            copied = false
+        }
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = (0.75f * em).dp)
+            .background(c.bgDeep, RoundedCornerShape(LooreRadius.small))
+            .border(1.dp, c.border, RoundedCornerShape(LooreRadius.small)),
+    ) {
+        Box(
+            Modifier.horizontalScroll(rememberScrollState())
+                .padding(start = (0.9f * em).dp, end = 56.dp, top = (0.675f * em).dp, bottom = (0.675f * em).dp),
+        ) {
+            Text(code, style = TextStyle(fontFamily = LooreFonts.mono, fontSize = (0.9f * em).sp, color = c.textPrimary))
+        }
+        Text(
+            if (copied) "Copied" else "Copy",
+            style = LooreType.sans(11.5f),
+            color = c.textMuted,
+            modifier = Modifier.align(Alignment.TopEnd)
+                .clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                    copy(code)
+                    copied = true
+                }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+    }
+}
+
+/** A paragraph; its images are rows of their own between the text runs (the iPhone's paragraph view). */
+@Composable
+private fun ParagraphBlock(inlines: List<MdInline>, style: MarkdownStyle, onLink: (String) -> Unit, softBreakAsSpace: Boolean, modifier: Modifier) {
+    if (inlines.none { it is MdInline.Image }) {
+        InlineText(inlines, style, onLink, softBreakAsSpace, modifier)
+        return
+    }
+    val pieces = remember(inlines) {
+        val out = mutableListOf<Any>()
+        var run = mutableListOf<MdInline>()
+        for (i in inlines) {
+            if (i is MdInline.Image) {
+                if (run.isNotEmpty()) out += run
+                run = mutableListOf()
+                out += i
+            } else {
+                run += i
+            }
+        }
+        if (run.isNotEmpty()) out += run
+        out
+    }
+    Column(modifier.fillMaxWidth()) {
+        for (piece in pieces) {
+            if (piece is MdInline.Image) {
+                MarkdownImage(piece.source, piece.alt)
+            } else {
+                @Suppress("UNCHECKED_CAST")
+                val text = piece as List<MdInline>
+                if (MarkdownModel.plainText(text).isNotBlank()) InlineText(text, style, onLink, softBreakAsSpace)
+            }
+        }
+    }
+}
+
+/** The ids of nodes that bare links in [inlines] point at: they show the node's title. */
+private fun bareNodeIds(inlines: List<MdInline>, origin: String?): List<Int> {
+    val out = mutableListOf<Int>()
+    fun walk(list: List<MdInline>) {
+        for (i in list) when (i) {
+            is MdInline.Link -> {
+                val id = NodeLinks.nodeId(i.destination, origin)
+                if (id != null && NodeLinks.isBare(MarkdownModel.plainText(i.children), i.destination)) out += id
+            }
+            is MdInline.Emphasis -> walk(i.children)
+            is MdInline.Strong -> walk(i.children)
+            is MdInline.Strike -> walk(i.children)
+            else -> Unit
+        }
+    }
+    walk(inlines)
+    return out.distinct()
+}
+
 private fun baseStyle(style: MarkdownStyle, c: LooreColors) = TextStyle(
     fontFamily = LooreFonts.sans,
     fontSize = style.fontSize.sp,
@@ -222,7 +312,19 @@ private fun InlineText(
     bold: Boolean = false,
 ) {
     val c = Loore.colors
-    val text = remember(inlines, softBreakAsSpace, c) { annotate(inlines, softBreakAsSpace, c, onLink) }
+    val env = LocalMarkdownEnvironment.current
+    val origin = env?.environment?.frontendOrigin
+    val ids = remember(inlines, origin) { bareNodeIds(inlines, origin) }
+    val store = env?.titles
+    // Bare links to nodes show the node's title once it is in (one request for a frame's asks).
+    val titles = if (store != null && ids.isNotEmpty()) {
+        LaunchedEffect(store, ids) { ids.forEach(store::request) }
+        val all by store.records.collectAsState()
+        ids.mapNotNull { id -> all[id]?.let { id to it } }.toMap()
+    } else {
+        emptyMap()
+    }
+    val text = remember(inlines, softBreakAsSpace, c, titles) { annotate(inlines, softBreakAsSpace, c, onLink, titles = titles, origin = origin) }
     val textStyle = (base ?: baseStyle(style, c)).let { if (bold) it.copy(fontWeight = FontWeight.SemiBold) else it }
     Text(text, style = textStyle, modifier = modifier.fillMaxWidth())
 }
@@ -234,6 +336,8 @@ fun annotate(
     c: LooreColors,
     onLink: (String) -> Unit,
     strong: SpanStyle = SpanStyle(fontWeight = FontWeight.SemiBold),
+    titles: Map<Int, NodeTitleRecord> = emptyMap(),
+    origin: String? = null,
 ): AnnotatedString =
     buildAnnotatedString {
         val linkStyles = TextLinkStyles(SpanStyle(color = c.accent, textDecoration = TextDecoration.Underline))
@@ -244,9 +348,21 @@ fun annotate(
                 is MdInline.Strong -> withStyle(strong) { walk(i.children) }
                 is MdInline.Strike -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { walk(i.children) }
                 is MdInline.Code -> withStyle(SpanStyle(fontFamily = LooreFonts.mono, fontSize = 0.9.em, background = c.bgDeep)) { append(i.text) }
-                is MdInline.Link -> withLink(LinkAnnotation.Clickable(i.destination, linkStyles) { onLink(i.destination) }) { walk(i.children) }
-                // Images other than Loore's own come with the full renderer; the alt text stands in.
-                // Images do not load in this build: the iPhone's placeholder, which opens the image through the router.
+                is MdInline.Link -> {
+                    val nodeId = if (titles.isEmpty()) null else NodeLinks.nodeId(i.destination, origin)
+                    val record = nodeId?.takeIf { NodeLinks.isBare(MarkdownModel.plainText(i.children), i.destination) }?.let { titles[it] }
+                    val muted = SpanStyle(color = c.textMuted, fontStyle = FontStyle.Italic)
+                    when (record) {
+                        is NodeTitleRecord.Title ->
+                            withLink(LinkAnnotation.Clickable(i.destination, linkStyles) { onLink(i.destination) }) { append(record.text) }
+                        // Muted italic, not tappable: the node cannot be opened.
+                        NodeTitleRecord.Deleted -> withStyle(muted) { append("[Node deleted]") }
+                        NodeTitleRecord.Inaccessible -> withStyle(muted) { append("[Node inaccessible]") }
+                        else -> withLink(LinkAnnotation.Clickable(i.destination, linkStyles) { onLink(i.destination) }) { walk(i.children) }
+                    }
+                }
+                // An image inside a link or a table cell: its placeholder text, opening through the router.
+                // Images in a paragraph are rows of their own (ParagraphBlock).
                 is MdInline.Image -> {
                     val host = org.loore.core.net.LooseUrl.parse(i.source).host ?: "Loore"
                     withLink(LinkAnnotation.Clickable(i.source, linkStyles) { onLink(i.source) }) {
