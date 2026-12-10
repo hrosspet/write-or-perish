@@ -20,7 +20,7 @@ from backend.tests.test_free_period_gate import (  # noqa: F401 (fixture)
 )
 from backend.extensions import db as _db
 from backend.models import (
-    CohortInvitation, Draft, Node, NodeTranscriptChunk, User,
+    APICostLog, CohortInvitation, Draft, Node, NodeTranscriptChunk, User,
 )
 
 
@@ -104,20 +104,34 @@ def test_entries_cannot_be_edited_deleted_or_published(real_app):
 
 
 def _session(user, parent_id, sid, status="recording", chunks=0,
-             seconds=15.0):
+             seconds=15.0, chunk_status="completed", heartbeat=False):
+    """A recording session; its chunks *chunk_status* ("completed", as
+    transcribed; "stored", waiting for their transcript)."""
     draft = Draft(user_id=user.id, session_id=sid, parent_id=parent_id,
                   label="Voice", streaming_status=status, ai_usage="chat",
-                  streaming_mime_type="audio/webm")
+                  streaming_mime_type="audio/webm",
+                  streaming_heartbeat_at=datetime.utcnow() if heartbeat
+                  else None)
     draft.set_content("")
     _db.session.add(draft)
     for i in range(chunks):
-        chunk = NodeTranscriptChunk(session_id=sid, chunk_index=i,
-                                    status="completed", audio_seconds=seconds,
-                                    completed_at=datetime.utcnow())
+        chunk = NodeTranscriptChunk(
+            session_id=sid, chunk_index=i, status=chunk_status,
+            audio_seconds=seconds if chunk_status == "completed" else None,
+            completed_at=datetime.utcnow())
         chunk.set_text("words")
         _db.session.add(chunk)
     _db.session.commit()
     return draft
+
+
+def _transcribed(user, seconds):
+    """A transcription's cost row, as the transcription task writes it."""
+    _db.session.add(APICostLog(
+        user_id=user.id, model_id="gpt-4o-transcribe",
+        request_type="transcription", audio_duration_seconds=seconds,
+        cost_microdollars=1))
+    _db.session.commit()
 
 
 def test_a_recordings_calls_name_the_thread_it_was_started_in(real_app):
@@ -128,11 +142,17 @@ def test_a_recordings_calls_name_the_thread_it_was_started_in(real_app):
     assert _refused(_gate(real_app, mara, "POST", path,
                           json={"total_chunks": 1, "label": "Voice",
                                 "parent_id": 1}))
-    assert _gate(real_app, mara, "POST", path,
-                 json={"total_chunks": 1, "label": "Voice"}) is None
+    # A Voice turn names its thread: one naming none would be saved as a
+    # new Voice thread.
+    assert _refused(_gate(real_app, mara, "POST", path,
+                          json={"total_chunks": 1, "label": "Voice"}))
     assert _gate(real_app, mara, "POST", path,
                  json={"total_chunks": 1, "label": "Voice",
                        "parent_id": opening.id}) is None
+    # A dictation names none (its entry is saved under the session's
+    # parent).
+    assert _gate(real_app, mara, "POST", path,
+                 json={"total_chunks": 1}) is None
     # A Voice turn names the reflection: a recording of it, sent without
     # a thread, would make a new one.
     assert _refused(_gate(real_app, mara, "POST", "/api/voice/",
@@ -150,6 +170,30 @@ def test_a_recordings_calls_name_the_thread_it_was_started_in(real_app):
                  json={"parent_id": opening.id, "content": "x"}) is None
 
 
+def test_new_entries_stay_private_before_the_start(real_app):
+    mara, root, opening = _held()
+    sid = "p" * 16
+    _session(mara, opening.id, sid, status="completed")
+    for level in ("public", "circles"):
+        assert _refused(_gate(real_app, mara, "POST", "/api/nodes/", json={
+            "parent_id": opening.id, "content": "x",
+            "privacy_level": level}))
+        assert _refused(_gate(
+            real_app, mara, "POST",
+            f"/api/drafts/streaming/{sid}/save-as-node",
+            json={"content": "x", "privacy_level": level}))
+        assert _refused(_gate(real_app, mara, "POST",
+                              "/api/drafts/streaming/init",
+                              json={"parent_id": opening.id,
+                                    "privacy_level": level}))
+    assert _gate(real_app, mara, "POST", "/api/nodes/", json={
+        "parent_id": opening.id, "content": "x",
+        "privacy_level": "private"}) is None
+    assert _gate(real_app, mara, "POST",
+                 f"/api/drafts/streaming/{sid}/save-as-node",
+                 json={"content": "x", "privacy_level": "private"}) is None
+
+
 def test_speech_is_made_once_a_node_before_the_start(real_app):
     mara, root, opening = _held()
     path = f"/api/nodes/{opening.id}/tts"
@@ -158,22 +202,42 @@ def test_speech_is_made_once_a_node_before_the_start(real_app):
     opening.tts_task_status = "processing"
     _db.session.commit()
     assert _gate(real_app, mara, "POST", path) is None
+    # A run that failed may be asked for again (a run makes only the
+    # parts not made yet).
     opening.tts_task_status = "failed"
     _db.session.commit()
-    assert _refused(_gate(real_app, mara, "POST", path))
+    assert _gate(real_app, mara, "POST", path) is None
     opening.audio_tts_url = "/media/user/1/node/1/tts.mp3"
     opening.tts_task_status = "completed"
     _db.session.commit()
     assert _gate(real_app, mara, "POST", path) is None
+    # A finished run is never made again, and its refusal is not the
+    # dialog's.
+    opening.audio_tts_url = None
+    _db.session.commit()
+    body = _gate(real_app, mara, "POST", path)
+    assert body["code"] == "speech_made"
+    assert body.get("error") != "free_period_not_started"
 
 
-def test_recorded_time_one_recording_and_its_audio(real_app):
+def test_recorded_time_from_records_the_person_cannot_remove(real_app):
     from backend.utils import free_period
     mara, root, opening = _held()
     real_app.config["FIRST_REFLECTION_AUDIO_MINUTES"] = 1
-    # A recording under way counts, from its chunks (15 s at least each).
-    _session(mara, opening.id, "a" * 16, chunks=2, seconds=5.0)
+    # A recording under way: its chunks waiting for their transcript count
+    # 15 s each, as the recording limits count them.
+    _session(mara, opening.id, "a" * 16, chunks=2, chunk_status="stored")
     assert free_period.reflection_usage(mara).audio_seconds == 30.0
+    # A batch as the transcription leaves it: its measured length on its
+    # first chunk, none on the rest, and one cost row of that length.
+    _session(mara, opening.id, "b" * 16, status="completed", chunks=20,
+             seconds=None)
+    first = NodeTranscriptChunk.query.filter_by(
+        session_id="b" * 16, chunk_index=0).one()
+    first.audio_seconds = 20.0
+    _db.session.commit()
+    _transcribed(mara, 20.0)
+    assert free_period.reflection_usage(mara).audio_seconds == 50.0
     # One recording at a time.
     r = _client(real_app, mara).post("/api/drafts/streaming/init", json={
         "parent_id": opening.id, "label": "Voice"})
@@ -183,16 +247,37 @@ def test_recorded_time_one_recording_and_its_audio(real_app):
     # recording past its bound is: the apps stop it and keep what came.
     chunk = f"/api/drafts/streaming/{'a' * 16}/audio-chunk"
     assert _gate(real_app, mara, "POST", chunk) is None
-    _session(mara, opening.id, "b" * 16, status="completed", chunks=2,
-             seconds=20.0)
+    _transcribed(mara, 15.0)
     assert free_period.reflection_usage(mara).reached
     body = _gate(real_app, mara, "POST", chunk)
     assert body["code"] == "recording_too_large"
     assert body["reason"] == "first_reflection_limit"
+    # What the person may remove changes nothing: the transcribed time
+    # stays counted (its cost rows).
+    for sid in ("a" * 16, "b" * 16):
+        r = _client(real_app, mara).delete(
+            f"/api/drafts/streaming/{sid}/discard")
+        assert r.status_code in (200, 404), r.get_json()
+    _client(real_app, mara).delete(f"/api/drafts/?parent_id={opening.id}")
+    _db.session.expire_all()
+    mara = _db.session.get(User, mara.id)
+    assert free_period.reflection_usage(mara).audio_seconds >= 35.0
+    _transcribed(mara, 30.0)
+    assert free_period.reflection_usage(mara).reached
     # And no new recording or write starts.
     assert _refused(_gate(real_app, mara, "POST", "/api/drafts/streaming/init",
                           json={"parent_id": opening.id}),
                     "first_reflection_limit")
+
+
+def test_a_recording_just_started_counts_as_open(real_app):
+    mara, root, opening = _held()
+    # Started a moment ago, no audio yet, its tab still recording.
+    _session(mara, opening.id, "e" * 16, heartbeat=True)
+    r = _client(real_app, mara).post("/api/drafts/streaming/init", json={
+        "parent_id": opening.id, "label": "Voice"})
+    assert r.status_code == 429, r.get_json()
+    assert r.get_json()["code"] == "too_many_recordings"
 
 
 def test_interrupted_recordings_offered_are_the_reflections(real_app):

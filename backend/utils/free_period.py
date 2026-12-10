@@ -72,7 +72,7 @@ LIMIT_MESSAGE = ("Your first reflection has reached its length before the "
 # INTRODUCED HEURISTIC: the in-app line that the period ends, shown from
 # this many days before its end (web).
 ENDING_NOTICE_DAYS = 3
-# INTRODUCED HEURISTIC: a reply of Loore's said the prepared question when
+# INTRODUCED HEURISTIC: the first message said the prepared question when
 # its words, lower-cased and without punctuation, hold the question's, or
 # are this close to them as a whole (difflib's ratio): the prompt asks for
 # the question word for word and nothing else.
@@ -496,30 +496,31 @@ def _rows_of(user, refl):
     return _thread_rows(_reflection_roots(user, refl.root_id))
 
 
-def _question_reply(refl, replies):
-    """The reply of Loore's that said the prepared question (kept on the
-    record once found), or None. Reads the replies' text, in the person's
-    own requests only, until one matches."""
+def _opening_said_question(refl, rows):
+    """Whether the thread's first message itself asked the prepared
+    question (rows from before the "ask first" rule): then the person's
+    turns count from their first write. Reads the first message's text,
+    once: kept on the record once found."""
     record = refl.record
+    openings = sorted(
+        (r for r in rows if r.parent_id == refl.root_id
+         and r.node_type == "llm" and r.llm_task_status == "completed"),
+        key=lambda r: r.id)
+    if not openings:
+        return False
+    opening = openings[0]
     known = getattr(record, "reflection_question_node_id", None)
-    by_id = {r.id: r for r in replies}
-    if known and known in by_id:
-        return by_id[known]
+    if known:
+        return known == opening.id
     question = refl.question
-    if not question:
-        return None
-    for row in sorted(replies, key=lambda r: (r.created_at or datetime.min,
-                                              r.id)):
-        if row.llm_task_status != "completed":
-            continue
-        node = db.session.get(Node, row.id)
-        if node is not None and says_question(node.get_content(), question):
-            if record is not None and hasattr(
-                    record, "reflection_question_node_id"):
-                record.reflection_question_node_id = row.id
-                db.session.flush()
-            return row
-    return None
+    node = db.session.get(Node, opening.id)
+    if not question or node is None \
+            or not says_question(node.get_content(), question):
+        return False
+    if record is not None and hasattr(record, "reflection_question_node_id"):
+        record.reflection_question_node_id = opening.id
+        db.session.flush()
+    return True
 
 
 def _own_writes(rows, user):
@@ -531,76 +532,100 @@ def _own_writes(rows, user):
         key=lambda r: (r.created_at or datetime.min, r.id))
 
 
-def recorded_seconds(user, rows, root_ids, write_ids=None, sessions=True):
-    """Seconds of the person's recordings in the first reflection, from the
-    recording sessions themselves: every audio chunk Loore received for a
-    write of theirs in it (*write_ids*, else all of them) and, with
-    *sessions*, for a recording still under way or being saved there (its
-    draft's thread). A chunk counts its measured length, at least
-    STREAMING_CHUNK_SECONDS, as the recording limits count it. Ids and
-    lengths only."""
-    from sqlalchemy import or_
-    from backend.models import Draft, NodeTranscriptChunk
-    from backend.utils.recording_limits import STREAMING_CHUNK_SECONDS
-    if write_ids is None:
-        write_ids = [w.id for w in _own_writes(rows, user)]
-    clauses = []
-    if write_ids:
-        clauses.append(NodeTranscriptChunk.node_id.in_(list(write_ids)))
-    if sessions:
-        node_ids = [r.id for r in rows] + list(root_ids)
-        if node_ids:
-            session_ids = [s for (s,) in db.session.query(
-                Draft.session_id).filter(
-                Draft.user_id == user.id, Draft.session_id.isnot(None),
-                Draft.parent_id.in_(node_ids))]
-            if session_ids:
-                clauses.append(
-                    NodeTranscriptChunk.session_id.in_(session_ids))
-    if not clauses:
-        return 0.0
-    seconds = db.session.query(NodeTranscriptChunk.audio_seconds).filter(
-        or_(*clauses))
-    return float(sum(max(s or 0.0, STREAMING_CHUNK_SECONDS)
-                     for (s,) in seconds))
+def _is_part(row, by_id):
+    """*row* continues a long entry saved as a chain of parts
+    (utils/node_split: a child by the same author, of the same type,
+    created exactly PART_STEP after its parent): not a turn of its own."""
+    from backend.utils.node_split import PART_STEP
+    parent = by_id.get(row.parent_id)
+    return bool(parent is not None and row.created_at is not None
+                and parent.created_at is not None
+                and parent.node_type == row.node_type
+                and (parent.human_owner_id or parent.user_id)
+                == (row.human_owner_id or row.user_id)
+                and row.created_at == parent.created_at + PART_STEP)
+
+
+def _turns(writes):
+    """The person's turns: their writes, a long entry's parts counted
+    once (at its first part)."""
+    by_id = {w.id: w for w in writes}
+    return [w for w in writes if not _is_part(w, by_id)]
+
+
+def _chain_head(row, by_id):
+    """The first part of the chain *row* belongs to (itself when none)."""
+    seen = 0
+    while _is_part(row, by_id) and seen < MAX_REFLECTION_NODES:
+        row = by_id[row.parent_id]
+        seen += 1
+    return row
+
+
+def recorded_seconds(user, since, until=None, pending=True):
+    """Seconds of the person's recordings in the first reflection, from
+    records they cannot remove: the transcription cost rows of the account
+    since *since* (the invitation's acceptance; before the start every
+    transcription of the account is the reflection's, the gate allows no
+    other), before *until* when given, and, with *pending*, the audio
+    stored or queued and not yet recorded as cost, as the recording limits
+    count it (recording_limits.pending_audio_seconds)."""
+    from sqlalchemy import func
+    from backend.models import APICostLog
+    from backend.utils.recording_limits import pending_audio_seconds
+    query = db.session.query(func.coalesce(
+        func.sum(APICostLog.audio_duration_seconds), 0.0)).filter(
+        APICostLog.user_id == user.id,
+        APICostLog.request_type == "transcription")
+    if since is not None:
+        query = query.filter(APICostLog.created_at >= since)
+    if until is not None:
+        query = query.filter(APICostLog.created_at < until)
+    seconds = float(query.scalar() or 0.0)
+    if pending:
+        seconds += pending_audio_seconds(user.id)
+    return seconds
 
 
 def reflection_usage(user, refl=None, rows=None, exclude_id=None,
                      before_id=None):
     """Usage of *user*'s first reflection, or None without one: the
-    person's turns and recorded time in every first-reflection thread of
-    the account (_reflection_roots), so a thread made again starts where
-    the last one ended. Ids, times, statuses and lengths; the replies' text
-    only to find the question (_question_reply). Deleted writes count:
-    they were made. *exclude_id*: a reply left out (the one whose own run
-    is being asked about). *before_id*: the usage as it stood before that
-    node was made (ids grow with time): recordings of earlier writes
-    only."""
+    person's turns in every first-reflection thread of the account
+    (_reflection_roots), so a thread made again starts where the last one
+    ended, and their recorded time (recorded_seconds). Turns: every write
+    after their first, which answers "are you ready?" (all of them when
+    the first message itself asked the question); the count only grows. A
+    long entry's parts are one turn. Deleted writes count: they were made.
+    *exclude_id*: a reply left out (the one whose own run is being asked
+    about). *before_id*: the usage as it stood before that write (the
+    first part of its entry) was made (ids grow with time)."""
     refl = refl or first_reflection(user)
     if refl is None:
         return None
     root_ids = _reflection_roots(user, refl.root_id)
     if rows is None:
         rows = _thread_rows(root_ids)
+    since = getattr(refl.record, "claimed_at", None)
+    until = None
     if before_id is not None:
+        by_id = {r.id: r for r in rows}
+        head = by_id.get(before_id)
+        if head is not None:
+            head = _chain_head(head, by_id)
+            before_id, until = head.id, head.created_at
         rows = [r for r in rows if r.id < before_id]
     writes = _own_writes(rows, user)
     replies = [r for r in rows if r.node_type == "llm"
                and r.human_owner_id == user.id and r.id != exclude_id]
-    asked = _question_reply(refl, replies)
-    if asked is not None:
-        # The person's writes after the reply that said the question (ids
-        # grow with time).
-        counted = [w for w in writes if w.id > asked.id]
-    else:
-        counted = writes[1:]
-    audio = recorded_seconds(user, rows, root_ids,
-                             write_ids=[w.id for w in writes],
-                             sessions=before_id is None)
+    turns = _turns(writes)
+    counted = len(turns) if _opening_said_question(refl, rows) \
+        else max(0, len(turns) - 1)
+    audio = recorded_seconds(user, since, until=until,
+                             pending=before_id is None)
     write_ids = {w.id for w in writes}
     replies_open = sum(1 for r in replies if r.parent_id in write_ids
                        and r.llm_task_status not in _FAILED)
-    return Usage(len(counted), audio, len(writes), replies_open)
+    return Usage(counted, audio, len(writes), replies_open)
 
 
 def note_limit_reached(user, refl, usage):
@@ -783,6 +808,7 @@ _SSE_DRAFT = re.compile(r"^/api/sse/drafts/([^/]+)/transcription-stream$")
 AUDIO_LIMIT_TEXT = ("Your first reflection has reached its recorded time "
                     "before the free period. Everything before this is "
                     "saved.")
+SPEECH_MADE_TEXT = "This entry's speech was made already."
 ONE_RECORDING_TEXT = ("Finish the recording under way first: before the "
                       "free period starts, the first reflection takes one "
                       "recording at a time.")
@@ -837,8 +863,11 @@ def _put_allowed(node_id, body):
 
 def _tts_allowed(node_id):
     """Speech in the first reflection before the start is made once a
-    node: speech that exists is served, one being made is followed, and
-    a node with none asks for its first; never again after that."""
+    node: speech that exists is served, one being made is followed, a
+    node with none asks for its first, and a run that failed may be asked
+    for again (a run makes only the parts not made yet, tasks/tts #526,
+    so a node's speech is paid for once); a finished run is never made
+    again."""
     try:
         node = db.session.get(Node, int(node_id))
     except (TypeError, ValueError):
@@ -846,7 +875,14 @@ def _tts_allowed(node_id):
     if node is None:
         return False
     return bool(node.audio_tts_url) or node.tts_task_status in (
-        None, "pending", "processing")
+        None, "pending", "processing", "failed")
+
+
+def _private(body):
+    """A new entry before the start stays private (no privacy level, or
+    "private"): the reflection's entries are not published."""
+    level = body.get("privacy_level")
+    return level in (None, "", "private")
 
 
 def _same_id(raw, stored):
@@ -880,8 +916,9 @@ def _classify(user, method, path, req):
         ok = method in _NODE_METHODS.get(what, ()) and inside(node_id)
         if ok and what is None and method == "PUT":
             ok = _put_allowed(node_id, _body(req))
-        if ok and what == "tts":
-            ok = _tts_allowed(node_id)
+        if ok and what == "tts" and not _tts_allowed(node_id):
+            # Not the dialog's refusal: the speech was made already.
+            return "speech_made", None
         return verdict(ok)
     m = _SSE_NODE.match(path)
     if m:
@@ -895,21 +932,33 @@ def _classify(user, method, path, req):
         if not inside(session_parent):
             return "closed", None
         action = m.group(2) if m.re is _DRAFT_SESSION else "stream"
+        body = _body(req)
         if action == "finalize":
-            # The thread the turn is saved in is the session's own.
-            named = _body(req).get("parent_id")
+            # The thread the turn is saved in is the session's own: a
+            # Voice turn names it (one naming none would start a new
+            # thread); a dictation names none or it (its entry is saved
+            # under the session's parent).
+            named = body.get("parent_id")
+            if (body.get("label") or "").lower() == "voice":
+                return verdict(named not in (None, "")
+                               and _same_id(named, session_parent))
             return verdict(named in (None, "")
                            or _same_id(named, session_parent))
+        if action == "save-as-node":
+            return verdict(_private(body))
         if action == "audio-chunk":
             return "chunk", None
         return "open", None
     if path == "/api/nodes" and method == "POST":
         # A text write in the thread (an audio file is craft mode's, and
         # stays closed).
-        parent = _body(req).get("parent_id") if req.is_json else None
-        return verdict(inside(parent), "write")
+        body = _body(req) if req.is_json else {}
+        return verdict(inside(body.get("parent_id")) and _private(body),
+                       "write")
     if path == "/api/drafts/streaming/init" and method == "POST":
-        return verdict(inside(_body(req).get("parent_id")), "init")
+        body = _body(req)
+        return verdict(inside(body.get("parent_id")) and _private(body),
+                       "init")
     if path == "/api/drafts" and method in ("GET", "POST", "DELETE"):
         values = _body(req) if method == "POST" else req.args
         named = [values.get(k) for k in ("parent_id", "node_id")
@@ -934,6 +983,21 @@ def _classify(user, method, path, req):
     return "closed", None
 
 
+def _recording_open(user):
+    """A recording of the account is open: one that holds audio (the
+    recording limits' count), or one just started that a tab is still
+    recording into (live, utils/streaming_session), audio or not."""
+    from backend.models import Draft
+    from backend.utils.recording_limits import open_recordings
+    from backend.utils.streaming_session import not_live_clause
+    if open_recordings(user.id) > 0:
+        return True
+    return Draft.query.filter(
+        Draft.user_id == user.id, Draft.session_id.isnot(None),
+        Draft.streaming_status == "recording",
+        ~not_live_clause()).first() is not None
+
+
 def _audio_left(user, refl):
     usage = reflection_usage(user, refl)
     return usage is not None and usage.audio_seconds < usage.audio_limit
@@ -954,11 +1018,9 @@ def refuse_before_start(user, req):
         if not write_allowed(user, refl):
             db.session.commit()  # the limit's time, for the founder's funnel
             return not_started_response(LIMIT_REASON, LIMIT_MESSAGE)
-        if kind == "init":
-            from backend.utils.recording_limits import open_recordings
-            if open_recordings(user.id) > 0:
-                return _jsonify({"error": ONE_RECORDING_TEXT,
-                                 "code": "too_many_recordings"}), 429
+        if kind == "init" and _recording_open(user):
+            return _jsonify({"error": ONE_RECORDING_TEXT,
+                             "code": "too_many_recordings"}), 429
         return None
     if kind == "chunk":
         if _audio_left(user, refl):
@@ -966,6 +1028,10 @@ def refuse_before_start(user, req):
         return _jsonify({"error": AUDIO_LIMIT_TEXT,
                          "code": "recording_too_large",
                          "reason": LIMIT_REASON}), 400
+    if kind == "speech_made":
+        # Not the dialog's code: the speech exists already, or was made.
+        return _jsonify({"error": SPEECH_MADE_TEXT,
+                         "code": "speech_made"}), 409
     return not_started_response()
 
 
