@@ -299,3 +299,68 @@ def test_started_or_with_payments_off_nothing_is_held(real_app):
     assert r.status_code == 200, r.get_json()
     assert r.get_json()["free_period"]["state"] == "running"
     assert _client(real_app, mara).get("/api/updates").status_code == 200
+
+
+def test_the_new_routes_of_merge_train_2(real_app):
+    """The routes that came with the gate in one train (#868, #873, #874,
+    #877): the clipper's Connect and its exchange, the iPhone share
+    sheet's token routes and both save routes are closed before the
+    start, with the session and with either kind of token (External
+    references on, so the answer is the gate's and not the switch's); the
+    terms API stays open (the public /terms and /privacy pages are the web
+    app's, outside /api)."""
+    from backend.models import ApiToken
+    from backend.utils import api_tokens
+    from backend.utils import clipper_connect as connect
+    from backend.utils.magic_link import hash_token
+    mara, _root, _opening = _held()
+    mara.external_content_enabled = True
+    _db.session.commit()
+    c = _client(real_app, mara)
+    for method, path, body in [
+        ("POST", "/api/external/clipper/connect",
+         {"challenge": "a" * 43, "turn_on_external_references": True}),
+        ("POST", "/api/external/share-token", {}),
+        ("DELETE", "/api/external/share-token", {"token": "loore_x"}),
+        ("GET", "/api/external/tokens", None),
+        ("POST", "/api/external/clip",
+         {"url": "https://example.com/a", "content": "text"}),
+        ("POST", "/api/external/save-link", {"url": "https://example.com/a"}),
+    ]:
+        r = c.open(path, method=method, json=body)
+        assert r.status_code == 402, (method, path, r.status_code)
+        assert r.get_json()["error"] == "free_period_not_started", path
+    # Tokens: the clipper's and the share sheet's, refused by the gate.
+    clipper, prefix = api_tokens.generate_api_token()
+    _db.session.add(ApiToken(user_id=mara.id, name="clipper", prefix=prefix,
+                             token_hash=hash_token(clipper),
+                             scope=api_tokens.SCOPE_EXTERNAL_WRITE))
+    _db.session.commit()
+    share, _row = api_tokens.issue_share_token(mara)
+    bare = real_app.test_client()
+    for token, path in [(clipper, "/api/external/clip"),
+                        (clipper, "/api/external/save-link"),
+                        (share, "/api/external/clip"),
+                        (share, "/api/external/save-link")]:
+        r = bare.post(path, headers={"Authorization": f"Bearer {token}"},
+                      json={"url": "https://example.com/a",
+                            "content": "text"})
+        assert r.status_code == 402, (path, r.status_code)
+        assert r.get_json()["error"] == "free_period_not_started", path
+    r = bare.get("/api/external/clip/status",
+                 headers={"Authorization": f"Bearer {clipper}"})
+    assert r.status_code == 402
+    # The exchange (no session, no token: the code is the proof) refuses
+    # the account the code names.
+    verifier = "v" * 43
+    code = connect.issue_code(mara, connect.challenge_of(verifier))
+    _db.session.commit()
+    r = bare.post("/api/external/clipper/exchange",
+                  json={"code": code, "verifier": verifier})
+    assert r.status_code == 402
+    assert r.get_json()["error"] == "free_period_not_started"
+    assert ApiToken.query.filter_by(
+        user_id=mara.id, made_by_connect=True).count() == 0
+    # The terms API stays open: accepting the terms (the only terms route).
+    r = c.post("/api/terms/accept", json={})
+    assert r.status_code == 200, r.get_json()

@@ -68,6 +68,7 @@ jest.mock('./pages/HomePage', () => () => <div>home-page</div>);
 jest.mock('./pages/VoicePage', () => () => <div>voice-page</div>);
 jest.mock('./pages/SubscribePage', () => () => <div>subscribe-page</div>);
 jest.mock('./pages/AccountPage', () => () => <div>full-account-page</div>);
+jest.mock('./pages/ClipperConnectPage', () => () => <div>clipper-connect-page</div>);
 jest.mock('./components/TermsModal', () => () => null);
 jest.mock('./components/NavBar', () => () => null);
 jest.mock('./components/SpendCapBanner', () => () => null);
@@ -236,4 +237,17 @@ test('no notice before the last three days', () => {
   mockUser.subscription = { state: 'set_by_hand', ai_replies: true };
   renderAt('/log');
   expect(screen.queryByRole('link', { name: 'Subscription' })).toBeNull();
+});
+
+test('before the start the public terms and privacy pages open; the clipper Connect page does not', () => {
+  mockUser = held();
+  for (const path of ['/terms', '/privacy']) {
+    const { unmount } = renderAt(path);
+    expect(dialog()).toBeNull();
+    expect(screen.getByRole('heading', { level: 1, name: 'Terms & Conditions' })).toBeInTheDocument();
+    unmount();
+  }
+  renderAt('/clipper/connect');
+  expect(dialog()).toBeInTheDocument();
+  expect(screen.queryByText('clipper-connect-page')).toBeNull();
 });

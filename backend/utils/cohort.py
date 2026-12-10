@@ -976,6 +976,9 @@ OWN, RULE, PREPARED, RECORD = "own", "rule", "prepared", "record"
 ACCOUNT_COLUMNS = {
     "api_token.user_id": OWN,
     "checkout_session.user_id": OWN,
+    # The clipper's one-time Connect code (A.175): the person pressed
+    # Connect, signed in, as for a token (api_token above).
+    "clipper_connect_code.user_id": OWN,
     "cohort.owner_user_id": OWN,
     "discount_code.created_by_id": OWN,
     "discount_code_attempt.user_id": OWN,
