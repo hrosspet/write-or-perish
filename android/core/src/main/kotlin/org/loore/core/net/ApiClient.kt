@@ -91,13 +91,17 @@ class ApiClient(
 
     val origin: String get() = originOverride ?: environment.backendOrigin
 
-    /** The OkHttp request for [request], with the app's standard headers. */
-    fun buildRequest(request: ApiRequest): Request {
+    /**
+     * The OkHttp request for [request], with the app's standard headers.
+     * [streamed] replaces [ApiRequest.body] with a body read from its source
+     * as it is sent (an import's files), never held in memory whole.
+     */
+    fun buildRequest(request: ApiRequest, streamed: okhttp3.RequestBody? = null): Request {
         val builder = (origin.trimEnd('/') + ApiPath.canonical(request.path)).toHttpUrl().newBuilder()
         // addQueryParameter sends `+` as %2B, so cursors and ISO dates survive.
         request.query.forEach { (name, value) -> builder.addQueryParameter(name, value) }
         val url = builder.build()
-        val body = request.body?.toRequestBody(request.contentType?.toMediaType())
+        val body = streamed ?: request.body?.toRequestBody(request.contentType?.toMediaType())
         val r = Request.Builder()
             .url(url)
             .method(request.method, body ?: if (request.method in BODY_METHODS) ByteArray(0).toRequestBody() else null)
@@ -134,9 +138,18 @@ class ApiClient(
      * Sends [request]; returns a 2xx answer, or a 3xx answer for paths whose
      * redirects are not followed. Throws [ApiError] otherwise.
      */
-    suspend fun execute(request: ApiRequest): ApiResponse {
+    suspend fun execute(request: ApiRequest): ApiResponse = execute(request, null)
+
+    /**
+     * Sends [request] with [body] streamed from its files (the import's
+     * multipart uploads and its confirm), never the whole file in memory.
+     * Answers as [execute].
+     */
+    suspend fun upload(request: ApiRequest, body: okhttp3.RequestBody): ApiResponse = execute(request, body)
+
+    private suspend fun execute(request: ApiRequest, streamed: okhttp3.RequestBody?): ApiResponse {
         val client = clientFor(request)
-        var okRequest = buildRequest(request)
+        var okRequest = buildRequest(request, streamed)
         var hops = 0
         while (true) {
             val response = try {

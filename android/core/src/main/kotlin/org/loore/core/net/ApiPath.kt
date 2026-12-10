@@ -156,6 +156,25 @@ object ApiPath {
     const val EXPORT_THREADS = "/api/export/threads"
     const val READ_SOURCES = "/api/read/sources"
 
+    // Import: archives, references from elsewhere, clipper tokens
+    const val IMPORT_MARKDOWN_ANALYZE = "/api/import/analyze"
+    const val IMPORT_MARKDOWN_CONFIRM = "/api/import/confirm"
+    const val IMPORT_CLAUDE_ANALYZE = "/api/import/claude/analyze"
+    const val IMPORT_CLAUDE_CONFIRM = "/api/import/claude/confirm"
+    const val IMPORT_CHATGPT_ANALYZE = "/api/import/chatgpt/analyze"
+    const val IMPORT_CHATGPT_CONFIRM = "/api/import/chatgpt/confirm"
+    const val IMPORT_TWITTER_ANALYZE = "/api/import/twitter/analyze"
+    const val IMPORT_TWITTER_CONFIRM = "/api/import/twitter/confirm"
+    fun importStatus(taskId: String) = "/api/import/status/${escape(taskId)}"
+    const val IMPORT_PROFILE_REBUILD = "/api/import/profile-rebuild"
+    const val TWITTER_STATUS = "/api/external/twitter/status"
+    const val TWITTER_SYNC = "/api/external/twitter/sync"
+    const val TWITTER_CONNECT = "/api/external/twitter/connect"
+    const val COMMUNITY_ARCHIVE_FETCH = "/api/external/community-archive/fetch"
+    const val BOOKMARKS_IMPORT = "/api/external/bookmarks/import"
+    const val API_TOKENS = "/api/external/tokens"
+    fun apiToken(id: Int) = "/api/external/tokens/$id"
+
     // Server-sent events
     fun sseLLMStream(nodeId: Int) = "/api/sse/nodes/$nodeId/llm-stream"
 
