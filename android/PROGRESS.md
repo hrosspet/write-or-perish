@@ -464,6 +464,91 @@ on X's side, not visible here). Opening either X sheet makes the backend ask
 X for a request token. Admin needs no X: `--es loore.route /admin` opens the
 web page for any signed-in account (the More row is for admins only).
 
+## Voice turn (built, not yet wired)
+
+Ported from `ios/Loore/Audio/Voice/` and `Features/Voice/` (design §3.10,
+§3.13, §3.15 controller part, §3.23, §7). Nothing calls it yet: the audio
+center constructs it, implements its interfaces and opens the screen.
+
+- **Core, `org.loore.core.voice`:** `VoiceTurnController` with the iPhone's
+  states, flags, generation counter, timers and numbers (record, stop,
+  finalize, transcript, the reply's poll with the TTS attach rule, stream
+  chunks, chapters, chains, drains, reconcile, failures and the error sound
+  after the queue, the thinking cue's budget per wait, the approval
+  announcement and dialog, Glean in Voice, refusals said aloud,
+  interruptions, the 59-minute and two-hour messages, continue recording
+  with its claim, leaving mid-recording), `VoiceTiming`,
+  `VoiceRouteParameters`; the interfaces `VoiceBackend`, `VoiceRecording`,
+  `VoiceQueue`, `VoiceAudio`, `VoiceNotices` and `LocalNotice`;
+  `LiveVoiceBackend` on `ApiClient` and `SseClient` (new routes in
+  `VoicePaths`), with the refusal clip's request; `VoiceApproval`,
+  `SpokenRefusal` with `RefusalVoice` (which sentence, clip or device speech;
+  the sentences copied from `backend/utils/voice_refusals.py`), `VoiceAIBlock`
+  with `VoiceAvailability`; the payloads (`VoiceModels.kt`); `VoiceApprovals`
+  (the Voice dialog's model wired to the conversation, the iPhone's
+  `AudioCenter.makeVoiceApprovals`; `ToolApprovalsModel` gained
+  `onPendingChanged` and a movable `nodeId`); `VoiceScreenModel` (the screen's
+  logic from `VoiceView.swift`) with `VoiceScreenHost` and
+  `VoiceScreenChecks`. `LLMStatus` reads `tts_task_status` and
+  `tts_streaming`.
+- **App, `org.loore.app.feature.voice`:** `VoiceScreen` (the wrapper that
+  observes the model) and `VoiceScreenContent` (drawing from a
+  `VoiceScreenState`), `VoiceVisuals.kt` (ECG line, 24 bars, pulsing dot,
+  round buttons). The approval dialog takes "Open the thread" in place of
+  "Later" on Voice.
+- **Threading and time:** the controller is used on the main thread and runs
+  its jobs on a child supervisor of the scope it is given (the main
+  dispatcher, not `Main.immediate`). Its clock is a `now()` function in
+  seconds and every wait is a coroutine `delay`, so the tests drive every
+  timer in virtual time (`kotlinx-coroutines-test`).
+- **Tests (218):** core 203 — `VoiceTurnTest` 123 (121 of the 122 cases of
+  `VoiceTurnTests`, the chapter titles being in `VoiceModelsTest`; plus a
+  leave right after the tap, and the snapshot),
+  `VoiceApprovalTurnTest` 11, `VoiceLimitAndApprovalTest` 3,
+  `VoiceRefusalSpeechTest` 18, `SpokenRefusalTest` 7 (the sentences,
+  `RefusalVoiceTests`, the waiting change's words), `VoiceAIBlockTest` 10,
+  `VoiceModelsTest` 8 (payloads against the shared fixtures, chapter titles,
+  `ResumedSessionTotalsTests`), `LiveVoiceBackendTest` 12 (every route's
+  method, path and body against a local test server), `VoiceApprovalsTest` 2,
+  `VoiceScreenModelTest` 9; app 15 — `VoiceScreenTest` (Robolectric: blank
+  until checked, ready, offline, a waiting change, recording, paused by an
+  interruption, processing, playback with chapters, the thread's limit, the
+  Glean pill, both AI blocks, the recovery banner, the screen wired to its
+  model).
+- **iPhone tests not ported (19), and why:** `VoiceLiveActivityStateTests`
+  (4) and `testTheLockScreenCardHasNoRecordWhileAChangeWaits`: the Live
+  Activity's state, ported with the conversation notification
+  (`VoiceActivity.kt`). The lock screen's Record
+  (`AudioCenter.recordFromLockScreen`) in `VoiceApprovalAppTests`,
+  `VoiceLimitAndApprovalAppTests` and `VoiceRefusalSpeechAppTests` (3): the
+  audio center's, to port with it. From `VoiceApprovalAppTests` also: a
+  decision on the thread screen freeing Voice
+  (`AudioCenter.toolApprovalsDecidedElsewhere`), the SwiftUI window snapshot
+  of the Voice screen (replaced by `VoiceScreenTest`), the announcement in
+  the shared player and on a reply's speaker (3, `AudioCenter` and
+  `ChunkQueuePlayer.dropTrailing`), the Now Playing titles (5,
+  `MPNowPlayingInfoCenter`).
+- **Deviations:**
+  - A Kotlin job cancelled before it starts never runs (a Swift task does).
+    Leaving the screen right after Record therefore asks for no session at
+    all (the iPhone's test of a discard waits until the request is out; a
+    new test checks that nothing is asked); the Stop flow starts even when
+    cancelled first (`CoroutineStart.ATOMIC`), and `recorder.stop()` runs
+    non-cancellable, so the recorder always stops and its uploads finish.
+  - The cue's budget treats less than 1 ms left as none (the clock's
+    rounding).
+  - A `glean()` whose caller goes away mid-request leaves no glean marked as
+    starting.
+  - While recording, the bars follow the microphone's level (0…1, the
+    recorder's `onLevel`); the iPhone animates them. In playback they animate
+    as on the iPhone.
+  - The proposal card under the reply is a slot the app fills (the thread
+    page's card needs a `ThreadModel`).
+  - The recording limits' texts live in `voice/RecordingLimits` until the
+    recording code needs them elsewhere (dictation).
+  - Not ported: the debug audio file's auto-start and its skipped
+    microphone prompt; Reduce Motion (the animations do not check it).
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |
