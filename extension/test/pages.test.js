@@ -81,8 +81,10 @@ test('Options: Save keeps the stored token', async () => {
   window.document.getElementById('save').click();
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepStrictEqual(errors, []);
-  // The page's objects come from the jsdom window: compare as JSON
-  assert.strictEqual(JSON.stringify(writes), JSON.stringify([STORED]));
+  // The page's objects come from the jsdom window: compare as JSON. A
+  // pasted token's account shows after Test connection (A.175), so Save
+  // clears the stored one.
+  assert.strictEqual(JSON.stringify(writes), JSON.stringify([{ ...STORED, account: null }]));
 });
 
 test('the popup loads without an error and links References on the stored instance', async () => {

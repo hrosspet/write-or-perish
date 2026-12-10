@@ -1494,3 +1494,137 @@ def revoke_token(token_id):
         row.revoked_at = datetime.utcnow()
         db.session.commit()
     return jsonify({"revoked": True, "id": row.id}), 200
+
+
+# ── Connect the clipper with one press (A.175) ───────────────────────────
+# The steps, and why nobody else gets a token this way, are in
+# backend/utils/clipper_connect.py.
+
+CONNECT_EXPIRED_MESSAGE = (
+    "This connect request has expired or was already used. Press "
+    "Connect to Loore in the extension again.")
+
+
+def _no_store(response, status):
+    """An answer that holds a code or a token: never cached."""
+    response.headers["Cache-Control"] = "no-store"
+    return response, status
+
+
+def _too_many_tokens():
+    return jsonify({"code": "too_many_tokens", "error": (
+        f"You already have {MAX_TOKENS_PER_USER} active tokens; revoke "
+        "one on the References page first.")}), 400
+
+
+@external_bp.route("/clipper/connect", methods=["POST"])
+@login_required
+def clipper_connect():
+    """The Connect button on /clipper/connect, pressed by the signed-in
+    person: a one-time code for the extension that put ``challenge`` into
+    the page. Body {challenge, turn_on_external_references}. External
+    references are turned on here only when the body says so, which the
+    page sends from the button whose words say it turns them on."""
+    from backend.utils import clipper_connect as connect
+    from backend.utils import send_limits
+    data = request.get_json(silent=True) or {}
+    challenge = data.get("challenge")
+    if not connect.valid_challenge(challenge):
+        return jsonify({"code": "bad_challenge", "error": (
+            "This page was not opened by the Loore Clipper. Press Connect "
+            "to Loore in the extension.")}), 400
+    turn_on = data.get("turn_on_external_references") is True
+    if not current_user.external_content_enabled and not turn_on:
+        return jsonify({"code": "external_references_off", "error": (
+            "The clipper saves pages as external references, which are "
+            "off in your account.")}), 403
+    if ApiToken.query.filter_by(user_id=current_user.id,
+                                revoked_at=None).count() \
+            >= MAX_TOKENS_PER_USER:
+        return _too_many_tokens()
+    if send_limits.claim("clipper-connect", "account", current_user.id,
+                         connect.CONNECT_LIMITS) is None:
+        return jsonify({"code": "too_many_connects", "error": (
+            "Too many connect requests in the last hour. Please try "
+            "again later.")}), 429
+    if turn_on:
+        current_user.external_content_enabled = True
+    code = connect.issue_code(current_user, challenge)
+    db.session.commit()
+    return _no_store(jsonify({
+        "code": code, "expires_in": connect.CODE_SECONDS,
+        "external_content_enabled": True,
+    }), 201)
+
+
+@external_bp.route("/clipper/exchange", methods=["POST"])
+def clipper_exchange():
+    """The extension trades a code from /clipper/connect, with the
+    verifier only it holds, for a clipper token. No session and no
+    token: the code and the verifier are the proof. Body {code, verifier,
+    replaces?}; ``replaces`` is the extension's earlier token, revoked
+    here when Connect made it for the same account, so connecting again
+    does not leave the old one in the list. A token the person created on
+    the References page and pasted is never revoked here."""
+    from backend.models import User
+    from backend.utils import clipper_connect as connect
+    from backend.utils import send_limits
+    from backend.utils.approval import counts_as_approved
+    from backend.utils.subscriptions import refuse_not_let_in
+    # The request's format is checked before a try is counted: only a
+    # JSON body with a well-formed code and verifier counts against the
+    # client's limit.
+    data = request.get_json(silent=True) if request.is_json else None
+    if not (isinstance(data, dict)
+            and connect.well_formed(data.get("code"), data.get("verifier"))):
+        return _no_store(jsonify({"code": "invalid_code",
+                                  "error": CONNECT_EXPIRED_MESSAGE}), 400)
+    if send_limits.claim(
+            "clipper-exchange", "client",
+            send_limits.client_bucket(request.remote_addr),
+            connect.EXCHANGE_LIMITS) is None:
+        return _no_store(jsonify({"code": "too_many_tries", "error": (
+            "Too many tries. Please wait a few minutes and press Connect "
+            "to Loore again.")}), 429)
+    row = connect.take_code(data.get("code"), data.get("verifier"))
+    if row is None:
+        return _no_store(jsonify({"code": "invalid_code",
+                                  "error": CONNECT_EXPIRED_MESSAGE}), 400)
+    # The checks every request with a token gets (resolve_api_token,
+    # token_or_login_required), and the one minting a token gets.
+    user = db.session.get(User, row.user_id)
+    if (user is None or user.deleted_at is not None
+            or not counts_as_approved(user)):
+        return _no_store(jsonify({"code": "invalid_code",
+                                  "error": CONNECT_EXPIRED_MESSAGE}), 400)
+    refused = refuse_not_let_in(user)
+    if refused is not None:
+        return refused
+    if not _clipper_available(user):
+        return _no_store(jsonify({"code": "external_references_off", "error": (
+            "External references are off in your account. Turn them on "
+            "and press Connect to Loore again.")}), 403)
+    now = datetime.utcnow()
+    replaces = data.get("replaces")
+    old = None
+    if isinstance(replaces, str) and replaces:
+        old = ApiToken.query.filter_by(
+            user_id=user.id, token_hash=hash_token(replaces),
+            scope=SCOPE_EXTERNAL_WRITE, revoked_at=None,
+            made_by_connect=True).first()
+    active = ApiToken.query.filter_by(user_id=user.id, revoked_at=None).count()
+    if active - (1 if old else 0) >= MAX_TOKENS_PER_USER:
+        return _too_many_tokens()
+    if old is not None:
+        old.revoked_at = now
+    plaintext, prefix = generate_api_token()
+    name = connect.token_name(now)
+    db.session.add(ApiToken(
+        user_id=user.id, name=name, prefix=prefix,
+        token_hash=hash_token(plaintext), scope=SCOPE_EXTERNAL_WRITE,
+        created_at=now, made_by_connect=True,
+    ))
+    db.session.commit()
+    return _no_store(jsonify({
+        "token": plaintext, "username": user.username, "name": name,
+    }), 201)

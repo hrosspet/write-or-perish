@@ -33,7 +33,8 @@ after the purge has verified that nothing of the user's is left):
 * other rows' references to the account are cleared (``node.pinned_by``,
   ``poll.created_by``);
 * the rows that exist only for the account are deleted
-  (``username_history``, ``api_token``, ``changelog_read_state``);
+  (``username_history``, ``api_token``, ``clipper_connect_code``,
+  ``changelog_read_state``);
 * the account's handles, current and former, are reserved for
   USERNAME_RESERVE_DAYS (``ReleasedUsername``);
 * every foreign key into ``user`` is counted and must be 0, then the
@@ -55,8 +56,8 @@ from sqlalchemy import func, null, or_
 
 from backend.extensions import db
 from backend.models import (
-    ApiToken, ChangelogReadState, CheckoutSession, DiscountCode,
-    DiscountCodeAttempt,
+    ApiToken, ChangelogReadState, CheckoutSession, ClipperConnectCode,
+    DiscountCode, DiscountCodeAttempt,
     DiscountRedemption, Invite, Node, Poll, Referral, ReleasedUsername, User,
     UserDataPurge, UsernameHistory,
 )
@@ -790,6 +791,8 @@ def delete_identity(user_id, *, notify=True, reserve_handles=True):
         UsernameHistory.old_username).filter(UsernameHistory.user_id == U))
     for model, key in ((UsernameHistory, "username_history"),
                        (ApiToken, "api_token"),
+                       # The clipper's Connect codes (A.175): minutes long.
+                       (ClipperConnectCode, "clipper_connect_code"),
                        (ChangelogReadState, "changelog_read_state")):
         counts[key] += model.query.filter(model.user_id == U).delete(
             synchronize_session=False)

@@ -452,10 +452,12 @@ export default function ExternalImport({ onItemsChanged, onAlreadySaved }) {
           </span>
           , turn on Developer mode, choose “Load unpacked” and pick the{' '}
           <code style={codeStyle}>extension/</code> folder of the Loore
-          repository. Then paste a token below into the extension’s options.
-          A token can add references and replace one saved before with a
-          fuller copy; it cannot read your entries or the text of your
-          references.
+          repository. Then click the extension’s button and press Connect
+          to Loore: Loore opens, you press Connect, and the extension gets
+          its own token. Or create a token below and paste it in the
+          extension’s Options under Advanced. A token can add references and
+          replace one saved before with a fuller copy; it cannot read your
+          entries or the text of your references.
         </p>
         {tokens.length > 0 && (
           <div style={{ marginBottom: '12px' }}>

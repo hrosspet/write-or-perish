@@ -6,10 +6,16 @@
 //
 // Permissions are deliberately narrow: `activeTab` is granted only at the
 // moment the user presses the shortcut or clicks the action, so the
-// extension can never read a page on its own. Its one network request
-// goes to the Loore address chosen in Options (loore.org by default).
+// extension can never read a page on its own. Its network requests go to
+// the Loore address chosen in Options (loore.org by default), never with
+// the browser's Loore sign-in (credentials: 'omit').
+//
+// Connect to Loore (connect.js): the token arrives without copying. The
+// extension opens Loore's Connect page, passes it a challenge, takes the
+// one-time code the page gives it after the person presses Connect, and
+// trades the code and its own secret for the token.
 
-importScripts('instances.js');
+importScripts('instances.js', 'connect.js');
 
 const DEFAULTS = { baseUrl: LooreInstances.PRODUCTION, token: '' };
 const BADGE_MS = 1800;
@@ -59,7 +65,7 @@ function pdfLinkFromTab(tab) {
 async function clip(tab, closeAfter) {
   const { baseUrl, token } = await getSettings();
   if (!token) {
-    await fail('Not connected to Loore yet. Sign in to Loore, create a token on the References page and paste it in Options.');
+    await fail('Not connected to Loore yet. Press Connect to Loore in the extension’s popup or Options.');
     chrome.runtime.openOptionsPage();
     return;
   }
@@ -103,6 +109,7 @@ async function clip(tab, closeAfter) {
     res = await fetch(`${instance.url}/api/external/clip`, {
       method: 'POST',
       redirect: 'error',
+      credentials: 'omit',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
@@ -114,7 +121,7 @@ async function clip(tab, closeAfter) {
     return;
   }
   if (res.status === 401) {
-    await fail('Loore did not accept the token. Sign in to Loore and create a new one on the References page.', { url: page.url });
+    await fail('Loore did not accept the token. Press Connect to Loore in Options to connect again.', { url: page.url });
     chrome.runtime.openOptionsPage();
     return;
   }
@@ -147,12 +154,131 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
   await clip(target, command === 'clip-and-close');
 });
 
-// The popup's buttons route through here so the logic lives in one place.
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (!msg || msg.type !== 'clip') return false;
-  activeTab()
-    .then((tab) => (tab ? clip(tab, !!msg.close) : fail('No active tab.')))
-    .then(() => sendResponse({ done: true }))
-    .catch((e) => fail(e.message).then(() => sendResponse({ done: false })));
-  return true; // async sendResponse
+// ── Connect to Loore ─────────────────────────────────────────────────────
+
+const AGAIN = 'Press Connect to Loore in the extension again.';
+
+// The Connect the person started, while it lasts: { verifier, challenge,
+// baseUrl, startedAt }. In chrome.storage.session: memory only, and not
+// readable by the script the extension runs in Loore's page.
+async function getPending() {
+  const { pending } = await chrome.storage.session.get('pending');
+  if (!pending || Date.now() - pending.startedAt > LooreConnect.PENDING_MS) return null;
+  return pending;
+}
+
+async function allowed(instance) {
+  return !instance.optional || chrome.permissions.contains({
+    origins: [LooreInstances.originPattern(instance)],
+  });
+}
+
+// From the popup or Options: open the chosen Loore's Connect page.
+async function startConnect(baseUrl) {
+  const instance = LooreInstances.find(baseUrl);
+  if (!instance) return { ok: false, message: 'That Loore address is not one this extension may use.' };
+  if (!(await allowed(instance))) {
+    return { ok: false, message: `Chrome has not been allowed to reach ${instance.label}. Pick it again in Options.` };
+  }
+  const verifier = LooreConnect.newVerifier();
+  const challenge = await LooreConnect.challengeFor(verifier);
+  await chrome.storage.session.set({
+    pending: { verifier, challenge, baseUrl: instance.url, startedAt: Date.now() },
+  });
+  await chrome.tabs.create({ url: LooreConnect.connectUrl(instance) });
+  return { ok: true };
+}
+
+// A Connect page of the Loore being connected finished loading (also
+// after a sign-in in the same tab, or one opened from a sign-in email):
+// pass it the challenge. Tabs of other sites have no `url` here (no host
+// permission), and nothing runs while no Connect is waiting.
+chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
+  if ((info.status !== 'complete' && !info.url) || !tab || tab.status !== 'complete') return;
+  const pending = await getPending();
+  if (!pending) return;
+  const instance = LooreInstances.find(pending.baseUrl);
+  if (!LooreConnect.isConnectPage(tab.url, instance)) return;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId }, func: LooreConnect.bridge, args: [pending.challenge],
+    });
+  } catch (e) {
+    await fail(`Cannot reach the Loore page to connect (${e.message}).`);
+  }
+});
+
+function senderOrigin(sender) {
+  if (sender.origin) return sender.origin;
+  try { return new URL(sender.url).origin; } catch (e) { return null; }
+}
+
+// The bridge passes the code the Connect page received: trade it, with
+// the verifier, for the token. Only from the top frame of a page of the
+// Loore being connected, for the challenge of the Connect in progress.
+async function finishConnect(msg, sender) {
+  const pending = await getPending();
+  if (!pending) return { ok: false, message: `This connect request has expired. ${AGAIN}` };
+  const instance = LooreInstances.find(pending.baseUrl);
+  if (!instance || sender.id !== chrome.runtime.id || !sender.tab || sender.frameId !== 0
+      || senderOrigin(sender) !== instance.url || msg.challenge !== pending.challenge
+      || typeof msg.code !== 'string' || !LooreConnect.TOKEN43.test(msg.code)) {
+    return { ok: false, message: `This page did not come from the extension’s connect request. ${AGAIN}` };
+  }
+  const { token: oldToken, baseUrl: oldBaseUrl } = await getSettings();
+  // Connecting again: Loore revokes the token this extension held for
+  // the same Loore, so the References page does not collect old ones.
+  const replaces = oldToken && LooreInstances.find(oldBaseUrl) === instance ? oldToken : undefined;
+  let res;
+  try {
+    res = await fetch(`${instance.url}/api/external/clipper/exchange`, {
+      method: 'POST',
+      redirect: 'error',
+      credentials: 'omit',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: msg.code, verifier: pending.verifier, replaces }),
+    });
+  } catch (e) {
+    return { ok: false, message: `Loore unreachable at ${instance.label} (${e.message}).` };
+  }
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* not JSON */ }
+  if (!res.ok || typeof data.token !== 'string') {
+    return { ok: false, message: data.error || `Loore answered ${res.status}.` };
+  }
+  await chrome.storage.session.remove('pending');
+  await chrome.storage.local.set({
+    baseUrl: instance.url, token: data.token,
+    account: { username: data.username, baseUrl: instance.url, at: Date.now() },
+  });
+  await setLast({ ok: true, connected: true, at: Date.now(), username: data.username, instance: instance.label });
+  await badge('✓', '#5a8f5a');
+  return { ok: true, username: data.username };
+}
+
+function fromExtensionPage(sender) {
+  return sender.id === chrome.runtime.id && typeof sender.url === 'string'
+    && sender.url.startsWith(chrome.runtime.getURL(''));
+}
+
+// The popup's and Options' buttons, and the bridge, route through here
+// so the logic lives in one place.
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg) return false;
+  const answer = (work) => {
+    work.then(sendResponse, (e) => sendResponse({ ok: false, message: e.message }));
+    return true; // async sendResponse
+  };
+  if (msg.type === 'clip') {
+    activeTab()
+      .then((tab) => (tab ? clip(tab, !!msg.close) : fail('No active tab.')))
+      .then(() => sendResponse({ done: true }))
+      .catch((e) => fail(e.message).then(() => sendResponse({ done: false })));
+    return true;
+  }
+  if (msg.type === 'connect-start' && fromExtensionPage(sender)) {
+    return answer(getSettings().then((s) => startConnect(msg.baseUrl || s.baseUrl)));
+  }
+  if (msg.type === 'connect-code') return answer(finishConnect(msg, sender));
+  return false;
 });

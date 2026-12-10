@@ -40,29 +40,45 @@ request to the Loore address chosen in Options (loore.org by default):
 
 The recipient is your own Loore account. The extension sends nothing anywhere
 else, loads no remote code, runs on no page by itself and keeps no history of
-pages. It stores, in this browser, the token, the chosen address and the
-result of the last press. The Options page's connection test sends only the
-token (and receives your username and your clipped-page count).
+pages. It stores, in this browser, the token, the chosen address, the
+username it connected as, and the result of the last press. The Options
+page's connection test sends only the token (and receives your username and
+your clipped-page count).
+
+Connecting (Connect to Loore, below) sends one more request: the one-time
+code Loore's Connect page gave the extension and the extension's own
+one-time secret, to `/api/external/clipper/exchange`; the answer is the
+token. None of the extension's requests carries the browser's Loore sign-in
+(they are made with `credentials: 'omit'`).
 
 ## Install from the Chrome Web Store
 
-Not published yet. When it is: install it, open **References** in Loore,
-then **Add from other sources** (with external references turned on in your
-account settings), create a token under **Chrome clipper**, and paste it in
-the extension's Options. Until you do, the
-popup says "Not connected to Loore yet" and the buttons are off.
+Not published yet. When it is: install it, click its toolbar button and
+press **Connect to Loore**. Loore opens in a new tab; sign in there if you
+are not signed in, read what connecting does and press **Connect** (or
+**Turn on External references and connect** when they are off). The
+extension gets its own token and the popup's buttons turn on. Nothing is
+copied or pasted.
+
+Until you connect, the popup says "Not connected yet" and the clip buttons
+are off. Pasting a token made on Loore's References page still works: Options,
+**Advanced: paste a token instead**.
 
 ## Install (unpacked)
 
-If you installed the unpacked copy earlier and then install the store copy, remove the unpacked one first: the store copy has a different extension ID, so it starts with no token (paste it again) and cannot take the shortcuts while the unpacked copy holds them.
+If you installed the unpacked copy earlier and then install the store copy, remove the unpacked one first: the store copy has a different extension ID, so it starts with no token (press Connect to Loore again) and cannot take the shortcuts while the unpacked copy holds them.
 
 1. Open `chrome://extensions`, turn on **Developer mode**, click **Load
    unpacked**, and choose this `extension/` folder.
-2. In Loore, open **References**, then **Add from other sources**, and
-   under **Chrome clipper** click **Create token**. Copy it; it is shown
-   once. (The card shows once External references is on in Account.)
-3. Click the extension's **Options** (or the puzzle-piece menu), pick the
-   Loore instance, paste the token, **Test connection**.
+2. Click the extension's toolbar button and press **Connect to Loore**, then
+   **Connect** in the Loore tab that opens. To connect to staging.loore.org or
+   localhost:3001, pick it in **Options** first and press **Connect to Loore**
+   there (Chrome asks for access to that address once).
+3. Or, by hand: in Loore open **References**, then **Add from other
+   sources**, under **Chrome clipper** click
+   **Create token** and copy it (it is shown once); in the extension's
+   Options open **Advanced: paste a token instead**, paste it, **Test
+   connection**.
 4. Optional: change the shortcuts at `chrome://extensions/shortcuts`.
 
 ## Use
@@ -95,13 +111,59 @@ stored truncated, say), the stored text is replaced with the fuller one.
   asks when you pick one in Options. Any other address is refused in code.
 - The token lives in `chrome.storage.local` on this machine (not synced).
 
+### Connect to Loore
+
+How the token reaches the extension without copying (`connect.js`,
+`background.js`; the server side is `backend/utils/clipper_connect.py`):
+
+1. The extension makes a random secret (the verifier) and keeps it in
+   `chrome.storage.session`: memory only, never on disk, not readable by
+   the script it runs in Loore's page. It is deleted when the connection
+   succeeds, replaced by the next Connect, not used after 15 minutes, and
+   gone when the browser closes. Its SHA-256 hash is the challenge (RFC
+   7636's S256).
+2. It opens `<Loore>/clipper/connect` in a tab. When a page at exactly that
+   address of the chosen Loore finishes loading (also after a sign-in in
+   the same tab, or in a tab opened from the sign-in email), it runs a small
+   script in it with the host permission it already has. The script puts the
+   challenge on the page and waits.
+3. The signed-in person reads what connecting does and presses Connect. The
+   page asks Loore for a one-time code bound to the challenge and posts it
+   to its own window; the script passes it to the service worker.
+4. The service worker sends the code and the verifier to
+   `/api/external/clipper/exchange` and stores the token it gets back. If it
+   held a token for the same Loore that an earlier Connect made, Loore
+   revokes that one; a token created on the References page and pasted is never
+   revoked by Connect.
+
+Why nobody else gets a token this way:
+
+- A web page cannot run a script in Loore's page or read it, and the code is
+  never in an address, the history or a log. A cross-site request to the
+  connect route carries no sign-in (the cookie is SameSite=Lax) and is not
+  allowed by CORS.
+- Another extension without access to loore.org cannot read the page either,
+  and cannot message this one (no `externally_connectable`, no
+  `onMessageExternal`). One that can read loore.org pages could already act
+  as the signed-in person; Connect gives it nothing more.
+- The code is useless without the verifier: the exchange checks it, the
+  first try spends the code, right or wrong, and a code expires after two
+  minutes. Only its hash is stored.
+- A link to `/clipper/connect` sent to someone carries no challenge (the
+  page never reads one from its address), so the page offers nothing to
+  press. The page names the account it connects and says to close it if
+  you did not just press Connect to Loore.
+- Inside a frame the page shows no button.
+- Connect needs no new permission: no content script on any site, no
+  `tabs`, no `cookies`, no other host.
+
 ## Publishing (Chrome Web Store)
 
 `extension/package.sh` builds the upload zip from the committed files (HEAD)
 and prints its file list and size. The listing texts, permission
 justifications and privacy answers are in `extension/store/listing.md`. Every
 upload needs a higher `version` in `manifest.json`. Tests:
-`NODE_PATH=frontend/node_modules node --test extension/test/store.test.js extension/test/turndown-rules.test.js`.
+`NODE_PATH=frontend/node_modules node --test extension/test/*.test.js`.
 
 ## Known limits
 
