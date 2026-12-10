@@ -150,6 +150,28 @@ None of this was checked on a device yet. The list for the first device run
 - Each gate: Terms (`state terms_old`), the waiting page (`state unapproved`),
   the Updates sheet (`state add_notification`).
 - The largest font size and TalkBack on Sign in, the Log, a thread and More.
+- Writing (user 5 on the local backend): a reply from the inline form opens
+  its page with the reply pending and the text streaming in; type, leave the
+  thread, come back (the draft is there, "Draft saved …"); type, switch to
+  another app, kill Loore from Recents, reopen (the draft is there); rotate
+  the phone while typing (the text stays); Discard draft; Edit Text on an
+  entry with replies after changing its AI usage (the question); a public
+  reply (the question, then public); an entry over 100,000 characters (Long
+  entry).
+- Craft mode: the privacy and AI usage selectors on a new entry and a reply,
+  their choices sent as shown (check the entry's settings on the web
+  afterwards); Write New Entry from More with Agentic Reply and
+  Auto-generate; LLM Response with a model picked in the picker.
+- Thread actions: Reply, Edit, Delete (with replies, and under a system
+  prompt), Pin on a public entry, ticking a checklist item, the thread-length
+  notice (`state` helpers permitting).
+- Text mode from Home's Text card; Home's Voice / Text switch remembered after
+  a restart.
+- The Log's Rename thread and Delete thread; Search (typing, dates, opening a
+  result, ctrl+K with a keyboard); Search for an account set to None.
+- Account: a new email (the pending notice, Resend, Cancel, pasting the link),
+  the default model, the experimental switches, Glean, "Start from your
+  tweets".
 - Later milestones add the recording, Voice and lock-screen items (§7).
 
 ## Fonts

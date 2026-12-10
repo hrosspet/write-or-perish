@@ -53,7 +53,14 @@ code and the iPhone app disagree on what the app does, the iPhone app wins
   and never from a launch out of Recents; the session cookie only for the
   local backend, never stored.
 
-## M2 — Shell, gates and reading a thread (built)
+## M2 — Shell, gates and reading a thread (built; review fixes)
+
+After the second review (PR 876): the debug launch options are accepted
+only from the debugger and only for the local environment; the session
+store deletes the sign-in only when its tag fails and replaces a broken key
+once; the Updates sheet keeps a typed poll answer; while signed out the
+cookie jar refuses sign-in cookies; CI checks the Gradle that writes the
+wrapper jar; backups leave the web views' store out.
 
 - **Thread, read-only:** `GET /api/nodes/<id>` parsed to a JSON tree and
   built without recursion (tested 3,000 levels deep); ancestors, the focal
@@ -88,6 +95,55 @@ code and the iPhone app disagree on what the app does, the iPhone app wins
   Preferences, the version line with the environment switcher (debug).
 - **Debug:** `loore.route`, `loore.skipUpdates`; the switcher signs out,
   stores the choice and restarts the app.
+
+## M3 — Threads and writing (partly built)
+
+- **Writing form** (`NodeFormModel`, `DraftAutosaver`, `NodeForm`): initial
+  privacy and AI usage as the iPhone (the edited node's; the remembered
+  choice for new top-level entries; the parent's for replies, read when the
+  form opens; a choice made before that answer arrives stays; someone else's
+  public parent locks the reply to public); the selectors in craft mode with
+  the iPhone's words, no Train for X posts (#689); Write New Entry's Agentic
+  Reply and Auto-generate (locked off for public and circles entries).
+  Server drafts: saved 1 s after typing and every 3 s, one save at a time, a
+  delete waiting for a save on its way (#425), saved when the form leaves the
+  screen and from `ON_STOP`; an edit draft older than the entry offered,
+  never loaded over it (#761, #766), the edit's `base_content` and the
+  newer-version refusal (#799). The send order: content required,
+  Regenerate audio?, Apply to replies too?, the 100,000-character cap and
+  Long entry, This reply will be public (with Don't show this again); Not
+  public yet (409 `quotes_not_public`). Bodies of `POST /api/nodes/`,
+  `PUT /api/nodes/<id>`, `POST /api/textmode/start` and the automatic reply
+  request as the iPhone sends them (tested field by field).
+- **Text mode (typed)** and **Write New Entry** (More, craft mode).
+- **Thread actions:** kebabs (Reply for everyone; Edit and Delete for the
+  owner, an AI reply's owner being who asked for it), the Reply and Edit
+  Text sheets, "Edit prompt for this thread only?", Delete with replies or
+  not, the delete-impact question under a system-prompt root, the nearest
+  live ancestor or Log/Commons afterwards, Pin (owner, not private),
+  checklist ticks and "+" saved over the shown text (#795), "Only you see
+  this reply", the Auto-generate switch (craft mode; locked in shared
+  threads).
+- **AI replies:** LLM Response with the model picker (only a picked model is
+  sent, #791), the automatic reply after an entry (off in shared threads, off
+  with the toast when AI usage is None on the chain), watching a pending
+  reply (`llm-status` every 2 s, 15 s in a batch; the stream's text so far),
+  continuations, failures back to the entry, long threads (#648: the notice,
+  the limit with "Start a new thread").
+- **The Log's menu** (Rename thread, Delete thread) and **Search** (debounce,
+  Semantic / Keyword for admins, dates, "Show more", "Search needs AI").
+
+## M4 — Home (built, Text path)
+
+- Home's greeting and cards: Reflect and Glean with the Voice / Text switch
+  remembered per card, or Voice, Text and Share without Glean. Voice opens
+  the placeholder until Voice mode is built.
+
+## M8 — Account (partly built, ahead of the doc's order)
+
+- Email changes (send, resend, cancel, remove with X, paste the confirmation
+  link), the default model picker, External references and Public sharing,
+  the Glean switch, "Start from your tweets".
 
 ## Differences from the iPhone app
 
@@ -129,6 +185,21 @@ code and the iPhone app disagree on what the app does, the iPhone app wins
   so another account starts with empty screens.
 - **Prefs:** DataStore, loaded once at launch into memory; writes go through
   in order.
+- **Screen models run on the main thread, tests on one thread:** the writing,
+  draft and thread models expect their calls on one thread, as the iPhone's
+  main-actor classes; the JVM tests run them on a single-thread dispatcher
+  (`StubbedAppTest`), the counterpart of the iPhone's `StubURLProtocol`
+  setup.
+- **Writing forms live in `SessionModels`** under a key (the inline reply per
+  thread page, the sheets per target): a rotation keeps the text, and a Send
+  or a save on its way runs in the session's scope, not the screen's.
+- **The SSE stall timeout is OkHttp's read timeout** (45 s without a byte
+  reconnects), in place of the iPhone's separate stall watcher.
+- **Home's cards default to Voice**, as on the iPhone, although Voice mode is
+  not built yet: a card in Voice opens the placeholder.
+- **The Account's default model** is saved when the person picks one and
+  when the server replaces a preference it no longer offers, as on the
+  iPhone.
 - **The tab stacks are the app's own** (`Router`, a list per tab), not
   Navigation Compose: the router is the iPhone's, ported with its tests,
   and runs on the JVM. After the system ends the process the app starts at
@@ -139,19 +210,27 @@ code and the iPhone app disagree on what the app does, the iPhone app wins
 - Sign in with X, Connect X, the Admin web view and the other signed-in web
   views (§3.5): need the cookie web views; Admin opens in the browser without
   the app's sign-in until then. Deferred until they can be tried on a device.
-- The thread's writing and actions, the full markdown (quote cards, node
-  titles, images, autolinks), Search (M3); Home's cards (M4); recording, Voice,
-  the lock screen (M5–M7); the workspace, Import, Export, Share, Commons, the
-  rest of Account and the Waitlist's email form and prefill consent (M8).
-- On screens this build has: the Log's ⋯ menu (Rename thread, Delete thread)
-  and its Search magnifier; the thread's header (Voice Mode, Auto-generate),
-  the focal footer's pin, audio and download, and every action; Home's
-  greeting and cards (a placeholder for now); Account's email change, Connect
-  X, default model, Glean, the experimental switches, "Start from your
-  tweets", the thinking cue and account deletion; the waiting page's email
-  form, prefill consent and starting point (About and Logout are plain buttons
-  there, not the ⋯ menu); Download your data and account deletion on No
-  subscription and Account not active.
+- **Need a device (not built):** recording and dictation (M1b, M5), Voice
+  mode and the thread's "Voice Mode" button (M6), reply audio, the speaker
+  and download in the focal footer, the thinking cue setting (M6), the lock
+  screen, notifications and the foreground service (M7), audio file upload
+  from the writing form (the picker and the copy to cache want a phone to
+  check), recovered recordings in a draft, Sign in with X, Connect X,
+  Disconnect X and the other cookie web views (§3.5).
+- **CI-verifiable, not built yet (M3):** tool approvals (the dialog and the
+  approvals line), proposals (parser and card), the complete markdown
+  (quote cards with `resolve-quotes`, node titles, images, the autolink
+  scanner, checklist toggles from the rendered text, selection across
+  paragraphs), the focal card's "Actions taken" and the system prompt's
+  gleaning head.
+- **CI-verifiable, not built yet (M4):** starting a glean (the Glean button and
+  its picker, "Glean for this reflection"), the gleaning page and verdicts,
+  References list and detail, the Glean card's source row.
+- **M8 not built:** account deletion and restore from Account, the workspace
+  (Profile, Todo, Artifacts, version history, Prompts), Import, Export,
+  Share, Commons, Welcome, Confirm email as its own screen, the waiting page's
+  email form, prefill consent and starting point; Download your data and
+  account deletion on No subscription and Account not active.
 - Restoring the tab stacks after the system ends the process (§4 row 6).
 - Reveal animations (the iPhone's fade-ins) are not ported.
 - The share of devices on Android 12 and later (§11 item 19) was not checked:
