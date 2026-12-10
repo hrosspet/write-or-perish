@@ -18,6 +18,9 @@ which ends every session and remember cookie of the account at once:
 * restoring a deleted account (utils/account_deletion.restore_account):
   the browser that restored it is signed in afresh.
 
+Each of them also revokes the iPhone share sheet's tokens (A.171,
+utils/api_tokens): they belong to the app's sign-in.
+
 Signing out on one device ends only that device's sign-in: the token
 stays.
 
@@ -161,10 +164,14 @@ def keep_cookies_current(value, user):
 def rotate(user, *, commit=True):
     """A new token for *user*: every session and remember cookie of the
     account stops working, this request's browser included, and those
-    from before the change too (``sessions_ended_at``). ``commit`` False
-    leaves the write to the caller's transaction."""
+    from before the change too (``sessions_ended_at``). The iPhone share
+    sheet's tokens belong to the app's sign-in and end with it
+    (utils/api_tokens, A.171); the Chrome clipper's tokens stay. ``commit``
+    False leaves the write to the caller's transaction."""
+    from backend.utils.api_tokens import revoke_share_tokens
     user.session_token = new_token()
     user.sessions_ended_at = datetime.utcnow()
+    revoke_share_tokens(user.id)
     if commit:
         db.session.commit()
 

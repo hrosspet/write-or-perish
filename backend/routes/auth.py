@@ -947,8 +947,10 @@ def sign_out_everywhere():
     """End every sign-in of the account (A.153): every browser, the iPhone
     app, and this browser too. The account's session token is replaced
     (utils/session_tokens), so every session and "stay signed in" cookie
-    that carries the old one stops working at its next request. API
-    tokens (the Chrome clipper) are separate and stay. {"redirect": url}.
+    that carries the old one stops working at its next request; the
+    iPhone share sheet's tokens, part of the app's sign-in, are revoked
+    with it (A.171). The Chrome clipper's tokens are separate and stay.
+    {"redirect": url}.
 
     A JSON POST from the Account page, as every action there; a signed-out
     request gets a 401, not flask-login's redirect to an X sign-in."""

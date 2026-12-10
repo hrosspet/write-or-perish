@@ -12,6 +12,18 @@ Design:
   the username and the number of clipped pages.
 - ``token_or_login_required`` accepts a valid bearer token OR a normal
   session, so the same route serves the extension and the web app.
+
+The iPhone's share sheet (A.171) has a scope of its own, ``reference:save``:
+the app asks for such a token while it is signed in (``issue_share_token``,
+routes/external.py) and keeps it in a Keychain group the share extension
+can read. It is accepted by the two save routes only (``/clip`` and
+``/save-link``), and nowhere else: not even the clipper's status check,
+which tells the username. It belongs to the app's sign-in: it ends with
+Sign out everywhere (``revoke_share_tokens``, called by
+utils/session_tokens.rotate), when the app signs out (the app revokes its
+own), after SHARE_TOKEN_LIFETIME, and when the account has more than
+MAX_SHARE_TOKENS (the oldest goes). Like any token it is refused while
+the account is not approved, deleted, or not let in.
 """
 import secrets
 from datetime import datetime, timedelta
@@ -25,7 +37,19 @@ from backend.utils.magic_link import hash_token
 
 TOKEN_MARKER = "loore_"
 SCOPE_EXTERNAL_WRITE = "external:write"
-KNOWN_SCOPES = (SCOPE_EXTERNAL_WRITE,)
+# The iPhone share sheet's token: saves a reference, nothing else (A.171).
+SCOPE_SAVE_REFERENCE = "reference:save"
+KNOWN_SCOPES = (SCOPE_EXTERNAL_WRITE, SCOPE_SAVE_REFERENCE)
+SHARE_TOKEN_NAME = "iPhone share sheet"
+# How long a share-sheet token works after it is made (heuristic, A.171):
+# as long as the app's sign-in it comes from (REMEMBER_COOKIE_DURATION,
+# 30 days). The app asks for one right after signing in, so both end
+# together; the next sign-in brings a new one.
+SHARE_TOKEN_LIFETIME = timedelta(days=30)
+# Share-sheet tokens one account may hold at once (heuristic, A.171): one
+# per iPhone signed in, with room for a phone that was erased or a sign-out
+# that could not reach Loore. Making one more ends the oldest.
+MAX_SHARE_TOKENS = 5
 # last_used_at is a coarse "is this token still in use" signal for the
 # token list; a write per request would be pure churn during a clipping
 # session.
@@ -38,6 +62,70 @@ def generate_api_token():
     return plaintext, plaintext[len(TOKEN_MARKER):len(TOKEN_MARKER) + 8]
 
 
+def share_token_expired(row, now=None):
+    """Whether a share-sheet token has outlived SHARE_TOKEN_LIFETIME. Other
+    scopes do not expire. A row without a time counts as expired."""
+    if row.scope != SCOPE_SAVE_REFERENCE:
+        return False
+    if row.created_at is None:
+        return True
+    return (now or datetime.utcnow()) - row.created_at >= SHARE_TOKEN_LIFETIME
+
+
+def issue_share_token(user):
+    """A new share-sheet token for *user*: (plaintext, row). Only its hash
+    is stored. When the account then holds more than MAX_SHARE_TOKENS that
+    work, the oldest are revoked. Commits."""
+    from backend.models import ApiToken
+    plaintext, prefix = generate_api_token()
+    now = datetime.utcnow()
+    row = ApiToken(user_id=user.id, name=SHARE_TOKEN_NAME, prefix=prefix,
+                   token_hash=hash_token(plaintext),
+                   scope=SCOPE_SAVE_REFERENCE, created_at=now)
+    db.session.add(row)
+    db.session.flush()
+    live = ApiToken.query.filter(
+        ApiToken.user_id == user.id,
+        ApiToken.scope == SCOPE_SAVE_REFERENCE,
+        ApiToken.revoked_at.is_(None),
+        ApiToken.created_at > now - SHARE_TOKEN_LIFETIME,
+    ).order_by(ApiToken.created_at.desc(), ApiToken.id.desc()).all()
+    for old in live[MAX_SHARE_TOKENS:]:
+        old.revoked_at = now
+    db.session.commit()
+    return plaintext, row
+
+
+def revoke_share_token(user, plaintext):
+    """Revoke the share-sheet token *plaintext* when it is *user*'s. True
+    when one was revoked now. Commits only then."""
+    from backend.models import ApiToken
+    if not isinstance(plaintext, str) or not plaintext.startswith(
+            TOKEN_MARKER):
+        return False
+    row = ApiToken.query.filter_by(
+        token_hash=hash_token(plaintext), user_id=user.id,
+        scope=SCOPE_SAVE_REFERENCE).first()
+    if row is None or row.revoked_at is not None:
+        return False
+    row.revoked_at = datetime.utcnow()
+    db.session.commit()
+    return True
+
+
+def revoke_share_tokens(user_id):
+    """Revoke every share-sheet token of the account: its sign-ins were
+    ended (utils/session_tokens.rotate). The clipper's tokens stay. Leaves
+    the commit to the caller's transaction."""
+    from backend.models import ApiToken
+    ApiToken.query.filter(
+        ApiToken.user_id == user_id,
+        ApiToken.scope == SCOPE_SAVE_REFERENCE,
+        ApiToken.revoked_at.is_(None),
+    ).update({ApiToken.revoked_at: datetime.utcnow()},
+             synchronize_session=False)
+
+
 def _bearer_from_request():
     header = request.headers.get("Authorization", "")
     if not header.lower().startswith("bearer "):
@@ -46,14 +134,19 @@ def _bearer_from_request():
     return token or None
 
 
-def resolve_api_token(plaintext, scope):
-    """Return the active ApiToken row for ``plaintext`` with ``scope``,
-    or None. Touches last_used_at at most every few minutes."""
+def resolve_api_token(plaintext, scopes):
+    """Return the active ApiToken row for ``plaintext`` whose scope is
+    ``scopes`` (one scope, or a tuple of the scopes the route takes), or
+    None. A share-sheet token past its lifetime is not active. Touches
+    last_used_at at most every few minutes."""
     from backend.models import ApiToken
+    if isinstance(scopes, str):
+        scopes = (scopes,)
     if not plaintext or not plaintext.startswith(TOKEN_MARKER):
         return None
     row = ApiToken.query.filter_by(token_hash=hash_token(plaintext)).first()
-    if row is None or row.revoked_at is not None or row.scope != scope:
+    if (row is None or row.revoked_at is not None
+            or row.scope not in scopes or share_token_expired(row)):
         return None
     # The session path enforces approval in a before_request hook that
     # only sees flask-login users; the bearer path must enforce it here.
@@ -76,24 +169,28 @@ def resolve_api_token(plaintext, scope):
     return row
 
 
-def token_or_login_required(scope):
-    """Decorator: authenticate via bearer token (with ``scope``) or the
-    session. Sets ``g.api_user`` to the resolved user either way and
-    ``g.api_token`` to the token row (None for session auth).
+def token_or_login_required(*scopes):
+    """Decorator: authenticate via a bearer token with one of ``scopes``
+    or the session. Sets ``g.api_user`` to the resolved user either way
+    and ``g.api_token`` to the token row (None for session auth).
 
     A present-but-invalid bearer is a 401 even if a session exists: a
     client that sends a token means to be authenticated by it, and a
     silent fallback would hide a revoked token behind a logged-in tab.
     """
+    if not scopes or any(s not in KNOWN_SCOPES for s in scopes):
+        raise ValueError(f"unknown token scope in {scopes!r}")
+
     def decorator(fn):
-        # Marks the view, so a test can list every token-accepting route.
-        fn.accepts_api_token = scope
+        # Marks the view, so a test can list every token-accepting route
+        # and the scopes it takes.
+        fn.accepts_api_token = tuple(scopes)
 
         @wraps(fn)
         def wrapper(*args, **kwargs):
             bearer = _bearer_from_request()
             if bearer is not None:
-                row = resolve_api_token(bearer, scope)
+                row = resolve_api_token(bearer, scopes)
                 if row is None:
                     return jsonify({"error": "invalid_token"}), 401
                 # The session's before_request gate (#438) sees only
