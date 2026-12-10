@@ -79,11 +79,12 @@ fun SearchSheet(app: AppState, model: SearchModel, onOpenNode: (Int) -> Unit, on
             Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(start = 20.dp, end = 20.dp, bottom = 24.dp)
                 .testTag("search"),
         ) {
+            val user by app.user.collectAsState()
             val access = model.access
             val state by model.state.collectAsState()
             when {
                 access == SearchAccess.NeedsAI || state.refused -> Notice(SearchAccess.TITLE, SearchAccess.BODY, "search.needsAI") {
-                    if (app.user.value?.isAdmin != true) {
+                    if (user?.isAdmin != true) {
                         LooreButton("Account settings", {
                             onClose()
                             app.open(AppRoute.Account("ai-usage"))
