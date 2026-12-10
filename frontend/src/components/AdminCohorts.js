@@ -86,6 +86,7 @@ const TIMES = [
   ['first_opened_at', 'Opened'],
   ['claimed_at', 'Signed in'],
   ['reflection_started_at', 'Reflection begun'],
+  ['reflection_limit_at', 'Reflection reached its limit'],
   ['declined_at', 'Declined'],
   ['closed_at', 'Closed'],
 ];
@@ -94,36 +95,57 @@ const TIMES = [
 // utils/cohort.HANDLE_TOKEN).
 export const HANDLE_TOKEN = '[handle]';
 
-const EMPTY_FORM = { name: '', founder_name: '', about: '', free_until: '' };
+const EMPTY_FORM = { name: '', founder_name: '', about: '', free_days: '' };
 
-// The free period by default: the trial's length (the server's
-// SUBSCRIPTION_TRIAL_DAYS, sent with the cohorts), from today, as the
-// local date the date input shows.
-export function freeUntilDefault(days, now = new Date()) {
-  if (!days) return '';
-  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
+// The free period's length in days (#849: each person's starts when they
+// start it, in a dialog). By default the trial's (the server's
+// SUBSCRIPTION_TRIAL_DAYS, sent with the cohorts).
 export function formFromCohort(c, freeDays = 0) {
-  if (!c) return { ...EMPTY_FORM, free_until: freeUntilDefault(freeDays) };
+  if (!c) return { ...EMPTY_FORM, free_days: freeDays ? String(freeDays) : '' };
   return {
     name: c.name || '',
     founder_name: c.founder_name || '',
     about: c.about || '',
-    free_until: c.free_until || '',
+    free_days: String(c.free_days || freeDays || ''),
   };
 }
 
-// The body of POST / PUT /api/admin/cohorts; an empty field clears it.
+// The body of POST / PUT /api/admin/cohorts; an empty length is the
+// trial's (the server's default). The old Free until is not sent: it
+// stays for the invitations accepted before #849.
 export function cohortBody(form) {
+  const days = String(form.free_days || '').trim();
   return {
     name: form.name.trim(),
     founder_name: form.founder_name.trim(),
     about: form.about,
-    free_until: form.free_until || null,
+    free_days: days ? Number(days) : null,
   };
+}
+
+// A person's free period on the founder's row (#849): times only.
+export function freePeriodLine(fp, formatDate) {
+  if (!fp) return null;
+  if (fp.state === 'by_date') {
+    return fp.until ? `Free until ${fp.until} (accepted before per-person free periods)` : null;
+  }
+  if (fp.state === 'not_started') return `Free period not started (${fp.days} days)`;
+  const started = fp.started_at ? formatDate(fp.started_at) : '?';
+  const ends = fp.ends_at ? formatDate(fp.ends_at) : '?';
+  if (fp.state === 'running') return `Free period started ${started}, ends ${ends}`;
+  return `Free period started ${started}, ended ${ends}`;
+}
+
+// The cohort's funnel (#849): counts only.
+export function funnelLine(f) {
+  if (!f || !f.invitations) return null;
+  return [
+    `${f.opened} of ${f.invitations} opened the letter`,
+    `${f.signed_in} signed in`,
+    `${f.reflection_started} began the first reflection`,
+    `${f.reflection_finished} reached its limit`,
+    `${f.free_period_started} started the free period`,
+  ].join(' · ');
 }
 
 // The handle as the founder typed it, without a leading @.
@@ -227,6 +249,10 @@ function CohortForm({ cohort, onSaved, freeDays }) {
             : 'No invitations yet.'}
         </p>
       )}
+      {cohort && funnelLine(cohort.funnel) && (
+        // The funnel (#849): counts only, nothing anyone wrote.
+        <p style={hintStyle} aria-label="Funnel">{funnelLine(cohort.funnel)}</p>
+      )}
       <div>
         <label htmlFor="cohort-name" style={labelStyle}>Name</label>
         <input id="cohort-name" ref={nameRef} type="text" value={form.name}
@@ -251,14 +277,19 @@ function CohortForm({ cohort, onSaved, freeDays }) {
         changes no letter made already.
       </p>
       <div>
-        <label htmlFor="cohort-free-until" style={labelStyle}>Free until</label>
-        <input id="cohort-free-until" type="date" value={form.free_until}
-          onChange={set('free_until')} style={{ ...inputStyle, maxWidth: '220px' }} />
+        <label htmlFor="cohort-free-days" style={labelStyle}>Free period, in days</label>
+        <input id="cohort-free-days" type="number" min={1} max={365} step={1}
+          inputMode="numeric" value={form.free_days}
+          onChange={set('free_days')} style={{ ...inputStyle, maxWidth: '120px' }} />
         <p style={hintStyle}>
-          The last free day. Until then a person who accepted an invitation has
-          full access without a card, within the trial's limit on model costs
-          (counted from when they accepted). A new cohort starts with the
-          trial's length. Empty: nobody gets access for free while payments are on.
+          Each person's free period starts when they choose to start it, in a
+          dialog after their letter and first reflection, and lasts this many
+          days: full access without a card, within the trial's limit on model
+          costs (counted from the start). A new length reaches the people who
+          have not started theirs. Empty: the trial's length.
+          {cohort && cohort.free_until
+            ? ` Invitations accepted before this rule keep the old date, ${cohort.free_until}.`
+            : ''}
         </p>
       </div>
       <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -657,9 +688,15 @@ function InvitationTable({ cohort, invitations, onChanged, onShowActivity }) {
   const timelineFor = (inv) => (
     <LetterTimeline cohortId={cohort.id} invitation={inv} onShowActivity={onShowActivity} />
   );
-  const timesOf = (inv) => TIMES.filter(([key]) => inv[key]).map(([key, label]) => (
-    <div key={key}>{label} {formatDateTime(inv[key])}</div>
-  ));
+  const timesOf = (inv) => {
+    const rows = TIMES.filter(([key]) => inv[key]).map(([key, label]) => (
+      <div key={key}>{label} {formatDateTime(inv[key])}</div>
+    ));
+    // The person's free period (#849): not started / started / ends.
+    const fpLine = freePeriodLine(inv.free_period, formatDateTime);
+    if (fpLine) rows.push(<div key="free_period">{fpLine}</div>);
+    return rows;
+  };
   const letterEditorOf = (inv) => (
     <LetterEditor cohort={cohort} invitation={inv}
       onCancel={() => setEditing(null)}

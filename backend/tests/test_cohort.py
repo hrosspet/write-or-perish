@@ -3183,16 +3183,22 @@ def _background(who="mara"):
 
 
 def test_acceptance_offers_a_period_that_has_not_started(app):
-    _not_started(app)
+    _cid, code = _not_started(app)
     mara = _user("mara")
     assert (mara.free_period_source, mara.free_period_days) == ("cohort", 14)
     assert mara.free_period_started_at is None
     assert mara.plan_set_by_hand is False
     assert mara.has_voice_mode is True   # Voice in the first reflection
+    letter = {"letter": f"/invitation/{code}", "reflection": None}
     assert _fp(app) == {"state": "not_started", "days": 14,
                         "started_at": None, "ends_at": None,
                         "ending_soon": False,
-                        "price": {"cents": 3000, "currency": "usd"}}
+                        "price": {"cents": 3000, "currency": "usd"},
+                        "paths": letter}
+    # Once the reflection is opened, its thread at its tip.
+    opened = _reflect(app)
+    assert _fp(app)["paths"]["reflection"] == \
+        f"/node/{opened['opening_node_id']}"
     # Nothing runs for her in the background before the start.
     assert _background() == (False, False)
     # O1's other answer is one switch away.

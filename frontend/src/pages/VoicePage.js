@@ -27,6 +27,7 @@ import {
 import api from '../api';
 import { entryQuestion, EVERYDAY_QUESTION } from '../utils/entryPrompt';
 import { useReflectionSignals } from '../components/cohort/reflectionSignals';
+import FirstReflectionClosed, { useFirstReflectionLimit } from '../components/FirstReflectionClosed';
 
 // Chain-chapter numerals — turns cap at a handful of nodes (tool-round
 // budget), so a static list covers it.
@@ -474,6 +475,11 @@ export default function VoicePage() {
   // Continue was chosen on an interrupted recording while blocked: the
   // session stays mounted to finish it, and its ready phase shows the block.
   const [finishing, setFinishing] = useState(false);
+  // First letters (#849): before the free period starts, Voice opens only
+  // on the first reflection (the server refuses any other thread); once
+  // its limit is reached, the record button gives way to a button that
+  // opens the dialog, and the thread is read on its page.
+  const reflectionClosed = useFirstReflectionLimit(user, !!threadId, threadId);
 
   useEffect(() => {
     if (!threadId) {
@@ -510,6 +516,13 @@ export default function VoicePage() {
     navigate('/voice', { replace: true });
   }, [navigate]);
 
+  if (reflectionClosed && !recovery.interruptedDraft) {
+    return (
+      <div style={containerStyle}>
+        <FirstReflectionClosed readPath={`/node/${threadId}`} style={{ margin: '0 auto' }} />
+      </div>
+    );
+  }
   const accountRefuses = !threadId && !!user && !isAiAllowed(user.default_ai_usage);
   const shown = accountRefuses ? 'account' : refusal;
   if (shown === undefined || (shown && !recovery.checked)) {

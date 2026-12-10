@@ -330,7 +330,7 @@ def payload(user, now=None):
     now = now or _now()
     st = state(user, now)
     ends = user.free_period_ends_at
-    return {
+    out = {
         "state": st,
         "days": int(user.free_period_days),
         "started_at": iso_utc(user.free_period_started_at),
@@ -340,6 +340,18 @@ def payload(user, now=None):
             and now >= ends - timedelta(days=ENDING_NOTICE_DAYS)),
         "price": price(),
     }
+    if st == "not_started":
+        # Where the web's "Not now" and navigation bar lead: the letter,
+        # and the first reflection once it was opened.
+        out["paths"] = _paths(user)
+    return out
+
+
+def _paths(user):
+    if getattr(user, "free_period_source", None) == SOURCE_COHORT:
+        from backend.utils.cohort import reflection_paths
+        return reflection_paths(user)
+    return None
 
 
 def user_fields(user):

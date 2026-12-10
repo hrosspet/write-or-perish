@@ -362,6 +362,22 @@ def first_reflection_of(user):
         inv)
 
 
+def reflection_paths(user):
+    """Where the web app takes a person whose free period has not started
+    (#849): their letter, and their first reflection's thread at its tip
+    once they opened it from the letter (else None). Ids only."""
+    inv = invitation_for_user(user.id)
+    if not is_live(inv) or inv.user_id != user.id:
+        return None
+    out = {"letter": f"/invitation/{inv.code}", "reflection": None}
+    if inv.reflection_started_at:
+        root = reflection_root(inv, user.id)
+        if root is not None:
+            tip_id, _ = thread_path(root.id, user.id)
+            out["reflection"] = f"/node/{tip_id or root.id}"
+    return out
+
+
 def free_cap_message(user):
     """The sentence for an account stopped by the free period's ceiling:
     it names whom to write to, never a payment."""
