@@ -76,11 +76,16 @@ final class ShareKeychain: ShareCredentialStorage {
         return usableGroup(value)
     }
 
-    /// A group name the Keychain can use: not empty, no unexpanded `$(…)`, and
-    /// with the team prefix (an unsigned build expands it to nothing).
+    /// A group name the Keychain can use: it starts with a team id (ten
+    /// capital letters or digits) and has no unexpanded `$(…)`. An unsigned
+    /// build expands the team prefix to nothing, and then there is no group.
     static func usableGroup(_ value: String) -> String? {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("$("), !trimmed.hasPrefix(".") else { return nil }
+        guard !trimmed.contains("$("), let dot = trimmed.firstIndex(of: "."),
+              trimmed.index(after: dot) < trimmed.endIndex else { return nil }
+        let team = trimmed[..<dot]
+        guard team.count == 10,
+              team.allSatisfy({ ("A"..."Z").contains($0) || ("0"..."9").contains($0) }) else { return nil }
         return trimmed
     }
 

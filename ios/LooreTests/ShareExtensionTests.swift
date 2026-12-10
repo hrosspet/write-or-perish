@@ -230,6 +230,10 @@ final class ShareCredentialTests: XCTestCase {
         XCTAssertNil(ShareKeychain.usableGroup(""))
         XCTAssertNil(ShareKeychain.usableGroup("$(AppIdentifierPrefix)org.loore.app.share"))
         XCTAssertNil(ShareKeychain.usableGroup(".org.loore.app.share"))
+        // An unsigned build (CI) expands the team prefix to nothing.
+        XCTAssertNil(ShareKeychain.usableGroup("org.loore.app.share"))
+        XCTAssertNil(ShareKeychain.usableGroup("642mq8s3j9.org.loore.app.share"))
+        XCTAssertNil(ShareKeychain.usableGroup("642MQ8S3J9."))
     }
 
     func testAKeychainWithoutAGroupWritesNothing() {
