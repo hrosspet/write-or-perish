@@ -239,6 +239,15 @@ final class AccountSwitchesTests: StubbedAppTestCase {
         XCTAssertEqual(AccountModel.saveFailed, AccountModel.gleanSaveFailed, "one line for every switch")
         XCTAssertEqual(Set(AccountModel.Switch.allCases.map(\.identifier)).count, 3)
     }
+
+    /// External references' helper says what off means, in the web's words.
+    func testExternalReferencesHelperSaysWhatOffMeans() {
+        XCTAssertTrue(AccountModel.externalReferencesHelperLead.contains(
+            "When it is off, the Chrome clipper does not save pages, and Loore does not index your saved "
+            + "references or read them for its nightly digest; they stay on your References page."))
+        XCTAssertTrue(AccountModel.externalReferencesHelperLead.hasPrefix("Let Loore also search your saved external"))
+        XCTAssertTrue(AccountModel.externalReferencesHelperLead.hasSuffix("set up the Chrome clipper on the "))
+    }
 }
 
 /// The Account screen with every switch, drawn in a real window, light and dark:

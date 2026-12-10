@@ -89,6 +89,15 @@ test('settings outside their rollout gates show no switch', () => {
   expect(screen.getByRole('switch', { name: 'Craft mode' })).toBeInTheDocument();
 });
 
+test('External references\' helper says what off means', () => {
+  const { container } = renderPage({ external_content_enabled: false });
+  const helper = container.querySelector('#references').textContent
+    .replace(/\s+/g, ' ');
+  expect(helper).toContain('When it is off, the Chrome clipper does not save '
+    + 'pages, and Loore does not index your saved references or read them '
+    + 'for its nightly digest; they stay on your References page.');
+});
+
 test('the deep-link anchors stay on the rows', () => {
   const { container } = renderPage({});
   ['glean', 'references', 'craft'].forEach((id) => {
