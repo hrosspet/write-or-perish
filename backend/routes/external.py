@@ -990,14 +990,17 @@ CLIPS_PER_DAY_MESSAGE = (
     "You saved many pages today. Please try again tomorrow")
 
 
-def _clip_answer(payload, status):
+def _clip_answer(payload, status, url=None):
     """The clip route's answer. The extension reads `created`, `updated`,
     `source` and `truncated`; a request made with a token gets those and
-    not the reference's id or its stored title."""
+    not the reference's id or its stored title. A token's answer names
+    the kind of the link it sent (*url*), not the stored reference's."""
     if g.api_token is not None:
         payload.pop("id", None)
         payload.pop("title", None)
         payload.pop("item", None)
+        if url and "source" in payload:
+            payload["source"] = classify_clip(url)[0]
     return jsonify(payload), status
 
 
@@ -1072,12 +1075,13 @@ def clip():
         # the tweet's author (`author_protected: true`) and nothing
         # otherwise, so absence means unknown, never public; the nightly
         # sweep asks X.
-        author_protected=data.get("author_protected") is True)
-    return _clip_answer(payload, status)
+        author_protected=data.get("author_protected") is True,
+        client_text=True)
+    return _clip_answer(payload, status, url)
 
 
 def save_clip(user, url, content, title=None, author=None, posted_at=None,
-              author_protected=False, author_name=None):
+              author_protected=False, author_name=None, client_text=False):
     """Store one page or tweet for *user* as a saved reference: the
     clipper's route (clip) and "Save a link" (save_link) both store
     through here, so the two cannot drift. Returns (payload, status).
@@ -1093,6 +1097,10 @@ def save_clip(user, url, content, title=None, author=None, posted_at=None,
     its text (a page Loore could not read): a later save that reads the
     page, or the person's edit, fills it in. New references count
     towards CLIPS_PER_DAY.
+
+    *client_text*: the text came with the request (the clip route).
+    Text supplied by the caller is not marked as coming from a public
+    source: a tweet row it is written to gets public_source False.
     """
     from backend.utils.node_split import NODE_CHAR_CAP
     content = content or ""
@@ -1113,10 +1121,12 @@ def save_clip(user, url, content, title=None, author=None, posted_at=None,
     def reclip(existing):
         updated = _upgrade_clip(existing, content, title, author, posted_at,
                                 author_name)
-        locked = author_protected and existing.public_source is not False
+        locked = ((author_protected or (updated and client_text))
+                  and existing.public_source is not False)
         if locked:
             # Learned late, or the account went protected since the sync
-            # vouched for it: private wins, whichever came first.
+            # vouched for it: private wins, whichever came first. Text the
+            # caller supplied is not marked as from a public source.
             existing.public_source = False
         if updated or locked:
             db.session.commit()
@@ -1148,9 +1158,9 @@ def save_clip(user, url, content, title=None, author=None, posted_at=None,
             external_id=external_id).first()
         if pick_row is not None:
             save_pick_row(pick_row, source)
-            _upgrade_clip(pick_row, content, title, author, posted_at,
-                          author_name)
-            if author_protected:
+            written = _upgrade_clip(pick_row, content, title, author,
+                                    posted_at, author_name)
+            if author_protected or (written and client_text):
                 pick_row.public_source = False
             db.session.commit()
             return {
@@ -1183,7 +1193,8 @@ def save_clip(user, url, content, title=None, author=None, posted_at=None,
         # A page is whatever tab was open (private pages included):
         # assessed, not vouched. A tweet is not public when its author
         # wore a lock; otherwise unknown until the nightly sweep asks X.
-        public_source=(False if source == SOURCE_WEB_CLIP or author_protected
+        public_source=(False if (source == SOURCE_WEB_CLIP or author_protected
+                                 or (client_text and content))
                        else None),
     )
     item.set_content(content)
@@ -1274,9 +1285,9 @@ def save_link():
         # A tweet the person already holds needs nothing from outside.
         answer, held = _held_tweet(user, url, tweet_id)
         if answer is not None:
-            return _save_link_answer(*answer)
+            return _save_link_answer(*answer, url)
         if held is not None:
-            return _save_link_answer(*_save_tweet(user, url, held))
+            return _save_link_answer(*_save_tweet(user, url, held), url)
 
     try:
         with run_locks.single_run(SAVE_LINK_LOCK_KEY.format(user_id=user_id),
@@ -1295,23 +1306,24 @@ def save_link():
     if kind == "tweet":
         answer, held = _held_tweet(user, url, classify_clip(url)[1])
         if answer is not None:
-            return _save_link_answer(*answer)
-        return _save_link_answer(*_save_tweet(user, url, held or found))
-    return _save_link_answer(*_save_page(user, url, found))
+            return _save_link_answer(*answer, url)
+        return _save_link_answer(*_save_tweet(user, url, held or found), url)
+    return _save_link_answer(*_save_page(user, url, found), url)
 
 
-def _save_link_answer(payload, status, reason):
+def _save_link_answer(payload, status, reason, url):
     """save_link's answer: save_clip's payload with `text_missing`,
-    `reason` and the reference (`item`, for a session)."""
+    `reason` and the reference (`item`, for a session). A token's answer
+    names the kind of the link (*url*, after its redirects)."""
     if status >= 400:
-        return _clip_answer(payload, status)
+        return _clip_answer(payload, status, url)
     item = db.session.get(ExternalItem, payload["id"])
     serialized = _serialize_item(item)
     payload["text_missing"] = not (serialized.get("preview") or "").strip()
     if reason:
         payload["reason"] = reason
     payload["item"] = serialized
-    return _clip_answer(payload, status)
+    return _clip_answer(payload, status, url)
 
 
 def _read_outside(user, url, tweet_id):

@@ -43,7 +43,8 @@ for _mod in ["flask_login", "backend.models", "backend.extensions"]:
 import flask_login as _real_flask_login  # noqa: E402
 from backend.extensions import db as _db  # noqa: E402
 from backend.models import (  # noqa: E402
-    APICostLog, ApiToken, ExternalItem, ExternalItemEmbedding, Node, User,
+    APICostLog, ApiToken, ExternalItem, ExternalItemEmbedding, Node,
+    READ_PICK_SOURCE, User,
 )
 import backend.models as _real_backend_models  # noqa: E402
 from backend.tests.fake_redis import install as install_fake_redis  # noqa: E402
@@ -644,6 +645,104 @@ class TestSignInToAnotherAccountInTheSameSession:
                       json={}).get_json()["token"]
         _sign_in_in_same_session(app, phone, "bob")
         assert _row(token).revoked_at is not None
+
+
+# ── What a token's answer says ──────────────────────────────────────────
+
+class TestTheAnswersKind:
+    """A token's answer names the link's own kind."""
+
+    def _held(self, name, source, external_id="1234567890123456789"):
+        row = ExternalItem(user_id=_user(name).id, source=source,
+                           external_id=external_id,
+                           url=f"https://x.com/i/status/{external_id}")
+        row.set_content("A post held already.")
+        _db.session.add(row)
+        _db.session.commit()
+        return row
+
+    def test_save_link(self, app, web):
+        self._held("alice", "twitter_like")
+        token = _issue(app)
+        r = _save_link(app, token,
+                       url="https://x.com/jane/status/1234567890123456789")
+        assert r.status_code == 200, r.get_json()
+        assert r.get_json()["source"] == "twitter_bookmark"
+        # A session still gets the stored reference's.
+        s = _call(_signed_in(app, "alice"), "POST",
+                  "/api/external/save-link",
+                  json={"url": "https://x.com/jane/status/1234567890123456789"})
+        assert s.get_json()["source"] == "twitter_like"
+
+    def test_clip(self, app):
+        token = _issue(app)
+        r = _clip(app, token, url="https://x.com/jane/status/42")
+        assert r.status_code == 201
+        assert r.get_json()["source"] == "twitter_bookmark"
+        r = _clip(app, token, url="https://news.example/a")
+        assert r.get_json()["source"] == "web_clip"
+
+
+# ── Text supplied by the caller ─────────────────────────────────────────
+
+class TestCallerText:
+    """Text supplied by the caller is not marked as coming from a public
+    source."""
+
+    TWEET = "https://x.com/jane/status/77"
+
+    def _row_for(self, source, public_source, text="Short."):
+        row = ExternalItem(user_id=_user("alice").id, source=source,
+                           external_id="77", public_source=public_source,
+                           url="https://x.com/i/status/77")
+        row.set_content(text)
+        _db.session.add(row)
+        _db.session.commit()
+        return row
+
+    def _clip_text(self, app, token, text):
+        return _call(_fresh(app), "POST", "/api/external/clip",
+                     headers=_bearer(token),
+                     json={"url": self.TWEET, "content": text})
+
+    def test_a_new_row(self, app):
+        token = _issue(app)
+        assert self._clip_text(app, token, "A post.").status_code == 201
+        assert ExternalItem.query.one().public_source is False
+
+    def test_a_longer_copy_written_over_a_row(self, app):
+        row = self._row_for("twitter_bookmark", True)
+        token = _issue(app)
+        r = self._clip_text(app, token, "A much longer copy of the post.")
+        assert r.status_code == 200 and r.get_json()["updated"] is True
+        _db.session.expire_all()
+        assert _db.session.get(ExternalItem, row.id).public_source is False
+
+    def test_a_row_whose_text_stays(self, app):
+        row = self._row_for("twitter_bookmark", True,
+                            text="The full post, already longer.")
+        token = _issue(app)
+        r = self._clip_text(app, token, "Shorter.")
+        assert r.status_code == 200 and r.get_json()["updated"] is False
+        _db.session.expire_all()
+        assert _db.session.get(ExternalItem, row.id).public_source is True
+
+    def test_a_pick_saved_in_place(self, app):
+        row = self._row_for(READ_PICK_SOURCE, True)
+        token = _issue(app)
+        r = self._clip_text(app, token, "A much longer copy of the post.")
+        assert r.status_code == 201
+        _db.session.expire_all()
+        saved = _db.session.get(ExternalItem, row.id)
+        assert saved.source == "twitter_bookmark"
+        assert saved.public_source is False
+
+    def test_the_session_and_the_clipper_too(self, app):
+        c = _signed_in(app, "alice")
+        r = _call(c, "POST", "/api/external/clip",
+                  json={"url": self.TWEET, "content": "A post."})
+        assert r.status_code == 201
+        assert ExternalItem.query.one().public_source is False
 
 
 class TestEnding:
