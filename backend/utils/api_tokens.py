@@ -18,7 +18,8 @@ Design:
   REFERENCES_OFF_CODE) and nothing is stored. Every token scope saves
   references, so the check is made here, once, for every scope; a scope
   added later gets it too. A request made with the session is not
-  checked here: the web app's own buttons decide for themselves.
+  checked: the web app offers its own ways to save a reference (the
+  Import page's PDF card, for one) with the switch off.
 """
 import secrets
 from datetime import datetime, timedelta
