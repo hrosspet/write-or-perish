@@ -31,6 +31,10 @@ class KeystoreKeyProvider : KeyProvider {
         return generator.generateKey()
     }
 
+    override fun isPermanentlyInvalid(error: Throwable): Boolean =
+        error is android.security.keystore.KeyPermanentlyInvalidatedException ||
+            error.cause is android.security.keystore.KeyPermanentlyInvalidatedException
+
     /** Deletes a key entry that cannot be loaded, so [key] makes a new one. */
     @Synchronized
     override fun delete(alias: String) {

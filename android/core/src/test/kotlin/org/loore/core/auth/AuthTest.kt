@@ -211,45 +211,86 @@ class EncryptedFileStoreTest {
         assertArrayEquals("value".toByteArray(), store.data("cookies.production"))
     }
 
-    /** A key entry that cannot be loaded is replaced once, with its record, so saving works again. */
-    @Test
-    fun aBrokenKeyEntryIsReplacedOnce() {
-        var broken = false
+    /** A provider whose key fails to load while [broken]; deleting the entry makes a new one. */
+    private inner class BreakingProvider(var broken: Boolean = false, val permanent: Boolean = false) : KeyProvider {
         val deleted = mutableListOf<String>()
-        val brokenProvider = object : KeyProvider {
-            override fun key(alias: String): SecretKey {
-                if (broken) throw java.security.UnrecoverableKeyException("bad key blob")
-                return provider.key(alias)
-            }
-
-            override fun delete(alias: String) {
-                deleted += alias
-                keys.remove(alias)
-                broken = false
-            }
+        var loads = 0
+        override fun key(alias: String): SecretKey {
+            loads += 1
+            if (broken) throw java.security.UnrecoverableKeyException("Failed to load key from keystore")
+            return provider.key(alias)
         }
-        val store = EncryptedFileStore(folder.root, brokenProvider)
+
+        override fun delete(alias: String) {
+            deleted += alias
+            keys.remove(alias)
+            broken = false
+        }
+
+        override fun isPermanentlyInvalid(error: Throwable) = permanent
+    }
+
+    private val record get() = java.io.File(folder.root, "cookies.production.bin")
+
+    /** Review B2: one failure (tried twice) keeps the sign-in; nothing is deleted. */
+    @Test
+    fun aKeyThatFailsInOneLaunchKeepsTheRecord() {
+        val keys = BreakingProvider()
+        val store = EncryptedFileStore(folder.root, keys, launchId = "first")
         store.set("cookies.production", "value".toByteArray())
-        broken = true
+        keys.broken = true
         assertNull(store.data("cookies.production"))
-        assertEquals(listOf("org.loore.app.auth.cookies.production"), deleted)
-        assertTrue("the record sealed with the broken key is gone", folder.root.listFiles()!!.isEmpty())
-        assertTrue(store.set("cookies.production", "new".toByteArray()))
-        assertArrayEquals("new".toByteArray(), store.data("cookies.production"))
+        assertNull(store.data("cookies.production"))
+        assertTrue("kept", record.exists())
+        assertTrue(keys.deleted.isEmpty())
+        assertTrue("tried again at once", keys.loads >= 3)
+        // The keystore is back: the record reads, and the strike goes.
+        keys.broken = false
+        assertArrayEquals("value".toByteArray(), store.data("cookies.production"))
+        assertFalse(java.io.File(folder.root, "cookies.production.keyfail").exists())
+    }
+
+    /** A key that fails again in a later launch is replaced with its record, once, so saving works again. */
+    @Test
+    fun aKeyThatFailsAgainInALaterLaunchIsReplaced() {
+        val keys = BreakingProvider()
+        EncryptedFileStore(folder.root, keys, launchId = "first").set("cookies.production", "value".toByteArray())
+        keys.broken = true
+        assertNull(EncryptedFileStore(folder.root, keys, launchId = "first").data("cookies.production"))
+        assertTrue(record.exists())
+        val later = EncryptedFileStore(folder.root, keys, launchId = "second")
+        assertNull(later.data("cookies.production"))
+        assertEquals(listOf("org.loore.app.auth.cookies.production"), keys.deleted)
+        assertFalse("the record sealed with the broken key is gone", record.exists())
+        assertTrue(later.set("cookies.production", "new".toByteArray()))
+        assertArrayEquals("new".toByteArray(), later.data("cookies.production"))
+    }
+
+    @Test
+    fun aPermanentlyInvalidKeyIsReplacedAtOnce() {
+        val keys = BreakingProvider(permanent = true)
+        val store = EncryptedFileStore(folder.root, keys, launchId = "first")
+        store.set("cookies.production", "value".toByteArray())
+        keys.broken = true
+        assertNull(store.data("cookies.production"))
+        assertEquals(1, keys.deleted.size)
+        assertFalse(record.exists())
     }
 
     @Test
     fun aKeyThatStaysBrokenIsNotReplacedAgainAndAgain() {
         var deletes = 0
-        val store = EncryptedFileStore(folder.root, object : KeyProvider {
+        val broken = object : KeyProvider {
             override fun key(alias: String): SecretKey = throw java.security.UnrecoverableKeyException("bad key blob")
             override fun delete(alias: String) {
                 deletes += 1
             }
-        })
-        assertFalse(store.set("cookies.production", "value".toByteArray()))
-        assertFalse(store.set("cookies.production", "value".toByteArray()))
-        assertNull(store.data("cookies.production"))
+        }
+        assertFalse(EncryptedFileStore(folder.root, broken, launchId = "first").set("cookies.production", "value".toByteArray()))
+        val later = EncryptedFileStore(folder.root, broken, launchId = "second")
+        assertFalse(later.set("cookies.production", "value".toByteArray()))
+        assertFalse(later.set("cookies.production", "value".toByteArray()))
+        assertNull(later.data("cookies.production"))
         assertEquals(1, deletes)
     }
 }
