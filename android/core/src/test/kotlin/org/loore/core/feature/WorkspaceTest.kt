@@ -231,8 +231,9 @@ class ArtifactsStoreTest : StubbedAppTest() {
             if (lists.size == 2) kotlinx.coroutines.runBlocking(main) { store.markDeleted("landlord-case") }
             json(200, lists.removeFirst())
         }
+        val before = backend.seen.count { it.call == "GET /api/artifacts/" }
         store.refresh()
-        assertEquals(2, backend.seen.count { it.call == "GET /api/artifacts/" })
+        assertEquals(2, backend.seen.count { it.call == "GET /api/artifacts/" } - before)
         assertTrue(store.isDeleted("landlord-case"))
     }
 
