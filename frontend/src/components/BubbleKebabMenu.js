@@ -95,6 +95,11 @@ function BubbleKebabMenu({ visible, items, onFocus, onBlur, inline = false, styl
         opacity: effectiveVisible ? 1 : 0,
         transition: 'opacity 0.15s ease',
         pointerEvents: effectiveVisible ? 'auto' : 'none',
+        // The wrapper's transform/opacity make it a stacking context, so the
+        // menu's own zIndex only ranks inside it. Without a z-index here, a
+        // later positioned sibling (a code block's `position: relative`
+        // wrapper) paints over the whole open menu. Raised only while open.
+        zIndex: showMenu ? 10 : undefined,
         ...style,
       }}
     >
