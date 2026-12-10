@@ -203,7 +203,8 @@ class NodeDetail(
     val authorUsername: String get() = user?.username ?: ""
 
     companion object {
-        fun from(o: JsonObject) = NodeDetail(
+        /** [children] already built (by [NodeTreeDecoding]), or read from [o]'s own `children`. */
+        fun from(o: JsonObject, children: List<TreeNode>? = null) = NodeDetail(
             id = o.requireInt("id"),
             content = o.string("content", ""),
             nodeType = o.string("node_type")?.let(::NodeType) ?: NodeType.USER,
@@ -221,12 +222,12 @@ class NodeDetail(
             systemPrompt = SystemPromptFields.from(o),
             childCount = o.int("child_count", 0),
             ancestors = o.list("ancestors", AncestorNode::from),
-            children = TreeNode.buildForest(o["children"] as? JsonArray),
+            children = children ?: TreeNode.buildForest(o["children"] as? JsonArray),
             parentUserId = o.int("parent_user_id"),
         )
 
-        /** Parses the answer; the JSON parser handles deep nesting itself. */
-        fun parse(text: String): NodeDetail = from(LooreJson.parseObject(text))
+        /** Parses the answer at any depth of replies ([NodeTreeDecoding]). */
+        fun parse(text: String): NodeDetail = NodeTreeDecoding.decodeNodeDetail(text)
     }
 }
 

@@ -13,6 +13,7 @@ import org.loore.core.model.PrivacyLevel
 import org.loore.core.net.ApiClient
 import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
+import org.loore.core.net.ApiRequest
 
 /**
  * A thread page, read-only (the loading part of `ThreadModel.swift`): the
@@ -104,8 +105,16 @@ class ThreadModel(
         /** 404 or 403: not shared (#704); anything else: the fetch failed. */
         fun pageError(e: ApiError): String = if (e.status == 404 || e.status == 403) NOT_SHARED else FETCH_FAILED
 
-        /** `GET /api/nodes/<id>`: the node with its whole reply tree. */
-        suspend fun fetch(api: ApiClient, id: Int): NodeDetail = api.get(ApiPath.node(id), read = NodeDetail::from)
+        /** `GET /api/nodes/<id>`: the node with its whole reply tree, decoded at any depth. */
+        suspend fun fetch(api: ApiClient, id: Int): NodeDetail {
+            val path = ApiPath.node(id)
+            val response = api.execute(ApiRequest("GET", path))
+            return try {
+                NodeDetail.parse(response.body)
+            } catch (e: Exception) {
+                throw ApiError.Decoding("$path: ${e.message}")
+            }
+        }
 
         /** Whether the thread is shared (its privacy is not private). */
         fun isShared(privacy: PrivacyLevel): Boolean = privacy != PrivacyLevel.PRIVATE

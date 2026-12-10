@@ -112,6 +112,39 @@ class NodesTest {
     }
 
     @Test
+    fun theJsonParserAloneRefusesSuchDepth() {
+        val text = chain(3_000)
+        val refused = runCatching { org.loore.core.json.LooreJson.parseObject(text) }.isFailure
+        assertTrue("kotlinx.serialization stops at its nesting limit; the scan is why the app opens such threads", refused)
+    }
+
+    /** The scan's result equals reading the same answer as one nested JSON tree. */
+    @Test
+    fun theFlatDecodingMatchesTheNestedOne() {
+        val tolerant = """
+        {"id": 1, "content": "root", "node_type": "user", "children": [
+          {"id": 2, "content": "a", "children": [{"id": 3, "children": []}, {"content": "no id", "children": []}]},
+          {"id": 4, "content": "b \"quoted\" {[", "children": [{"id": 5, "content": "c", "children": []}]},
+          {"id": 6, "inaccessible": true}
+        ], "ancestors": [{"id": 0, "children": [{"id": 99}]}],
+         "tool_calls_meta": [{"name": "x", "children": [{"id": 7}]}]}
+        """
+        fun shape(nodes: List<TreeNode>): String = ChildRow.flatten(nodes).joinToString(",") { "${it.key}:${it.guides}:${it.node?.content}" }
+        for (text in listOf(fixture("node_detail.json"), tolerant)) {
+            val nested = NodeDetail.from(org.loore.core.json.LooreJson.parseObject(text))
+            val flat = NodeDetail.parse(text)
+            assertEquals(nested.id, flat.id)
+            assertEquals(nested.content, flat.content)
+            assertEquals(nested.ancestors, flat.ancestors)
+            assertEquals(shape(nested.children), shape(flat.children))
+        }
+        val flat = NodeDetail.parse(tolerant)
+        assertEquals(listOf(2, 4, 6), flat.children.map { it.id })
+        assertEquals(emptyList<Int>(), flat.children[0].children.map { it.id })
+        assertEquals(listOf(5), flat.children[1].children.map { it.id })
+    }
+
+    @Test
     fun rowsAreDepthFirstWithSeparatorsBetweenSiblings() {
         val node = NodeDetail.parse(fixture("node_detail.json"))
         val rows = ChildRow.flatten(node.children, node.privacyLevel)
