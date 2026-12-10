@@ -212,8 +212,10 @@ class ApiClient(
      * any answer; throws [IOException] only when no answer came.
      */
     suspend fun uploadFile(url: String, contentType: String, file: java.io.File, timeoutSeconds: Long = 120): Pair<Int, ByteArray> {
+        // A path (the Voice backend's upload URL) is on this client's backend.
+        val absolute = if (url.startsWith("/")) origin.trimEnd('/') + url else url
         val request = Request.Builder()
-            .url(url)
+            .url(absolute)
             .post(file.asRequestBody(contentType.toMediaType()))
             .header("Accept", "application/json")
             .header("X-Timezone", timeZone())

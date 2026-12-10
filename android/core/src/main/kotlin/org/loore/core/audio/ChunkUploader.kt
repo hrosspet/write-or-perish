@@ -771,6 +771,10 @@ class ChunkUploader(
                         throw e
                     } catch (_: IOException) {
                         AttemptResult.Retry
+                    } catch (_: RuntimeException) {
+                        // Not a transport failure (found on the emulator: a URL the client could not parse
+                        // ended the app). The chunk stays on disk, given up; nothing crashes.
+                        AttemptResult.GiveUp
                     }
                 }
             }

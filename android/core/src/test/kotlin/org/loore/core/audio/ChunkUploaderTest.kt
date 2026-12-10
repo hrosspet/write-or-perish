@@ -356,6 +356,18 @@ class ChunkUploaderTest {
         assertEquals(null, outcome.fatalMessage)
     }
 
+    /** Found on the emulator: a URL the client could not parse threw out of the worker and ended the app. */
+    @Test
+    fun aFailureThatIsNotTheNetworksGivesUpWithoutEndingTheApp() = test {
+        val u = uploader()
+        u.transport = { throw IllegalArgumentException("Expected URL scheme 'http' or 'https'") }
+        u.open("s29", "/api/drafts/streaming/s29/audio-chunk")
+        u.enqueue("s29", chunk(0))
+        val outcome = u.settle("s29")
+        assertEquals(listOf(0), outcome.failed)
+        assertTrue("kept for a later try", File(root, "s29/chunk_0.body").exists())
+    }
+
     @Test
     fun aDuplicateAnswerCountsAsStored() = test {
         val u = uploader()
