@@ -5,7 +5,13 @@ plugins {
 
 android {
     namespace = "org.loore.app"
-    compileSdk = 37
+    // Android 17 with its second minor release (37.2): the Compose BOM's
+    // libraries ask for at least 37.1.
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "org.loore.app"
