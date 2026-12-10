@@ -370,7 +370,7 @@ Release build they are compiled out.
 cd ios && xcodegen
 xcodebuild -project Loore.xcodeproj -scheme Loore \
   -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,229 unit tests (2026-12-10)
-python3 ios/scripts/check_terms_text.py                          # Terms text == TermsModal.js
+python3 ios/scripts/check_terms_text.py                          # Terms text == TermsText.js
 ```
 
 CI (`.github/workflows/ios.yml`) runs both on pull requests that touch `ios/**`.
