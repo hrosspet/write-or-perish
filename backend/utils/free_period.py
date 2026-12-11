@@ -92,15 +92,15 @@ def _config():
 
 
 def turn_limit():
-    """O2 (open): the person's turns in the first reflection before the
+    """Peter, 2026-12-10 (five): the person's turns in the first reflection before the
     start, counted from the reply that said the prepared question."""
-    return int(_config().get("FIRST_REFLECTION_TURNS") or 6)
+    return int(_config().get("FIRST_REFLECTION_TURNS") or 5)
 
 
 def audio_limit_seconds():
-    """O2 (open): the minutes of the person's recordings in the first
-    reflection before the start, in all."""
-    return 60 * int(_config().get("FIRST_REFLECTION_AUDIO_MINUTES") or 60)
+    """Peter, 2026-12-10 (two hours): the minutes of the person's recordings
+    in the first reflection before the start, in all."""
+    return 60 * int(_config().get("FIRST_REFLECTION_AUDIO_MINUTES") or 120)
 
 
 def default_days():

@@ -3446,6 +3446,23 @@ def _turns(app, parent, n):
     return parent
 
 
+def test_the_limit_defaults_are_five_turns_and_two_recorded_hours(app):
+    from backend.utils import free_period as fp
+    from backend.config import Config
+    assert Config.FIRST_REFLECTION_TURNS == 5
+    assert Config.FIRST_REFLECTION_AUDIO_MINUTES == 120
+    # The fallbacks, when the config holds nothing.
+    saved = {k: app.config.pop(k, None) for k in (
+        "FIRST_REFLECTION_TURNS", "FIRST_REFLECTION_AUDIO_MINUTES")}
+    try:
+        assert fp.turn_limit() == 5
+        assert fp.audio_limit_seconds() == 120 * 60
+    finally:
+        for k, v in saved.items():
+            if v is not None:
+                app.config[k] = v
+
+
 def test_turns_count_after_the_first_write(app):
     from backend.utils import free_period as fp
     _root, asked = _reflection_at_question(app)
@@ -3453,9 +3470,9 @@ def test_turns_count_after_the_first_write(app):
     usage = fp.reflection_usage(mara)
     # Her "yes" to "are you ready?" does not count.
     assert (usage.turns, usage.reached) == (0, False)
-    tip = _turns(app, asked, 5)
+    tip = _turns(app, asked, fp.turn_limit() - 1)
     assert fp.reflection_usage(_user("mara")).turns_left == 1
-    # The sixth turn is the last; its reply is asked for and closes it.
+    # The last turn's reply is asked for and closes the reflection.
     r = _write(app, parent_id=tip)
     assert r.status_code == 201
     last = r.get_json()["id"]
@@ -3466,7 +3483,7 @@ def test_turns_count_after_the_first_write(app):
     assert inv.reflection_limit_at is not None
     closing = _ai_reply(last, "Thank you. The rest opens with your free "
                               "period.")
-    # A seventh turn is refused, with the limit's reason; the thread
+    # A turn past the limit is refused, with the limit's reason; the thread
     # stays readable.
     r = _write(app, parent_id=closing)
     assert r.status_code == 402
@@ -3553,7 +3570,8 @@ def test_recorded_minutes_reach_the_limit(app):
         _db.session.commit()
     r = _write(app, parent_id=asked)
     node = _db.session.get(Node, r.get_json()["id"])
-    recorded(node.id, [59 * 60.0])
+    limit = fp.audio_limit_seconds()
+    recorded(node.id, [limit - 60.0])
     assert not fp.reflection_usage(_user("mara")).reached
     reply = _ai_reply(node.id, "An answer.")
     node2 = _db.session.get(Node, _write(app, parent_id=reply).get_json()[
@@ -3565,7 +3583,7 @@ def test_recorded_minutes_reach_the_limit(app):
     r = _write(app, parent_id=reply2)
     assert r.status_code == 402
     assert r.get_json()["reason"] == "first_reflection_limit"
-    app.config["FIRST_REFLECTION_AUDIO_MINUTES"] = 120
+    app.config["FIRST_REFLECTION_AUDIO_MINUTES"] = limit // 60 + 60
     assert _write(app, parent_id=reply2).status_code == 201
 
 
@@ -3577,16 +3595,17 @@ def test_the_model_is_told_the_limit_and_when_to_close(app):
     assert fp.reflection_note(mara.id, asked) is None
     tip = asked
     notes = []
-    for _ in range(6):
+    limit = fp.turn_limit()
+    for _ in range(limit):
         w = _write(app, parent_id=tip).get_json()["id"]
         notes.append(fp.reflection_note(mara.id, w))
         tip = _ai_reply(w, "An answer.")
-    assert notes[0] == fp.LIMIT_NOTE_TURNS.format(left=5)
-    assert notes[3] == fp.LIMIT_NOTE_TURNS.format(left=2)
-    assert notes[4] == fp.LIMIT_NOTE_ONE
-    assert notes[5] == fp.LIMIT_NOTE_LAST
-    assert "close the reflection" in notes[5]
-    assert "free period" in notes[5]
+    assert notes[0] == fp.LIMIT_NOTE_TURNS.format(left=limit - 1)
+    assert notes[limit - 3] == fp.LIMIT_NOTE_TURNS.format(left=2)
+    assert notes[limit - 2] == fp.LIMIT_NOTE_ONE
+    assert notes[limit - 1] == fp.LIMIT_NOTE_LAST
+    assert "close the reflection" in notes[-1]
+    assert "free period" in notes[-1]
     # Outside the reflection, or once started: no note.
     assert fp.reflection_note(_user("ben").id, tip) is None
     _start(app)
@@ -3665,21 +3684,22 @@ def test_replies_before_the_start_are_limited_to_the_persons_own_turns(app):
     ben.plan = "free"
     _db.session.commit()
     assert not ai_replies_allowed(_user("ben"), parent_id=w)
-    # The limit: turns 2-6, then a write made after it (as a recording
-    # under way when it was reached would leave) gets no reply.
-    tip = _turns(app, live, 5)
+    # The limit: the turns up to it, then a write made after it (as a
+    # recording under way when it was reached would leave) gets no reply.
+    limit = fp.turn_limit()
+    tip = _turns(app, live, limit - 1)
     usage = fp.reflection_usage(_user("mara"))
-    assert usage.turns == 6 and usage.reached
+    assert usage.turns == limit and usage.reached
     late = Node(user_id=mara.id, human_owner_id=mara.id, parent_id=tip,
                 node_type="user", privacy_level="private", ai_usage="chat")
     late.set_content("after the limit")
     _db.session.add(late)
     _db.session.commit()
     assert not allowed(late.id)
-    # The sixth turn's own reply (it closes the reflection) was allowed
+    # The last turn's own reply (it closes the reflection) was allowed
     # before it existed.
-    sixth = _db.session.get(Node, tip).parent_id
-    assert allowed(sixth, reply_id=tip)
+    last_turn = _db.session.get(Node, tip).parent_id
+    assert allowed(last_turn, reply_id=tip)
 
 
 def test_one_free_run_per_account(app):
