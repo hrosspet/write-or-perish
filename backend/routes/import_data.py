@@ -803,6 +803,75 @@ def _pdf_file_entry(filename, pdf):
     }
 
 
+# One Markdown or text file on its own (the Beta walk, 2026-12-12: the
+# button says "Import Markdown…" and refused a .md): imported as the same
+# entry a zip holding only that file gives, within the same limit on notes
+# text (MAX_NOTES_TEXT_BYTES).
+SINGLE_TEXT_EXTENSIONS = ('.md', '.txt')
+ACCEPTED_FILES_MESSAGE = "File must be a .zip, .md, .txt, .docx or .pdf file"
+MSG_TOO_MUCH_TEXT_IN_FILE = (
+    "This file holds more text than Loore imports at once ({limit} MB). "
+    "Split it into smaller files and import them one after the other.")
+MSG_NOT_UTF8 = "the file is not UTF-8 text"
+# A file's time from the client (File.lastModified on the web, the file's
+# modification date on the iPhone), in milliseconds since 1970 UTC: what a
+# zip entry's time is for a file in a zip. Later than this ahead of now is
+# taken as no time (the upload's own time is used).
+LAST_MODIFIED_FUTURE_SLACK = timedelta(days=1)
+
+
+def _client_file_time(raw, now=None):
+    """The naive UTC time *raw* (``last_modified``, milliseconds since 1970
+    UTC, as a string) names, or None when it names none Loore can use."""
+    try:
+        ms = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if ms <= 0:
+        return None
+    try:
+        at = datetime.utcfromtimestamp(ms / 1000.0)
+    except (OverflowError, OSError, ValueError):
+        return None
+    now = now or datetime.utcnow()
+    if at > now + LAST_MODIFIED_FUTURE_SLACK:
+        return None
+    return at
+
+
+def _analyze_text_file(upload):
+    """/import/analyze for one .md or .txt file: the entry a zip holding
+    only that file gives (its name, text and size), dated by the time the
+    client sends for it (``last_modified``) or, without one, now."""
+    filename = upload.filename.replace('\\', '/').split('/')[-1]
+    raw = upload.stream.read(MAX_NOTES_TEXT_BYTES + 1)
+    if len(raw) > MAX_NOTES_TEXT_BYTES:
+        return jsonify({"error": MSG_TOO_MUCH_TEXT_IN_FILE.format(
+            limit=MAX_NOTES_TEXT_BYTES // (1024 * 1024))}), 400
+    try:
+        content = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        return jsonify({"error": f"{filename}: {MSG_NOT_UTF8}"}), 400
+    if not content.strip():
+        return jsonify({"error": f"{filename}: the document has no text"}), 400
+    modified = (_client_file_time(request.form.get('last_modified'))
+                or datetime.utcnow())
+    token_count = approximate_token_count(content)
+    entry = {
+        "name": filename,
+        "filename_without_ext": (filename.rsplit('.', 1)[0]
+                                 if '.' in filename else filename),
+        "content": content,
+        "size": len(raw),
+        "modified_at": modified.isoformat(),
+        "token_count": token_count,
+    }
+    return jsonify({
+        "files": [entry], "total_files": 1, "total_tokens": token_count,
+        "total_size": len(raw), "errors": [],
+    }), 200
+
+
 def _analyze_pdf(upload):
     """/import/analyze for a single .pdf upload."""
     try:
@@ -977,10 +1046,13 @@ def _import_file_nodes(file_data, parts, parent_id, source_key, created_at,
 @login_required
 def analyze_import():
     """
-    Analyze a zip file containing .md documents for import.
+    Analyze a zip file containing .md documents for import, or one .md,
+    .txt, .docx or .pdf file.
 
     Expects:
-        - multipart/form-data with 'zip_file' field
+        - multipart/form-data with 'zip_file' field (for a single .md or
+          .txt file, optionally 'last_modified': its time in milliseconds
+          since 1970 UTC)
 
     Returns:
         {
@@ -1071,9 +1143,13 @@ def _analyze_notes_upload():
             "total_size": entry["size"], "errors": [],
         }), 200
 
+    # One Markdown or text file: one document, as a zip holding only it.
+    if filename_lower.endswith(SINGLE_TEXT_EXTENSIONS):
+        return _analyze_text_file(zip_file)
+
     # Validate it's a zip file
     if not filename_lower.endswith('.zip'):
-        return jsonify({"error": "File must be a .zip, .docx or .pdf file"}), 400
+        return jsonify({"error": ACCEPTED_FILES_MESSAGE}), 400
 
     try:
         # Read zip file into memory

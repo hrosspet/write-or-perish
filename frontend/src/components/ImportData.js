@@ -6,7 +6,9 @@ import {
   stripDocxMedia,
   FileReadError,
   FILE_READ_MESSAGE,
+  NOTES_IMPORT_ACCEPT,
   describeAnalyzeError,
+  isSingleTextFile,
   localFileError,
 } from "../utils/docxUpload";
 import { FaSpinner } from "react-icons/fa";
@@ -404,6 +406,11 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
 
     const formData = new FormData();
     formData.append("zip_file", file);
+    // One Markdown or text file: its own time, as a zip entry's time dates
+    // a file in a zip (the copy above has the time it was made).
+    if (isSingleTextFile(picked) && picked.lastModified) {
+      formData.append("last_modified", String(picked.lastModified));
+    }
 
     setImportStage("uploading");
     setUploadPercent(0);
@@ -1009,7 +1016,7 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
                 </label>
                 <label style={importLabelStyle}>
                   Import Markdown, Word (.docx) or PDF
-                  <input type="file" accept=".zip,.docx,.doc,.pdf" onChange={handleImportFile} style={{ display: "none" }} />
+                  <input type="file" accept={NOTES_IMPORT_ACCEPT} onChange={handleImportFile} style={{ display: "none" }} />
                 </label>
                 <label style={importLabelStyle}>
                   Import Tweets
