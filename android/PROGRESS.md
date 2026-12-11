@@ -549,6 +549,101 @@ center constructs it, implements its interfaces and opens the screen.
   - Not ported: the debug audio file's auto-start and its skipped
     microphone prompt; Reduce Motion (the animations do not check it).
 
+## Dictation (built)
+
+Ported from `ios/Loore/Audio/Dictation/DictationController.swift`,
+`Features/Voice/StreamingMicButton.swift` and the dictation parts of
+`Features/Write/NodeFormModel.swift` (design §3.13, §3.14). Not yet tried
+on an emulator or a phone.
+
+- **Core, `org.loore.core.audio.DictationController`:** the iPhone's
+  states (idle, initializing, recording, finalizing, error), generation
+  counter and texts. `init {parent_id, privacy_level, ai_usage,
+  device_key}` with no label; the transcription stream
+  (`/api/sse/drafts/<sid>/transcription-stream?device_key=`, 45 s stall,
+  reconnect after 3 s, up to 20 times, `last_chunk` resume, again after
+  the server's two-hour `close`; ends on `all_complete` and
+  `session_taken_over`); `content_update` into the form; `chunk_error`
+  with a code said once per code; the 59-minute sound, 10 s toast and
+  notification; Stop: settle, the missing-chunks message or `finalize
+  {total_chunks, device_key}` (120 s; "not in recording state" is success;
+  taken over is fatal), then `/status` every 2 s up to 15 minutes or the
+  stream's `all_complete`; interruptions with the iPhone's texts and the
+  `recording-paused` notification, Resume; a lost headset microphone
+  keeping capture; the recording's limit (stop and finalize); `leave()`
+  (#753) with release or discard; `cancel()` at sign-out. Refused at the
+  start: the usage limit (toast), a subscription refusal (the banner), a
+  Voice turn under way ("Finish the voice conversation first."). The
+  device's part is the `DictationPlatform` interface, the record tap's
+  permissions `DictationPermissions`. New: `SaveAsNodeResponse`,
+  `TranscriptionStreamEvent`, the paths `save-as-node`,
+  `transcribe-remaining` and the transcription stream.
+- **The form (`NodeFormModel`, `TextMode`):** the form's dictation (new
+  entries and replies, not edits) and its hooks; Send waits while it
+  records; `save-as-node` with the settings the form shows (`agentic` and
+  `auto_generate` only for a top-level entry with AI); Text mode's
+  dictated entry (AI usage None: a plain note); recovered audio
+  (`transcribe-remaining`, `/status` every 3 s for up to 5 minutes,
+  "Transcribing recovered audio...").
+- **App:** `DictationButton.kt` (Record, the clock, Resume, "Stop & save",
+  the spinner, Retry, "Save audio" through `ACTION_SEND` and the
+  FileProvider; greyed out with AI usage None, while sending and offline
+  while idle; the offline and interruption notices). `AudioCenter`:
+  `dictationAudio` (the shared recorder with a chunk observer, Voice's
+  route, the foreground service while recording), `activeDictation`
+  (interruptions and the headset's loss go to it; sign-out cancels it; the
+  30-minute idle stop spares it; a swipe from Recents leaves it),
+  `dictationInProgress`. `SessionModels` makes each form's dictation on the
+  session's scope; a dropped form leaves it, sign-out cancels it.
+- **Tests (65):** core 60 — `DictationControllerTest` 36 (the flows above
+  against a stubbed server, a fake recorder and a fake stream; with
+  `RecordingLimitsTests`' `testPastTheLengthLimitTheDictationSaysItOnce`,
+  `testAFailedChunkSaysNothingHere` and `testMessages`),
+  `DictationLeaveTest` 5 (`DictationLeaveTests`, with the real recorder,
+  upload queue and a fed source), `TranscriptionStreamTest` 2
+  (`testChunkErrorCarriesTheCode`,
+  `testTheDictationStreamContinuesAfterTheServersTwoHourClose`),
+  `DictationFormTest` 17 (the recorded cases of `SharedThreadTests` (3) and
+  `AutoReplyRefusalTests` (3), the hooks, Record to Send, the form left
+  mid-recording, recovered audio); app 5 — `DictationButtonTest`
+  (Robolectric: the button and when it is greyed out, none on an edit
+  form, `testTheFormsDictationLeavesWhenTheFormsStateIsReleased` as a
+  dropped form, Text mode's form, sign-out).
+- **iPhone tests not ported, and why:**
+  `SharedThreadTests.testARecordedReadReplyIsSavedWithTheFormsSettings` and
+  `ThreadReplyModelTests.testARepliesTypedOrRecordedUnderAGleanReplyNameNoModel`:
+  Android has no reply form under a gleaning (`submitReadReply`) yet.
+  `SubscriptionTests.testARecordingInProgressKeepsItsScreenUntilItIsDone`:
+  only its dictation half (the controller reports a recording in progress
+  from its first chunk to its transcript); the root screen does not pass a
+  recording in progress on Android yet, for Voice or dictation.
+- **Deviations:**
+  - The recording's draft starts with the privacy the form shows (a reply
+    under someone else's public entry: public); the iPhone sends the
+    selector's value there. Send saves with what the form shows on both.
+  - A refused microphone shows Android's way to turn it on
+    (`MicrophoneAccess.OFF_MESSAGE`) as the form's error.
+  - The foreground service runs while a dictation records (Android silences
+    a background app's microphone; the iPhone records in the background
+    through its audio session): "Recording" / "Loore · Dictation" with the
+    clock, no buttons.
+  - Text mode's form outlives its screen on Android (it keeps its text for
+    the next visit). Its recording is left once no Text mode is on a stack,
+    and the recording's live text leaves the kept form with it; the iPhone's
+    form is made again from its draft.
+  - A recorded entry's result carries its privacy (the typed paths' rule
+    for the thread page's automatic reply), and Text mode posts
+    `nodeCreated` for a dictated entry as for a typed one.
+  - The form itself refuses a Record press with AI usage None or offline
+    (the iPhone relies on the disabled button). Once recording, Stop and
+    Resume stay available whatever the AI usage (on the iPhone, None picked
+    mid-recording greys out Stop as well).
+  - A permission question left open when the form leaves the screen (a
+    rotation) counts as refused: Retry asks again.
+  - "Save audio": the copy stays until the next launch, sign-out or the next
+    save (Android does not say when the receiving app has read it).
+  - A fatal upload also clears `activeDictation`.
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |

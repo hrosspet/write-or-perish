@@ -41,16 +41,16 @@ import org.loore.core.feature.TextMode
 import org.loore.core.state.AppState
 
 /**
- * Text mode, typed (port of `TextModeView.swift`, §3.14): "What's on your
- * mind?" above the writing form; the entry opens with its reply pending.
- * Dictation is not built on Android yet (it needs a device).
+ * Text mode (port of `TextModeView.swift`, §3.14): "What's on your mind?"
+ * above the writing form, typed or dictated; the entry opens with its reply
+ * pending.
  */
 @Composable
 fun TextModeScreen(app: AppState, models: SessionModels, glean: Boolean) {
     val c = Loore.colors
     var token by rememberSaveable { mutableIntStateOf(0) }
     val craft = app.capabilities.craftMode
-    val key = "textmode/$token/$craft/$glean"
+    val key = "${SessionModels.TEXT_MODE_FORM}$token/$craft/$glean"
     Box(Modifier.fillMaxSize().background(c.bgDeep), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier.readableWidth(1170.dp).verticalScroll(rememberScrollState()).imePadding()

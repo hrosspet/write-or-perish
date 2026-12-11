@@ -81,7 +81,10 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         app.recordingHooks = uploads
     }
 
-    private val _session = MutableStateFlow(SessionModels(app))
+    /** A sign-in session's models; its writing forms dictate through the app's audio. */
+    private fun newSession() = SessionModels(app, dictationPlatform = { audio.dictationAudio })
+
+    private val _session = MutableStateFlow(newSession())
 
     /** The screens' models for the current sign-in session; new ones at every sign-out. */
     val session: StateFlow<SessionModels> = _session.asStateFlow()
@@ -113,7 +116,7 @@ class AppContainer(context: Context, val options: LaunchOptions) {
                 // Sign-out: the conversation ends and the queue closes.
                 audioCenter?.signedOut()
                 _session.value.close()
-                _session.value = SessionModels(app)
+                _session.value = newSession()
             }
         }
         scope.launch { app.start() }

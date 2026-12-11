@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.loore.core.audio.DictationController
+import org.loore.core.audio.DictationPermissions
 import org.loore.core.model.AIUsage
 import org.loore.core.model.Draft
 import org.loore.core.model.LLMRequestError
@@ -24,17 +26,22 @@ import org.loore.core.model.NodeType
 import org.loore.core.model.NodeUpdateResponse
 import org.loore.core.model.PrivacyLevel
 import org.loore.core.model.QuotesNotPublic
+import org.loore.core.model.SaveAsNodeResponse
 import org.loore.core.model.TextmodeStartResponse
 import org.loore.core.model.ThreadLength
 import org.loore.core.model.isContentChanged
 import org.loore.core.model.isSharedWithOthers
 import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
+import org.loore.core.net.ApiRequest
+import org.loore.core.net.Poller
 import org.loore.core.state.AppState
 import org.loore.core.state.DevicePrefs
 import org.loore.core.state.PrefKey
 import org.loore.core.text.JsText
 import org.loore.core.text.LooreDateFormat
+import org.loore.core.voice.StreamingSessionStatus
+import org.loore.core.voice.StreamingStatus
 import java.time.Instant
 import java.time.ZoneId
 
@@ -80,6 +87,8 @@ data class NodeFormSubmission(
     val parentId: Int?,
     val privacy: PrivacyLevel,
     val aiUsage: AIUsage,
+    /** A recorded transcript: the streaming draft becomes the entry (`save-as-node`). */
+    val streamingSessionId: String? = null,
 )
 
 /** What the form hands to its host after a successful send (the web's `onSuccess(data)`). */
@@ -107,13 +116,15 @@ data class NodeFormResult(
 
 /**
  * The writing form's state and its submit decision tree (port of
- * `NodeFormModel.swift`, the web's `NodeForm.handleSubmit`). Typed text only:
- * dictation, recovered recordings and audio files are not built on Android
- * yet (they need a device to verify).
+ * `NodeFormModel.swift`, the web's `NodeForm.handleSubmit`): typed text,
+ * dictation ([dictation], saved with `save-as-node`) and recovered
+ * recordings (a draft with stored chunks). Audio files are not built on
+ * Android yet (the picker needs a device to verify).
  *
  * Privacy and AI usage go to the server exactly as the selectors show them;
  * nothing is sent before the person presses Send, except the draft of what
- * they typed (`/api/drafts/`, private to them).
+ * they typed (`/api/drafts/`, private to them) and, after they tap the
+ * microphone, the recording for its transcript.
  */
 class NodeFormModel(
     val config: NodeFormConfig,
@@ -124,6 +135,11 @@ class NodeFormModel(
     private val openNode: (Int) -> Unit = {},
     debounceMs: Long = 1_000,
     intervalMs: Long = 3_000,
+    /** Makes the form's dictation (the app's audio); null: no microphone button (tests, previews). */
+    makeDictation: (() -> DictationController)? = null,
+    /** Recovered audio: `/status` every 3 s for up to 5 minutes (tests shorten them). */
+    private val recoveryPoll: Poller.Options =
+        Poller.Options(intervalMs = 3_000, maxDurationMs = 5L * 60 * 1000, maxConsecutiveErrors = 1),
 ) {
     sealed interface Dialog {
         data object Tts : Dialog
@@ -155,6 +171,12 @@ class NodeFormModel(
         val base: String,
         /** False while an edit form reads the entry and its draft: the editor waits. */
         val ready: Boolean,
+        /** Set when a recording's transcript is in the form (Send saves it through `save-as-node`). */
+        val streamingSessionId: String? = null,
+        /** The dictation runs, from the record tap to its transcript: Send waits. */
+        val isRecording: Boolean = false,
+        /** "Transcribing recovered audio...": a draft's stored chunks are being transcribed. */
+        val isRecoveringAudio: Boolean = false,
     )
 
     val drafts = DraftAutosaver(
@@ -210,6 +232,23 @@ class NodeFormModel(
         state = _state.asStateFlow()
     }
 
+    /**
+     * The form's dictation (the iPhone's `StreamingMicButton` controller):
+     * new entries and replies, not edits. It lives as long as the form, so a
+     * rotation, a tab switch or a page pushed over the form keeps the
+     * recording going; [leave] ends it when the form goes for good (#753).
+     */
+    val dictation: DictationController? = if (config.isEdit) null else makeDictation?.invoke()?.also { d ->
+        d.callbacks = DictationController.Callbacks(
+            started = ::dictationStarted,
+            transcript = ::dictationTranscript,
+            finished = ::dictationFinished,
+            failed = { message, refused ->
+                if (message == null && !refused) _state.update { it.copy(isRecording = false) } else dictationFailed(message, refused)
+            },
+        )
+    }
+
     // Properties the form and the tests read and set, as on the iPhone.
 
     var content: String
@@ -223,6 +262,13 @@ class NodeFormModel(
     val olderDraft: Draft.OlderEdit? get() = _state.value.olderDraft
     val parentPrivacy: PrivacyLevel? get() = _state.value.parentPrivacy
     val base: String get() = _state.value.base
+    val isRecording: Boolean get() = _state.value.isRecording
+    val isRecoveringAudio: Boolean get() = _state.value.isRecoveringAudio
+
+    /** Set when a recording's transcript is in the form: Send saves it through `save-as-node`. */
+    var streamingSessionId: String?
+        get() = _state.value.streamingSessionId
+        set(value) = _state.update { it.copy(streamingSessionId = value) }
 
     /** Fresh top-level entries remember the last privacy / AI usage (#63). */
     private val remembersChoices: Boolean get() = !config.isEdit && config.parentId == null
@@ -307,6 +353,9 @@ class NodeFormModel(
             }
         }
         _state.update { it.copy(ready = true) }
+        // A recording left in this place's draft (a dictation the app lost) whose chunks are stored, not transcribed.
+        val sid = draft?.sessionId
+        if (sid != null && draft.hasStoredChunks) recoverAudio(sid)
     }
 
     /** An edit form works on the entry as the server has it now (#799 review). Offline: the page's copy. */
@@ -376,7 +425,16 @@ class NodeFormModel(
         get() = config.allowAgenticPrompt && !config.isEdit && config.parentId == null && !config.hidePowerFeatures &&
             aiUsage != AIUsage.OFF
 
-    val canSubmit: Boolean get() = JsText.trim(content).isNotEmpty() && !loading && isOnline
+    val canSubmit: Boolean get() = JsText.trim(content).isNotEmpty() && !loading && isOnline && !isRecording
+
+    /** Why Record is unavailable (the web's tooltip, #62). */
+    val audioDisabledReason: String?
+        get() = when {
+            aiUsage == AIUsage.OFF -> "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access."
+            !isOnline -> "You're offline — reconnect to record or upload audio."
+            isRecording -> "Finish the current recording first."
+            else -> null
+        }
 
     val sendLabel: String get() = if (loading) "Sending..." else "Send"
 
@@ -515,7 +573,7 @@ class NodeFormModel(
             return
         }
         if (s.content.length > NODE_CHAR_CAP) {
-            if (edit != null || config.submitOverride != null) {
+            if (edit != null || (config.submitOverride != null && s.streamingSessionId == null)) {
                 _state.update {
                     it.copy(
                         dialog = null,
@@ -577,8 +635,9 @@ class NodeFormModel(
         // Custom submit (Text mode, Glean replies).
         val override = config.submitOverride
         if (override != null && !config.isEdit) {
-            val result = override(NodeFormSubmission(s.content, config.parentId, privacyLevel, s.aiUsage))
+            val result = override(NodeFormSubmission(s.content, config.parentId, privacyLevel, s.aiUsage, s.streamingSessionId))
             clearAfterSend()
+            streamingSessionId = null
             if (result.spendCapped) app.notifySpendBlocked(result.spendCapLiftsWithPayment)
             result.subscriptionMessage?.let { app.notifySubscriptionRequired(it) }
             val llmError = result.llmError
@@ -588,7 +647,9 @@ class NodeFormModel(
 
         // Agentic top-level entry (Write New Entry with Agentic Reply on). An entry above the cap goes
         // here too: the server splits it and puts the reply under the last part.
-        if (s.useAgenticPrompt && !config.isEdit && config.parentId == null && s.aiUsage != AIUsage.OFF) {
+        if (s.useAgenticPrompt && !config.isEdit && s.streamingSessionId == null && config.parentId == null &&
+            s.aiUsage != AIUsage.OFF
+        ) {
             val body = buildJsonObject {
                 put("content", s.content)
                 put("privacy_level", privacyLevel.raw)
@@ -605,6 +666,35 @@ class NodeFormModel(
                 id = answer.userNodeId, awaitLLM = answer.llmNodeId, userNodeId = answer.userNodeId,
                 llmNodeId = answer.llmNodeId, tipId = answer.tipId, spendCapped = answer.spendCapped,
                 llmError = answer.llmError, llmErrorCode = answer.llmErrorCode,
+            )
+        }
+
+        // A recorded transcript: the streaming draft becomes the entry, with the
+        // settings the form shows now (they can differ from the ones the recording started with).
+        val sid = s.streamingSessionId
+        if (sid != null && !config.isEdit) {
+            val topLevelWithAI = config.parentId == null && s.aiUsage != AIUsage.OFF
+            val body = buildJsonObject {
+                put("content", s.content)
+                put("privacy_level", privacyLevel.raw)
+                put("ai_usage", s.aiUsage.raw)
+                if (topLevelWithAI && s.useAgenticPrompt) put("agentic", true)
+                if (topLevelWithAI && autoGenerateOn && config.allowAgenticPrompt) put("auto_generate", true)
+            }
+            val answer = api.post(ApiPath.streamingSaveAsNode(sid), body, SaveAsNodeResponse::from)
+            clearAfterSend()
+            streamingSessionId = null
+            if (answer.spendCapped) app.notifySpendBlocked(answer.spendCapLiftsWithPayment)
+            answer.subscriptionNotice?.let { app.notifySubscriptionRequired(it) }
+            // Saved, but the reply was refused: say why, as the typed paths do (#747).
+            // A thread too long for a reply shows the limit on the entry's page.
+            val llmError = answer.llmError
+            if (llmError != null && !ThreadLength.isRefusal(answer.llmErrorCode)) app.toasts.show(llmError, 10.0)
+            return NodeFormResult(
+                id = answer.id, awaitLLM = answer.llmNodeId, userNodeId = answer.userNodeId,
+                llmNodeId = answer.llmNodeId, tipId = answer.tipId, spendCapped = answer.spendCapped,
+                llmError = answer.llmError, llmErrorCode = answer.llmErrorCode,
+                privacy = answer.privacyLevel ?: privacyLevel,
             )
         }
 
@@ -672,6 +762,104 @@ class NodeFormModel(
             drafts.delete()
         }
         _state.update { it.copy(hasDraft = false, olderDraft = null) }
+    }
+
+    // Recovered audio (a draft with stored, untranscribed chunks)
+
+    private suspend fun recoverAudio(sessionId: String) {
+        _state.update { it.copy(isRecoveringAudio = true, streamingSessionId = sessionId) }
+        try {
+            try {
+                app.api.send(ApiRequest.json("POST", ApiPath.streamingTranscribeRemaining(sessionId), null))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return
+            }
+            val outcome = Poller.run(
+                recoveryPoll,
+                fetch = { app.api.get(ApiPath.streamingStatus(sessionId), poll = true, read = StreamingSessionStatus::from) },
+                isTerminal = { it.streamingStatus == StreamingStatus.COMPLETED || it.streamingStatus == StreamingStatus.FAILED },
+                onUpdate = { status -> if (status.content.isNotEmpty()) _state.update { it.copy(content = status.content) } },
+            )
+            if (outcome is Poller.Outcome.Finished && outcome.value.content.isNotEmpty()) {
+                drafts.save(outcome.value.content)
+                _state.update { it.copy(hasDraft = true) }
+            }
+        } finally {
+            _state.update { it.copy(isRecoveringAudio = false) }
+        }
+    }
+
+    // Dictation (the iPhone's `StreamingMicButton` and the form's dictation hooks)
+
+    /** The text before the recording started: the transcript goes after it, with a blank line. */
+    private var preDictationContent = ""
+
+    /** The record button is greyed out: AI usage None (transcription needs AI access) or a send on its way. */
+    val dictationDisabled: Boolean get() = loading || aiUsage == AIUsage.OFF
+
+    /**
+     * The record button: Record, Stop (or Resume after an interruption),
+     * Retry after an error. The recording's draft starts with the settings the
+     * form shows; Send saves the entry with the ones it shows then.
+     */
+    fun dictationPressed(permissions: DictationPermissions) {
+        val d = dictation ?: return
+        when (d.state) {
+            DictationController.State.IDLE -> {
+                // AI usage None never reaches transcription; offline, nothing could start.
+                if (dictationDisabled || !isOnline) return
+                d.start(config.parentId, effectivePrivacy.raw, aiUsage.raw, permissions)
+            }
+            DictationController.State.RECORDING -> if (d.isInterrupted) d.resume() else d.stop()
+            DictationController.State.ERROR -> d.clearError()
+            DictationController.State.INITIALIZING, DictationController.State.FINALIZING -> Unit
+        }
+    }
+
+    fun dictationStarted() {
+        preDictationContent = content
+        _state.update { it.copy(isRecording = true) }
+    }
+
+    fun dictationTranscript(transcript: String) {
+        val separator = if (preDictationContent.isNotEmpty() && transcript.isNotEmpty()) "\n\n" else ""
+        content = preDictationContent + separator + transcript
+    }
+
+    fun dictationFinished(sessionId: String, transcript: String) {
+        _state.update { it.copy(isRecording = false, loading = false) }
+        dictationTranscript(transcript)
+        streamingSessionId = sessionId
+        drafts.save(content)
+        _state.update { it.copy(hasDraft = true) }
+    }
+
+    fun dictationFailed(message: String?, spendCapped: Boolean) {
+        _state.update {
+            it.copy(isRecording = false, loading = false, error = if (spendCapped) it.error else message ?: "Streaming transcription failed")
+        }
+    }
+
+    /**
+     * The form went away for good (sent, its sheet closed, its page or Text
+     * mode left the stacks): a dictation still recording is left for recovery
+     * (#753); one finalizing finishes into the draft. The recording's live
+     * text goes with it (the Voice page offers the recording), so a form kept
+     * for its next visit (Text mode's) shows what was typed, as the iPhone's
+     * form, made again from its draft, does.
+     */
+    fun leave() {
+        val d = dictation ?: return
+        val recording = d.state == DictationController.State.RECORDING
+        d.leave()
+        if (recording) content = preDictationContent
+    }
+
+    /** Sign-out: the dictation stops at once. */
+    fun cancelDictation() {
+        dictation?.cancel()
     }
 
     companion object {

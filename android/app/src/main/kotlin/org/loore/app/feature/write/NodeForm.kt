@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -73,10 +74,11 @@ import org.loore.core.text.JsText
 /**
  * The writing form (port of `NodeFormView.swift`): the editor, an older edit
  * on offer, the privacy and AI usage selectors (craft mode), Write New
- * Entry's toggles, the status lines, Send and Discard draft, and the
- * dialogs of the send order. Its model lives in [SessionModels] under [key],
- * so a rotation keeps the text; the draft is saved when the form leaves the
- * screen and when the app goes to the background.
+ * Entry's toggles, the status lines, Send and Discard draft, the dictation
+ * microphone (new entries and replies), and the dialogs of the send order.
+ * Its model lives in [SessionModels] under [key], so a rotation keeps the
+ * text; the draft is saved when the form leaves the screen and when the app
+ * goes to the background.
  */
 @Composable
 fun NodeForm(
@@ -87,7 +89,9 @@ fun NodeForm(
     onSuccess: (NodeFormResult) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val model = models.form(key) { NodeFormModel(config, app, models.scope, openNode = models::openThread) }
+    val model = models.form(key) {
+        NodeFormModel(config, app, models.scope, openNode = models::openThread, makeDictation = models.makeDictation)
+    }
     SideEffect { model.onSuccess = onSuccess }
     DisposableEffect(model) {
         // Not tied to the composition: leaving the screen must not cancel the draft load.
@@ -173,6 +177,13 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
         }
         // Status lines.
         Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (s.isRecoveringAudio) {
+                Text(
+                    "Transcribing recovered audio...", style = LooreType.sans(13.6f), color = c.textSecondary,
+                    modifier = Modifier.fillMaxWidth().background(c.bgSurface, RoundedCornerShape(6.dp))
+                        .border(1.dp, c.border, RoundedCornerShape(6.dp)).padding(vertical = 8.dp, horizontal = 12.dp),
+                )
+            }
             if (!online) Text("You're offline", style = LooreType.sans(13.6f), color = c.textMuted)
             s.error?.let { error ->
                 Text(error, style = LooreType.sans(13.6f), color = c.error, modifier = Modifier.testTag("nodeForm.error"))
@@ -189,7 +200,15 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
                     Text("Draft saved ${DraftAutosaver.timeAgo(drafts.lastSaved!!)}", style = LooreType.sans(12.5f), color = c.textMuted)
             }
         }
-        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        val dictation = model.dictation
+        if (dictation != null) DictationNotices(dictation, online)
+        // Send keeps its words; when the row does not fit (a recording's extra buttons), it wraps.
+        FlowRow(
+            Modifier.padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
             LooreButton(
                 model.sendLabel,
                 model::launchSubmit,
@@ -201,6 +220,7 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
                 LooreButton("Discard draft", model::discardDraft, kind = ButtonKind.QUIET, enabled = !s.loading,
                     modifier = Modifier.testTag("nodeForm.discard.$tag"))
             }
+            if (dictation != null) DictationButtons(model, dictation, online)
         }
     }
     FormDialogs(model, s)

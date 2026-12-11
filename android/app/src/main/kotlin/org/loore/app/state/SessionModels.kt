@@ -7,6 +7,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
+import org.loore.core.audio.DictationController
+import org.loore.core.audio.DictationPlatform
 import org.loore.core.feature.LogModel
 import org.loore.core.feature.NodeFormModel
 import org.loore.core.feature.NodePrefetch
@@ -23,7 +25,11 @@ import org.loore.core.state.AppState
  * sign-out, so the next account starts with empty screens, as the iPhone's
  * screens start over.
  */
-class SessionModels(val app: AppState) {
+class SessionModels(
+    val app: AppState,
+    /** The device side of the writing forms' dictation (the app's audio); null: no microphone button (tests). */
+    private val dictationPlatform: (() -> DictationPlatform)? = null,
+) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val signIn: SignInModel by lazy { SignInModel(app, scope) }
@@ -97,9 +103,25 @@ class SessionModels(val app: AppState) {
     /** A writing form's model, kept under [key] while its screen exists (a rotation keeps the text). */
     fun form(key: String, make: () -> NodeFormModel): NodeFormModel = forms.getOrPut(key, make)
 
-    /** The form under [key] is done (sent, or its sheet closed): the next one starts fresh. */
+    /**
+     * Makes a writing form's dictation, on this session's scope: it lives as
+     * long as its form, so a tab switch or a page over the form keeps it
+     * recording. Null without the app's audio (tests, previews).
+     */
+    val makeDictation: (() -> DictationController)? = dictationPlatform?.let { platform ->
+        { DictationController(app, platform(), scope, DictationController.StreamOpener { p, q, o, r -> sse.subscribe(p, q, o, r) }) }
+    }
+
+    /**
+     * The form under [key] is done (sent, its sheet closed, its page left the
+     * stacks): the next one starts fresh, and a dictation still recording in
+     * it is left for recovery (#753).
+     */
     fun dropForm(key: String) {
-        forms.remove(key)?.drafts?.close()
+        forms.remove(key)?.let { form ->
+            form.drafts.close()
+            form.leave()
+        }
     }
 
     /** Drops the models of pages no longer on any stack. */
@@ -113,13 +135,21 @@ class SessionModels(val app: AppState) {
         // A thread page's own forms (its inline reply) go with the page.
         forms.keys.filter { key -> key.startsWith(PAGE_FORM) && key.removePrefix(PAGE_FORM).substringBefore("#") !in live }
             .forEach(::dropForm)
+        // Text mode's form outlives its screen (its text stays for the next visit), a recording does not:
+        // with no Text mode on any stack, its dictation is left as a closed form leaves it (#753).
+        if (paths.values.none { path -> path.any { it is AppRoute.TextMode } }) {
+            forms.filterKeys { it.startsWith(TEXT_MODE_FORM) }.values.forEach { it.leave() }
+        }
     }
 
     /** The key of a form that belongs to the thread page [tab]/[index]/[id] (`#` and a name follow). */
     fun pageFormKey(tab: AppTab, index: Int, id: Int, name: String) = "$PAGE_FORM${tab.name}/$index/$id#$name"
 
-    private companion object {
-        const val PAGE_FORM = "page/"
+    companion object {
+        private const val PAGE_FORM = "page/"
+
+        /** The start of Text mode's form keys. */
+        const val TEXT_MODE_FORM = "textmode/"
     }
 
     fun close() {
@@ -128,6 +158,8 @@ class SessionModels(val app: AppState) {
             if (model is AutoCloseable) runCatching { model.close() }
         }
         kept.clear()
+        // Sign-out: a dictation stops at once (the audio center has stopped the one recording).
+        forms.values.forEach { it.cancelDictation() }
         prefetch.reset()
         scope.cancel()
         titleScope.cancel()
