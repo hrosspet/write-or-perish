@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import NodeDetailWrapper from './NodeDetailWrapper';
 import SubscribePage from '../pages/SubscribePage';
@@ -21,12 +21,18 @@ export default function EndedReflectionRoute() {
   const { id } = useParams();
   // 'loading', 'open' (the thread page) or 'closed' (the subscribe page).
   const [shown, setShown] = useState(() => (peekPrefetchedNode(id) ? 'open' : 'loading'));
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
 
   useEffect(() => {
     if (peekPrefetchedNode(id)) {
       setShown('open');
       return undefined;
     }
+    // A move inside the open thread page: the page fetches the node itself
+    // (NodeDetailWrapper) and shows the server's answer; asking here too
+    // would send the request twice.
+    if (shownRef.current === 'open') return undefined;
     let live = true;
     setShown('loading');
     const cancel = prefetchNode(id, () => {
