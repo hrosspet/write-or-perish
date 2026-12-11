@@ -97,6 +97,10 @@ object ApiPath {
     fun streamingDiscard(sid: String) = "/api/drafts/streaming/${escape(sid)}/discard"
     fun streamingRelease(sid: String) = "/api/drafts/streaming/${escape(sid)}/release"
     fun streamingClaim(sid: String) = "/api/drafts/streaming/${escape(sid)}/claim"
+    fun streamingTranscribeRemaining(sid: String) = "/api/drafts/streaming/${escape(sid)}/transcribe-remaining"
+    fun streamingSaveAsNode(sid: String) = "/api/drafts/streaming/${escape(sid)}/save-as-node"
+    /** A dictation's live text (`content_update`, `chunk_error`, `all_complete`). */
+    fun sseDraftTranscription(sid: String) = "/api/sse/drafts/${escape(sid)}/transcription-stream"
     const val VOICE = "/api/voice/"
     fun voiceFromNode(id: Int) = "/api/voice/from-node/$id"
     const val VOICE_AVAILABILITY = "/api/voice/availability"
