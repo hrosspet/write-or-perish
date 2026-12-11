@@ -40,7 +40,7 @@ export default function TermsPage() {
         }}>
           Terms &amp; Conditions
         </h1>
-        <TermsText />
+        <TermsText agreeSentence={false} />
       </div>
     </div>
   );
