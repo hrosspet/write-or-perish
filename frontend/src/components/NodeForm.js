@@ -28,6 +28,19 @@ import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import { NEWER_ENTRY_EDIT_MESSAGE, isContentChanged } from "../utils/markdown";
 import { NewerVersionNotice, OlderDraftBox } from "./NewerVersionNotice";
 
+// The remembered choices a new entry may start from: what both /nodes/
+// and /textmode/start take (Circles is not offered; /textmode/start
+// refuses it).
+const REMEMBERED_PRIVACY = ["private", "public"];
+const REMEMBERED_AI_USAGE = ["none", "chat", "train"];
+
+// Why Record and Upload are off with AI usage None, in a form that hides
+// the AI usage control (no craft mode): the place the person can change it.
+export const AUDIO_NEEDS_AI_ACCOUNT =
+  "Set Default AI usage on the Account page to Chat or Train to record or upload audio — transcription needs AI access.";
+export const AUDIO_NEEDS_AI_CRAFT =
+  "AI usage None was chosen with craft mode on. Turn craft mode on to change it and record or upload audio — transcription needs AI access.";
+
 const NodeForm = forwardRef(
   (
     { parentId, onSuccess, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, aiUsageFromGlobalDefault = false, hasChildren = false, parentPrivacyLevel, parentOwnedByViewer, trainRefused = false },
@@ -88,11 +101,25 @@ const NodeForm = forwardRef(
     // values. Mirrors the localStorage pattern used by loore_auto_generate.
     const remembersChoices = !editMode && !parentId
       && !initialPrivacyLevel && !initialAiUsage;
-    const readRemembered = (key, fallback) => {
+    // A stored value the server would refuse (a Circles picked before the
+    // option was disabled: /textmode/start takes no "circles") is ignored,
+    // so a form without the controls cannot be stuck on it.
+    const readRemembered = (key, fallback, allowed) => {
       if (!remembersChoices) return fallback;
       const stored = localStorage.getItem(key);
-      return stored === null ? fallback : stored;
+      return stored !== null && allowed.includes(stored) ? stored : fallback;
     };
+    // A form that hides the controls (hidePowerFeatures: no craft mode)
+    // stores nothing: the person chose nothing there, and a stored copy of
+    // the account's defaults would outlive a later change of them in
+    // Account (Peter, 2026-12-11, review of the Log's plus). Choices made
+    // in the full form are still read.
+    const storesChoices = remembersChoices && !hidePowerFeatures;
+    // Did the AI usage come from a choice stored by the full form? (For
+    // the reason shown on the audio buttons when it is None.)
+    const [aiUsageWasRemembered] = useState(() => !initialAiUsage
+      && !aiUsageFromGlobalDefault
+      && readRemembered('loore_last_ai_usage', null, REMEMBERED_AI_USAGE) !== null);
 
     // Privacy settings state - use initial values if provided (edit mode),
     // then remembered choice (fresh top-level entry), then user defaults
@@ -101,7 +128,7 @@ const NodeForm = forwardRef(
     const [privacyLevel, setPrivacyLevel] = useState(
       initialPrivacyLevel
       || (!editMode && parentId && parentPrivacyLevel)
-      || readRemembered('loore_last_privacy_level', user?.default_privacy_level)
+      || readRemembered('loore_last_privacy_level', user?.default_privacy_level, REMEMBERED_PRIVACY)
       || "private"
     );
     // Fresh agentic sessions (Voice/Text) take ai_usage from the user's
@@ -112,7 +139,7 @@ const NodeForm = forwardRef(
       initialAiUsage
       || (aiUsageFromGlobalDefault
             ? user?.default_ai_usage
-            : readRemembered('loore_last_ai_usage', user?.default_ai_usage))
+            : readRemembered('loore_last_ai_usage', user?.default_ai_usage, REMEMBERED_AI_USAGE))
       || "none"
     );
 
@@ -133,15 +160,15 @@ const NodeForm = forwardRef(
     // Persist choices whenever the user changes them on a fresh top-level
     // entry, so the next Write dialog opens with the same selections.
     useEffect(() => {
-      if (remembersChoices) {
+      if (storesChoices) {
         localStorage.setItem('loore_last_privacy_level', privacyLevel);
       }
-    }, [privacyLevel, remembersChoices]);
+    }, [privacyLevel, storesChoices]);
     useEffect(() => {
-      if (remembersChoices && !aiUsageFromGlobalDefault) {
+      if (storesChoices && !aiUsageFromGlobalDefault) {
         localStorage.setItem('loore_last_ai_usage', aiUsage);
       }
-    }, [aiUsage, remembersChoices, aiUsageFromGlobalDefault]);
+    }, [aiUsage, storesChoices, aiUsageFromGlobalDefault]);
     // "Agentic Reply" — attaches the textmode system prompt (profile +
     // recent + todo + prefs as context). ON by default wherever it is
     // offered (#261: a first message without it is the weakest possible
@@ -936,8 +963,12 @@ const NodeForm = forwardRef(
     // Explain why the record/upload buttons are disabled (#62). The most
     // common cause is "No AI Access" — audio needs transcription, which
     // requires AI access. Surfaced as a tooltip on both buttons.
+    // A new entry without the AI usage control takes it from the
+    // account's default or from a choice made with craft mode on.
     const audioDisabledReason =
-      aiUsage === 'none'
+      aiUsage === 'none' && hidePowerFeatures && remembersChoices
+        ? (aiUsageWasRemembered ? AUDIO_NEEDS_AI_CRAFT : AUDIO_NEEDS_AI_ACCOUNT)
+        : aiUsage === 'none'
         ? "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access."
         : !isOnline
         ? "You're offline — reconnect to record or upload audio."
