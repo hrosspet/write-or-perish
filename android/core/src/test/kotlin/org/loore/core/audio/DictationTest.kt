@@ -40,6 +40,7 @@ class FakeDictationPlatform(private val recorder: () -> VoiceRecording) : Dictat
     override val deviceKey = "KEY"
     override var usesDebugAudioFile = false
     override var voiceActive = false
+    override val savedAudioDir: File = java.nio.file.Files.createTempDirectory("dictation-copies").toFile()
     val events = mutableListOf<String>()
     var observer: ((RecordedChunk) -> Unit)? = null
     var recording: DictationController? = null
@@ -649,9 +650,19 @@ class DictationControllerTest : StubbedAppTest() {
             val file = d.writeRecordingFile(dir)!!
             assertEquals(File(dir, "loore-dictation.m4a"), file)
             assertEquals(listOf<Byte>(1, 2, 3, 4, 5), file.readBytes().toList())
-            // A new recording starts without the old one's audio.
+            // Review 4, finding 3: the copy is a private file that grows as it is recorded, not memory.
+            val copies = platform.savedAudioDir.listFiles()!!.toList()
+            assertEquals(1, copies.size)
+            assertEquals(5L, copies[0].length())
+            // A new recording starts without the old one's audio, and the old copy is gone.
             d.cancel()
+            assertTrue(platform.savedAudioDir.listFiles().isNullOrEmpty())
             recording(d)
+            assertFalse(d.hasRecording)
+            platform.observer!!(RecordedChunk(0, byteArrayOf(9), 15.0))
+            // The form goes away: its copy goes with it.
+            d.leave()
+            assertTrue(platform.savedAudioDir.listFiles().isNullOrEmpty())
             assertFalse(d.hasRecording)
         } finally {
             dir.deleteRecursively()

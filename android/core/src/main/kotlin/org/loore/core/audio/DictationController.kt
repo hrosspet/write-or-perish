@@ -38,8 +38,9 @@ import org.loore.core.voice.StreamingSessionStatus
 import org.loore.core.voice.StreamingStatus
 import org.loore.core.voice.VoiceRecording
 import org.loore.core.voice.VoiceTurnController
-import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import kotlin.math.roundToLong
 
 /**
@@ -52,6 +53,13 @@ interface DictationPlatform {
 
     /** A debug build reads a file instead of the microphone: no permission is asked. */
     val usesDebugAudioFile: Boolean
+
+    /**
+     * Where each dictation's copy for "Save audio" is written as it is
+     * recorded (live: a folder in `noBackupFilesDir`, emptied at launch and
+     * at sign-out).
+     */
+    val savedAudioDir: File get() = File(System.getProperty("java.io.tmpdir"), "loore-dictation-audio")
 
     /** A Voice turn is under way: dictation is refused. */
     val voiceActive: Boolean
@@ -131,7 +139,7 @@ class DictationController(
         val state: State = State.IDLE,
         val isInterrupted: Boolean = false,
         val elapsed: Double = 0.0,
-        /** A recording exists for "Save audio" (kept in memory; a file is written only when the person saves it). */
+        /** A recording exists for "Save audio" (its copy grows in [DictationPlatform.savedAudioDir] as it is recorded). */
         val hasRecording: Boolean = false,
     )
 
@@ -172,7 +180,16 @@ class DictationController(
     private var sseJob: Job? = null
     private var flowJob: Job? = null
     private var tickJob: Job? = null
-    private val recorded = ByteArrayOutputStream()
+    /**
+     * This dictation's copy for "Save audio" (review 4, finding 3): the chunks
+     * appended to a private file as they come, never the whole recording in
+     * memory. Deleted at the next start, when the form leaves, and at
+     * sign-out (the app also empties the folder at launch).
+     */
+    private val copyFile: File by lazy { File(platform.savedAudioDir, "dictation-${java.util.UUID.randomUUID()}.m4a") }
+
+    /** A write of the copy failed (storage full): it keeps what it has, and nothing more is appended. */
+    private var copyBroken = false
     private var warned = false
 
     /** Codes already said for this recording's audio kept without its text (`RecordingLimits`): once each. */
@@ -213,7 +230,7 @@ class DictationController(
         callbacks.started()
         setState(State.INITIALIZING)
         _snapshot.update { it.copy(hasRecording = false, elapsed = 0.0) }
-        recorded.reset()
+        discardCopy()
         warned = false
         untranscribedNoticed.clear()
         flowJob = scope.launch { begin(gen, parentId, privacy, aiUsage, permissions) }
@@ -293,8 +310,22 @@ class DictationController(
     }
 
     private fun keep(chunk: RecordedChunk) {
-        recorded.write(chunk.data)
+        if (copyBroken) return
+        try {
+            copyFile.parentFile?.mkdirs()
+            FileOutputStream(copyFile, true).use { it.write(chunk.data) }
+        } catch (e: IOException) {
+            // A part with a gap would not play: the copy stops at what it has.
+            copyBroken = true
+            return
+        }
         if (!hasRecording) _snapshot.update { it.copy(hasRecording = true) }
+    }
+
+    private fun discardCopy() {
+        copyFile.delete()
+        copyBroken = false
+        if (hasRecording) _snapshot.update { it.copy(hasRecording = false) }
     }
 
     /**
@@ -304,12 +335,13 @@ class DictationController(
      */
     suspend fun writeRecordingFile(dir: File): File? {
         if (!hasRecording) return null
-        val bytes = recorded.toByteArray()
+        val source = copyFile
         return withContext(Dispatchers.IO) {
             try {
                 dir.mkdirs()
-                File(dir, SAVED_FILE_NAME).also { it.writeBytes(bytes) }
-            } catch (e: java.io.IOException) {
+                // Copied in pieces: the recording is never held in memory as a whole.
+                File(dir, SAVED_FILE_NAME).also { target -> source.inputStream().use { input -> target.outputStream().use { input.copyTo(it) } } }
+            } catch (e: IOException) {
                 null
             }
         }
@@ -568,7 +600,13 @@ class DictationController(
      *   lands in the form's draft, as before.
      * Returns what became of the left recording (tests await it), when one was left.
      */
-    fun leave(): Deferred<RecordingLeft>? = when (state) {
+    fun leave(): Deferred<RecordingLeft>? {
+        // The form is gone, and "Save audio" with it.
+        discardCopy()
+        return leaveRecording()
+    }
+
+    private fun leaveRecording(): Deferred<RecordingLeft>? = when (state) {
         State.RECORDING -> {
             val rec = recorder
             if (rec == null) {
@@ -611,6 +649,7 @@ class DictationController(
     /** Everything stops at once, and the segment not yet cut is dropped. Stored chunks stay on the server. */
     fun cancel() {
         generation += 1
+        discardCopy()
         recorder?.cancel()
         listOf(sseJob, flowJob, tickJob).forEach { it?.cancel() }
         if (isActive) platform.deactivateRecording()

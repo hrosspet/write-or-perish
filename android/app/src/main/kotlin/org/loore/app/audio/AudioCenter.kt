@@ -264,6 +264,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     fun signedOut() {
         controller?.tearDown()
         activeDictation?.signedOut()
+        dictationCopies(context).deleteRecursively()
         listen.reset()
         player.close()
         File(context.cacheDir, "listen").deleteRecursively()
@@ -562,6 +563,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     val dictationAudio: DictationPlatform = object : DictationPlatform {
         override val deviceKey: String get() = container.uploads.deviceKey
         override val usesDebugAudioFile: Boolean get() = debugAudioFile != null
+        override val savedAudioDir: File get() = dictationCopies(context)
         override val voiceActive: Boolean get() = controller?.isActive == true
 
         override fun makeRecorder(observer: (RecordedChunk) -> Unit): VoiceRecording =
@@ -708,3 +710,6 @@ private class QueueAdapter(private val q: ChunkQueue) : VoiceQueue {
 
     override fun close() = q.close()
 }
+
+/** The dictations' copies for "Save audio" (private, not backed up); emptied at launch and at sign-out. */
+fun dictationCopies(context: Context): File = File(context.noBackupFilesDir, "dictation-audio")

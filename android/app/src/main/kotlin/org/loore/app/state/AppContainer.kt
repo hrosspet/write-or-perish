@@ -109,6 +109,8 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         app.stacksBeforeProcessEnded = RouterSnapshot.decode(savedStacks)
         // Android does not say when another app has read a shared file: they go at the next launch.
         scope.launch(Dispatchers.IO) { ShareFiles.clear(File(appContext.cacheDir, ShareFiles.DIR)) }
+        // A dictation's copy for "Save audio" left by a process that ended.
+        scope.launch(Dispatchers.IO) { org.loore.app.audio.dictationCopies(appContext).deleteRecursively() }
         // An import's copies left by a process that ended mid-import.
         scope.launch(Dispatchers.IO) { org.loore.core.feature.ImportFiles.clear(File(appContext.cacheDir, org.loore.core.feature.ImportFiles.DIR)) }
         scope.launch {
