@@ -139,6 +139,22 @@ callback). **Needs a real phone:** the list under "Only a real phone can
 test" in `README.md` (locked screen, background, Bluetooth, calls, other
 makes' battery rules, an hour-long recording).
 
+**The fourth review's fixes, against the stub (no paid calls):** with a
+chunk refused, More's Logout asked in its words and "Stay logged in" kept
+the chunk; with the stub stopped, the unreachable screen's Sign out asked
+in the every-account words. With the session folder made unwritable
+mid-recording (`chmod 500` through `run-as`), the recording stopped with
+the full-storage message and the two chunks the storage could not take
+reached the stub from memory (all three joined, 30.4 s). A dictation's copy
+grew in `no_backup/dictation-audio` as it was recorded, Save audio offered
+it, and it was gone after Text mode closed. During a recording the
+notification held three button intents, none after the conversation
+ended. Admin left the web-flow marker; after the process was ended the
+next launch removed it. The bookmarks JSON reached the stub as a multipart
+file part. Not tried: a 401 mid-dictation (unit tests), and the unlock
+before Record or Glean from the notification (it needs a reply, which the
+stub refuses).
+
 ## M1 — Sign in and the Log (built)
 
 - **Project:** two modules, `:core` (Kotlin on the JVM, no Android imports)
@@ -370,8 +386,12 @@ handling), `ImportScreensTest` (9, Robolectric).
 - **Import References:** counts and "View references"; Community Archive
   (the trimmed handle, then the counts every 5 s, 12 times); the X card's
   four states, Sync bookmarks (status every 3 s, up to 20 times), Connect /
-  Reconnect X; bookmarks JSON (craft mode, or without direct sync): copied to
-  the cache, read, a bare array sent as `{bookmarks: […]}`; the Chrome
+  Reconnect X; bookmarks JSON (craft mode, or without direct sync, review 4,
+  finding 7): copied to the cache in pieces, at most 200 MB (the archives'
+  limit; the route takes a request of up to `UPLOAD_MAX_BODY_BYTES`,
+  201 MB), and sent from disk as the form's `file` part, which the server
+  reads as the JSON body; a file that does not start as JSON is not sent;
+  the Chrome
   clipper card (External references on): install steps with
   `chrome://extensions` copied on a tap, the tokens with Revoke, Create token
   and the one-time token dialog (no Back or outside close).
@@ -422,6 +442,9 @@ ended, Close while a background import is polled, the clipboard preview
 hiding the token (Android 13 and later), the 5-minute removal in front and
 in the background, the anchor scroll from `/import#x-bookmarks`, TalkBack on
 the dialogs, the largest font. Connect X waits for the cookie web view.
+**What Analyze sends:** the analyze step uploads the picked archive before
+the confirm dialog (the server keeps it under an `import_token`), as the web
+does; nothing becomes an entry before Confirm.
 **Paid calls** (read in the backend, nothing was sent to it): the analyze
 routes parse and stash the upload and start no task. A confirm can start
 profile work (`_profile_after_import`: the profile update or the Batch seed
@@ -465,15 +488,19 @@ Design §3.5 and §3.6; nothing of it was tried on an emulator or a phone yet.
   in the web view with "Done", no longer in Custom Tabs. It stays on the
   environment's hosts and the four flow hosts (Stripe checkout and billing,
   twitter.com, x.com, https only); any other site opens in Custom Tabs.
-- **Where the X flows may go** (review of e87bbb2b): the environment's
-  backend and frontend hosts, and X's OAuth hosts over https, exact hosts
-  only (`SessionWebFlowHosts.X_OAUTH`): `api.twitter.com` (flask-dance's
-  `oauth/authorize`, Sign in with X and Connect X), `api.x.com` (the same
-  page on X's domain), `twitter.com` (`X_AUTHORIZE_URL`, the bookmarks
-  connect) and `x.com` (X's own sign-in and where twitter.com continues). Any
-  other site opens in Custom Tabs and the flow stays open; the web view shows
-  no address, so it never shows another site's page. Frames inside X's pages
-  (a captcha) are not checked.
+- **Where the X flows may go** (review of e87bbb2b, widened 2026-12-11):
+  the environment's backend and frontend hosts, and over https x.com,
+  twitter.com and any subdomain of either (`SessionWebFlowHosts.isX`; X's
+  sign-in steps move between their subdomains and cannot be tried against
+  X here). Not t.co. Any other site opens in Custom Tabs and the flow stays
+  open, and the sheet says "This step opened in your browser. Come back and
+  try again, or sign in by email link." (the connect flows say the first two
+  sentences); the web view shows no address, so it never shows another
+  site's page. Frames inside X's pages (a captcha) are not checked. The
+  app's session cookie goes only to the environment's own host.
+- **X accounts that sign in only with Apple or Google** cannot use Sign in
+  with X in the app: X shows that step as a popup, which the web view does
+  not host. They sign in with the email link.
 - **Where it lives:** the rules in `:core` (`core/auth/WebFlow.kt`:
   `WebFlow.decide`, `WebLoginRouting`, `SessionWebView.leaves`,
   `SessionWebFlowHosts`; `AuthService.adoptWebLoginCookieHeader`;
@@ -517,10 +544,12 @@ Design §3.5 and §3.6; nothing of it was tried on an emulator or a phone yet.
   with `confirm()` first do nothing in the app, on both phones.
 - When the web view's page process ends (memory, a crash), the flow closes
   as Cancel would instead of the app ending with it.
-- A flow cut off by Android ending the process leaves X's cookies in the web
-  view's store (on disk) until the next flow or sign-out empties it; the
-  iPhone's store lives in memory only. Decided in the review: no clearing at
-  launch (it would load the web view at every start).
+- The web view may write the flow's cookies, the app's sign-in included, to
+  its store on disk (review 4, finding 6). A flow leaves a marker in
+  `noBackupFilesDir` while it is open, removed once its store is emptied; a
+  launch that finds the marker (the process ended mid-flow) empties the
+  store first. A launch without it does not load the web view. Sign-out
+  empties the store as before.
 - On Android the X sign-in pages stay on Loore's and X's own addresses;
   other links open in the browser (above).
 
@@ -669,6 +698,28 @@ Ported from `ios/Loore/Audio/` (design §3.13–§3.20, §7; M1b, M6, M7).
   the speaker on the Profile and on a saved reference; Account → Voice
   ("Sound while Loore thinks": Soft, Very soft, Off); the thread's Voice
   Mode.
+- **Sign-out and unsent audio (#763, review 4, finding 1):** every sign-out
+  button (More's Logout, the waiting page's Logout, Sign out on the
+  no-subscription, not-active and unreachable screens, "Sign out and use the
+  other account") asks first when this phone holds recorded audio that has
+  not reached Loore; "Stay signed in" keeps it. With no user loaded (the
+  unreachable screen) the question says that the audio of every account
+  that recorded on this phone goes. A sign-out the person did not ask for
+  keeps the audio for the account it was recorded under.
+- **Full storage (review 4, finding 2):** a chunk the storage cannot take
+  stays in memory and is sent from there, its write tried again before each
+  attempt; the person is told once, and the recording stops with what it
+  has, as at the recording's limit. A session folder whose manifest is
+  missing or unreadable but still holds bodies is rebuilt from them at the
+  next launch, never deleted.
+- **Notification buttons (review 4, finding 5):** they act only for the
+  conversation they belong to, and only while the notification offers
+  them; a conversation's intents are cancelled when it ends. Starting a new
+  turn or a gleaning from the notification asks for the phone to be
+  unlocked; Pause, Resume and Stop work on a locked phone.
+- **Recording length:** no stop at two hours. A warning comes at 59
+  minutes, transcription ends at two hours, and the server's limit at
+  about four hours stops the recording.
 - **Permissions:** the microphone at the first Record (Voice or a form);
   notifications once, at the first Record in Voice. Refused notifications:
   recording and replies work, without the buttons in the shade. Refused
@@ -776,8 +827,16 @@ not in an inline reply, the Reply sheet or Write New Entry.
     mid-recording greys out Stop as well).
   - A permission question left open when the form leaves the screen (a
     rotation) counts as refused: Retry asks again.
-  - "Save audio": the copy stays until the next launch, sign-out or the next
-    save (Android does not say when the receiving app has read it).
+  - "Save audio" (review 4, finding 3): the dictation's copy is appended to
+    a private file in `noBackupFilesDir` as it is recorded, never held in
+    memory; Save audio copies it into the share folder in pieces. The copy
+    goes at the next start, when the form leaves and at sign-out, and the
+    folder is emptied at launch; the shared copy stays until the next
+    launch, sign-out or the next save (Android does not say when the
+    receiving app has read it).
+  - A sign-out the person did not ask for (a 401) during a dictation keeps
+    the segment not yet cut, queued for the same account, as a Voice
+    recording does (review 4, finding 4).
   - A fatal upload also clears `activeDictation`.
 
 ## Differences from the iPhone app

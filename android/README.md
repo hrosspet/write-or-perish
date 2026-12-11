@@ -239,10 +239,19 @@ the emulator"). The list for the first device run (the iPhone's list in
   verdict pair opening into two and the bookmark.
 - Import: pick an archive from the Files app and from Google Drive; a large
   one (over 100 MB) uploads without the app running out of memory; the
-  per-batch privacy and AI usage choices.
+  per-batch privacy and AI usage choices. Analyze uploads the picked archive
+  before the confirm dialog, as the web does (nothing becomes an entry
+  before Confirm). A bookmarks JSON file over 200 MB is refused with a
+  message.
 - Sign in with X, Connect X and Disconnect on staging (the local callback
-  is not registered); a link to another site from those pages opens in the
-  browser.
+  is not registered); the X pages (x.com, twitter.com and their
+  subdomains) stay in the sheet; a link to another site opens in the
+  browser and the sheet says so. An X account that signs in only with Apple
+  or Google cannot use Sign in with X in the app (X shows that step as a
+  popup); it uses the email link.
+- Sign out with a recording kept on the phone (airplane mode at Stop): every
+  sign-out button asks first; "Stay signed in" keeps it and it uploads when
+  the phone is back online.
 
 **Voice and audio.** Voice turns are billed (transcription, reply, speech):
 use short recordings. Before each item: signed in, Voice mode on, Account →
@@ -254,8 +263,10 @@ Voice → "Sound while Loore thinks" on Soft, notifications allowed.
 - Locked phone, Pause / Resume / Stop in the notification, a pause a minute
   long; the transcript holds both parts.
 - Record a reply from the notification while the reply plays and after it
-  ended ("Reply finished"): a new recording starts without unlocking; Stop
-  sends it into the same thread. Swipe Loore away from Recents during a
+  ended ("Reply finished"), with a screen lock set: the phone asks to be
+  unlocked first, then a new recording starts; Stop sends it into the same
+  thread. Glean from the notification asks the same; Pause, Resume and Stop
+  work without unlocking. Swipe Loore away from Recents during a
   recording; force-stop it after a reply, then tap Record in the
   notification (a notification says Loore was closed).
 - The app in the background (another app in front, screen off) during a
@@ -276,7 +287,11 @@ Voice → "Sound while Loore thinks" on Soft, notifications allowed.
   sends the chunks), open Voice: "Unfinished Voice recording" → Continue →
   a few seconds → Stop; the transcript has all parts.
 - A 60-minute recording (locked): the warning at 59:00 (sound, notification,
-  toast), the whole hour in the transcript.
+  toast), the whole hour in the transcript. There is no stop at two hours:
+  transcription ends at two hours, and the server's limit at about four
+  hours stops the recording.
+- Full storage while recording (fill the phone first): the recording stops
+  with a message, and what was recorded reaches Loore.
 - Makes that stop background work (Samsung, Xiaomi, OnePlus): a locked
   turn and a 10-minute recording with the screen off.
 - The microphone and notification prompts on first use; refusing each
