@@ -249,8 +249,17 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         )
     }
 
+    /** At most ~3 updates a second, the last always posted (Android drops updates past 5 a second). */
+    private val notices = org.loore.core.audio.Coalescer<VoiceNotice>(scope) { AudioService.show(context, it) }
+
+    /** The recording clock's base, kept while the clock runs, so the notice does not change at each tick. */
+    private var clockBase: Long? = null
+
     private fun refreshNotification(s: VoiceTurnController.Snapshot = voice.snapshot.value) {
-        if (!AudioService.running) return
+        if (!AudioService.running) {
+            notices.reset()
+            return
+        }
         val a = activityState(s)
         val actions = a.buttons.map {
             when (it) {
@@ -261,8 +270,13 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
                 VoiceActivityState.Button.GLEAN -> VoiceAction.GLEAN
             }
         }
-        val since = if (a.clockRunning) SystemClock.elapsedRealtime() - (s.elapsed * 1000).toLong() else null
-        AudioService.show(context, VoiceNotice(a.title, a.detail, since, actions, media = a.phase == VoiceActivityState.Phase.REPLYING))
+        val since = if (a.clockRunning) {
+            clockBase ?: (SystemClock.elapsedRealtime() - (s.elapsed * 1000).toLong()).also { clockBase = it }
+        } else {
+            clockBase = null
+            null
+        }
+        notices.offer(VoiceNotice(a.title, a.detail, since, actions, media = a.phase == VoiceActivityState.Phase.REPLYING))
     }
 
     // Lock-screen buttons (the iPhone's Live Activity intents)
@@ -404,6 +418,8 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         routing.endRecording()
         route = null
         AudioService.stop(context)
+        notices.reset()
+        clockBase = null
     }
 
     override fun announcementQueued(nodeId: Int, url: String) {
