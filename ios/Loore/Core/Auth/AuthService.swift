@@ -312,5 +312,7 @@ final class AuthService {
         URLCache.shared.removeAllCachedResponses()
         let dataStore = WKWebsiteDataStore.default()
         await dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        // The Sign in with X sheets' in-memory store: nothing of a sign-in stays in it.
+        await WebLoginView.emptyStore()
     }
 }

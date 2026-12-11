@@ -95,7 +95,12 @@ struct WebLoginView: UIViewRepresentable {
     /// nothing of one attempt reaches the next. A second store made in the
     /// same run left X's own login page unable to finish (it came back to
     /// its login page), so the store is made once.
-    private static let store = WKWebsiteDataStore.nonPersistent()
+    static let store = WKWebsiteDataStore.nonPersistent()
+
+    /// Empties the sheets' store, at a sign-out.
+    static func emptyStore() async {
+        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+    }
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -111,6 +116,14 @@ struct WebLoginView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
+    /// The sheet closed (Cancel, or a finished sign-in): a read of the store
+    /// still waiting hands nothing over. The store is emptied before the
+    /// next attempt loads and at a sign-out, not here: a removal started at
+    /// closing could run into the next attempt's first page.
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.sheetClosed = true
+    }
+
     final class Coordinator: NSObject, WKNavigationDelegate {
         let environment: AppEnvironment
         @Binding var isLoading: Bool
@@ -118,6 +131,8 @@ struct WebLoginView: UIViewRepresentable {
         let onPageStart: () -> Void
         let onFinish: (Result<WebLoginResult, AuthFailure>) -> Void
         private var finished = false
+        /// Set when the sheet is gone: nothing is handed over after a Cancel.
+        var sheetClosed = false
 
         init(environment: AppEnvironment, isLoading: Binding<Bool>, onLeave: @escaping (URL, Bool) -> Void,
              onPageStart: @escaping () -> Void = {},
@@ -185,6 +200,7 @@ struct WebLoginView: UIViewRepresentable {
 
         private func readCookies(from store: WKHTTPCookieStore, landing: URL, triesLeft: Int) {
             store.getAllCookies { cookies in
+                guard !self.sheetClosed else { return }
                 let auth = CookieVault.authCookies(from: cookies, host: self.environment.host)
                 let signedIn = auth.contains { $0.name == "remember_token" }
                 if !signedIn, triesLeft > 1 {
