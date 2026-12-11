@@ -760,11 +760,12 @@ def _run_entity_tts(task, entity_cls, entity_id, text_of, subdir,
             db.session.commit()
             return
 
-        # Checked when the job runs, as for nodes (a saved reference has
-        # no ai_usage and always passes).
+        # Checked when the job runs, as for nodes: the setting can change
+        # after the job was queued. A saved reference has no ai_usage of
+        # its own; its account's Default AI usage decides.
         from backend.utils.privacy import speech_allowed
         if not entity.audio_tts_url and not speech_allowed(entity):
-            logger.info("%s %s: ai_usage is none; no speech", label, entity_id)
+            logger.info("%s %s: AI usage is none; no speech", label, entity_id)
             entity.tts_task_status = 'failed'
             db.session.commit()
             return {'status': 'refused'}
