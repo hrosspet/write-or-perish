@@ -715,6 +715,76 @@ def test_an_invited_reflection_has_the_same_entry_size(real_app):  # noqa: F811
         is None
 
 
+def test_every_path_that_adds_to_the_thread_keeps_to_the_cap(app_on):
+    """Before the start, nothing grows a first reflection past its length
+    cap: a write (text, a Voice turn's text), a recording saved as an
+    entry with text of the client's, a recording's start; an edit cannot
+    change an entry's text, and imports and other threads are closed.
+    A recording's own transcript (a finalize, a save without text) is
+    bounded by the recorded time."""
+    from backend.models import Draft
+    user, qid = _opened(app_on)
+    app_on.config["FIRST_REFLECTION_CONVERSATION_TOKENS"] = 400
+    big = "word " * 600     # about 750 tokens
+    draft = Draft(user_id=user.id, session_id="r" * 16, parent_id=qid,
+                  content="", streaming_status="recording")
+    _db.session.add(draft)
+    _db.session.commit()
+    save = f"/api/drafts/streaming/{draft.session_id}/save-as-node"
+    for method, path, body in (
+            ("POST", "/api/nodes/", {"parent_id": qid, "content": big}),
+            ("POST", "/api/voice/", {"parent_id": qid, "content": big}),
+            ("POST", save, {"content": big})):
+        got = _gate(app_on, user, method, path, json=body)
+        assert got["reason"] == "first_reflection_limit", path
+    # Within the cap, or the recording's own transcript: open.
+    assert _gate(app_on, user, "POST", save, json={"content": "short"}) is None
+    assert _gate(app_on, user, "POST", save, json={}) is None
+    assert _gate(app_on, user, "POST", save,
+                 json={"content": "a" * 100_001})["code"] == \
+        "first_reflection_entry_too_long"
+    # An edit that changes the text, and an import: closed.
+    first = _write(user, qid, "An answer.")
+    assert _gate(app_on, user, "PUT", f"/api/nodes/{first.id}",
+                 json={"content": big})["error"] == "free_period_not_started"
+    assert _gate(app_on, user, "POST", "/api/import/confirm",
+                 json={})["error"] == "free_period_not_started"
+
+
+def test_no_reply_once_the_conversation_is_over_the_cap(app_on):
+    """The second check, where the reply is asked for (and again when its
+    task runs): content that reached the thread by any path, over the
+    cap, gets no reply after the turn that crossed it."""
+    from backend.utils import free_period
+    user, qid = _opened(app_on)
+    app_on.config["FIRST_REFLECTION_CONVERSATION_TOKENS"] = 400
+    w1 = _write(user, qid, "A first answer.")
+    r1 = Node(user_id=user.id, human_owner_id=user.id, parent_id=w1.id,
+              node_type="llm", llm_task_status="completed",
+              privacy_level="private", ai_usage="chat")
+    r1.set_content("A reply.")
+    _db.session.add(r1)
+    _db.session.commit()
+    # A write that takes the conversation far over the cap (as if a path
+    # had missed the gate): its own reply still comes, as the crossing
+    # turn's does.
+    crossing = _write(user, r1.id, "word " * 2000)
+    crossing.token_count = 2_500
+    _db.session.commit()
+    assert free_period.reply_allowed(user, crossing.id)
+    r2 = Node(user_id=user.id, human_owner_id=user.id, parent_id=crossing.id,
+              node_type="llm", llm_task_status="completed",
+              privacy_level="private", ai_usage="chat")
+    r2.set_content("The closing reply.")
+    _db.session.add(r2)
+    _db.session.commit()
+    after = _write(user, r2.id, "One more.")
+    assert not free_period.reply_allowed(user, after.id)
+    # The usual limit's settings unchanged: with a larger cap it would come.
+    app_on.config["FIRST_REFLECTION_CONVERSATION_TOKENS"] = 60_000
+    assert free_period.reply_allowed(user, after.id)
+
+
 def test_an_invited_reflection_has_the_length_cap_with_the_switch_off(
         real_app):  # noqa: F811
     """Peter, 2026-12-11: "the length cap needs to be there for both

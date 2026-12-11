@@ -1000,6 +1000,23 @@ def reflection_caps(user_id, node_id):
     return caps_config()
 
 
+def _conversation_left_before(parent_id, rows):
+    """The conversation was under its cap when the turn of the write
+    *parent_id* began: measured at the node the turn's entry answers (its
+    first part's parent), so the write itself, whatever path added it,
+    does not count against its own reply."""
+    by_id = {r.id: r for r in rows}
+    head = by_id.get(parent_id)
+    if head is None:
+        return True
+    head = _chain_head(head, by_id)
+    answered = db.session.get(Node, head.parent_id) if head.parent_id \
+        else None
+    if answered is None:
+        return True
+    return conversation_tokens(answered) < caps_config().conversation
+
+
 def reply_allowed(user, parent_id, reply_id=None):
     """A reply of Loore's asked for in *user*'s first reflection, before
     the start (utils/subscriptions.ai_replies_allowed with the thread).
@@ -1041,6 +1058,12 @@ def reply_allowed(user, parent_id, reply_id=None):
     before = reflection_usage(user, refl, rows=rows, exclude_id=reply_id,
                               before_id=parent_id)
     if before is None or before.reached:
+        return False
+    if not _conversation_left_before(parent_id, rows):
+        # The length cap, where the reply is asked for and again when its
+        # task runs: the turn that crosses it gets the reply that closes
+        # the reflection; a turn begun with the conversation at or over it
+        # (content added by any path) gets none.
         return False
     note_limit_reached(user, refl, reflection_usage(
         user, refl, rows=rows, exclude_id=reply_id))
@@ -1400,7 +1423,16 @@ def _classify(user, method, path, req):
             return verdict(named in (None, "")
                            or _same_id(named, session_parent))
         if action == "save-as-node":
-            return _new_entry(True, body, "open")
+            # A recording saved as an entry may carry text of the client's
+            # ("content", an edited transcript): the same size and length
+            # cap as any write. Without it, the recording's own transcript
+            # (bounded by the recorded time).
+            kind = _new_entry(True, body, "save")
+            if kind[0] == "save":
+                kind = _sized(kind, body)
+                if kind[0] == "save":
+                    return "save", session_parent
+            return kind
         if action == "audio-chunk":
             return "chunk", None
         return "open", None
@@ -1494,6 +1526,16 @@ def refuse_before_start(user, req):
     if kind == "too_long":
         return _jsonify({"error": ENTRY_TOO_LONG_TEXT,
                          "code": "first_reflection_entry_too_long"}), 400
+    if kind == "save":
+        content = _body(req).get("content")
+        if isinstance(content, str) and not _conversation_room(
+                user, node_id, content):
+            record = refl.record
+            if getattr(record, "reflection_limit_at", True) is None:
+                record.reflection_limit_at = _now()
+                db.session.commit()
+            return not_started_response(LIMIT_REASON, LIMIT_MESSAGE)
+        return None
     if kind == "chunk":
         left = _audio_left(user, refl)
         if refl.wrote:
