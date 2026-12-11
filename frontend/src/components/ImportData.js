@@ -1109,7 +1109,7 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
         <ModalShell onDismiss={dismissGuard(handleCancelImport)} maxWidth="520px">
           <ModalTitle>Confirm Import</ModalTitle>
           <p style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
-            Found <strong style={{ color: "var(--text-primary)" }}>{importFiles.total_files}</strong> document{importFiles.total_files !== 1 ? 's' : ''}
+            Found <strong style={{ color: "var(--text-primary)" }}>{importFiles.total_files}</strong> document{importFiles.total_files !== 1 ? 's' : ''}{" "}
             ({importFiles.total_size.toLocaleString()} bytes)
           </p>
           <p style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
