@@ -121,7 +121,7 @@ class ImportReferencesTest : StubbedAppTest() {
     }
 
     @Test
-    fun aBookmarksArrayIsWrappedAndTheCopyIsGone() = test {
+    fun aBookmarksFileIsSentFromDiskAsTheFormsFileAndTheCopyIsGone() = test {
         backend.stub { r -> if (r.method == "POST") json(200, """{"created":2,"skipped":1}""") else json(200, counts) }
         val model = model()
         val file = """[{"id":"1","text":"a"},{"id":"2","text":"b"}]""".toByteArray()
@@ -129,7 +129,10 @@ class ImportReferencesTest : StubbedAppTest() {
         // The message shows before the counts are read again; busy ends after that (found flaky in CI).
         assertTrue(eventually { model.state.value.importMessage != null && !model.state.value.busy })
         assertEquals("Imported 2 bookmarks (1 already known).", model.state.value.importMessage)
-        assertEquals(2, body("POST /api/external/bookmarks/import")?.get("bookmarks")?.jsonArray?.size)
+        // Review 4, finding 7: the file as the form's `file` part (the server reads it as the JSON body), not parsed here.
+        val sent = backend.seen.last { it.call == "POST /api/external/bookmarks/import" }.body
+        assertTrue(sent.contains("name=\"file\"; filename=\"bookmarks.json\""))
+        assertTrue(sent.contains(String(file)))
         assertTrue(workRoot.listFiles().isNullOrEmpty())
         assertFalse(model.state.value.busy)
     }
@@ -142,6 +145,20 @@ class ImportReferencesTest : StubbedAppTest() {
         assertTrue(eventually { model.state.value.importMessage != null })
         assertEquals(ImportReferencesModel.IMPORT_FAILED, model.state.value.importMessage)
         assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun aFileOverTheUploadLimitIsNotSent() = test {
+        backend.stub { json(200, "{}") }
+        val model = model()
+        // A file one byte over the limit (the live limit is 200 MB; a small one here).
+        val limit = 4L * 1024 * 1024
+        val file = ByteArray(limit.toInt() + 1) { '['.code.toByte() }
+        model.importBookmarks({ ByteArrayInputStream(file) }, "big.json", limit)
+        assertTrue(eventually { model.state.value.importMessage != null && !model.state.value.busy })
+        assertEquals(ImportReferencesModel.TOO_LARGE_MESSAGE, model.state.value.importMessage)
+        assertTrue(calls.isEmpty())
+        assertTrue(workRoot.listFiles().isNullOrEmpty())
     }
 
     @Test

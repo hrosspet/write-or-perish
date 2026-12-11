@@ -13,11 +13,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import org.loore.core.json.LooreJson
 import org.loore.core.json.bool
 import org.loore.core.json.flexibleInt
 import org.loore.core.json.instant
@@ -225,25 +223,30 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
 
     /**
      * "Import bookmarks JSON" (craft mode, or without direct sync): the picked
-     * file is copied to the cache, read and posted as the JSON body
-     * (`{bookmarks: […]}` for a bare array). The copy goes afterwards.
+     * file is copied to the cache in pieces, at most [ImportFiles.UPLOAD_LIMIT]
+     * (200 MB, the archives' limit; the route takes a request of up to
+     * `UPLOAD_MAX_BODY_BYTES`, 201 MB), and sent from disk as the form's
+     * `file` part, which the server reads as the JSON body (a bare array or
+     * `{bookmarks: […]}`). Neither the file nor its parse is held in memory
+     * here (review 4, finding 7). A file that does not start as JSON is not
+     * sent. The copy goes afterwards.
      */
-    fun importBookmarks(open: () -> InputStream, displayName: String?) {
+    fun importBookmarks(open: () -> InputStream, displayName: String?, limit: Long = ImportFiles.UPLOAD_LIMIT) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, importingJSON = true, importMessage = null) }
         scope.launch {
+            val directory = ImportFiles.workDirectory(workRoot)
             try {
-                val parsed = withContext(Dispatchers.IO) {
-                    val directory = ImportFiles.workDirectory(workRoot)
-                    try {
-                        val copy = ImportFiles.copyPicked(open(), directory, ImportFiles.safeName(displayName, "bookmarks.json"))
-                        LooreJson.parse(copy.readText(Charsets.UTF_8))
-                    } finally {
-                        withContext(NonCancellable) { directory.deleteRecursively() }
-                    }
+                val copy = withContext(Dispatchers.IO) {
+                    ImportFiles.copyPicked(open(), directory, ImportFiles.safeName(displayName, "bookmarks.json"), limit)
                 }
-                val body = if (parsed is JsonArray) buildJsonObject { put("bookmarks", parsed) } else parsed
-                val (created, skipped) = app.api.send(ApiRequest.json("POST", ApiPath.BOOKMARKS_IMPORT, body)) { o ->
+                if (!withContext(Dispatchers.IO) { startsAsJson(copy) }) {
+                    _state.update { it.copy(importMessage = IMPORT_FAILED) }
+                    return@launch
+                }
+                val body = ImportFiles.multipartBody("file", "application/json", listOf(copy.name to copy))
+                val response = app.api.upload(ApiRequest("POST", ApiPath.BOOKMARKS_IMPORT, timeoutSeconds = BOOKMARKS_TIMEOUT), body)
+                val (created, skipped) = app.api.decode(response.body, ApiPath.BOOKMARKS_IMPORT) { o ->
                     (o.int("created") ?: 0) to (o.int("skipped") ?: 0)
                 }
                 _state.update { it.copy(importMessage = "Imported $created bookmark${if (created == 1) "" else "s"} ($skipped already known).") }
@@ -251,13 +254,24 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
                 app.signals.postReferencesChanged()
             } catch (e: ApiError) {
                 _state.update { it.copy(importMessage = e.serverMessage ?: IMPORT_FAILED) }
+            } catch (e: ImportFiles.FailureException) {
+                _state.update { it.copy(importMessage = TOO_LARGE_MESSAGE) }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 _state.update { it.copy(importMessage = IMPORT_FAILED) }
             } finally {
+                withContext(NonCancellable + Dispatchers.IO) { directory.deleteRecursively() }
                 _state.update { it.copy(importingJSON = false, busy = false) }
             }
         }
+    }
+
+    /** The file's first character after any byte-order mark and spaces is `[` or `{`. */
+    private fun startsAsJson(file: java.io.File): Boolean = file.inputStream().buffered().use { input ->
+        var b = input.read()
+        if (b == 0xEF) { input.read(); input.read(); b = input.read() }
+        while (b == ' '.code || b == '\n'.code || b == '\r'.code || b == '\t'.code) b = input.read()
+        b == '['.code || b == '{'.code
     }
 
     /** "Create token": `POST /api/external/tokens {name: "Chrome clipper"}`; the token shows once. */
@@ -298,6 +312,10 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
 
     companion object {
         const val IMPORT_FAILED = "Import failed — is it valid JSON?"
+        const val TOO_LARGE_MESSAGE = "This file is larger than 200 MB, the most Loore accepts in one upload."
+
+        /** Seconds for the bookmarks upload (the archives' analyze waits as long). */
+        const val BOOKMARKS_TIMEOUT: Long = 300
 
         /** A day as the web shows it here: `YYYY-MM-DD` in UTC. */
         fun day(instant: Instant?): String? = instant?.let { LooreDateFormat.ymd(it, ZoneOffset.UTC).replace('/', '-') }
