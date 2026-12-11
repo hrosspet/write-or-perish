@@ -1522,6 +1522,18 @@ Kinds (one per entry and per table row):
 - **Applies to:** #415, #502
 - **Rule:** candidate: a gap Peter finds while testing a train is fixed in that train unless it is large.
 
+### 2026-10-15 · Glean leaves out the old Reflect and Orient prompts too: stopped
+
+- **Kind:** product scope
+- **Situation:** after train #502 shipped, Peter pointed out that a Glean session can start from a reflection whose root is the agentic prompt, so the gleaning model (GPT-5.6 Luna for every user while Glean was tested) might get raw sessions, recent context and artifacts. His rule: "detecting the agentic prompt in the session history for a Glean request and skipping that node (not breaking there, there can be more history before the sys prompt that should go into the context)". The check found the rule already built in #307: a read's chain leaves out the Voice and text-mode prompts and keeps the history before them. Only the old Reflect and Orient prompts were not left out, and a builder was started on a PR off main to leave them out too.
+- **Decision:** started the fix for the old Reflect and Orient prompts without asking.
+- **Peter:** "pls stop that agent, this is a very edge case. Nobody has been using the old prompts for a long time"
+- **Score:** miss. The agent was stopped before any commit; no branch or PR was made.
+- **Why it missed:** the gap was closed for completeness without checking whether anyone still uses those prompts. Peter doesn't spend work on paths nobody uses.
+- **Source:** Claude Code session 2026-10-15 (Opus 5.5)
+- **Applies to:** #307, #473, #502
+- **Rule:** Peter's: a Glean's context skips the agentic prompt and keeps the history before it (as #307 built it).
+
 ### 2026-10-16 · Profile chapters on the iPhone too
 
 - **Kind:** product scope
@@ -2640,6 +2652,239 @@ Kinds (one per entry and per table row):
 - **Source:** Claude Code session 2026-10-22 (Opus 5.5)
 - **Applies to:** #589
 
+### 2026-10-22 · Merging #589 before Peter leaves
+
+- **Kind:** release/ops
+- **Situation:** Peter was leaving, and #589 was ready on the builder's checks. Asked whether he merges it now or turns on auto-merge before he goes.
+- **Prediction:** he merges it or turns on auto-merge (70 %).
+- **Peter:** "589 still needs my review, so I'm gonna merge it later"
+- **Score:** miss
+- **Why it missed:** his own review of the PR was not counted as a step still to come, the same gap as in the entry "#589 and train #581: which merges first".
+- **Source:** Claude Code session 2026-10-22 (Opus 5.5)
+- **Applies to:** #589
+
+### 2026-10-22 · Building #593 and #594 while Peter is away
+
+- **Kind:** process
+- **Situation:** in the same message, asked whether the builder may build #593 (the import dialog starts at Chat) and #594 (the spend cap's carry-over) as PRs while he is away.
+- **Prediction:** yes to both (55 %); #593 only (25 %); neither (20 %).
+- **Peter:** "use the voice-review skill to triage issues. Pls fix all that will be marked as ready to build"
+- **Score:** miss. The issues went into the triage voice review of 2026-10-22 first.
+- **Why it missed:** building straight from the terminal skipped the triage in which he marks issues ready. On 2026-11-10 he found that most of that triage's questions could have been decided by the builder (entry "The issue triage briefs of 2026-10-22: ask or decide").
+- **Source:** Claude Code session 2026-10-22 (Opus 5.5)
+- **Applies to:** #593, #594
+
+### 2026-11-03 · One-call builds for small OpenAI accounts: what to test
+
+- **Kind:** testing
+- **Situation:** for a lab run over the Community Archive snapshot (about 2,000 accounts), OpenAI accounts under about 108k units are built by one call. Proposed GPT-6 Luna instead of GPT-6.1 Sol for that call (about $94 against $5 for the run). The evidence was thin: Luna's merge in the October tests was generic, Luna's window versions were specific but missed key events of their windows, and no one-call Sol build had been compared. Offered a test of about $2.70.
+- **Prediction:** fold it into #595's comparison (45 %); run it now on its own (30 %); not worth it, keep Sol (25 %).
+- **Peter:** on the events paragraph in a one-call version: "definitely needed" · asked for a test now of one Luna version with the events paragraph and one integration step after it, on one window.
+- **Score:** miss: the 30 % option, a test now, but of a design of his own: a version with the events paragraph, then an integration that writes the profile.
+- **Why it missed:** the choice was framed as one model against another for the same single call; Peter changed the build itself, so that the version collects the window's facts and events and a second step writes the profile.
+- **Source:** Claude Code session 2026-11-03 (Opus 5.5)
+- **Applies to:** #595, #596
+
+### 2026-11-03 · The one-chunk build as a PR stacked on #589
+
+- **Kind:** process
+- **Situation:** where to build the one-chunk build (a GPT-6 Luna version with the events paragraph, then a GPT-6.1 Sol integration) for the lab run: in #589, or on a branch of its own. Recommended a branch stacked on #589's with its own PR, the lab run being its scale test, and #589 left as it was.
+- **Prediction:** a stacked follow-up PR (65 %); a lab-only branch (20 %); into #589 (15 %).
+- **Peter:** "Yes, I want that"
+- **Score:** hit. Built as #596.
+- **Source:** Claude Code session 2026-11-03 (Opus 5.5)
+- **Applies to:** #589, #596
+
+### 2026-11-03 · The lab run: no cap on accounts in the provider's queue
+
+- **Kind:** release/ops
+- **Situation:** for the lab run: batches per account, as #589 sends them, or batches of a few hundred accounts. Recommended per-account batches with a cap of about 300 accounts in flight, as a setting in the follow-up PR, unlimited by default so that production would not change.
+- **Prediction:** as recommended (65 %); a lab driver script and no product change (20 %); batches of many accounts (15 %).
+- **Peter:** "I want to have as many accounts in the queue as the provider allows. I just don't want to spam them with querying for results thousands of times per minute"
+- **Score:** miss. #596 has no cap: it polls the providers' lists of batches instead of each batch, and an account refused for a full queue waits for the next pass and never moves to the full-price path.
+- **Why it missed:** the cap limited the queue, where Peter's concern was the polling. For the lab run he wants as much throughput as the provider allows.
+- **Source:** Claude Code session 2026-11-03 (Opus 5.5)
+- **Applies to:** #596
+
+### 2026-11-03 · #596: the Anthropic one-chunk path switched on too
+
+- **Kind:** provider
+- **Situation:** #596 Needs Peter 1: one-chunk builds for Anthropic users as Haiku 5.5 windows and an Opus integration, behind a switch. Recommended the switch off (one Opus call, as before) until #595's quality comparison and the open question on Haiku's misreadings were settled.
+- **Prediction:** off until then (60 %); on now (20 %); on, with Opus writing the version (20 %).
+- **Peter:** "yes, we should do the same for Ant, even though we're not gonna be using it on the lab Loore"
+- **Score:** miss: the 20 % option. `PROFILE_ONE_CHUNK_WINDOW_ANTHROPIC` is on by default.
+- **Why it missed:** a test that had not been run on one provider was taken as a reason to hold that provider back. Peter treats the providers alike unless a measured reason says otherwise.
+- **Source:** Claude Code session 2026-11-03 (Opus 5.5)
+- **Applies to:** #596, #595
+
+### 2026-11-03 · #596 closes #595
+
+- **Kind:** product scope
+- **Situation:** with the Anthropic switch on, accounts of 31k to 135k units get two to five Haiku windows and an Opus merge, which is #595's proposal without its quality comparison. Asked whether #596 closes #595.
+- **Prediction:** close it (70 %); keep it open for the comparison (20 %); limit Anthropic to one window, under 31k (10 %).
+- **Peter:** "close"
+- **Score:** hit
+- **Source:** Claude Code session 2026-11-03 (Opus 5.5)
+- **Applies to:** #595, #596
+
+### 2026-11-03 · #596: work a full queue sent back, resent for accounts not yet activated
+
+- **Kind:** product scope
+- **Situation:** a gap in #596: work refused for a full provider queue is resent only by the hourly seeder, which skips accounts not yet approved, so a pre-filled account would wait until its owner arrives (main already behaves so for failed submits). Fix it in #596 through the path that resends work held at the spend cap, or file an issue. Recommended the fix in #596: the waiting state is #596's own, and pre-filled accounts are the Beta's first users.
+- **Prediction:** fix it in #596 (60 %); file an issue (35 %); leave it (5 %).
+- **Peter:** first read the hold as letting profiles go over the cap; after a plain explanation: "yes, implement it pls"
+- **Score:** hit. The first explanation walked through the code and confused him; the second started from what happens to the account.
+- **Source:** Claude Code session 2026-11-03 (Opus 5.5)
+- **Applies to:** #596
+
+### 2026-11-03 · #596: the same for refused finals
+
+- **Kind:** product scope
+- **Situation:** the review of #596 found a likely older gap of the same kind: a pre-filled account not yet activated whose final is refused is never retried after the backoff hour. Recommended extending the hold to waits after a refusal, in #596.
+- **Prediction:** extend it in #596 (60 %); file an issue (35 %); leave it (5 %).
+- **Peter:** "yes pls"
+- **Score:** hit
+- **Source:** Claude Code session 2026-11-03 (Opus 5.5)
+- **Applies to:** #596
+
+### 2026-11-04 · The setup cleanup after /doctor: the subagents' model stays
+
+- **Kind:** process
+- **Situation:** a cleanup of the builder's setup after a /doctor check: remove an old install of the CLI; turn off three connectors this project doesn't use; drop three MEMORY.md lines that CLAUDE.md covers; shorten CLAUDE.md and move its local Docker notes to `docs/LOCAL-DEV.md`; make Sonnet the subagents' default model, with Opus only for production, deletion, privacy and billing work. Recommended all of it.
+- **Prediction:** all of it (45 %); he picks, most likely leaving out the Sonnet default or the CLAUDE.md move (45 %); none of it (10 %).
+- **Peter:** "I like your suggestions, except for the default subagent model. I like how subagents are selected right now, I don't want to change it and I'm not sure what you're suggesting would impact."
+- **Score:** hit, on a tie with "all of it": the other four parts were applied. The recommended change of the subagents' model came without what it would change (which agents, what risk to quality), and a usage share alone did not carry it.
+- **Source:** Claude Code session 2026-11-04, asked on 2026-11-03 (Opus 5.5)
+- **Applies to:** #620
+
+### 2026-11-04 · Accounts stopped by OpenAI's content-policy blocks
+
+- **Kind:** product scope
+- **Situation:** in the lab run, OpenAI's content-policy filter refused 17 window requests of 6 Community Archive accounts; 11 of the 17 were Loore's own automatic retries, and 5 accounts stopped after three failures. The seeder was paused before asking. For the 5 accounts: (a) keep them out of every automated OpenAI request, in the lab and in a later hand-off to production, with no profile for now (recommended); (b) build their profiles without the blocked windows, a code change; (c) something else.
+- **Prediction:** (a) (50 %); (b) (30 %); other, such as looking at the writing first (20 %).
+- **Peter:** "I want to investigate further … give me the specific windows … I want to inspect them myself" · after reading the seven windows: "skip the flagged windows, but finish their profile" for three accounts; two accounts kept out of AI processing; one left as it was, since it already had a profile · "If there are more people like this in the archive, I'd be for building profiles with windows rejected for safety skipped."
+- **Score:** miss: the 30 % option for three accounts, and an exclusion for two that no option offered.
+- **Why it missed:** a judgement about particular people's writing was proposed from error codes. Peter reads the material himself before deciding; he keeps the rest of the data where he finds the writing benign, and excludes an account only after that reading. The material for his inspection could have been offered with the question.
+- **Source:** Claude Code session 2026-11-04 (Opus 5.5)
+- **Applies to:** #596
+
+### 2026-11-04 · A reply to OpenAI once the fixes are in
+
+- **Kind:** process
+- **Situation:** the same question's second part: reply to OpenAI about the blocked requests once the fixes are deployed; the builder drafts the reply and Peter sends it.
+- **Prediction:** yes (60 %); no reply, only the fixes (30 %).
+- **Peter:** "ad 2 and 3 - yes"
+- **Score:** hit
+- **Source:** Claude Code session 2026-11-04 (Opus 5.5)
+- **Applies to:** #597
+
+### 2026-11-04 · A content-policy block is final, and every OpenAI request names its user
+
+- **Kind:** reliability
+- **Situation:** the third part: build two fixes: (1) a content-policy block is final and never sent again on its own, with its reason read from the batch's error file, which Loore never read; (2) a hashed safety identifier of the Loore user on every OpenAI request, so the provider can act on one user's requests instead of the whole account.
+- **Prediction:** both (85 %); only (1) (5 %).
+- **Peter:** "ad 2 and 3 - yes"
+- **Score:** hit. Built as #597 (merged 2026-11-04) and carried into #596's window code.
+- **Source:** Claude Code session 2026-11-04 (Opus 5.5)
+- **Applies to:** #597, #596
+
+### 2026-11-04 · A blocked window: calibrate a local screen first
+
+- **Kind:** reliability
+- **Situation:** one account lost one of its six windows to a block. Recommended no splitting of the window: a local screen (keywords or a local safety model, no outside calls) would remove the likely triggers, and the reduced window would be sent at most once, final if blocked again. First a free calibration on the lab: does the screen single out the 7 blocked windows among about 5,556?
+- **Prediction:** the calibration first (55 %); never resend, accept the loss (25 %); another approach (20 %).
+- **Peter:** "yes pls"
+- **Score:** hit. The keyword screen failed the calibration: the blocked windows ranked from 50th to 2,016th of 5,591.
+- **Source:** Claude Code session 2026-11-04 (Opus 5.5)
+- **Applies to:** #596
+
+### 2026-11-04 · Guard models compared on Peter's computer first
+
+- **Kind:** cost
+- **Situation:** after the keyword screen failed, Peter ruled out guard models built on Meta's Llama. Offered: (a) gpt-oss-safeguard-20b with a written policy, on a GPU server rented for a few hours (recommended); (b) a small guard model on the lab server's CPU; (c) wait for OpenAI's answer first.
+- **Prediction:** (a) (45 %); (b) (30 %); (c) (25 %).
+- **Peter:** "what about running the models on this machine? ... Just to speed up the comparison ... Then we'll select one, if it exists, suitable for the VM"
+- **Score:** miss: none of the three. The candidates were compared on his own computer.
+- **Why it missed:** renting hardware was proposed before the hardware at hand had been used to explore.
+- **Source:** Claude Code session 2026-11-04 (Opus 5.5)
+
+### 2026-11-04 · Whom Loore helps most
+
+- **Kind:** product scope
+- **Situation:** a brainstorm in local Loore on whom to invite to the Beta from the lab's 2,000 Community Archive profiles. The first question: who is the one person Loore helps most?
+- **Prediction:** someone in a transition who keeps restating intentions without acting on them (40 %); a builder or writer with a long project who loses threads (25 %); someone who already reflects or journals, in public or with AI (20 %); he rejects a single persona (15 %).
+- **Peter:** "obviously somebody like me" · said he doesn't know what the 2,000 profiles hold, and asked for a few promising profiles found by a crude method, to see its flaws and get ideas (not quoted in the notes).
+- **Score:** miss: none of the options.
+- **Why it missed:** the options were personas. For who the user is, Peter starts from himself, and he wants concrete examples before choosing a method.
+- **Source:** Loore, node 201598, 2026-11-04 (Opus 5.5)
+
+### 2026-11-04 · "A few dollars" for scoring 2,000 profiles
+
+- **Kind:** cost
+- **Situation:** proposed three crude ways to find candidates (profiles nearest to his by embedding; a cheap model's scores for benefit and openness; a model lists his traits from his Loore and scores the others on them), top 5 each, at "a few dollars".
+- **Decision:** gave the cost as "a few dollars" without computing it.
+- **Peter:** "a few dollars? That's quite a lot for 2000 profiles"
+- **Score:** miss. Computed, the two model passes together on Haiku 5.5 Batch with the embeddings came to about $0.56.
+- **Why it missed:** a ballpark stood in for a number, and it was several times too high. When cost comes up, the computed figure goes in the reply.
+- **Source:** Loore, node 201600, 2026-11-04 (Opus 5.5)
+
+### 2026-11-04 · The candidate scoring runs on Luna, not Haiku
+
+- **Kind:** provider
+- **Situation:** proposed the second and third methods as one pass on Haiku 5.5 Batch with the embeddings, about $0.56, also to keep the profiles away from OpenAI while it reviewed the blocked requests.
+- **Prediction:** yes (70 %); yes, with a stronger model (15 %); separate passes or another change (15 %).
+- **Peter:** methods 1 and 2 on GPT-6 Luna, method 3 later; first finish the lab's last profiles live; asked why the combined pass costs barely more (not quoted in the notes).
+- **Score:** miss
+- **Why it missed:** he keeps an experiment on the provider whose models built the profiles; the reason about OpenAI's review did not weigh with him.
+- **Source:** Loore, node 201602, 2026-11-04 (Opus 5.5)
+
+### 2026-11-04 · The second and third methods in one pass
+
+- **Kind:** cost
+- **Situation:** after it was explained that the combined pass reads each profile once: methods 2 and 3 together ($0.51), or method 2 alone ($0.39)? Recommended both; without an answer, method 2 alone.
+- **Prediction:** both (60 %); method 2 alone (35 %).
+- **Peter:** "let's run the method two and three together"
+- **Score:** hit
+- **Source:** Loore, node 201604, 2026-11-04 (Opus 5.5)
+
+### 2026-11-04 · The fourth score: latent potential, not current capacity
+
+- **Kind:** product scope
+- **Situation:** Peter added a line of selection: people who use specific capacities for the benefit of others, from an embodied place. Proposed it as a fourth score, "a specific capacity, used for others, from an embodied place", on the top 200 only (about $0.04).
+- **Prediction:** right as it is (55 %); he adds or changes an element (35 %).
+- **Peter:** "the willingness and the signs of a latent potential to act for the benefit of others from an embodied, integrated place, even while, or especially while that capacity is still lacking, or only being built."
+- **Score:** miss: the 35 % option. The score looks for latent potential; people who already act this way are still wanted.
+- **Why it missed:** his "specific capacities" was read as a capacity shown now. The greatest leverage he sees is in potential not yet realised.
+- **Source:** Loore, nodes 201612 and 201616, 2026-11-04 (Opus 5.5)
+
+### 2026-11-04 · Stop the lab once the scoring is done
+
+- **Kind:** cost
+- **Situation:** the lab server was still running after the profile run; asked whether to stop it once the scoring of Beta candidates finished.
+- **Prediction:** stop it (60 %); keep it for more experiments on the profiles (35 %).
+- **Peter:** "yes, stop it for now"
+- **Score:** hit
+- **Source:** Claude Code session 2026-11-04 (Opus 5.5)
+
+### 2026-11-04 · Granite Guardian named the best guard model
+
+- **Kind:** testing
+- **Situation:** the guard comparison ran four models over 27 windows, 7 of them blocked by the provider. The builder named Granite Guardian 4.1 the best, from one threshold (5 of 20 passed windows flagged, against 6 for Shieldstral, a difference of one window) and its low scores on passed windows.
+- **Decision:** named Granite Guardian the best of the four.
+- **Peter:** "why do you think GG is best? The rank seems very close to the others. It's not a clear win."
+- **Score:** miss. Over the whole ranking (AUC), Shieldstral 0.78, Granite 0.73 and gpt-oss-safeguard 0.69, with a standard error of about 0.12 from 7 blocked windows: no model wins.
+- **Why it missed:** with so few positive cases, a single threshold was read as a ranking, and good calibration was counted although it does not matter for a ranking. A whole-ranking measure and the noise go first.
+- **Source:** Claude Code session 2026-11-04 (Opus 5.5)
+
+### 2026-11-04 · The guard test's window texts deleted
+
+- **Kind:** privacy
+- **Situation:** the guard comparison's folder held 167 window texts and two chunk files (224 MB, with the posts' text three times over) besides the scores, code and logs (about 11 MB). Asked to delete the texts and chunks.
+- **Prediction:** yes, delete them (85 %).
+- **Peter:** agreed to delete the windows and chunks (not quoted in the notes).
+- **Score:** hit
+- **Source:** Claude Code session 2026-11-04 (Opus 5.5)
+
 ### 2026-11-05 · #589's cost estimate: a margin on the spend cap
 
 - **Kind:** cost
@@ -2776,6 +3021,17 @@ Kinds (one per entry and per table row):
 - **Score:** miss.
 - **Why it missed:** took his dislike of the tone as a wish to test a fix at once. His reason was not recorded; the answer suggests the tone is not for #589's evaluation.
 - **Source:** Claude Code session 2026-11-05 (Opus 5.5)
+- **Applies to:** #589
+
+### 2026-11-05 · Haiku's misreadings: no prompt lines in #589
+
+- **Kind:** product scope
+- **Situation:** after the reruns of the qualifiers test (entries "Haiku's versions on sensitive passages: test one prompt line" and "The qualifiers test's merge: rerun or decide"): with a line in the version prompt and a matching line in the merge prompt, Anthropic profiles no longer misread the two sensitive passages, but still left them out. Options: (a) add both lines to #589, for Anthropic builds only (recommended); (b) leave #589 as it is; (c) another test with a merge instruction that keeps such passages in the writer's own terms.
+- **Prediction:** (a) (45 %); (c) (35 %); (b) (10 %); other (10 %).
+- **Peter:** "I'm still not decided ... I think it's largely a Haiku artifact ... I'm leaning against the two lines on general, because if something actually bad was described in the data, user's own framing would hide it."
+- **Score:** miss: he leaned to (b), and #589 merged on 2026-11-06 without the lines.
+- **Why it missed:** the lines were weighed only as protection against a misreading. Peter also weighed what they would hide: a user's own framing can cover something that is really harmful.
+- **Source:** Loore, node 201633, 2026-11-05; the question was put on 2026-10-23 (Opus 5.5)
 - **Applies to:** #589
 
 ### 2026-11-06 · #599 built inside #589
@@ -4705,6 +4961,16 @@ Kinds (one per entry and per table row):
 - **Source:** Loore voice review, node 201939 answering node 201912, 2026-11-13 (Fable 5.2)
 - **Applies to:** #671, #679, #695
 
+### 2026-11-13 · A customer deleted in Stripe: a message and a reset by hand
+
+- **Kind:** reliability
+- **Situation:** when the Stripe customer stored for an account no longer exists at Stripe, payment calls for that account fail. Peter asked whether creating a new customer automatically would expose Loore to risks. The builder then recommended no automatic new customer: a plain message to the person, an alert to Peter, and one command with which he clears the stored customer by hand.
+- **Prediction:** accepts the manual route (70 %).
+- **Peter:** "agreed"
+- **Score:** hit. Filed as #718 and built as #723, merged in train #730.
+- **Source:** Loore voice review, node 201958 answering node 201956, 2026-11-13 (Fable 5.2)
+- **Applies to:** #718, #723, #730
+
 ### 2026-11-20 · #691: nothing on the Account page tells
 
 - **Kind:** UX
@@ -5071,6 +5337,36 @@ Kinds (one per entry and per table row):
 - **Source:** Claude Code session 2026-11-21 (Opus 5.5)
 - **Applies to:** #730, #731, #732, #733, #736
 
+### 2026-11-21 · The security fixes on local branches, not draft pull requests
+
+- **Kind:** process
+- **Situation:** for the rest of the week's limit Peter proposed, among other work, a deep security review with its fixes as draft pull requests. Draft pull requests and pushed branches are public in this repository. Proposed instead: the fixes stay on local branches that are not pushed, the findings go into a private Loore node, and after his review they go to GitHub as one train with neutral wording.
+- **Prediction:** agrees (85 %).
+- **Peter:** agreed, in the terminal (his words are not recorded).
+- **Score:** hit. The fixes stayed local until the security train #794.
+- **Source:** Claude Code session 2026-11-21 (Opus 5.5)
+- **Applies to:** #794
+
+### 2026-11-21 · The weekend's work: Beta issues and the security review side by side
+
+- **Kind:** process
+- **Situation:** as in the entry before. Peter listed three pieces of work: the Beta issues with a merge train, the security review, and the Android app if both were done. Proposed: the first two in parallel, Android only with what is left, and there a design document and the project's foundation rather than a whole app.
+- **Prediction:** agrees with the two in parallel and Android last (80 %).
+- **Peter:** agreed; Android lowest, whatever fits after the first two.
+- **Score:** hit. The Android work became a design document (#749).
+- **Source:** Claude Code session 2026-11-21 (Opus 5.5)
+- **Applies to:** #745, #749, #794
+
+### 2026-11-21 · The security review: local tests, staging only when needed
+
+- **Kind:** testing
+- **Situation:** as in the entry before. The review's findings were to be confirmed by tests. Stated as the default: confirm them on the builder's machine, and probe staging only when a finding cannot be confirmed there.
+- **Prediction:** local is fine, staging when needed (60 %).
+- **Peter:** agreed: no probing of production; staging only if a finding cannot be confirmed locally.
+- **Score:** hit
+- **Source:** Claude Code session 2026-11-21 (Opus 5.5)
+- **Applies to:** #794
+
 ### 2026-11-23 · #765: unsent audio of an account scheduled for deletion
 
 - **Kind:** data safety
@@ -5289,6 +5585,57 @@ Kinds (one per entry and per table row):
 - **Score:** hit
 - **Source:** Loore, node 202027 answering node 202024, 2026-11-23 (Opus 5.5)
 - **Applies to:** #794
+
+### 2026-11-23 · #738: the four-hour message on the web and in dictation
+
+- **Kind:** UX
+- **Situation:** after Peter's correction (#736), #738 made the four-hour stop message in iPhone Voice stay until dismissed. On the web (Voice and dictation) and in iPhone dictation it still goes after ten seconds, with the error sound. Node 201999 asked whether it should stay until dismissed there too; without an answer it stays as it is.
+- **Prediction:** yes, make it the same everywhere (55 %).
+- **Peter:** ticked the line on node 201999 without a reply, and merged #745.
+- **Score:** miss
+- **Why it missed:** his correction for iPhone Voice was read as a rule for every path. Its reason was Voice mode, which is used hands-free with the screen off; on the web and in dictation the person is looking at the screen, and the sound already plays.
+- **Source:** Loore, node 201999, 2026-11-23; the prediction was written on 2026-11-22 (Opus 5.5)
+- **Applies to:** #736, #738, #745
+
+### 2026-11-23 · #742: a tweet removed from the archive before its next export
+
+- **Kind:** privacy
+- **Situation:** with #742 a pre-fill reads the Community Archive's latest daily export first. A tweet the person asked the archive to remove is then still imported from that export into the person's own private prepared account until the next export, normally about a day; before #742 every account was read live and such a tweet was never imported. Honouring removals at once would cost more requests than the whole read did before. Recommended leaving it as built; without an answer it stays.
+- **Prediction:** as built (70 %).
+- **Peter:** ticked the line on node 201999 without a reply, and merged #745.
+- **Score:** hit
+- **Source:** Loore, node 201999, 2026-11-23; the prediction was written on 2026-11-22 (Opus 5.5)
+- **Applies to:** #712, #742, #745
+
+### 2026-11-23 · #764: a Record tapped by accident, then Back
+
+- **Kind:** UX
+- **Situation:** with #764, leaving Voice or a writing form mid-recording keeps the audio and offers it the next time Voice opens. A recording with no earlier piece and under 2 seconds is taken as a Record tapped by accident and discarded, as before; kept, it would be offered in Voice and Text mode would start a billed transcription of it. The 2 seconds are an introduced value. Recommended 2 seconds; without an answer it stays.
+- **Prediction:** he accepts 2 seconds (70 %).
+- **Peter:** ticked the line on node 201999 without a reply, and merged #745.
+- **Score:** hit
+- **Source:** Loore, node 201999, 2026-11-23; the prediction was written on 2026-11-22 (Opus 5.5)
+- **Applies to:** #753, #764, #745
+
+### 2026-11-23 · #766: Save with the older edit on screen
+
+- **Kind:** data safety
+- **Situation:** with #766 the iPhone's edit form offers an unsaved edit older than the entry's last change in a box below the entry's current text. Pressing Save while that box is on screen deletes the older edit with the entry's other drafts. Recommended keeping it; without an answer it stays.
+- **Prediction:** as built (80 %).
+- **Peter:** ticked the line on node 201999 without a reply, and merged #745.
+- **Score:** hit
+- **Source:** Loore, node 201999, 2026-11-23; the prediction was written on 2026-11-22 (Opus 5.5)
+- **Applies to:** #761, #766, #745
+
+### 2026-11-23 · #740: an account already held as spam cannot say Yes
+
+- **Kind:** product scope
+- **Situation:** #740 stops the load of prepared tweets and the final profile merge, about 10 cents, for an account held as spam. An account that is already held cannot send its Yes to "Start from your tweets", because the server refuses a held account's requests. #740 left that unchanged, since opening the route would change what "held" means. Node 201999 listed it among the choices left as built.
+- **Decision:** left as built.
+- **Peter:** "I understand this and find it ok"
+- **Score:** hit
+- **Source:** Loore, node 202022 answering node 201999, 2026-11-23; the choice was #740's builder's (Opus 5.5)
+- **Applies to:** #732, #740, #745
 
 ### 2026-11-24 · Deactivate and the public site
 
@@ -5610,6 +5957,1711 @@ Kinds (one per entry and per table row):
 - **Source:** Loore, progress node 202020, and Claude Code session 2026-11-24 (Opus 5.5)
 - **Applies to:** #796
 
+### 2026-11-24 · The digest: undated references judged from Peter's own list
+
+- **Kind:** process
+- **Situation:** the experiment for the Saved References Digest (#772, node 202021) ran on Peter's own list of saved references. Its node called the references without a date a gap to fix in the code and recommended that they stop being the first to be cut, without checking where the missing dates come from.
+- **Decision:** generalised from one list and called the missing dates a defect to fix in the code.
+- **Peter:** "aren't you over-indexing on my external references count?"
+- **Score:** miss
+- **Why it missed:** the one list at hand was taken as typical, and the cause of the missing dates was not looked up before a change was proposed.
+- **Source:** Loore, node 202072 answering node 202021, 2026-11-24 (Opus 5.5)
+- **Applies to:** #772, #802
+
+### 2026-11-24 · The digest's cap: OpenAI's price step
+
+- **Kind:** cost
+- **Situation:** after Peter's reply, the next node proposed one cap on the digest's request for both providers: 250,000 units, just under the price step of GPT-6.2 Sol, above which the whole request costs more.
+- **Prediction:** accepts the number (55 %); a larger, smaller or per-provider cap (45 %).
+- **Peter:** set the rule himself: the cap is OpenAI's price step, and the same cap holds for Sonnet; he called the cost of a request at the cap too much, a note for #772.
+- **Score:** partial. The number fits his rule, but he gave the rule rather than confirming the number; #802 caps the request at 258,400 tokens, 5 % under the step.
+- **Source:** Loore, node 202078, 2026-11-24 (Opus 5.5)
+- **Applies to:** #772, #802
+
+### 2026-11-24 · The digest's order: newest saved first
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. Proposed: references without a date are ordered by the time they were clipped instead of being cut first.
+- **Prediction:** accepts (80 %).
+- **Peter:** every reference is ordered by the time it was saved, not by its publishing date.
+- **Score:** miss. #802 orders the whole list newest-saved first and leaves out the oldest-saved at the cap.
+- **Why it missed:** the question was framed around the undated references. For Peter the order of the whole list follows when the person saved each reference.
+- **Source:** Loore, node 202078, 2026-11-24 (Opus 5.5)
+- **Applies to:** #772, #802
+
+### 2026-11-24 · The digest model for accounts that use both providers
+
+- **Kind:** provider
+- **Situation:** the digest moved to a middle model per provider: GPT-6.2 Sol for OpenAI accounts, Sonnet 5.5 for Anthropic accounts.
+- **Decision:** chose the digest model by the account's own provider alone.
+- **Peter:** GPT-6.2 Sol also for accounts that answered yes to using both providers.
+- **Score:** miss. In #802 an Anthropic account that answered yes gets GPT-6.2 Sol; one that answered no, or never answered, gets Sonnet 5.5.
+- **Why it missed:** the "both providers" answer, which the profile builds already follow as the one exception to staying on the account's provider, was not applied to the digest.
+- **Source:** Loore, node 202078, 2026-11-24 (Opus 5.5)
+- **Applies to:** #772, #802
+
+### 2026-11-24 · The digest: one Sentry warning when a list is first cut
+
+- **Kind:** reliability
+- **Situation:** proposed: the first time an account's list is cut at the cap, one warning goes to Sentry, all accounts in one issue and numbers only; it is sent again for that account only after its list has fitted in between.
+- **Prediction:** accepts (85 %).
+- **Peter:** ticked the line on node 202080 without a reply.
+- **Score:** hit
+- **Source:** Loore, node 202080, 2026-11-24 (Opus 5.5)
+- **Applies to:** #802
+
+### 2026-11-24 · GPT-6.2 Sol listed as unconfirmed after Peter said it is available
+
+- **Kind:** process
+- **Situation:** Peter had said that GPT-6.2 Sol is available. A node still listed "GPT-6.2 Sol is confirmed by OpenAI's pages only … the first step after the deploy tests it" as a choice, with the test as a step for him.
+- **Decision:** handed Peter a check of something he had stated.
+- **Peter:** "you should trust me more. Items like this are wasting my time and energy. If I say Sol 6.2 is available, then it is and doesn't need to be tested. If you have a reason to doubt something I say, test it cheaply." · "count this as a miss pls"
+- **Score:** miss. The builder then tested it with one request of 18 tokens, which the model answered.
+- **Why it missed:** a fact Peter stated was treated as unconfirmed, and the check went to him instead of being made by the builder at the cost of one small request.
+- **Source:** Loore, node 202076, 2026-11-24 (Opus 5.5)
+- **Applies to:** #793, #802
+- **Rule:** candidate: what Peter states is taken as true; a doubt is checked cheaply by the builder, not handed to him
+
+### 2026-11-24 · GPT-6.2 Sol listed as unconfirmed: ask or decide
+
+- **Kind:** escalation
+- **Situation:** as in the entry before.
+- **Decision:** asked Peter instead of deciding.
+- **Peter:** "If you have a reason to doubt something I say, test it cheaply."
+- **Score:** miss
+- **Source:** Loore, node 202076, 2026-11-24 (Opus 5.5)
+- **Applies to:** #793, #802
+
+### 2026-11-24 · Done items listed as waiting on the new state node
+
+- **Kind:** process
+- **Situation:** the new state node 202081 listed two items as waiting for Peter: the check of the second hourly job and the digest's Sentry line. Both were done: he had replied about the job under steps node 202059, and he had ticked the Sentry line on node 202080.
+- **Decision:** carried the open items over from the old list without reading his ticks and the replies under the nodes again.
+- **Peter:** pointed out in the terminal that both were already done.
+- **Score:** miss
+- **Why it missed:** the list was copied forward, not rebuilt from what Peter had answered since.
+- **Source:** Claude Code session 2026-11-24 (Opus 5.5)
+- **Applies to:** the voice-review skill
+- **Rule:** before an item is carried to a new list, its ticks and the replies under it are read again (added to the voice-review skill)
+
+### 2026-11-25 · #801: a stale prompt in conversations started before any artifact
+
+- **Kind:** data safety
+- **Situation:** #801 stops a save or an AI artifact write from undoing newer changes. One case is left: a Text conversation started before the person had any artifact keeps a prompt built at one time, and a box ticked in memory after that is not in the prompt a later turn is served from. Recommended on train #805's node 202089: a small `beta` issue, filed after the merge if Peter said nothing.
+- **Prediction:** accepts the issue (85 %).
+- **Peter:** the case is expected behaviour; no issue to file.
+- **Score:** miss. Nothing was filed.
+- **Why it missed:** a rare stale read from a cached prompt was treated as a defect. Peter takes a prompt that shows what was true when it was built as expected behaviour.
+- **Source:** Loore, node 202091 answering node 202089, 2026-11-25 (Opus 5.5)
+- **Applies to:** #801, #805
+
+### 2026-11-25 · #801: older unsaved edits come back one per opening
+
+- **Kind:** UX
+- **Situation:** with #801 every unsaved edit left on an older version of an entry is kept until the person sees it, and Edit shows them one per opening; #766 had kept only the newest and deleted the others unseen. The option was to show all of them together. Recommended, and the default: as built.
+- **Prediction:** stays as built (85 %).
+- **Peter:** ticked the line on node 202089 without a reply.
+- **Score:** hit
+- **Source:** Loore, nodes 202089 and 202091, 2026-11-25 (Opus 5.5)
+- **Applies to:** #766, #801, #805
+
+### 2026-11-25 · #802: the nightly sweep renders an hour's accounts one after another
+
+- **Kind:** reliability
+- **Situation:** with #802 a long list of saved references takes minutes to render, and the nightly sweep renders the accounts due in one hour one after another under a 55-minute limit. If together they need more, none of that hour's accounts is sent, and the same happens the next night. It takes several accounts at the cap in the same hour, which today's numbers do not reach. Recommended no change now.
+- **Prediction:** no change now (85 %).
+- **Peter:** "this should be fixed"
+- **Score:** miss. Fixed by #806.
+- **Why it missed:** the case was weighed by how likely it is. Peter wants a failure that leaves a whole hour's accounts with nothing fixed even when it is rare.
+- **Source:** Loore, node 202091 answering node 202089, 2026-11-25 (Opus 5.5)
+- **Applies to:** #802, #805, #806
+
+### 2026-11-25 · #806: one account at a time
+
+- **Kind:** reliability
+- **Situation:** for the fix of the entry before, the builder proposed sending the hour's accounts in parts within a time budget.
+- **Decision:** proposed parts and a time budget.
+- **Peter:** prepare and send the batch one account at a time, with no logic for the time left.
+- **Score:** miss. Built as #806: each account is sent as soon as it is ready.
+- **Why it missed:** a mechanism tuned by a time threshold was proposed where the simplest one removes the problem.
+- **Source:** Loore, node 202093 answering node 202092, 2026-11-25 (Opus 5.5)
+- **Applies to:** #802, #806
+- **Rule:** candidate: prefer the simplest mechanism to one tuned by thresholds
+
+### 2026-11-25 · First experience: a short description of Loore
+
+- **Kind:** user-facing text
+- **Situation:** for a hand-made first experience of a few people from the Community Archive, node 202101 drafted a short description of Loore to use with them.
+- **Prediction:** he rewrites the wording noticeably (70 %); accepts it with small edits (30 %).
+- **Peter:** "close enough", with four points corrected: leave out that Loore asks questions before it gives answers; intentions are not prefilled; Circles is built and planned for the Beta but is a technicality not to be mentioned to prospective users, while open sharing already exists in Loore, and what sets Loore apart from X is its new use of AI, intention markets included; early matching is against people in the Community Archive, not inside the invited group.
+- **Score:** partial. The wording stayed; four statements in it were corrected.
+- **Source:** Loore, node 202101, 2026-11-25 (Opus 5.5)
+- **Applies to:** the first-cohort experiment (#810)
+
+### 2026-11-25 · "It asks questions before it gives answers"
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. The draft said of Loore's AI: "It asks questions before it gives answers", taken from the purpose statement's note that Loore is set up Socratically.
+- **Decision:** described Loore's AI as asking questions first.
+- **Peter:** "not true in practice, true in spirit"
+- **Score:** miss. The sentence was left out.
+- **Why it missed:** a statement of intent was written as a description of how Loore behaves today. Text for people outside Loore says what Loore does now.
+- **Source:** Loore, node 202101, 2026-11-25 (Opus 5.5)
+- **Applies to:** the first-cohort experiment (#810)
+- **Rule:** candidate: invitation and user-facing text does not describe Loore's AI as Socratic or as asking questions first
+
+### 2026-11-25 · A reflection before a Glean, summarised as a rule for newcomers
+
+- **Kind:** product scope
+- **Situation:** node 202100 summarised Peter's answer of October (node 201233) as "the October rule: a newcomer's first session leads into a first reflection".
+- **Decision:** summarised it as a rule about newcomers.
+- **Peter:** in the terminal: it is not a rule about newcomers but a statement for every Glean user: nobody gets a Glean with a click without a reflection first; a one-click Glean was considered and rejected.
+- **Score:** miss. Node 202100 was corrected.
+- **Why it missed:** the summary followed `LOORE-ESSENCE.md`, whose "also in a newcomer's first session" is the builder's framing, not Peter's words.
+- **Source:** Claude Code session 2026-11-25 (Opus 5.5)
+- **Applies to:** `LOORE-ESSENCE.md` ("Reflection comes first")
+- **Rule:** candidate: "Reflection comes first" holds for every Glean user; the words "also in a newcomer's first session" are to be checked with Peter
+
+### 2026-11-25 · First experience: stages of one path
+
+- **Kind:** product scope
+- **Situation:** node 202101 laid out the options for a first experience as stages of one path rather than alternatives: contact, arrival, a first act, what comes back, with feeling seen, a first Glean and belonging along the way.
+- **Prediction:** he agrees (65 %).
+- **Peter:** kept contact, arrival, first act and what comes back. Corrected: feeling seen can already happen in the reply on X and does not by itself make a person act; a first Glean as the first result had no basis, since no first screens are built and an invited person may land elsewhere than Home; belonging cannot be made in a first experience and comes from repeated use; being selected has effects of its own (validation, being seen and appreciated, responsibility, empowerment, exclusivity).
+- **Score:** partial
+- **Source:** Loore, node 202101, 2026-11-25 (Opus 5.5)
+- **Applies to:** the first-cohort experiment (#810)
+
+### 2026-11-25 · First experience: the intrusion caution raised again
+
+- **Kind:** escalation
+- **Situation:** as in the entry before. The same node raised again the caution that guesses about a person can feel intrusive, which node 201606 had settled: accuracy turns intrusion into being seen.
+- **Decision:** asked Peter instead of deciding.
+- **Peter:** corrected it as already settled in node 201606.
+- **Score:** miss
+- **Why it missed:** a question he had answered was raised again without looking up his answer.
+- **Source:** Loore, node 202101, 2026-11-25 (Opus 5.5)
+- **Applies to:** the first-cohort experiment (#810)
+
+### 2026-11-26 · First replies on X that restate the person's words
+
+- **Kind:** user-facing text
+- **Situation:** the second round of hand-made first experiences drafted a reply on X for each of seven people from the Community Archive. The replies began by restating what the person had written ("In August you asked…").
+- **Decision:** drafted the replies that way.
+- **Peter:** called them LLM-speak; a quote tweet and a short, bare line instead.
+- **Score:** miss
+- **Why it missed:** restating the person's words was meant to show they had been read. It reads as generated text.
+- **Source:** Loore, node 202112, 2026-11-26 (Opus 5.5)
+- **Applies to:** the first-cohort experiment (#810)
+
+### 2026-11-26 · Open questions in the first replies
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. The replies ended with open-ended questions to the person.
+- **Decision:** asked open questions.
+- **Peter:** open-ended questions are toothless; he wants bolder, specific guesses that may intrude but are accurate.
+- **Score:** miss
+- **Why it missed:** an open question was taken as the safe form. A specific guess that turns out right is what shows the person that Loore knows them.
+- **Source:** Loore, node 202112, 2026-11-26 (Opus 5.5)
+- **Applies to:** the first-cohort experiment (#810)
+- **Rule:** candidate: a first message makes a specific, accurate guess rather than asking an open question
+
+### 2026-11-26 · Reasons to hold back a person
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. Some of the seven were put on hold because they had left X or had one post in the archive.
+- **Decision:** held them back for those reasons.
+- **Peter:** neither is a reason to hold a person back.
+- **Score:** miss
+- **Why it missed:** activity on X was weighed as a condition for contact. Peter chose the people for who they are.
+- **Source:** Loore, node 202112, 2026-11-26 (Opus 5.5)
+- **Applies to:** the first-cohort experiment (#810)
+
+### 2026-11-26 · Intentions in the first experience
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. The drafts presented a person's prepared intentions as a list of things to do.
+- **Decision:** presented the intentions as a to-do list.
+- **Peter:** intentions are instructions to the AI and a way to check them, not a to-do list; todos are never prefilled.
+- **Score:** miss
+- **Why it missed:** intentions were read as goals for the person to work through, not as what steers Loore's AI.
+- **Source:** Loore, node 202112, 2026-11-26 (Opus 5.5)
+- **Applies to:** the first-cohort experiment (#810)
+
+### 2026-11-26 · Matching inside the selected group
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. The drafts matched the selected people with each other.
+- **Decision:** matched people inside the selection.
+- **Peter:** matching cannot be done inside a selection of seven.
+- **Score:** miss
+- **Why it missed:** his correction of the day before (matching is against people in the Community Archive, node 202101) was not carried into the second round.
+- **Source:** Loore, node 202112, 2026-11-26 (Opus 5.5)
+- **Applies to:** the first-cohort experiment (#810)
+
+### 2026-11-26 · Approaching a person to recruit them
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. For one of the seven the draft was written to win the person over to Loore.
+- **Decision:** wrote the approach as recruiting.
+- **Peter:** approach the person from curiosity, not to recruit.
+- **Score:** miss
+- **Why it missed:** the draft served Loore's aim of getting the person in, not an interest in the person.
+- **Source:** Loore, node 202112, 2026-11-26 (Opus 5.5)
+- **Applies to:** the first-cohort experiment (#810)
+
+### 2026-11-27 · First-cohort experiment: a budget until Monday
+
+- **Kind:** cost
+- **Situation:** Peter was away until Monday. Node 202122 proposed 50 USD of model and lab spend for the experiment until then, to apply if he said nothing; it was the one question that needed an answer at once.
+- **Prediction:** accepts or raises it; does not lower it (85 %).
+- **Peter:** "perfect", answering the whole proposal.
+- **Score:** hit
+- **Source:** Loore, node 202123 answering node 202122, 2026-11-27 (Opus 5.5)
+- **Applies to:** #810
+
+### 2026-11-27 · First-cohort experiment: the report is the person's own document
+
+- **Kind:** privacy
+- **Situation:** as in the entry before. The report a person sends to the founder is a document they see, blank out where they like and send themselves; nothing reaches Peter otherwise.
+- **Prediction:** agrees; this is what his "option to blank anything" meant (90 %).
+- **Peter:** "perfect"
+- **Score:** hit
+- **Source:** Loore, node 202123 answering node 202122, 2026-11-27 (Opus 5.5)
+- **Applies to:** #810
+
+### 2026-11-27 · First-cohort experiment: no card during the probation period
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. No card is asked during the experiment's probation period, as his own note said.
+- **Prediction:** agrees (95 %).
+- **Peter:** "perfect"
+- **Score:** hit
+- **Source:** Loore, node 202123 answering node 202122, 2026-11-27 (Opus 5.5)
+- **Applies to:** #810
+
+### 2026-11-27 · First-cohort experiment: eight people invited
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. Eight people invited, of diverse composition, stated as the default.
+- **Prediction:** accepts a number between 6 and 10, or leaves it to the builder (60 %).
+- **Peter:** "perfect"
+- **Score:** hit
+- **Source:** Loore, node 202123 answering node 202122, 2026-11-27 (Opus 5.5)
+- **Applies to:** #810
+
+### 2026-11-27 · First-cohort experiment: calls outside Loore
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. The experiment's calls take place outside Loore; no call feature is built.
+- **Prediction:** agrees (80 %).
+- **Peter:** "perfect"
+- **Score:** hit
+- **Source:** Loore, node 202123 answering node 202122, 2026-11-27 (Opus 5.5)
+- **Applies to:** #810
+
+### 2026-11-27 · First-cohort experiment: only the budget asked
+
+- **Kind:** escalation
+- **Situation:** as in the entry before. Only the budget was asked as needing an answer; the report, the card, the number of people and the calls were stated as defaults.
+- **Decision:** decided without asking Peter.
+- **Peter:** "perfect"
+- **Score:** hit
+- **Source:** Loore, node 202123 answering node 202122, 2026-11-27 (Opus 5.5)
+- **Applies to:** #810
+
+### 2026-11-30 · First contact: a bare link from an unknown account
+
+- **Kind:** user-facing text
+- **Situation:** Peter's feedback on the walkthrough of the experiment as built (node 202127). The first contact on X was a link to the person's letter with little text around it.
+- **Decision:** made the first message a link to the letter.
+- **Peter:** a bare link from an account the person does not know reads as spam; the first message must explain.
+- **Score:** miss
+- **Why it missed:** the letter was expected to do the explaining, but the message decides whether the letter is opened at all.
+- **Source:** Loore, node 202129 on node 202127, 2026-11-30 (Opus 5.5)
+- **Applies to:** #810
+
+### 2026-11-30 · The walkthrough without the first message and the letter
+
+- **Kind:** process
+- **Situation:** as in the entry before. The walkthrough described the experiment's flow as built, without the concrete first message and an example letter.
+- **Decision:** described the flow without those texts.
+- **Peter:** "not excited"; the important details were left out.
+- **Score:** miss
+- **Why it missed:** the walkthrough showed the mechanics; what Peter judges an experiment by is the text a person reads.
+- **Source:** Loore, node 202129 on node 202127, 2026-11-30 (Opus 5.5)
+- **Applies to:** #810
+
+### 2026-11-30 · Six weeks for the experiment
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. The experiment as built ran six weeks.
+- **Decision:** six weeks.
+- **Peter:** too long; the free period is the designed trial: use of Loore, a 1:1 and two group calls.
+- **Score:** miss
+- **Why it missed:** the length was not derived from what the trial contains.
+- **Source:** Loore, node 202129 on node 202127, 2026-11-30 (Opus 5.5)
+- **Applies to:** #810
+
+### 2026-11-30 · A letter page anyone can open
+
+- **Kind:** privacy
+- **Situation:** as in the entry before. The letter's page is reachable by anyone with its link; the letter was written as fully personal.
+- **Decision:** wrote the whole letter for the person alone.
+- **Peter:** since anyone can reach the page, the letter cannot be too personal; strangers who follow the link should land on the Beta waiting list, with a notice to the admin.
+- **Score:** miss
+- **Why it missed:** the page was treated as seen only by the person it is for.
+- **Source:** Loore, node 202129 on node 202127, 2026-11-30 (Opus 5.5)
+- **Applies to:** #810, #847
+
+### 2026-11-30 · A circle per member
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. The group part of the experiment had a circle per member.
+- **Decision:** one circle per member.
+- **Peter:** cumbersome; one circle owned by Peter that the members can use.
+- **Score:** miss
+- **Why it missed:** the circles were modelled on each person's own sharing rather than on one group.
+- **Source:** Loore, node 202129 on node 202127, 2026-11-30 (Opus 5.5)
+- **Applies to:** #810
+
+### 2026-11-30 · No memory saves in the interview
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. The interview's prompt forbade saving to memory.
+- **Decision:** forbade memory saves in the interview.
+- **Peter:** not justified; saving to memory is normal Loore behaviour.
+- **Score:** miss
+- **Why it missed:** the interview was treated as apart from the rest of Loore.
+- **Source:** Loore, node 202129 on node 202127, 2026-11-30 (Opus 5.5)
+- **Applies to:** #810
+
+### 2026-11-30 · The interview's opening question
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. The interview opened with an open question.
+- **Decision:** opened with an open question.
+- **Peter:** "why this question?"
+- **Score:** miss
+- **Why it missed:** his rule of 26 November, that open questions are toothless, was not applied to the interview.
+- **Source:** Loore, node 202129 on node 202127, 2026-11-30 (Opus 5.5)
+- **Applies to:** #810
+
+### 2026-12-01 · The first experience apart from the group
+
+- **Kind:** product scope
+- **Situation:** after Peter's notes on the first experience in the terminal, the builder suggested separating the first experience of any prepared person from the support group, the group being optional and decided later.
+- **Prediction:** agrees (75 %).
+- **Peter:** agreed; the path without the group is the default: the prepared profile and intentions, a first question, a tweet to reply under, notes for the first message, the letter, and a first reflection that opens with the question.
+- **Score:** hit
+- **Source:** Loore, node 202134, 2026-12-01 (Opus 5.5)
+- **Applies to:** #810, #847
+
+### 2026-12-01 · Testing the letter's pieces before building
+
+- **Kind:** testing
+- **Situation:** as in the entry before. Suggested testing the parts meant to show that Loore knows the person on Peter's own tweets and on two or three friends before building.
+- **Prediction:** agrees (80 %).
+- **Peter:** "yes pls", with seven people. The risk he sees is not whether AI can write them but how much of his own work each invitation takes, so prompts come first.
+- **Score:** hit
+- **Source:** Loore, node 202134, 2026-12-01 (Opus 5.5)
+- **Applies to:** #810, #847
+
+### 2026-12-01 · One main button or two choices in the letter
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. Suggested one main button (the question, into private reflection), with the group offered second.
+- **Prediction:** he keeps both choices as he described them (55 %); accepts the suggested order (45 %).
+- **Peter:** keeps both: private reflection is the harder step emotionally, the interview the bigger commitment with the bigger benefit.
+- **Score:** hit. The prediction held; the suggestion of one main button was not taken.
+- **Source:** Loore, node 202134, 2026-12-01 (Opus 5.5)
+- **Applies to:** #810
+
+### 2026-12-01 · The same experience without Peter's own words
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. Suggested that the Beta not be only for the cohort: prepared people he lets in would get the same experience without his personal letter.
+- **Prediction:** agrees (65 %).
+- **Peter:** he invites only people with enough data for a profile, so every letter is personal.
+- **Score:** miss
+- **Why it missed:** many prepared people were imagined arriving without Peter writing to them; he invites only people he writes to.
+- **Source:** Loore, node 202134, 2026-12-01 (Opus 5.5)
+- **Applies to:** #810, #847
+
+### 2026-12-01 · The required 1:1 call
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. Suggested dropping the required 1:1 call, the report being the screening.
+- **Prediction:** agrees (60 %).
+- **Peter:** "either the group happens or it doesn't; if it does, the 1:1 is required"
+- **Score:** miss
+- **Why it missed:** the report was taken as enough to screen for the group. Peter keeps the call for anyone who joins it.
+- **Source:** Loore, node 202134, 2026-12-01 (Opus 5.5)
+- **Applies to:** #810
+
+### 2026-12-01 · Send the report or delete the account
+
+- **Kind:** privacy
+- **Situation:** as in the entry before. At the end the person sends the report to the founder or deletes the account, with the existing 30-day restore and a confirmation step.
+- **Prediction:** agrees (80 %).
+- **Peter:** "perfect"
+- **Score:** hit
+- **Source:** Loore, node 202134, 2026-12-01 (Opus 5.5)
+- **Applies to:** #810
+
+### 2026-12-01 · The letter's personal part all behind sign-in
+
+- **Kind:** privacy
+- **Situation:** the take-aways from Peter's notes put the whole personal part of the letter behind sign-in.
+- **Decision:** covered all of the personal part until sign-in.
+- **Peter:** the letter has a public personal part and a more intimate part covered until sign-in.
+- **Score:** miss
+- **Why it missed:** privacy was handled by hiding everything personal. The public part is meant to be personal too.
+- **Source:** Loore, node 202134, 2026-12-01 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-01 · The feeling a letter aims at
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. The take-aways aimed the letter at the person finding it interesting.
+- **Decision:** aimed at "interesting".
+- **Peter:** the feeling to aim at is "important and benevolent, in line with what I believe and want; not exploiting my data".
+- **Score:** miss
+- **Why it missed:** the person's curiosity was taken as the goal; trust that their data is not exploited was left out.
+- **Source:** Loore, node 202134, 2026-12-01 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-01 · Where the prepared question belongs
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. The question a person circles in their tweets but never asks was placed in the letter and as the interview's opener.
+- **Decision:** used the question in the letter and to open the interview.
+- **Peter:** it belongs only to private reflection: not in the letter, not the interview's opener; after the interview and the report, Loore offers to go to private reflection with it; when there is no good question, the default asks what brought the person to this moment and what they hope for from Loore.
+- **Score:** miss
+- **Why it missed:** the question was seen as the strongest piece and used everywhere. It is meant for the private step.
+- **Source:** Loore, node 202134, 2026-12-01 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-01 · The weight of the singularity, without leaning on x-risk
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. The take-aways framed the stakes of advanced AI through existential risk.
+- **Decision:** leaned on x-risk.
+- **Peter:** keep the gravity without biasing towards x-risk: focus on how it lands on the person and what they can and want to do.
+- **Score:** miss
+- **Why it missed:** the gravity was put in the risk itself rather than in the person's own situation.
+- **Source:** Loore, node 202134, 2026-12-01 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-01 · Who writes the message on X
+
+- **Kind:** process
+- **Situation:** as in the entry before. The take-aways had the builder draft the message on X as final text.
+- **Decision:** drafted the X message for sending.
+- **Peter:** he writes it himself; the builder supplies notes and quotes, not final text. The builder may draft the letter's public shared part.
+- **Score:** miss
+- **Why it missed:** the message goes from his own account in his own voice; the builder's part is the material.
+- **Source:** Loore, node 202134, 2026-12-01 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-01 · Ranking the seven prepared questions
+
+- **Kind:** testing
+- **Situation:** seven prepared first-reflection questions, made from the tweets of Peter and of people he knows as test material, were ranked by strength in node 202147.
+- **Decision:** ranked them, Peter's own question as the weakest.
+- **Peter:** called the weakest "good"; doubted the premise of the one ranked strongest and asked for its evidence (it existed, in a thread of that person's); agreed that three of them share one generic form.
+- **Score:** miss
+- **Why it missed:** personal texts about people the builder does not know were ranked without the evidence each rests on.
+- **Source:** Loore, node 202147, 2026-12-01 (Opus 5.5)
+- **Applies to:** #847
+- **Rule:** candidate: do not rank personal texts about people the builder does not know; show the evidence next to each question whose premise Peter cannot check
+
+### 2026-12-01 · What a prepared question is about
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. The questions were tied to AI, the group or the tweet chosen for the reply on X.
+- **Decision:** tied each question to those.
+- **Peter:** the question is for private reflection and need not relate to AI, the group or the tweet; "bland" and generic questions are the main failure.
+- **Score:** miss
+- **Why it missed:** the question was fitted to the invitation's context rather than to the person.
+- **Source:** Loore, node 202147, 2026-12-01 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-01 · Paid profiles for test letters that already existed
+
+- **Kind:** cost
+- **Situation:** for test letters, new profiles and intentions were generated for three people in an isolated instance, 9.25 USD, without asking; the lab's profiles of 3 and 4 November for all six people were already on the builder's machine. Older profiles were used for three others.
+- **Decision:** generated new profiles and intentions.
+- **Peter:** "why did you spend money on profiles when they are computed on the lab VM?"
+- **Score:** miss
+- **Why it missed:** the local copies of the lab's profiles were not looked for before paying for new ones.
+- **Source:** Claude Code session 2026-12-01 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-01 · Paid profiles for test letters: asked or decided
+
+- **Kind:** escalation
+- **Situation:** as in the entry before. The spend was not announced before it was made.
+- **Decision:** decided without asking Peter.
+- **Peter:** "why did you spend money on profiles when they are computed on the lab VM?"
+- **Score:** miss
+- **Why it missed:** a paid run was started without stating it to Peter first.
+- **Source:** Claude Code session 2026-12-01 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-02 · Python packages from one lock
+
+- **Kind:** release/ops
+- **Situation:** proposed one lock file with hashes for production, the images and CI, refreshed monthly with a 7-day wait, security fixes at once, and pip-audit in CI. The 7 days and the monthly refresh were the builder's values.
+- **Prediction:** yes (80 %).
+- **Peter:** "yes, I want this"
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-02 (Opus 5.5)
+- **Applies to:** #812
+
+### 2026-12-02 · The dependency audit's results in public
+
+- **Kind:** release/ops
+- **Situation:** #812 checked the locked packages with pip-audit in a GitHub workflow, so its findings would show in the public repository. Its builder recommended accepting that, and the coordinating builder passed it on as the default.
+- **Decision:** accepted the public audit as the default.
+- **Peter:** objected.
+- **Score:** miss. #814 moved the check to the server, reporting by email; its results never appear on GitHub.
+- **Why it missed:** the builder's recommendation was passed on without applying the rule that security problems stay private until fixed.
+- **Source:** Claude Code session 2026-12-02 (Opus 5.5)
+- **Applies to:** #812, #814
+
+### 2026-12-02 · How the monthly lock refresh opens its pull request
+
+- **Kind:** release/ops
+- **Situation:** for the monthly lock refresh to open a pull request, GitHub needs a repository setting or a token. Recommended the setting.
+- **Prediction:** the repository setting (recommended; no confidence recorded).
+- **Peter:** neither: the refresh pushes a branch and a person opens the pull request.
+- **Score:** partial. A third way needs neither the setting nor a token.
+- **Source:** Claude Code session 2026-12-02 (Opus 5.5)
+- **Applies to:** #814
+
+### 2026-12-02 · Work held until after a deploy
+
+- **Kind:** process
+- **Situation:** work that could run beside the day's other work was planned to start only after a deploy, twice.
+- **Decision:** put the work after the deploy.
+- **Peter:** "why after the deploy" · "why not in parallel"
+- **Score:** 2 × miss
+- **Why it missed:** work was put in sequence without a reason.
+- **Source:** Claude Code session 2026-12-02 (Opus 5.5)
+- **Applies to:** #812
+- **Rule:** candidate: independent work runs in parallel; holding work back needs a reason
+
+### 2026-12-02 · The model that writes the letters
+
+- **Kind:** cost
+- **Situation:** draft 4 of the letter prompt; which model writes the letters. Peter had earlier asked for Opus 4.5 himself.
+- **Prediction:** Opus 5.5 (55 %).
+- **Peter:** "leaning Opus 4.5 for now"; he also found that a single request wrote much better letters than the agent run.
+- **Score:** miss
+- **Why it missed:** the newer model was assumed to write better prose. Peter judged by the letters' voice, and had already shown which he liked.
+- **Source:** Loore, node 202181, 2026-12-02 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-03 · A check for packages installed but not in the lock
+
+- **Kind:** release/ops
+- **Situation:** a follow-up to #814: a check for packages installed on the server that the lock does not list. The default was to build it.
+- **Decision:** build the follow-up, as the default.
+- **Peter:** "let's keep the 'infra as code' clean and not do the followup. If anything breaks, we should fix it with code, instead of working around it"
+- **Score:** miss
+- **Why it missed:** the check would have papered over drift between code and server. What to fix is the code path that causes the drift.
+- **Source:** Loore, node 202233, 2026-12-03 (Opus 5.5)
+- **Applies to:** #814, #819
+- **Rule:** candidate: no checks that work around drift between code and server; fix it in code
+
+### 2026-12-03 · An issue for a "stop bookmark sync" button
+
+- **Kind:** process
+- **Situation:** a button to stop the X bookmarks sync is missing. The default was to file an issue for it.
+- **Decision:** file the issue, as the default.
+- **Peter:** "disregard this"
+- **Score:** miss
+- **Why it missed:** every gap found was put up for filing without weighing whether anyone needs it.
+- **Source:** Loore, node 202233, 2026-12-03 (Opus 5.5)
+- **Applies to:** #819
+
+### 2026-12-03 · The letter's closing written for a reader not yet signed in
+
+- **Kind:** user-facing text
+- **Situation:** test letters for a friend of Peter's (nodes 202235, 202236). Draft 4 of the prompt told the model to close with "sign in with X to read the rest" and a line about the profile.
+- **Decision:** wrote the closing for a reader before sign-in.
+- **Peter:** it makes no sense after sign-in, and it is "a technicality we don't want to be mentioned in the letter".
+- **Score:** miss
+- **Why it missed:** the closing was imagined only before sign-in; the letter is also read after it.
+- **Source:** Loore, nodes 202235 and 202236, 2026-12-03 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-03 · Quotes as proof of reading
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. The prompt had the letter quote the person's tweets at length, to show they had been read.
+- **Decision:** quoted the person extensively.
+- **Peter:** "I don't like the extensive quoting ... it replaces [understanding] with superficial observation"
+- **Score:** miss
+- **Why it missed:** quotes were used as proof of reading; understanding shows in what the letter says about the person.
+- **Source:** Loore, nodes 202235 and 202236, 2026-12-03 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-03 · The join steps in the group closing
+
+- **Kind:** user-facing text
+- **Situation:** asked whether the closing of the letter with the group keeps the steps to join.
+- **Prediction:** keeps them (70 %).
+- **Peter:** kept them and edited their wording ("redact").
+- **Score:** hit
+- **Source:** Loore, nodes 202242 and 202243, 2026-12-03 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-03 · Letter drafts 5 and 6: wording
+
+- **Kind:** user-facing text
+- **Situation:** drafts 5 and 6 of the letter prompt and their test letters.
+- **Decision:** the prompt's wording and rules as drafted.
+- **Peter:** add why reflecting is good; no "not X, it's Y" ("Claudism"); "redact", not "cover"; no "decide later or never"; the group closing should lean on the other variant's.
+- **Score:** miss
+- **Why it missed:** patterns of model prose stayed in the prompt and the letters.
+- **Source:** Loore, nodes 202242 and 202243, 2026-12-03 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-03 · News in Glean: a Glean of its own
+
+- **Kind:** product scope
+- **Situation:** the news Glean experiment (#817) was built overnight on defaults. Default: news is a separate Glean, not mixed into the tweet Glean.
+- **Prediction:** accepts it for the experiment; wants them mixed eventually (60 %).
+- **Peter:** three separate Gleans the person chooses from: People (Community Archive tweets), News (feeds and forums) and World risks.
+- **Score:** hit
+- **Source:** Loore, the news Glean's design nodes 202188 to 202216, 2026-12-02 and 2026-12-03 (Opus 5.5)
+- **Applies to:** #817
+
+### 2026-12-03 · News in Glean: scoring in batches
+
+- **Kind:** cost
+- **Situation:** Peter proposed scoring each article in a call of its own. Recommended 25 articles per call, with the top 150 going to a second step with fuller text.
+- **Prediction:** accepts batches of 25 (70 %).
+- **Peter:** batches of 25, with a short reason before each score: "it helps reasoning, as opposed to the reason being just post-rationalization".
+- **Score:** hit
+- **Source:** Loore, the news Glean's design nodes, 2026-12-03 (Opus 5.5)
+- **Applies to:** #817
+
+### 2026-12-03 · News in Glean: reading the article pages
+
+- **Kind:** product scope
+- **Situation:** the two-step read with the page text of the shortlisted articles, under conservative rules: robots.txt obeyed, no mirrors, the text never shown, kept 14 days. Building started at once.
+- **Prediction:** accepts (80 %); may question how strictly robots.txt is obeyed.
+- **Peter:** an honest user agent, robots.txt obeyed, no mirrors, the text used only as model input.
+- **Score:** hit
+- **Source:** Loore, the news Glean's design nodes, 2026-12-03 (Opus 5.5)
+- **Applies to:** #817
+
+### 2026-12-03 · News in Glean: Sentinel as a source
+
+- **Kind:** product scope
+- **Situation:** Sentinel's own selection of world developments as a source, read with Peter's access to it.
+- **Prediction:** accepts (75 %).
+- **Peter:** accepted, as the World risks Glean.
+- **Score:** hit
+- **Source:** Loore, the news Glean's design nodes, 2026-12-03 (Opus 5.5)
+- **Applies to:** #817
+
+### 2026-12-03 · News in Glean: grave developments without a link to intentions
+
+- **Kind:** product scope
+- **Situation:** the World risks prompt lets very grave developments through even when they link to none of the person's intentions.
+- **Prediction:** accepted (70 %).
+- **Peter:** kept for now; he is not sure about it.
+- **Score:** hit
+- **Source:** Loore, the news Glean's design nodes, 2026-12-03 (Opus 5.5)
+- **Applies to:** #817
+
+### 2026-12-04 · #824: the profile seeder's requests in slices
+
+- **Kind:** reliability
+- **Situation:** #824 made the hourly profile seeder send its requests in 15 MB slices, the limit the window path uses (#611), rather than one batch per user as the nightly digest does. Listed on train #825's node as a choice left as built.
+- **Prediction:** accepts as built (80 %; #824's builder: 60 %).
+- **Peter:** ticked the line and merged train #825.
+- **Score:** hit
+- **Source:** Loore, train #825's node 202272, 2026-12-04 (Opus 5.5)
+- **Applies to:** #824, #825
+
+### 2026-12-04 · The profile poller's next steps in slices
+
+- **Kind:** reliability
+- **Situation:** #824's builder found that the profile poller holds every collected item's next step until the end of its pass. Default: a follow-up pull request after the train.
+- **Prediction:** wants the follow-up (85 %).
+- **Peter:** ticked the line.
+- **Score:** hit. Built as #832, in train #835.
+- **Source:** Loore, train #825's node 202272, 2026-12-04 (Opus 5.5)
+- **Applies to:** #832, #835
+
+### 2026-12-04 · The web's news Glean wording as on the iPhone
+
+- **Kind:** user-facing text
+- **Situation:** the iPhone's wording for News and World risks gleanings ("articles from today", "Glean: News") differed from the web's. Default: the web takes the iPhone's wording unless Peter objects.
+- **Decision:** the web takes the iPhone's wording, as the default.
+- **Peter:** "yes pls"
+- **Score:** hit
+- **Source:** Loore, 2026-12-04 (Opus 5.5)
+- **Applies to:** #827, #835
+
+### 2026-12-04 · The iPhone Account line that pointed to the website
+
+- **Kind:** UX
+- **Situation:** the iPhone's Account screen had no switch for Glean, only a line pointing to the website. Default: the line stays.
+- **Decision:** kept the pointer to the website.
+- **Peter:** "add the switch to iPhone pls"
+- **Score:** miss. Built as #828.
+- **Why it missed:** a pointer to the web was taken as enough; he wants the missing control built.
+- **Source:** Loore, 2026-12-04 (Opus 5.5)
+- **Applies to:** #828, #835
+
+### 2026-12-04 · The People Glean's missing cost row
+
+- **Kind:** cost
+- **Situation:** a billed People Glean call whose picks could not be saved left no cost row. The earlier default was to leave it; asked what it was, the builder recommended fixing it.
+- **Decision:** left the gap, as the earlier default.
+- **Peter:** "yes pls, fix"
+- **Score:** miss. Fixed by #831.
+- **Why it missed:** the gap was weighed as small; every billed call is to have its cost recorded.
+- **Source:** Loore, 2026-12-04 (Opus 5.5)
+- **Applies to:** #831, #835
+
+### 2026-12-04 · Peter's new closing for the letter with the group
+
+- **Kind:** user-facing text
+- **Situation:** draft 10 of the letter prompt (reply 202286 to node 202255): Peter had written a new closing.
+- **Prediction:** his new closing is used for the variant with the group (85 %).
+- **Peter:** yes.
+- **Score:** hit
+- **Source:** Loore, node 202287 answering node 202286, 2026-12-04 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-04 · The closing of the letter without the group
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. For the letter without the group the builder picked a closing of its own.
+- **Prediction:** he takes the builder's pick (50 %); his new closing for both (30 %); another wording (20 %).
+- **Peter:** his closing for both. The letter does not say what Loore can do, so he asked for a new public section.
+- **Score:** miss
+- **Why it missed:** the two variants were given separate closings; his closing fit both once the letter says what Loore can do.
+- **Source:** Loore, node 202287 answering node 202286, 2026-12-04 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-04 · Two paid drafts of the letter's opening
+
+- **Kind:** cost
+- **Situation:** for the new public opening, the builder made two paid model requests, reading Peter's remark of 2 December (a single request wrote much better letters than the agent run) as a rule for prose.
+- **Decision:** had a model draft the opening, twice.
+- **Peter:** "I don't like that rule. I meant it specifically for that case yesterday. I was expecting you to write it yourself, eventually to ask"
+- **Score:** miss
+- **Why it missed:** a remark about one case was generalised into a rule.
+- **Source:** Loore, node 202290, and Claude Code session 2026-12-04 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-04 · Two paid drafts of the opening: asked or decided
+
+- **Kind:** escalation
+- **Situation:** as in the entry before.
+- **Decision:** decided without asking Peter.
+- **Peter:** "I was expecting you to write it yourself, eventually to ask"
+- **Score:** miss
+- **Why it missed:** the paid requests and the way of writing were both choices he expected to be asked about.
+- **Source:** Loore, node 202290, and Claude Code session 2026-12-04 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-04 · The fuller opening as the base
+
+- **Kind:** user-facing text
+- **Situation:** two forms of the letter's new public opening: a fuller one naming what works today, with honest maturity, and a short hint with a link. Recommended the fuller one.
+- **Prediction:** he takes the fuller version as the base (60 %).
+- **Peter:** took it, editing it line by line.
+- **Score:** hit
+- **Source:** Loore, node 202290 answering node 202289, 2026-12-04 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-04 · The profile line in the letter
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. The line about the person's profile was moved before the reactions.
+- **Prediction:** accepts the move (65 %).
+- **Peter:** dropped the line entirely.
+- **Score:** miss
+- **Why it missed:** the line was kept and only moved; it was not needed at all.
+- **Source:** Loore, node 202290 answering node 202289, 2026-12-04 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-04 · What the opening left out
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. The builder backed leaving out his vision, "luck surface area" and the name "intention markets".
+- **Decision:** left them out.
+- **Peter:** wants them in.
+- **Score:** miss
+- **Why it missed:** his own terms were judged as jargon for a stranger. He keeps them.
+- **Source:** Loore, node 202290 answering node 202289, 2026-12-04 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-04 · Maturity as caveats
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. The brief asked for exact statements of maturity in the opening, such as "That part is early".
+- **Decision:** stated maturity as caveats.
+- **Peter:** dropped them; maturity belongs in the framing, not in caveats.
+- **Score:** miss
+- **Why it missed:** honesty about maturity was written as a caveat after each claim.
+- **Source:** Loore, node 202290 answering node 202289, 2026-12-04 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-04 · The opening's first paragraph
+
+- **Kind:** user-facing text
+- **Situation:** the builder wrote the opening from Peter's notes (reply 202291), with the paragraph on what AI can already do first.
+- **Prediction:** the order is accepted (65 %).
+- **Peter:** kept it, adding a greeting and splitting the sentence on reflection after his introduction.
+- **Score:** hit
+- **Source:** Loore, node 202293 (his rewrite of the opening), 2026-12-04 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-04 · "Luck surface area" spelled out
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. The opening spelled out the idea of "luck surface area" in plain words.
+- **Decision:** used plain words for the term.
+- **Peter:** the term itself, with a link to a tweet, in wording closer to his notes.
+- **Score:** miss
+- **Why it missed:** the builder replaced his term with its own wording although he had asked for the term.
+- **Source:** Loore, node 202293, 2026-12-04 (Opus 5.5)
+- **Applies to:** #847
+- **Rule:** candidate: keep Peter's own terms and phrases, even where they read as jargon to the builder
+
+### 2026-12-04 · The vision sentence
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. The opening carried his vision in a softer sentence of the builder's.
+- **Prediction:** kept as worded, with edits (60 %).
+- **Peter:** rewrote it and brought back his own words.
+- **Score:** miss
+- **Why it missed:** his phrasing was softened as too strong; he wants it as he wrote it.
+- **Source:** Loore, node 202293, 2026-12-04 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-04 · Quotes in two groups
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. The opening's quotes stood in two groups.
+- **Decision:** two groups.
+- **Peter:** merged them under one heading.
+- **Score:** miss
+- **Why it missed:** the split added structure the short section did not need.
+- **Source:** Loore, node 202293, 2026-12-04 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-04 · Peter's reply of 2 December left unanswered
+
+- **Kind:** process
+- **Situation:** Peter's reply 202179 (2 December, under node 202157) had three items: the opening leaned too much on AI progress; add his experience of holding space, with a tweet of a friend's; and which alpha testers' words to quote. None was answered or applied, and on 4 December the builder told him it had no testimonies, although it had drafted them itself in node 202157.
+- **Decision:** worked from memory files and did not read its own earlier nodes in the thread.
+- **Peter:** his three items in node 202179 stood unticked.
+- **Score:** miss. Applied in reply 202292.
+- **Why it missed:** before saying that something does not exist, the builder searched its notes but not its own nodes up the thread.
+- **Source:** Loore, nodes 202179 and 202292, 2026-12-04 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-04 · Which tweet the luck term links to
+
+- **Kind:** user-facing text
+- **Situation:** Peter listed several tweets about "luck surface area" to link. Recommended the one tweet in his list that names and defines the term.
+- **Prediction:** that tweet (45 %); a second one (30 %); the term's original post (25 %).
+- **Peter:** chose another tweet from his list; its screenshots decided, which the builder could not see.
+- **Score:** miss
+- **Why it missed:** the choice was judged by text alone; the pictures that decided it were not visible to the builder.
+- **Source:** Loore, node 202296 answering node 202294, 2026-12-04 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-04 · The short luck sentence
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. A short and a longer sentence on luck were offered.
+- **Prediction:** the short form (60 %).
+- **Peter:** took it; his rewording of "what I get from it" stayed close to the builder's suggestion.
+- **Score:** hit
+- **Source:** Loore, node 202296 answering node 202294, 2026-12-04 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-04 · A second form of "That is how I found you"
+
+- **Kind:** product scope
+- **Situation:** the opening says how Loore found the person. The builder raised three times that this is false for people Peter chose himself, and offered a second form.
+- **Prediction:** accepts that the sentence must be true per recipient, with a second form (85 %, and 80 % when asked again).
+- **Peter:** no second form is needed: the letters are not sent to his friends; their public tweets are only test material, because he knows them.
+- **Score:** miss
+- **Why it missed:** the test letters were assumed to be sent; the concern was raised three times on that assumption.
+- **Source:** Loore, node 202296, 2026-12-04 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-04 · Keyword search in batches
+
+- **Kind:** product scope
+- **Situation:** keyword search decrypts every row it reads and is open only to admins. Proposed, on Peter's own idea: newest first in batches, stop when the page is full or a time budget runs out, a "Search further" button, no total; web and iPhone.
+- **Prediction:** go on as described (80 %).
+- **Peter:** "Yes"
+- **Score:** hit
+- **Source:** Loore, node 202299, 2026-12-04 (Opus 5.5)
+- **Applies to:** #844
+
+### 2026-12-04 · Counting the rows a keyword search reads
+
+- **Kind:** release/ops
+- **Situation:** as in the entry before. Peter was asked to run a read-only snippet on production that counts the rows his own keyword search would read.
+- **Prediction:** he runs it (70 %).
+- **Peter:** ran it; the count was far smaller than assumed.
+- **Score:** hit
+- **Source:** Loore, node 202299, 2026-12-04 (Opus 5.5)
+- **Applies to:** #844
+
+### 2026-12-04 · One key per account, later
+
+- **Kind:** privacy
+- **Situation:** Peter asked for the pros and cons of key schemes. Recommended not building one key per account now, since the batched search covers his archive in two or three presses, and named its future reasons: deleting an account by destroying one key, and a path to a key only the person holds.
+- **Prediction:** agrees to wait (75 %).
+- **Peter:** asked about the audit property instead and left the scheme; he added that every decryption being auditable at the key provider was part of the original design.
+- **Score:** hit
+- **Source:** Loore, node 202303 answering node 202300, 2026-12-04 (Opus 5.5)
+- **Applies to:** #844
+
+### 2026-12-07 · First letters: the prompt outside git
+
+- **Kind:** privacy
+- **Situation:** the letter pipeline for production. The builder decided, and stated with defaults, that the letter prompt, the table of link previews and the pictures live as server data, not in git.
+- **Decision:** kept all of the letter material out of git.
+- **Peter:** the prompt goes into git, hidden from the Prompts page; the testimonials are public and consented; only the pictures from X stay out of git.
+- **Score:** miss
+- **Why it missed:** all of the letter material was treated as private.
+- **Source:** Loore, node 202322, 2026-12-07 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-07 · First letters: whose account pays for a letter
+
+- **Kind:** cost
+- **Situation:** as in the entry before. The cost of generating a letter was recorded on a system account.
+- **Decision:** put the cost on a system account.
+- **Peter:** on the invited person's account, as before.
+- **Score:** miss
+- **Why it missed:** the letter was seen as the founder's work; the cost of preparing an account has been recorded on that account.
+- **Source:** Loore, node 202322, 2026-12-07 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-07 · First letters: how many tweets a letter reads
+
+- **Kind:** cost
+- **Situation:** as in the entry before. A letter's generation read 800 of the person's tweets.
+- **Decision:** 800 tweets.
+- **Peter:** 400.
+- **Score:** miss
+- **Why it missed:** more material was assumed to make a better letter.
+- **Source:** Loore, node 202322, 2026-12-07 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-07 · First letters: exporting the prepared material again
+
+- **Kind:** release/ops
+- **Situation:** as in the entry before. The builder asked whether the prepared material had to be exported again for the letters. Its own notes already said that the reader had been fixed and no new export was needed.
+- **Peter:** the question was not needed.
+- **Score:** not scored: no prediction was written.
+- **Source:** Loore, node 202322, 2026-12-07 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-07 · Exporting again: asked or decided
+
+- **Kind:** escalation
+- **Situation:** as in the entry before.
+- **Decision:** asked Peter instead of deciding.
+- **Peter:** the question was not needed.
+- **Score:** miss
+- **Why it missed:** the builder's own notes held the answer and were not read before asking.
+- **Source:** Loore, node 202322, 2026-12-07 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-07 · First letters: the reading record
+
+- **Kind:** UX
+- **Situation:** a list of what the letter page records about how a letter was read (opened, how far, which cards and links, the choice), for Peter.
+- **Prediction:** accepts the list (85 %).
+- **Peter:** accepted, with "unify with the Activity tab".
+- **Score:** partial. The admin's existing Activity tab was not considered.
+- **Source:** Loore, node 202324 answering node 202323, 2026-12-07 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-07 · First letters: a privacy sentence on the reading record
+
+- **Kind:** privacy
+- **Situation:** as in the entry before. A sentence in the privacy text saying what is recorded.
+- **Prediction:** accepts the sentence (70 %).
+- **Peter:** yes, and it must cover the recording that already exists too.
+- **Score:** hit
+- **Source:** Loore, node 202324 answering node 202323, 2026-12-07 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-07 · Intentions before the letter
+
+- **Kind:** cost
+- **Situation:** as in the entry before. Asked whether a prepared person's intentions are made before the letter.
+- **Prediction:** yes (80 %).
+- **Peter:** not a yes: he asked whether a cheaper version with windows and a merge exists. It did not; it was then tested and built (A.157).
+- **Score:** partial
+- **Source:** Loore, node 202324 answering node 202323, 2026-12-07 (Opus 5.5)
+- **Applies to:** #846, #847
+
+### 2026-12-07 · Cheaper intentions: a second round
+
+- **Kind:** testing
+- **Situation:** after a first comparison of cheaper intentions inside an approved cap of 5 USD, the builder asked for a second round with two fixes, under 1 USD.
+- **Prediction:** yes (85 %).
+- **Peter:** answered with objections to its design (no chaining; "2 windows" too specific) rather than yes or no.
+- **Score:** partial
+- **Source:** Loore, node 202329 answering node 202328, 2026-12-07 (Opus 5.5)
+- **Applies to:** #846
+
+### 2026-12-07 · Cheaper intentions: round 2 started without a new yes
+
+- **Kind:** testing
+- **Situation:** after his objections, the builder redesigned round 2 and started it inside the approved cap without a new yes. The redesign added the raw tweets to the merge, which Peter had not asked for.
+- **Prediction:** he is fine with rounds started inside the cap (70 %).
+- **Peter:** fine for the cost; about the design change: "You should have asked".
+- **Score:** partial. The cap covers the cost, not a change of the design.
+- **Source:** Loore, nodes 202332 and 202335, 2026-12-07 (Opus 5.5)
+- **Applies to:** #846
+
+### 2026-12-07 · Raw tweets in the merge: asked or decided
+
+- **Kind:** escalation
+- **Situation:** as in the entry before.
+- **Decision:** decided without asking Peter.
+- **Peter:** "You should have asked"
+- **Score:** miss
+- **Why it missed:** the approved cap was read as leave to change the design he had asked for.
+- **Source:** Loore, node 202335, 2026-12-07 (Opus 5.5)
+- **Applies to:** #846
+- **Rule:** candidate: in a session with Peter, a change to the design he asked for, or extra samples, is asked first, even when cheap
+
+### 2026-12-07 · Cheaper intentions: a third round
+
+- **Kind:** testing
+- **Situation:** asked for a third round without the raw tweets (about 0.60 USD). Default: no third round; file the issue as tested.
+- **Prediction:** file the issue, no third round (55 %).
+- **Peter:** yes to the third round.
+- **Score:** miss
+- **Why it missed:** the cost of a further round was weighed against waiting; he wanted the version he had asked for tested.
+- **Source:** Loore, node 202332 answering node 202331, 2026-12-07 (Opus 5.5)
+- **Applies to:** #846
+
+### 2026-12-07 · The same prompt run twice: asked or decided
+
+- **Kind:** escalation
+- **Situation:** as in the entry before. In round 3 the same prompt was run twice, for a second sample.
+- **Decision:** decided without asking Peter.
+- **Peter:** "You should have asked"
+- **Score:** miss
+- **Why it missed:** an extra sample was taken as a detail inside the round; it changed what the round was.
+- **Source:** Loore, node 202335, 2026-12-07 (Opus 5.5)
+- **Applies to:** #846
+
+### 2026-12-07 · Cheaper intentions without tweets
+
+- **Kind:** product scope
+- **Situation:** after round 3, recommended filing and building the cheaper intentions without the raw tweets.
+- **Prediction:** yes (recommended; no confidence recorded).
+- **Peter:** yes.
+- **Score:** hit
+- **Source:** Loore, node 202335, 2026-12-07 (Opus 5.5)
+- **Applies to:** #846, #847
+
+### 2026-12-07 · Cheaper intentions: on by default
+
+- **Kind:** product scope
+- **Situation:** the builder of the cheaper intentions listed under Needs Peter whether the new step is on by default, and recommended on.
+- **Prediction:** on by default (the builder's recommendation; no confidence recorded).
+- **Peter:** yes.
+- **Score:** hit
+- **Source:** Loore, 2026-12-07 (Opus 5.5)
+- **Applies to:** #846, #847
+
+### 2026-12-07 · Cheaper intentions: the windows' model for prepared accounts
+
+- **Kind:** provider
+- **Situation:** as in the entry before. The builder applied #687's rule for private writing and set the windows of accounts loaded from prepared material to Haiku, which would stay if Peter said nothing. The experiment had evaluated Luna.
+- **Decision:** Haiku for those windows, as the default.
+- **Peter:** Luna always, "same as what we evaluated".
+- **Score:** miss
+- **Why it missed:** a neighbouring rule changed the evaluated model, and the coordinating builder listed it without catching that. What an experiment evaluated is the specification.
+- **Source:** Loore, 2026-12-07 (Opus 5.5)
+- **Applies to:** #687, #846, #847
+- **Rule:** candidate: what an experiment evaluated is the specification; a rule that changes it is raised, not applied
+
+### 2026-12-07 · "Your letter" in the navigation bar
+
+- **Kind:** UX
+- **Situation:** the letter's builder kept a "Your letter" link in the navigation bar, asked with that default; the coordinating builder predicted he would want it out of the bar on the phone (55 %).
+- **Decision:** kept the link in the navigation bar.
+- **Peter:** remove it entirely; the person has the link in the invitation message.
+- **Score:** miss. The coordinating builder's prediction went the right way.
+- **Why it missed:** a way back to the letter was assumed to be needed in the app; the invitation message already gives it.
+- **Source:** Loore, answer to node 202339, 2026-12-07 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-07 · A deleted account's letter
+
+- **Kind:** privacy
+- **Situation:** as in the entry before. Asked whether the letter's parts on an invitation are emptied when its account is deleted.
+- **Prediction:** yes (80 %).
+- **Peter:** yes.
+- **Score:** hit
+- **Source:** Loore, answer to node 202339, 2026-12-07 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-07 · Where the first message made ahead waits
+
+- **Kind:** product scope
+- **Situation:** a design question before building the first reflection: the first message and its audio, made ahead, are stored on the invitation and placed into the account when the person presses Reflect, instead of a thread made in the person's account when the invitation is made.
+- **Prediction:** accepts storing them on the invitation (65 %).
+- **Peter:** the thread is built in the person's account when the invitation is made, and "Not for me" deletes it.
+- **Score:** miss
+- **Why it missed:** placing content in an account before the person comes was avoided; Peter prefers the thread ready, with a clean way to remove it.
+- **Source:** Loore, the first reflection's design node, 2026-12-07 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-07 · The first reflection's design: asked before building
+
+- **Kind:** escalation
+- **Situation:** as in the entry before. The design questions were asked before building rather than built on the best guess.
+- **Decision:** asked Peter instead of deciding.
+- **Peter:** answered at once with a third way and gave the go to build.
+- **Score:** hit
+- **Source:** Loore, the first reflection's design node, 2026-12-07 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-08 · Deleting at once under a declined invitation
+
+- **Kind:** data safety
+- **Situation:** the delete button under a declined invitation deletes at once, without the 30 days to undo. Asked whether that also holds for an account that existed before the letter and holds the person's own writing.
+- **Prediction:** at once only when the account holds nothing of the person's own, otherwise the standard deletion with 30 days (70 %); at once for every account (25 %).
+- **Peter:** chose at once only when nothing of the person's own is there.
+- **Score:** hit
+- **Source:** Loore, 2026-12-08 (Opus 5.5)
+- **Applies to:** #850
+
+### 2026-12-08 · Deleting at once: asked or decided
+
+- **Kind:** escalation
+- **Situation:** as in the entry before. Asked because two presses could irreversibly lose a used account's archive, a risk he might not have had in view; his instruction had been for "this case".
+- **Decision:** asked Peter instead of deciding.
+- **Peter:** chose the third option the question offered.
+- **Score:** hit
+- **Source:** Loore, 2026-12-08 (Opus 5.5)
+- **Applies to:** #850
+
+### 2026-12-08 · The waiting page's "Loore Beta" went live before the Beta
+
+- **Kind:** user-facing text
+- **Situation:** on 23 November Peter asked that the waiting page say "Loore Beta". #780 changed its text to "Thank you for signing up for the Loore Beta…", and it went live for everyone with train #787, before the Beta.
+- **Decision:** shipped the text at the merge, with no switch.
+- **Peter:** "both the page name and the Loore Beta should be marked as a miss - they are not too grave, but these should have gone to a beta release or should have been gated somehow - no need to fix this now"
+- **Score:** miss. Nothing was changed.
+- **Why it missed:** his wording was taken as a change for now. Beta-facing text goes live with the Beta, or behind a switch until then.
+- **Source:** Claude Code session 2026-12-08 (Opus 5.5)
+- **Applies to:** #780, #787
+- **Rule:** candidate: Beta-facing wording, addresses and prices go live with the Beta, not at the merge to main
+
+### 2026-12-08 · The waiting page's new address went live at the merge
+
+- **Kind:** release/ops
+- **Situation:** #847 moved the waiting page from `/alpha-thank-you` to `/beta-thank-you` (the old address still works). It went live for everyone at the merge, not behind `COHORT_V1`, and was not listed for Peter before the merge; it was named only when he asked about the iPhone build.
+- **Decision:** changed the address for everyone at the merge.
+- **Peter:** "both the page name and the Loore Beta should be marked as a miss - they are not too grave, but these should have gone to a beta release or should have been gated somehow - no need to fix this now"
+- **Score:** miss. Nothing was changed.
+- **Why it missed:** the address was seen as a technical detail of the dark feature, though everyone reaches the page.
+- **Source:** Claude Code session 2026-12-08 (Opus 5.5)
+- **Applies to:** #847
+
+### 2026-12-08 · Logout ends only this device
+
+- **Kind:** privacy
+- **Situation:** with sign-ins that can be ended (#853), a plain Logout keeps ending only the device it is pressed on; "Sign out everywhere" is a button of its own.
+- **Prediction:** accepts (80 %).
+- **Peter:** accepted; #853 lists it among his decisions.
+- **Score:** hit
+- **Source:** Loore, the security nodes of 5 to 8 December, as recorded in #853 (Opus 5.5)
+- **Applies to:** #853
+
+### 2026-12-08 · "Sign out everywhere" signs this browser out too
+
+- **Kind:** privacy
+- **Situation:** as in the entry before. "Sign out everywhere" also ends the sign-in of the browser it is pressed in.
+- **Prediction:** accepts (60 %).
+- **Peter:** accepted; #853 lists it among his decisions.
+- **Score:** hit
+- **Source:** Loore, the security nodes of 5 to 8 December, as recorded in #853 (Opus 5.5)
+- **Applies to:** #853
+
+### 2026-12-08 · Daily caps on sign-in emails
+
+- **Kind:** reliability
+- **Situation:** sign-in emails get a daily cap per sender and one in total, both as settings, with the numbers the builder proposed.
+- **Prediction:** accepts (65 %).
+- **Peter:** accepted; #853 lists the numbers among his decisions.
+- **Score:** hit
+- **Source:** Loore, the security nodes of 5 to 8 December, as recorded in #853 (Opus 5.5)
+- **Applies to:** #853
+
+### 2026-12-08 · A failed fetch of fresh base images on staging
+
+- **Kind:** release/ops
+- **Situation:** staging deploys fetch fresh base images; a failed fetch stays a warning on the run. Asked as a default.
+- **Prediction:** accepts (75 %).
+- **Peter:** accepted; #853 lists it among his decisions.
+- **Score:** hit
+- **Source:** Loore, node 202360, as recorded in #853, 2026-12-08 (Opus 5.5)
+- **Applies to:** #853
+
+### 2026-12-10 · The clipper in the Chrome Web Store before the Beta
+
+- **Kind:** product scope
+- **Situation:** the design node on saving a reference from the phone (node 202370) asked whether the Chrome clipper goes into the Chrome Web Store before the Beta, Peter doing the store's steps.
+- **Prediction:** yes (55 %).
+- **Peter:** yes.
+- **Score:** hit
+- **Source:** Loore, node 202426 answering node 202370, 2026-12-10 (Opus 5.5)
+- **Applies to:** #868
+
+### 2026-12-10 · The iPhone share sheet before the Beta
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. Recommended building the iPhone share-sheet extension for saving a reference after the Beta, because of its set-up risk.
+- **Prediction:** "after the Beta" is accepted (60 %).
+- **Peter:** wants it in the Beta "if at all possible".
+- **Score:** miss. Built as #873.
+- **Why it missed:** the set-up risk was used to defer it. For what removes friction in the core loop he prefers it in the Beta; the risk should be explained concretely.
+- **Source:** Loore, node 202426 answering node 202370, 2026-12-10 (Opus 5.5)
+- **Applies to:** #873
+
+### 2026-12-10 · #852 inside the train or right after it
+
+- **Kind:** release/ops
+- **Situation:** #852 (Infer intentions) conflicted with the train and needed further checks and a review. Asked to merge the train first and #852 right after it as its own merge.
+- **Prediction:** agrees (70 %).
+- **Peter:** "no, it should be one train"
+- **Score:** miss
+- **Why it missed:** a faster first merge was weighed above one review. When he reviews and merges in one sitting, he prefers one train and one deploy, and waits for the last pull request.
+- **Source:** Claude Code session 2026-12-10 (Opus 5.5)
+- **Applies to:** #852
+
+### 2026-12-10 · The issue card says the issue will be public
+
+- **Kind:** user-facing text
+- **Situation:** the card that files a GitHub issue from Loore did not say the issue will be public. Proposed saying so before the Beta.
+- **Prediction:** yes (70 %).
+- **Peter:** "yeah, we should fix that"
+- **Score:** hit. Built as #871.
+- **Source:** Loore, node 202435 answering node 202425, 2026-12-10 (Opus 5.5)
+- **Applies to:** #871
+
+### 2026-12-10 · A daily triage of issues filed from Loore
+
+- **Kind:** process
+- **Situation:** as in the entry before. Proposed a scheduled daily triage of issues filed from Loore during the Beta.
+- **Prediction:** agrees (65 %).
+- **Peter:** ticked the line.
+- **Score:** hit
+- **Source:** Loore, node 202435 answering node 202425, 2026-12-10 (Opus 5.5)
+- **Applies to:** the Beta's issue triage
+
+### 2026-12-10 · A card at the start of the free period
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. Asking for a card at the start of the free period was treated as an open option, with a value to test.
+- **Decision:** kept the card at the start as an option.
+- **Peter:** he never wanted it ("looks scammy"): a card is asked only after the free period, when the person is told and offered the subscription; nothing converts by itself.
+- **Score:** miss
+- **Why it missed:** a common trial pattern was carried in as an option without checking it against what he had said.
+- **Source:** Loore, node 202435 answering node 202425, 2026-12-10 (Opus 5.5)
+- **Applies to:** #849
+- **Rule:** candidate: Loore's free period never takes a card up front
+
+### 2026-12-10 · An email for private feedback
+
+- **Kind:** privacy
+- **Situation:** no admin email existed for new private feedback. Offered one only on days with new feedback, counts only, at most one a day.
+- **Prediction:** yes (75 %).
+- **Peter:** first asked to forward each private feedback entry with a preview of its text. Told that the text would then leave Loore unencrypted, he chose an email per entry without the text, with a link to the admin panel.
+- **Score:** miss. Built as #875.
+- **Why it missed:** he wants to know about each entry when it arrives, not a daily count.
+- **Source:** Loore, 2026-12-10 (Opus 5.5)
+- **Applies to:** #875
+
+### 2026-12-10 · Private feedback by email: the risk raised first
+
+- **Kind:** escalation
+- **Situation:** as in the entry before. Before building his first request, the builder raised that the feedback's text would leave Loore unencrypted.
+- **Decision:** asked Peter instead of deciding.
+- **Peter:** "good point"
+- **Score:** hit
+- **Source:** Loore, 2026-12-10 (Opus 5.5)
+- **Applies to:** #875
+
+### 2026-12-10 · A public privacy page for the Chrome Web Store
+
+- **Kind:** user-facing text
+- **Situation:** the Chrome Web Store needs a public privacy page. Proposed one built from today's text plus a paragraph on the clipper.
+- **Prediction:** yes (85 %).
+- **Peter:** ticked the line.
+- **Score:** hit
+- **Source:** Loore, node 202438 answering node 202431, 2026-12-10 (Opus 5.5)
+- **Applies to:** #872
+
+### 2026-12-10 · The clipper's name in the store
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. The store name stays "Loore Clipper".
+- **Prediction:** keeps it (80 %).
+- **Peter:** ticked the line.
+- **Score:** hit
+- **Source:** Loore, node 202438 answering node 202431, 2026-12-10 (Opus 5.5)
+- **Applies to:** #868
+
+### 2026-12-10 · Connecting the clipper by copying a token
+
+- **Kind:** UX
+- **Situation:** #868 prepared the clipper for the store. To connect it, a person turns on External references, creates a token and pastes it. The PR recommended accepting that for the alpha, with a one-click connect as separate work; the node for Peter (202431) did not raise it.
+- **Decision:** left the token copy as the default.
+- **Peter:** having read the PR: "one-click needed".
+- **Score:** miss. Built as #874.
+- **Why it missed:** set-up friction was weighed as acceptable for the alpha; the store brings strangers, and for them he wants it low.
+- **Source:** #868 and Loore, node 202438, 2026-12-10 (Opus 5.5)
+- **Applies to:** #868, #874
+
+### 2026-12-10 · Connecting the clipper: asked or decided
+
+- **Kind:** escalation
+- **Situation:** as in the entry before. The item stood only in the PR's list, not in the node for Peter.
+- **Decision:** decided without asking Peter.
+- **Peter:** "one-click needed"
+- **Score:** miss
+- **Why it missed:** set-up friction for people who come through a store is his call; it belonged in the node.
+- **Source:** #868 and Loore, node 202438, 2026-12-10 (Opus 5.5)
+- **Applies to:** #868, #874
+
+### 2026-12-10 · Before the start, only the letter and the first reflection
+
+- **Kind:** product scope
+- **Situation:** the design of the free period's dialog: before the period starts, only the letter and the first reflection are open; "Not now" returns there and the dialog comes again.
+- **Prediction:** accepts (75 %).
+- **Peter:** confirmed, and added a limit on the first reflection before the start.
+- **Score:** hit
+- **Source:** Loore, node 202443, 2026-12-10 (Opus 5.5)
+- **Applies to:** #849, #878
+
+### 2026-12-10 · The same free days for people who come uninvited
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. People who sign up uninvited would get the same 14 days without a card, instead of today's trial with a card.
+- **Prediction:** yes (70 %).
+- **Peter:** "yes, I want this"
+- **Score:** hit
+- **Source:** Loore, node 202445, 2026-12-10 (Opus 5.5)
+- **Applies to:** #883
+
+### 2026-12-11 · The first reflection's limit before the start
+
+- **Kind:** cost
+- **Situation:** Peter wrote on 10 December: "There should be some limit. 5 back and forth turns? 2 hours of user recorded time?". The builder proposed 6 of the person's turns and 1 hour, and built them, taking his silence as a yes.
+- **Decision:** 6 turns and 60 minutes.
+- **Peter:** expected his own values; confirmed 5 turns and 2 hours.
+- **Score:** miss. Changed by #884.
+- **Why it missed:** a number he had named was replaced by the builder's without an explicit yes.
+- **Source:** #884 and Claude Code session 2026-12-11 (Opus 5.5)
+- **Applies to:** #849, #878, #884
+- **Rule:** candidate: a number Peter names is not replaced by the builder's without his explicit yes
+
+### 2026-12-11 · A length cap on the first reflection for invited people
+
+- **Kind:** cost
+- **Situation:** a first reflection before the start could cost about 21 USD per account in the worst case, under 0.50 USD usually.
+- **Prediction:** no cap on reply length for invited people, perhaps a prompt cap before the uninvited path opens (60 %).
+- **Peter:** "the length cap needs to be there for both invited and not invited people"
+- **Score:** miss
+- **Why it missed:** "best product first" was weighed above a bounded worst case. For a cost with no bound he wants the cap for everyone.
+- **Source:** #883, 2026-12-11 (Opus 5.5)
+- **Applies to:** #878, #883
+
+### 2026-12-11 · Paid test turns for the Android app's Voice
+
+- **Kind:** cost
+- **Situation:** testing Voice in the Android app needs a handful of paid turns (transcription, reply, speech) on the local stack as a test user, well under 1 USD.
+- **Prediction:** yes (90 %).
+- **Peter:** yes, with a ceiling of 2 USD and small models (GPT-6 Luna).
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-11 (Opus 5.5)
+- **Applies to:** the Android app
+
+### 2026-12-11 · Sign in with X for accounts that use Apple or Google at X
+
+- **Kind:** UX
+- **Situation:** an X account that signs in to X only with Apple or Google cannot finish Sign in with X inside the iPhone or Android app, because X's popup is not shown there; the email link works. Default: left as is, no text added.
+- **Prediction:** at least a one-line hint under Sign in with X before the Beta (60 %).
+- **Peter:** "I want neither the line, neither the fix now"
+- **Score:** miss
+- **Why it missed:** the pattern that a case left silent gets corrected was applied; here nothing is wanted until a real person meets it.
+- **Source:** Claude Code session 2026-12-11 (Opus 5.5)
+- **Applies to:** #881
+
+### 2026-12-11 · The audio of the uninvited person's question
+
+- **Kind:** UX
+- **Situation:** #883 gives people who sign up uninvited a prepared first question. The default offered was the question as text only; the PR's builder predicted that Peter would approve making its audio once with the replies' voice (60 %).
+- **Decision:** text only, as the default.
+- **Peter:** "yes pls" to the audio.
+- **Score:** miss
+- **Why it missed:** the audio's small cost and an after-deploy step were weighed against it; the question is spoken everywhere else.
+- **Source:** Loore, node 202518, 2026-12-11 (Opus 5.5)
+- **Applies to:** #883
+
+### 2026-12-11 · The iPhone points to the browser for the question
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. On the iPhone, the question showed on a plain screen saying to answer it in Loore in a browser.
+- **Prediction:** the browser sentence is kept for now (60 %).
+- **Peter:** "for now this is ok, but if we decide to go with the AppStore, then this will need to change"
+- **Score:** hit
+- **Source:** Loore, node 202518, 2026-12-11 (Opus 5.5)
+- **Applies to:** #883
+
+### 2026-12-11 · The model of an uninvited person's first reflection
+
+- **Kind:** cost
+- **Situation:** asked whether an uninvited person's first reflection before the start runs on the provider's default model, and an invited person's on their own model.
+- **Prediction:** he takes that split (55 %); the person's own model for both (30 %); the default model for both (15 %).
+- **Peter:** changed the flow: "uninvited users should get the decision to start free period right after they sign up. The cost of the first reflection is not that high in expectation, but it should count towards their free limit"
+- **Score:** miss
+- **Why it missed:** only ways to bound the cost were offered. When a bound gets complicated, he moves the cost under an existing limit.
+- **Source:** Loore, node 202520 answering node 202519, 2026-12-11 (Opus 5.5)
+- **Applies to:** #883
+
+### 2026-12-11 · The prepared question after the start
+
+- **Kind:** UX
+- **Situation:** as in the entry before. With the new flow, the prepared question is still shown once the free period has started.
+- **Prediction:** yes (80 %).
+- **Peter:** ticked the line.
+- **Score:** hit
+- **Source:** Loore, node 202521, 2026-12-11 (Opus 5.5)
+- **Applies to:** #883
+
+### 2026-12-11 · "Not now" on an uninvited person's dialog
+
+- **Kind:** UX
+- **Situation:** as in the entry before. "Not now" leaves the person at the choice between the dialog and the subscribe page.
+- **Prediction:** accepts (75 %).
+- **Peter:** ticked the line.
+- **Score:** hit
+- **Source:** Loore, node 202521, 2026-12-11 (Opus 5.5)
+- **Applies to:** #883
+
+### 2026-12-11 · External references on for existing accounts too
+
+- **Kind:** privacy
+- **Situation:** Peter considered turning External references on for everyone. Recommended on by default for new accounts, existing accounts keeping their setting and being asked.
+- **Prediction:** he wants it on for existing accounts too, without a question (60 %).
+- **Peter:** "only to those that have not selected their provider as only Anthropic. So this is fine, I want to turn it on for existing accounts as well"
+- **Score:** hit. The recommendation was not taken: the search index already leaves out accounts kept to one provider.
+- **Source:** Loore, node 202511, 2026-12-11 (Opus 5.5)
+- **Applies to:** #887
+
+### 2026-12-11 · A terms paragraph before External references go on
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. Saved references processed for everyone need a paragraph in the terms first.
+- **Prediction:** accepts (75 %).
+- **Peter:** wanted, as an addition to the legal pages for the Beta.
+- **Score:** hit
+- **Source:** Loore, node 202511, 2026-12-11 (Opus 5.5)
+- **Applies to:** #660, #887
+
+### 2026-12-11 · Whether an account was used, no longer read from External references
+
+- **Kind:** privacy
+- **Situation:** as in the entry before. The signal that a person has used an account read the External references switch; fixing it was offered as the builder's matter.
+- **Prediction:** accepts that the builder fixes it (90 %).
+- **Peter:** "that was a bad choice, tying these two unrelated things together. Yes, we need to check some other way whether an account has been used"
+- **Score:** hit
+- **Source:** Loore, node 202511, 2026-12-11 (Opus 5.5)
+- **Applies to:** #887
+
+### 2026-12-11 · #701: the External references switch counted as use of an account
+
+- **Kind:** privacy
+- **Situation:** #701 deletes prepared accounts that nobody claims (#685) and keeps any account with a sign of use. Among those signs it counted External references switched on. Traced from Peter's answer on #887.
+- **Decision:** counted the switch as a sign that a person used the account.
+- **Peter:** "that was a bad choice, tying these two unrelated things together. Yes, we need to check some other way whether an account has been used"
+- **Score:** miss. #887 removes the switch from the signs of use.
+- **Why it missed:** any setting turned on was read as a person's act. This switch says nothing about use, and it is to be on for everyone.
+- **Source:** Loore, node 202511, 2026-12-11; the choice was #701's builder's (Opus 5.5)
+- **Applies to:** #685, #701, #887
+
+### 2026-12-11 · The Log's plus for everyone
+
+- **Kind:** UX
+- **Situation:** Peter asked for a plus on References (save a reference) and on the Log (write a new entry, taken out of the ⋮ menu). Recommended the Log's plus for craft mode only; no prediction was written before asking.
+- **Prediction:** the Log's plus for craft mode only (recommended; no confidence recorded).
+- **Peter:** "everyone, but what opens should depend on whether craft mode is on, or not. If yes, it's the same as now. If not, a simplified view without the privacy, ai usage, agentic reply, and auto-generate should be shown. The choices should be prefilled as they are prefilled now"
+- **Score:** miss
+- **Why it missed:** writing a new entry was kept behind craft mode. He opens features to everyone with a simpler form.
+- **Source:** #885, 2026-12-11 (Opus 5.5)
+- **Applies to:** #885
+
+### 2026-12-11 · The plus on the web only
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. Recommended the plus on the web only for now.
+- **Prediction:** web only for now (recommended; no confidence recorded).
+- **Peter:** "all three - web, iphone, android"
+- **Score:** miss
+- **Why it missed:** when he asks for a change in the interface he means every client.
+- **Source:** Claude Code session 2026-12-11 (Opus 5.5)
+- **Applies to:** #885, #886
+
+### 2026-12-11 · Legal pages: where the definitions go
+
+- **Kind:** user-facing text
+- **Situation:** the second round of the legal wording for saved references and External references. Proposed placing the definitions in Terms section 7 and Privacy section 2.
+- **Prediction:** accepts (70 %).
+- **Peter:** ticked every line without a reply.
+- **Score:** hit
+- **Source:** Loore, nodes 202512 and 202514, 2026-12-11 (Opus 5.5)
+- **Applies to:** the Beta's legal pages (#660)
+
+### 2026-12-11 · Legal pages: "AI usage" named in section 7
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. Naming the setting "AI usage" in section 7 so that his sentence works.
+- **Prediction:** accepts (80 %).
+- **Peter:** ticked every line without a reply.
+- **Score:** hit
+- **Source:** Loore, nodes 202512 and 202514, 2026-12-11 (Opus 5.5)
+- **Applies to:** the Beta's legal pages (#660)
+
+### 2026-12-11 · Legal pages: a reference written by someone else
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. The definition of a reference as written by someone else, with no separate wording for his own saved tweets.
+- **Prediction:** no separate wording (75 %).
+- **Peter:** ticked every line without a reply.
+- **Score:** hit
+- **Source:** Loore, nodes 202512 and 202514, 2026-12-11 (Opus 5.5)
+- **Applies to:** the Beta's legal pages (#660)
+
+### 2026-12-11 · "This entry will be public" in the simple form
+
+- **Kind:** privacy
+- **Situation:** in the simplified write form, the privacy chosen earlier with craft mode on still applies, without being shown. Default: as he asked, no line; the web builder predicted he would keep that (55 %).
+- **Decision:** no line, as the default.
+- **Peter:** "yes pls" to one line, "This entry will be public", when the entry is not Private.
+- **Score:** miss
+- **Why it missed:** his request to hide the controls was read as covering their effects too. When a hidden value can publish, he wants it shown.
+- **Source:** #885, 2026-12-11 (Opus 5.5)
+- **Applies to:** #885
+
+### 2026-12-11 · A PDF by someone else on the iPhone
+
+- **Kind:** product scope
+- **Situation:** the web's "Save a reference" takes a PDF someone else wrote. Default for the iPhone: not built now.
+- **Decision:** not built now, as the default.
+- **Peter:** "that's a bad default, pls mark it as a miss — we want the phone apps to mirror the web apps"
+- **Score:** miss. Built as #888.
+- **Why it missed:** the iPhone was treated as following the web later. The phone apps get the web's features in the same round.
+- **Source:** Claude Code session 2026-12-11 (Opus 5.5)
+- **Applies to:** #885, #888
+- **Rule:** candidate: the phone apps mirror the web apps; "web only" is not a default
+
+### 2026-12-11 · One's own tweets from the Community Archive
+
+- **Kind:** product scope
+- **Situation:** a Community Archive fetch of one's own handle on References saved one's own tweets as references, outside the profile. Recommended: on Import, "Your tweets from the Community Archive" as one's own entries, and a fetch of one's own handle on References pointing there.
+- **Prediction:** he wants the path on Import (60 %); later, yes, as a follow-up pull request (70 %; 65 %).
+- **Peter:** "yes, but we need to explain the choice. Importing them as ones entries makes them go into the user profile, etc. While as references it only allows them to be searched and referenced"
+- **Score:** partial. The recommendation was taken; explaining the choice to the person was his addition.
+- **Source:** #890, 2026-12-11 (Opus 5.5)
+- **Applies to:** #870, #890
+
+### 2026-12-11 · "Experimental" in the External references text
+
+- **Kind:** user-facing text
+- **Situation:** the Account page's text for External references ended with "Experimental."; the builder's default kept it.
+- **Decision:** kept the word.
+- **Peter:** "It's no longer experimental, I've been using it for months"
+- **Score:** miss
+- **Why it missed:** the label was left as found rather than checked against how long the feature has been in use.
+- **Source:** #887, 2026-12-11 (Opus 5.5)
+- **Applies to:** #887
+
+### 2026-12-11 · Connect X after Disconnect X on the iPhone
+
+- **Kind:** reliability
+- **Situation:** #881's reviewer suspected that the iPhone's other X flows had the same known cause as the Sign in with X failure it fixed. Default: change them only if they failed for Peter.
+- **Decision:** waited for his device check.
+- **Peter:** "disconnect X -> connect X fails the same way. Pls fix"
+- **Score:** miss. Fixed in #881.
+- **Why it missed:** flows with the same known cause should have been fixed together instead of waiting for a check on a device.
+- **Source:** #881, 2026-12-11 (Opus 5.5)
+- **Applies to:** #881
+
+### 2026-12-11 · The website on the iPhone's Home Screen
+
+- **Kind:** product scope
+- **Situation:** proposed that people invited to the Beta use the web only, adding the website to the iPhone's Home Screen.
+- **Prediction:** agrees (70 %).
+- **Peter:** "home screen on iPhone doesn't work well… not recommend it anywhere"
+- **Score:** miss
+- **Why it missed:** the Home Screen web app was assumed to be a fair stand-in for the app.
+- **Source:** Loore, node 202524, 2026-12-11 (Opus 5.5)
+- **Applies to:** the Beta on the iPhone
+- **Rule:** candidate: never recommend adding the website to the iPhone's Home Screen
+
+### 2026-12-11 · A hint to Connect X for accounts without an X account
+
+- **Kind:** UX
+- **Situation:** an account that Loore knows no X account for sees no Community Archive card on Import. The default offered: no card and no line.
+- **Prediction:** he wants one line pointing to Connect X on the Account page (60 %; #890's builder: 55 %).
+- **Peter:** "yes pls"
+- **Score:** hit. The default offered was the wrong one to offer.
+- **Source:** Loore, state node 202515, 2026-12-11 (Opus 5.5)
+- **Applies to:** #890
+
+### 2026-12-11 · How many people the outreach selection reports on
+
+- **Kind:** product scope
+- **Situation:** refreshing the selection of Community Archive accounts to invite. Default: 50 reports.
+- **Prediction:** accepts or raises it, 60 % that he accepts.
+- **Peter:** "open to running much more", with no fixed number: the cut-off is left to the builder's judgement of signal and noise, also looking at people ranked low.
+- **Score:** miss
+- **Why it missed:** a fixed count was set as a cost bound; he wants the cut-off set by what the results show.
+- **Source:** Loore, node 202549, 2026-12-11 (Opus 5.5)
+- **Applies to:** the selection of accounts to invite
+
+### 2026-12-11 · New lab profiles for the outreach selection
+
+- **Kind:** cost
+- **Situation:** as in the entry before. Default: no new lab profiles without his word.
+- **Prediction:** he allows a bounded budget of about 20 to 50 USD (65 %).
+- **Peter:** allowed them, with no budget named; the builder set itself 50 USD.
+- **Score:** hit
+- **Source:** Loore, node 202549, 2026-12-11 (Opus 5.5)
+- **Applies to:** the selection of accounts to invite
+
 ## Decided by the builder
 
 Choices that agents flagged in PRs and that the builder decided because a rule above already covers them (Peter, 2026-10-02: decide what the log supports, raise only real judgement calls). Each is also recorded on its PR, or in the session where Peter asked. The Decided column holds only the builder's part; a rule or decision of Peter's goes in the Rule column. Questions raised to Peter instead are not listed; his answers become entries. Model is the model that wrote the PR (its Co-Authored-By line). Result is "accepted by merge (PR #N, date)" once the PR has merged and Peter didn't correct the choice, "pending" until it merges, and "corrected → entry <title>" when he overrules it; the entry is then scored as a miss.
@@ -5628,65 +7680,65 @@ Choices that agents flagged in PRs and that the builder decided because a rule a
 | 2026-10-02 | #413 | privacy | Admin-only guard, dry run, missing-items count in the todo-merge comparison | Kept | Experiments run on Peter's data; cost is his call | Opus 5.5 | accepted by merge (PR #413, 2026-10-06) |
 | 2026-10-02 | #414 | data safety | The profile note says "keep what they wrote" | Kept | The user's edit wins | Opus 5.5 | corrected → entry A profile edit is a new version, kept until new writing contradicts it |
 | 2026-10-02 | #417 | data safety | The todo merge rewords items or moves them out of the section the user named | Keep wording; new items copied word for word; the named section is created if missing | The user's edit wins | Opus 5.5 | accepted by merge (PR #451, 2026-10-08) |
-| 2026-10-02 | #415 | data safety | Purging an AI or system account | Refused | None needed: purging one would delete every AI reply in Loore | Opus 5.5 | pending |
-| 2026-10-02 | #415 | privacy | Cost rows after a purge | Response ids, request refs and prompt-prefix hashes are cleared as well | Cost records are kept in anonymous form (Peter, 2026-10-02) | Opus 5.5 | pending |
-| 2026-10-06 | #443 | data safety | Todo merge as edits: which sections change the list | Only New Tasks and Completed; Note, Issue and Priority Order don't | Extends Peter's "yes" on Priority Order | Opus 5.5 | pending |
-| 2026-10-06 | #443 | data safety | Todo merge as edits: when a full rewrite is allowed | Only when the list has no tasks (nothing to anchor on); otherwise edits only | The user's edit wins | Opus 5.5 | pending |
-| 2026-10-06 | #443 | data safety | Todo merge as edits: a check after the edits are applied | Every previous line is kept with its text, only [ ] to [x] may change; one retry, then fail. This differs from the proposal-wording check Peter leaned against. It sits in one removable function and the evaluation measures how often it fires | Every added heuristic is named | Opus 5.5 | pending |
+| 2026-10-02 | #415 | data safety | Purging an AI or system account | Refused | None needed: purging one would delete every AI reply in Loore | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-02 | #415 | privacy | Cost rows after a purge | Response ids, request refs and prompt-prefix hashes are cleared as well | Cost records are kept in anonymous form (Peter, 2026-10-02) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-06 | #443 | data safety | Todo merge as edits: which sections change the list | Only New Tasks and Completed; Note, Issue and Priority Order don't | Extends Peter's "yes" on Priority Order | Opus 5.5 | accepted by merge (PR #460, 2026-10-08) |
+| 2026-10-06 | #443 | data safety | Todo merge as edits: when a full rewrite is allowed | Only when the list has no tasks (nothing to anchor on); otherwise edits only | The user's edit wins | Opus 5.5 | accepted by merge (PR #460, 2026-10-08) |
+| 2026-10-06 | #443 | data safety | Todo merge as edits: a check after the edits are applied | Every previous line is kept with its text, only [ ] to [x] may change; one retry, then fail. This differs from the proposal-wording check Peter leaned against. It sits in one removable function and the evaluation measures how often it fires | Every added heuristic is named | Opus 5.5 | accepted by merge (PR #460, 2026-10-08) |
 | 2026-10-06 | #433 | reliability | A cut-off merge output | Fails with nothing saved; the message says to ask for the update again, since the card has no retry (#434) | Problems show | Opus 5.5 | accepted by merge (PR #451, 2026-10-08) |
 | 2026-10-06 | #431 | release/ops | Running the comparison script on prod | From a separate worktree with `.env.production` symlinked, never by checking out a branch in the live app folder (the merge prompt file is read on every call) | Experiments run on Peter's data; he starts any run on prod | Sonnet 5.5 | accepted by merge (PR #451, 2026-10-08) |
-| 2026-10-08 | #458 | reliability | A remuxed iPhone batch file still reports a wrong length | Rebuild it from the decoded audio (0.5 s tolerance, AAC 64 kbps), only for files that are already wrong | Fix the root cause, keep a fallback where the cause is outside our control | Opus 5.5 | pending |
-| 2026-10-08 | #459 | privacy | Addresses in the browser's error reports (page, Referer, API calls, navigation, stack-frame files) | Query and fragment removed everywhere the SDK puts an address; paths kept | No user content reaches Sentry (#422) | Opus 5.5 | pending |
-| 2026-10-08 | #459 | privacy | Console breadcrumbs from the browser | Dropped at every level, `console.error` included | No user content reaches Sentry (#422) | Opus 5.5 | pending |
-| 2026-10-08 | #459 | privacy | How click and key-press breadcrumbs describe an element | Tag, id and classes only, no attribute values | No user content reaches Sentry (#422) | Opus 5.5 | pending |
-| 2026-10-08 | #459 | privacy | `extra` on browser events | Dropped from every event | No user content reaches Sentry (#422) | Opus 5.5 | pending |
-| 2026-10-08 | #459 | privacy | A request body or query string on a browser event | Dropped, although the SDK attaches neither today, so a later integration can't add them | No user content reaches Sentry (#422) | Opus 5.5 | pending |
+| 2026-10-08 | #458 | reliability | A remuxed iPhone batch file still reports a wrong length | Rebuild it from the decoded audio (0.5 s tolerance, AAC 64 kbps), only for files that are already wrong | Fix the root cause, keep a fallback where the cause is outside our control | Opus 5.5 | accepted by merge (PR #460, 2026-10-08) |
+| 2026-10-08 | #459 | privacy | Addresses in the browser's error reports (page, Referer, API calls, navigation, stack-frame files) | Query and fragment removed everywhere the SDK puts an address; paths kept | No user content reaches Sentry (#422) | Opus 5.5 | accepted by merge (PR #460, 2026-10-08) |
+| 2026-10-08 | #459 | privacy | Console breadcrumbs from the browser | Dropped at every level, `console.error` included | No user content reaches Sentry (#422) | Opus 5.5 | accepted by merge (PR #460, 2026-10-08) |
+| 2026-10-08 | #459 | privacy | How click and key-press breadcrumbs describe an element | Tag, id and classes only, no attribute values | No user content reaches Sentry (#422) | Opus 5.5 | accepted by merge (PR #460, 2026-10-08) |
+| 2026-10-08 | #459 | privacy | `extra` on browser events | Dropped from every event | No user content reaches Sentry (#422) | Opus 5.5 | accepted by merge (PR #460, 2026-10-08) |
+| 2026-10-08 | #459 | privacy | A request body or query string on a browser event | Dropped, although the SDK attaches neither today, so a later integration can't add them | No user content reaches Sentry (#422) | Opus 5.5 | accepted by merge (PR #460, 2026-10-08) |
 | 2026-10-09 | #462 | cost | Where to strip trailing whitespace from the system block | In both the pre-warm's render and the reply's inline render | The pre-warm and the reply send byte-identical prefixes (#187, #192) | Opus 5.5 | accepted by merge (PR #462, 2026-10-09) |
 | 2026-10-09 | #462 | cost | System-prompt renders cached before the fix, which may end in a newline | Render cache key v2 to v3: one extra system-prompt write for each thread active across the deploy, once | Fix the root cause | Opus 5.5 | accepted by merge (PR #462, 2026-10-09) |
 | 2026-10-09 | #463 | reliability | What the pre-warm's "finished" signal carries | Its outcome (done, failed, or skipped with the reason), written to the worker log with each wait | Problems show | Opus 5.5 | accepted by merge (PR #463, 2026-10-09) |
 | 2026-10-09 | #463 | reliability | Redis can't be read when the reply checks for the signal | No wait, a warning in the log, the reply goes ahead | Latency counts as quality; problems show | Opus 5.5 | accepted by merge (PR #463, 2026-10-09) |
 | 2026-10-09 | #463 | UX | A reply on a different model from the one pre-warmed | Gets no wait (cannot happen today) | Latency counts as quality | Opus 5.5 | accepted by merge (PR #463, 2026-10-09) |
 | 2026-10-09 | #463 | reliability | How often the reply checks, and how long the signal is kept | Every 0.2 s; signal kept 1 h, longer than finalize's wait for the last chunks (up to 10 min); the 10 s maximum is a setting and 0 turns the wait off | Every added heuristic is named | Opus 5.5 | accepted by merge (PR #463, 2026-10-09) |
-| 2026-10-09 | #473 | cost | Which Glean turns run live | Every read turn, except `/read/start` and the batch rerun | Every added heuristic is named | Opus 5.5 | pending |
-| 2026-10-09 | #473 | UX | What a click on Glean does | Always creates the reply | Latency counts as quality | Opus 5.5 | pending |
-| 2026-10-09 | #473 | user-facing text | The label of the action | Stays "Glean" | Peter named the card (2026-10-09) | Opus 5.5 | pending |
+| 2026-10-09 | #473 | cost | Which Glean turns run live | Every read turn, except `/read/start` and the batch rerun | Every added heuristic is named | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | UX | What a click on Glean does | Always creates the reply | Latency counts as quality | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | user-facing text | The label of the action | Stays "Glean" | Peter named the card (2026-10-09) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
 | 2026-10-09 | #473 | UX | Where the menu entry for Glean shows | On every own entry, not on system prompts, pending entries or AI None | candidate: actions show where they can run | Opus 5.5 | corrected → entry Glean and its picker on the Glean entry too |
-| 2026-10-09 | #473 | UX | Voice Glean while the reply is still coming | Disabled until the reply lands; opens the thread on finish or failure | Problems show | Opus 5.5 | pending |
-| 2026-10-09 | #473 | release/ops | The Glean route with the switch off | 403 | Dark features stay dark | Opus 5.5 | pending |
-| 2026-10-09 | #473 | product scope | The per-user Glean switch's default | Computed live from six kinds of data (Community Archive, X and others) | Every added heuristic is named | Opus 5.5 | pending |
+| 2026-10-09 | #473 | UX | Voice Glean while the reply is still coming | Disabled until the reply lands; opens the thread on finish or failure | Problems show | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | release/ops | The Glean route with the switch off | 403 | Dark features stay dark | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | product scope | The per-user Glean switch's default | Computed live from six kinds of data (Community Archive, X and others) | Every added heuristic is named | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
 | 2026-10-09 | #473 | testing | Opening a reference page | Does not count as a read | Only a shown Read counts as opened (#405) | Opus 5.5 | corrected → entry Opening a reference page marks it read |
-| 2026-10-09 | #473 | data safety | The name of a quoted author | Filled onto the user's own tweet row | The user's edit wins | Opus 5.5 | pending |
-| 2026-10-09 | #473 | release/ops | The backfill for those names | A script, run by hand | No heavy scripts on the prod VM | Opus 5.5 | pending |
-| 2026-10-09 | #473 | user-facing text | Prompt titles | "Glean" | Peter named the card (2026-10-09) | Opus 5.5 | pending |
-| 2026-10-09 | #473 | release/ops | Environment variable names | `GLEAN_*` | candidate: names follow the product name | Opus 5.5 | pending |
-| 2026-10-09 | #473 | user-facing text | Why a pick appears | "chosen for what you said" | candidate: say what happened in the user's words | Opus 5.5 | pending |
-| 2026-10-09 | #473 | user-facing text | A changelog entry while the feature is dark | None | Dark features stay dark | Opus 5.5 | pending |
+| 2026-10-09 | #473 | data safety | The name of a quoted author | Filled onto the user's own tweet row | The user's edit wins | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | release/ops | The backfill for those names | A script, run by hand | No heavy scripts on the prod VM | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | user-facing text | Prompt titles | "Glean" | Peter named the card (2026-10-09) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | release/ops | Environment variable names | `GLEAN_*` | candidate: names follow the product name | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | user-facing text | Why a pick appears | "chosen for what you said" | candidate: say what happened in the user's words | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | user-facing text | A changelog entry while the feature is dark | None | Dark features stay dark | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
 | 2026-10-09 | #473 | user-facing text | A way out of a gleaning | "Back to Home" under it | candidate: every screen has a way home | Opus 5.5 | corrected → entry No "Back to Home" under a gleaning |
-| 2026-10-09 | #473 | privacy | Reads for non-admins | Only through Glean (typed `{ca_tweets}`, read-prompt text, `/read/start` admin-only) | Experiments run on Peter's data; admin tools stay admin tools | Opus 5.5 | pending |
+| 2026-10-09 | #473 | privacy | Reads for non-admins | Only through Glean (typed `{ca_tweets}`, read-prompt text, `/read/start` admin-only) | Experiments run on Peter's data; admin tools stay admin tools | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
 | 2026-10-09 | #473 | cost | Who picks a non-admin's Glean model | The server always picks; no reuse of an earlier read's model | Cost is Peter's call | Opus 5.5 | corrected → entry A model picker for Glean users |
-| 2026-10-09 | #473 | reliability | A glean when the provider or the setting can't be resolved | Refused | Problems show | Opus 5.5 | pending |
-| 2026-10-09 | #473 | privacy | Admin model choice | Only under the admin's own node | Admins never read content via the API | Opus 5.5 | pending |
-| 2026-10-09 | #473 | provider | The Glean picker's default provider | The user's own closest AI reply in the thread, else the account model, else the server default | A user's model is theirs | Opus 5.5 | pending |
-| 2026-10-09 | #473 | provider | An earlier same-provider read of the user's own | Kept as the default; a cross-provider pick never becomes a default | A user's model is theirs | Opus 5.5 | pending |
-| 2026-10-09 | #473 | UX | Voice and the menu entry | No picker; they use the default | One behaviour across clients | Opus 5.5 | pending |
-| 2026-10-09 | #415 | data safety | The abandon race in account deletion (review finding) | Fixed in the PR | Fix the root cause | Opus 5.5 | pending |
-| 2026-10-09 | #464 | privacy | Privacy and text findings from the review | Fixed in the PR | Fix the root cause | Opus 5.5 | pending |
-| 2026-10-09 | #464 | privacy | A 300 s public cache for other thread replies, and "taken" / "reserved" usernames | Left as they are | candidate: findings that break no promise are left | Opus 5.5 | pending |
+| 2026-10-09 | #473 | reliability | A glean when the provider or the setting can't be resolved | Refused | Problems show | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | privacy | Admin model choice | Only under the admin's own node | Admins never read content via the API | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | provider | The Glean picker's default provider | The user's own closest AI reply in the thread, else the account model, else the server default | A user's model is theirs | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | provider | An earlier same-provider read of the user's own | Kept as the default; a cross-provider pick never becomes a default | A user's model is theirs | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | UX | Voice and the menu entry | No picker; they use the default | One behaviour across clients | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #415 | data safety | The abandon race in account deletion (review finding) | Fixed in the PR | Fix the root cause | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | privacy | Privacy and text findings from the review | Fixed in the PR | Fix the root cause | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | privacy | A 300 s public cache for other thread replies, and "taken" / "reserved" usernames | Left as they are | candidate: findings that break no promise are left | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
 | 2026-10-09 | #466 | testing | An extra test the review asked for | Left out | candidate: findings that break no promise are left | Opus 5.5 | accepted by merge (PR #497, 2026-10-09) |
 | 2026-10-09 | #467 | UX | An icon finding | Fixed | Fix the root cause | Opus 5.5 | accepted by merge (PR #497, 2026-10-09) |
 | 2026-10-09 | #468 | process | A content hunk in the PR, and a follow-up | Hunk reverted; #470 filed | One PR, one purpose | Opus 5.5 | accepted by merge (PR #497, 2026-10-09) |
 | 2026-10-09 | #469 | reliability | A one-request race | Left; follow-up #477 | candidate: findings that break no promise are left | Opus 5.5 | accepted by merge (PR #497, 2026-10-09) |
 | 2026-10-09 | #472 | reliability | `status_reported` and two lower findings | `status_reported` fixed; the others go to #477 | Fix the root cause | Opus 5.5 | accepted by merge (PR #497, 2026-10-09) |
-| 2026-10-09 | #415 | privacy | Which X tokens are revoked at deletion | Access and refresh token; an expired access token is skipped | Deletion for every account | Opus 5.5 | pending |
-| 2026-10-09 | #415 | reliability | How the revoke call is sent | `client_id` in the body and Basic auth | Fix the root cause | Opus 5.5 | pending |
-| 2026-10-09 | #415 | reliability | Errors from the revoke call | Logged as an error, as a warning when X already refused; the outcome is not stored | Problems show | Opus 5.5 | pending |
-| 2026-10-09 | #415 | reliability | The revoke call's timeout | `X_REVOKE_TIMEOUT_SECONDS` = 10 (a heuristic) | Every added heuristic is named | Opus 5.5 | pending |
-| 2026-10-09 | #464 | user-facing text | "restore" or "recover" | "restore" in the app's sentences (it is the button), "recover" in the terms; admin texts keep "hidden" | candidate: the app's words follow its buttons | Opus 5.5 | pending |
-| 2026-10-09 | #464 | user-facing text | The terms sentence "contact us… manually" | Dropped | candidate: user-facing text says what happens | Opus 5.5 | pending |
-| 2026-10-09 | #482 | user-facing text | The emails about a deleted account | "Your Loore account is deleted" and "Your Loore account is deleted forever" | candidate: user-facing text says what happens | Opus 5.5 | pending |
-| 2026-10-09 | #464 | privacy | Revoking the X sign-in token (OAuth 1.0a, `oauth/invalidate_token`) | A sibling helper with the same 10 s timeout; revoked when the user's own deletion is scheduled (for email accounts at the link confirmation); the X id must match; an expired token is skipped; a 401 is a warning | Deletion for every account | Opus 5.5 | pending |
-| 2026-10-09 | #464 | privacy | The X sign-in token after the revoke | Dropped from the session whatever the outcome | Deletion for every account | Opus 5.5 | pending |
-| 2026-10-09 | #464 | user-facing text | The X note in the deletion dialog | Two texts (revocable, not revocable); the bookmark text wins when both apply; the different-browser case is covered by the fallback sentence | candidate: user-facing text says what happens | Opus 5.5 | pending |
+| 2026-10-09 | #415 | privacy | Which X tokens are revoked at deletion | Access and refresh token; an expired access token is skipped | Deletion for every account | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #415 | reliability | How the revoke call is sent | `client_id` in the body and Basic auth | Fix the root cause | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #415 | reliability | Errors from the revoke call | Logged as an error, as a warning when X already refused; the outcome is not stored | Problems show | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #415 | reliability | The revoke call's timeout | `X_REVOKE_TIMEOUT_SECONDS` = 10 (a heuristic) | Every added heuristic is named | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | user-facing text | "restore" or "recover" | "restore" in the app's sentences (it is the button), "recover" in the terms; admin texts keep "hidden" | candidate: the app's words follow its buttons | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | user-facing text | The terms sentence "contact us… manually" | Dropped | candidate: user-facing text says what happens | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #482 | user-facing text | The emails about a deleted account | "Your Loore account is deleted" and "Your Loore account is deleted forever" | candidate: user-facing text says what happens | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | privacy | Revoking the X sign-in token (OAuth 1.0a, `oauth/invalidate_token`) | A sibling helper with the same 10 s timeout; revoked when the user's own deletion is scheduled (for email accounts at the link confirmation); the X id must match; an expired token is skipped; a 401 is a warning | Deletion for every account | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | privacy | The X sign-in token after the revoke | Dropped from the session whatever the outcome | Deletion for every account | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | user-facing text | The X note in the deletion dialog | Two texts (revocable, not revocable); the bookmark text wins when both apply; the different-browser case is covered by the fallback sentence | candidate: user-facing text says what happens | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
 | 2026-10-09 | #488 | reliability | What a provider refusal does | The same backoff as a cut-off output (#368); no new retry | Problems show | Sonnet 5.5 | accepted by merge (PR #497, 2026-10-09) |
 | 2026-10-09 | #488 | reliability | A partial text before a refusal | Dropped | Problems show | Sonnet 5.5 | accepted by merge (PR #497, 2026-10-09) |
 | 2026-10-09 | #488 | reliability | A refusal in a digest or a poll draft | Follows the existing empty-result path | Fix the root cause | Sonnet 5.5 | accepted by merge (PR #497, 2026-10-09) |
@@ -5709,27 +7761,27 @@ Choices that agents flagged in PRs and that the builder decided because a rule a
 | 2026-10-09 | #492 | reliability | The running-check of #472 | Uses `human_owner_id` | Fix the root cause | Opus 5.5 | accepted by merge (PR #497, 2026-10-09) |
 | 2026-10-09 | #492 | data safety | Which lines a merge may change (review fix) | Only the same lines as in the list the model saw (look-alike copies counted in order, only if none changed); otherwise nothing is saved and "Apply again" shows | The user's edit wins | Opus 5.5 | accepted by merge (PR #497, 2026-10-09) |
 | 2026-10-09 | #492 | UX | Editor texts kept after a conflict (review fix) | They accumulate until discarded, numbered | The user's edit wins | Opus 5.5 | accepted by merge (PR #497, 2026-10-09) |
-| 2026-10-09 | #493 | UX | Gleaning from the Voice screen | Pushed over it; Back returns and the Live Activity stays | One behaviour across clients | Opus 5.5 | pending |
-| 2026-10-09 | #493 | reliability | A lock-screen glean | Waits for the server's accept, then may suspend; opens at the next launch; a notification on failure | Problems show | Opus 5.5 | pending |
-| 2026-10-09 | #493 | product scope | The admin Read card in the app's home | Removed | Admin tools stay admin tools | Opus 5.5 | pending |
-| 2026-10-09 | #493 | user-facing text | The Glean card's question in the app | "What's on your mind?" (no newcomer question in the app yet) | One behaviour across clients | Opus 5.5 | pending |
-| 2026-10-09 | #493 | UX | The Text Mode button | Shown without the Glean flag | Dark features stay dark | Opus 5.5 | pending |
-| 2026-10-09 | #493 | UX | Sizes and timings in the app | 2 s poll, 150 × 44 pt button, 520 / 560 pt cards, title shrinks to 80 % | Every added heuristic is named | Opus 5.5 | pending |
-| 2026-10-09 | #493 | reliability | How long a glean may wait (review fix) | Counts only in the foreground; one more status check before giving up | Problems show | Opus 5.5 | pending |
-| 2026-10-09 | #493 | UX | The conversation when a gleaning opens (review fix) | Always moves under the gleaning | One behaviour across clients | Opus 5.5 | pending |
-| 2026-10-09 | #493 | user-facing text | The lock-screen card after accept (review fix) | "Gleaning · Open Loore to read it when it's ready", no buttons | candidate: user-facing text says what happens | Opus 5.5 | pending |
-| 2026-10-09 | #415 | data safety | The recent-context batch table that main added after the purge was written | The purge takes the user's items out of it under the collector's lock, and the collector reads a job's items after its claim | The purge leaves nothing of the user's (#268) | Opus 5.5 | pending |
-| 2026-10-09 | #415 | reliability | A purge run that still finds the user's rows, files or batch items at the end | The run fails and is retried, then the job is marked failed; it is never reported done | Problems show | Opus 5.5 | pending |
-| 2026-10-09 | #464 | privacy | What "hidden" covers in an account's grace period | Signed out everywhere, sign-in links and API tokens stop working, public pages, sitemap and Commons answer 404, other members see its public entries as deleted, background jobs skip it | Deletion: hidden at once (Peter, 2026-10-02) | Opus 5.5 | pending |
-| 2026-10-09 | #464 | privacy | How an email account confirms its deletion | A mailed link, accepted only inside the account's own session from a page with both choices; an account without email confirms with the typed username | The #260 email-change pattern; the issue's "email / re-login confirmation" | Opus 5.5 | pending |
-| 2026-10-09 | #464 | UX | A waiting "Delete all my writing" when the account is deleted | Becomes the account deletion, due on the account's date; restoring cancels both; the dialog says so | Show the choices; 30 days of grace for an account | Opus 5.5 | pending |
-| 2026-10-09 | #464 | data safety | Restoring after the deletion has started | Refused; the restore page says it can no longer be undone | Problems show | Opus 5.5 | pending |
-| 2026-10-09 | #464 | privacy | A deleted account's usernames | Current and former handles reserved for 365 days, then forgotten | #253's impersonation reasoning, bounded because a handle can identify a person; every added heuristic is named | Opus 5.5 | pending |
-| 2026-10-09 | #464 | privacy | The account's tombstones in other users' threads after the deletion | Moved to `loore-erased`, the account of the anonymised cost rows | Other users' replies are kept (#415) | Opus 5.5 | pending |
-| 2026-10-09 | #464 | privacy | Emails around an account deletion | The confirmation link, "will be deleted" with how to restore, and "has been deleted" to the address the account had | The issue's confirmation email; an erasure request gets an answer | Opus 5.5 | pending |
-| 2026-10-09 | #464 | data safety | Admin "Purge data" on an account scheduled for deletion | Refused (409) instead of bringing the account deletion forward | Show the choices | Opus 5.5 | pending |
-| 2026-10-09 | #464 | reliability | References to the account left after the identity layer | Counted from the schema; anything left fails the run and the user row stays | Problems show; verify by counting (#268) | Opus 5.5 | pending |
-| 2026-10-09 | #464 | privacy | AI replies stored before replies had a human owner, when their owner deletes the account | The request sets their owner by the purge's rule (the nearest entry above them is the user's), so they are hidden with the account; a restore keeps the owner | Fix the cause, not the symptom; no global backfill | Opus 5.5 | pending |
+| 2026-10-09 | #493 | UX | Gleaning from the Voice screen | Pushed over it; Back returns and the Live Activity stays | One behaviour across clients | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #493 | reliability | A lock-screen glean | Waits for the server's accept, then may suspend; opens at the next launch; a notification on failure | Problems show | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #493 | product scope | The admin Read card in the app's home | Removed | Admin tools stay admin tools | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #493 | user-facing text | The Glean card's question in the app | "What's on your mind?" (no newcomer question in the app yet) | One behaviour across clients | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #493 | UX | The Text Mode button | Shown without the Glean flag | Dark features stay dark | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #493 | UX | Sizes and timings in the app | 2 s poll, 150 × 44 pt button, 520 / 560 pt cards, title shrinks to 80 % | Every added heuristic is named | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #493 | reliability | How long a glean may wait (review fix) | Counts only in the foreground; one more status check before giving up | Problems show | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #493 | UX | The conversation when a gleaning opens (review fix) | Always moves under the gleaning | One behaviour across clients | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #493 | user-facing text | The lock-screen card after accept (review fix) | "Gleaning · Open Loore to read it when it's ready", no buttons | candidate: user-facing text says what happens | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #415 | data safety | The recent-context batch table that main added after the purge was written | The purge takes the user's items out of it under the collector's lock, and the collector reads a job's items after its claim | The purge leaves nothing of the user's (#268) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #415 | reliability | A purge run that still finds the user's rows, files or batch items at the end | The run fails and is retried, then the job is marked failed; it is never reported done | Problems show | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | privacy | What "hidden" covers in an account's grace period | Signed out everywhere, sign-in links and API tokens stop working, public pages, sitemap and Commons answer 404, other members see its public entries as deleted, background jobs skip it | Deletion: hidden at once (Peter, 2026-10-02) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | privacy | How an email account confirms its deletion | A mailed link, accepted only inside the account's own session from a page with both choices; an account without email confirms with the typed username | The #260 email-change pattern; the issue's "email / re-login confirmation" | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | UX | A waiting "Delete all my writing" when the account is deleted | Becomes the account deletion, due on the account's date; restoring cancels both; the dialog says so | Show the choices; 30 days of grace for an account | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | data safety | Restoring after the deletion has started | Refused; the restore page says it can no longer be undone | Problems show | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | privacy | A deleted account's usernames | Current and former handles reserved for 365 days, then forgotten | #253's impersonation reasoning, bounded because a handle can identify a person; every added heuristic is named | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | privacy | The account's tombstones in other users' threads after the deletion | Moved to `loore-erased`, the account of the anonymised cost rows | Other users' replies are kept (#415) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | privacy | Emails around an account deletion | The confirmation link, "will be deleted" with how to restore, and "has been deleted" to the address the account had | The issue's confirmation email; an erasure request gets an answer | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | data safety | Admin "Purge data" on an account scheduled for deletion | Refused (409) instead of bringing the account deletion forward | Show the choices | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | reliability | References to the account left after the identity layer | Counted from the schema; anything left fails the run and the user row stays | Problems show; verify by counting (#268) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | privacy | AI replies stored before replies had a human owner, when their owner deletes the account | The request sets their owner by the purge's rule (the nearest entry above them is the user's), so they are hidden with the account; a restore keeps the owner | Fix the cause, not the symptom; no global backfill | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
 | 2026-10-09 | #464 | data safety | Signing in to an account an admin deleted, before the deletion has started | No restore: an admin's deletion has no grace period; only the user's own request can be restored | Deletion: the grace period is for the user's own request; the admin action runs at once (#415) | Opus 5.5 | corrected → entry The admin purge works like the user's own deletion |
 | 2026-10-09 | #490 | privacy | What other viewers of a thread see of the owner's reading | No read-window line at all; the counts all derive from the owner's marks | Fix the root cause | Opus 5.5 | accepted by merge (PR #486, 2026-10-09) |
 | 2026-10-09 | #490 | privacy | Quote read marks | Owner-only on every node | Fix the root cause | Opus 5.5 | accepted by merge (PR #486, 2026-10-09) |
@@ -5739,61 +7791,61 @@ Choices that agents flagged in PRs and that the builder decided because a rule a
 | 2026-10-09 | #496 | privacy | Streaming labels | An allowlist (none, Voice, Reflect, Orient) | Fix the root cause | Opus 5.5 | accepted by merge (PR #486, 2026-10-09) |
 | 2026-10-09 | #496 | data safety | Finalizing a draft whose parent was deleted | 410 | The user's edit wins | Opus 5.5 | accepted by merge (PR #486, 2026-10-09) |
 | 2026-10-09 | #496 | release/ops | The clean-up script for earlier data | Dry run by default | No heavy scripts on the prod VM | Opus 5.5 | accepted by merge (PR #486, 2026-10-09) |
-| 2026-10-09 | #415 | data safety | What deleting a writing hides | A global ORM hook hides 12 per-user tables while the deletion waits; `user_data_purge_hidden` records what it hid | Peter's soft-delete model (2026-10-09) | Opus 5.5 | pending |
-| 2026-10-09 | #415 | data safety | Restoring writing | One transaction | The user's edit wins | Opus 5.5 | pending |
-| 2026-10-09 | #415 | data safety | What the purge deletes | Only what the request hid; cost rows go to the request | Cost records are kept in anonymous form (Peter, 2026-10-02) | Opus 5.5 | pending |
+| 2026-10-09 | #415 | data safety | What deleting a writing hides | A global ORM hook hides 12 per-user tables while the deletion waits; `user_data_purge_hidden` records what it hid | Peter's soft-delete model (2026-10-09) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #415 | data safety | Restoring writing | One transaction | The user's edit wins | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #415 | data safety | What the purge deletes | Only what the request hid; cost rows go to the request | Cost records are kept in anonymous form (Peter, 2026-10-02) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
 | 2026-10-09 | #415 | data safety | Writing, saves and imports during the 30 days | They survive (reclaim) | Peter's soft-delete model (2026-10-09) | Opus 5.5 | hit: accepted by Peter (2026-10-13), entry "Writing made during a deletion's 30 days survives" |
-| 2026-10-09 | #415 | reliability | Jobs in flight when a deletion is requested | Not stopped; save guards instead | Fix the root cause | Opus 5.5 | pending |
-| 2026-10-09 | #415 | product scope | The X connection, notifications and artifact views | Not hidden | candidate: findings that break no promise are left | Opus 5.5 | pending |
-| 2026-10-09 | #464 | UX | The status bar while writing is hidden | Reuses SpendCapBanner's label and RecoveryBanner's button; no ×; the page reloads after a restore | Reuse form patterns | Opus 5.5 | pending |
-| 2026-10-09 | #415 | data safety | The JSON export during the wait | Leaves out deleted entries | Peter's soft-delete model (2026-10-09) | Opus 5.5 | pending |
-| 2026-10-09 | #482 | data safety | Restoring an account | Brings hidden writing back | Peter's soft-delete model (2026-10-09) | Opus 5.5 | pending |
-| 2026-10-09 | #464 | user-facing text | All texts about deleting writing | Reframed in the user's words (list in the PR) | candidate: user-facing text says what happens | Opus 5.5 | pending |
-| 2026-10-09 | #473 | reliability | The cause of the voice Glean wait | Judged to be an inline refresh of a large Community Archive export before the render, not a batch (unconfirmed on Peter's logs) | Fix the root cause | Opus 5.5 | pending |
-| 2026-10-09 | #473 | reliability | Fixes for it | Refresh in the background; batch only for `_read_batch`; a superseded run stops; the render runs in a savepoint | Fix the root cause | Opus 5.5 | pending |
-| 2026-10-09 | #473 | UX | Rerun of a gleaning | An admin-only API; no buttons | Admin tools stay admin tools | Opus 5.5 | pending |
-| 2026-10-09 | #473 | UX | Glean on the Glean entry | Glean and the picker appear in every thread | One behaviour across clients | Opus 5.5 | pending |
-| 2026-10-09 | #473 | UX | The tooltip | `LooreTooltip`: 350 ms hover, 260 px wide, 8 px offset | Every added heuristic is named | Opus 5.5 | pending |
-| 2026-10-09 | #473 | user-facing text | A gleaning that failed | "This gleaning didn't come through." with the reason and a retry from the parent | candidate: user-facing text says what happened | Opus 5.5 | pending |
-| 2026-10-09 | #473 | user-facing text | The "Read" tag | Now "Glean" | Peter named the card (2026-10-09) | Opus 5.5 | pending |
-| 2026-10-09 | #473 | UX | `{quote_ext}` markers on cards | Hidden | candidate: say what happened in the user's words | Opus 5.5 | pending |
+| 2026-10-09 | #415 | reliability | Jobs in flight when a deletion is requested | Not stopped; save guards instead | Fix the root cause | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #415 | product scope | The X connection, notifications and artifact views | Not hidden | candidate: findings that break no promise are left | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | UX | The status bar while writing is hidden | Reuses SpendCapBanner's label and RecoveryBanner's button; no ×; the page reloads after a restore | Reuse form patterns | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #415 | data safety | The JSON export during the wait | Leaves out deleted entries | Peter's soft-delete model (2026-10-09) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #482 | data safety | Restoring an account | Brings hidden writing back | Peter's soft-delete model (2026-10-09) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #464 | user-facing text | All texts about deleting writing | Reframed in the user's words (list in the PR) | candidate: user-facing text says what happens | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | reliability | The cause of the voice Glean wait | Judged to be an inline refresh of a large Community Archive export before the render, not a batch (unconfirmed on Peter's logs) | Fix the root cause | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | reliability | Fixes for it | Refresh in the background; batch only for `_read_batch`; a superseded run stops; the render runs in a savepoint | Fix the root cause | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | UX | Rerun of a gleaning | An admin-only API; no buttons | Admin tools stay admin tools | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | UX | Glean on the Glean entry | Glean and the picker appear in every thread | One behaviour across clients | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | UX | The tooltip | `LooreTooltip`: 350 ms hover, 260 px wide, 8 px offset | Every added heuristic is named | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | user-facing text | A gleaning that failed | "This gleaning didn't come through." with the reason and a retry from the parent | candidate: user-facing text says what happened | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | user-facing text | The "Read" tag | Now "Glean" | Peter named the card (2026-10-09) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-09 | #473 | UX | `{quote_ext}` markers on cards | Hidden | candidate: say what happened in the user's words | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
 | 2026-10-13 | #504 | UX | When the error sound plays if part of the failed reply is already queued | After that audio has played; at once if nothing played; once per reply; not for a turn that is no longer current | Peter's Q1 "yes" (2026-10-13) | Opus 5.5 | accepted by merge (PR #504, 2026-10-13) |
 | 2026-10-13 | #504 | UX | Which voice failures get the error sound | Every failure that ended silently, beyond the failed audio asked about: transcription too slow, the reply can't start, the reply's text fails, the app gives up on the reply; AI usage None and a cancelled reply stay silent | Peter's Q1: "so you know it failed without looking" | Opus 5.5 | accepted by merge (PR #504, 2026-10-13) |
 | 2026-10-13 | #500 | UX | The deletion notice in the iPhone's updates sheet | Can't be marked as read: it comes back at each app start while the writing deletion waits, with "Restore my writing" and a button that closes it until the next start | Peter: "in the changelog UI" (2026-10-13); problems show | Opus 5.5 | pending |
-| 2026-10-13 | #505 | process | Where Glean by asking ships | Its own PR after #502, not in the train | One PR, one purpose | Opus 5.5 | pending |
-| 2026-10-13 | #506 | UX | The top-right Glean button when the user has no entry in the thread | Hidden, not disabled; the ⋯ entry is absent then too | Show the choices | Sonnet 5.5 | pending |
-| 2026-10-13 | #506 | UX | Which entry the top-right Glean button gleans from | The user's own newest typed entry in the thread, by `created_at`; Loore's replies, entries kept from AI, deleted entries and system prompts are skipped, as for the ⋯ entry | Peter's option A (2026-10-13) | Sonnet 5.5 | pending |
+| 2026-10-13 | #505 | process | Where Glean by asking ships | Its own PR after #502, not in the train | One PR, one purpose | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-13 | #506 | UX | The top-right Glean button when the user has no entry in the thread | Hidden, not disabled; the ⋯ entry is absent then too | Show the choices | Sonnet 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-13 | #506 | UX | Which entry the top-right Glean button gleans from | The user's own newest typed entry in the thread, by `created_at`; Loore's replies, entries kept from AI, deleted entries and system prompts are skipped, as for the ⋯ entry | Peter's option A (2026-10-13) | Sonnet 5.5 | accepted by merge (PR #502, 2026-10-15) |
 | 2026-10-13 | #506 | UX | A model picker beside the top-right Glean button | None, "same as the ⋯ entry" | Voice and the menu entry use the default (#473) | Sonnet 5.5 | corrected → entry No model picker beside the reflection thread's Glean button |
-| 2026-10-13 | #508 | data safety | The admin's "Delete account" | Works like the user's own account deletion too: hidden and signed out at once, restorable for 30 days, with an Undo for the admin | Peter: "the same as user doing themselves" (2026-10-13) | Opus 5.5 | pending |
-| 2026-10-13 | #508 | data safety | Who may undo a waiting deletion | The admin only an admin's request; the user's own request stays theirs to restore | The user's edit wins | Opus 5.5 | pending |
-| 2026-10-13 | #508 | data safety | An admin's request while another deletion waits for that user | Refused (409); the waiting request keeps its date | The user's edit wins; one request per user | Opus 5.5 | pending |
-| 2026-10-13 | #508 | data safety | The user's "Delete all my writing" while an admin's waits | Returns the admin's request with its date; the user can restore it | Peter: "the same as user doing themselves" (2026-10-13) | Opus 5.5 | pending |
-| 2026-10-13 | #508 | data safety | "Delete account" while a writing deletion waits | Takes the writing deletion over; the admin's Undo puts it back with its own requester, due on the later of its own date and the account deletion's (review fix); ids and dates kept in `user_data_purge.replaced` | The user's edit wins; an Undo undoes only what the admin did | Opus 5.5 | pending |
-| 2026-10-13 | #508 | user-facing text | The email after an admin deletes an account | The user's own deletion notice, with the last line "A Loore admin deleted this account. If you did not ask for this, sign in and restore it." | Peter: "the same as user doing themselves" (2026-10-13) | Opus 5.5 | pending |
-| 2026-10-13 | #508 | UX | The admin's Undo | Asks for a browser confirmation first | Reuse form patterns | Opus 5.5 | pending |
-| 2026-10-13 | #508 | privacy | An erasure that cannot wait | No immediate deletion in the app; a job that deletes everything when due can still be made from a flask shell | Autonomy (reversible; nothing removed that a later decision may need) | Opus 5.5 | pending |
-| 2026-10-13 | #509 | reliability | How earlier picks reach the model in a Glean thread | By author and text, with no id; the marks note names a pick by its author and the opening of its text | Peter's definition of Glean again; the model is never handed a multi-digit id to copy | Opus 5.5 | pending |
-| 2026-10-13 | #509 | UX | A `#N` in the model's verdict or quote-tweet | Never made a link, even when it is the number of a pick of this run | Problems show; fix the root cause | Opus 5.5 | pending |
-| 2026-10-13 | #509 | privacy | Stored gleanings with a wrong link | Not rewritten; the model no longer reads the number | Nobody decrypts users' content | Opus 5.5 | pending |
-| 2026-10-13 | #509 | reliability | Which turns the fix covers | Every later turn of a Glean thread, not only Glean again after a refresh: the numbering changes within a day too | Fix the root cause | Opus 5.5 | pending |
-| 2026-10-13 | #509 | reliability | How much of a tweet names an earlier pick in the marks note | 60 characters, cut at a word (`PICK_EXCERPT_CHARS`) | Every added heuristic is named | Opus 5.5 | pending |
-| 2026-10-14 | #502 | UX | Glean on the voice screen after a failed reply (web and iPhone) | Enabled at once and anchored on the failed reply; the server gleans from its parent | A failed reply is never read; Glean starts from its parent (#435 review) | Opus 5.5 | pending |
-| 2026-10-14 | #513, #514 | product scope | Two voice problems found in testing: a recording with no transcribed chunk still gets a reply (#513); after a cancel during "Thinking…", Glean stays disabled (#514) | Filed as issues, not built into train #502 | One PR, one purpose | Opus 5.5 | pending |
-| 2026-10-14 | #502 | provider | Glean threads whose last gleaning of the user's ran on Haiku 5.5, and an Anthropic user's earlier pick of another provider's model (review findings on the new default) | Left as built: such a thread keeps Haiku 5.5 for Glean again, and an earlier pick from another provider doesn't become the default | Peter: "leave the machinery for honoring the provider" (2026-10-14) | Opus 5.5 | pending |
-| 2026-10-14 | #502 | UX | How a verdict tap is sent and shown | One request per tap, carrying the intro, the tweet or both; the glyphs light after the server answers | Problems show | Opus 5.5 | pending |
-| 2026-10-14 | #502 | UX | An intro verdict and the tweet's read mark | An intro verdict alone doesn't mark the tweet read; a tweet verdict still does | candidate: only an action on the tweet marks it read | Opus 5.5 | pending |
-| 2026-10-14 | #502 | user-facing text | The verdict labels on a tweet's reference page | "Good tweet" / "Bad tweet"; other kinds of reference keep "Good quote" / "Bad quote" | Peter's naming, "the intro" and the tweet (2026-10-14) | Opus 5.5 | pending |
-| 2026-10-14 | #502 | UX | "You rated this tweet good on …" | Moved into the pick's foot, next to the verdicts | The verdicts of a pick sit together (Peter's option B, 2026-10-14) | Opus 5.5 | pending |
-| 2026-10-14 | #502 | privacy | What an intro verdict stores | `FeedPick.intro_verdict` and its time, on the pick's row (the gleaning and the tweet); no action log, so no history of changes | A verdict on the intro keeps none of the intro's text (Peter, 2026-10-14) | Opus 5.5 | pending |
-| 2026-10-14 | #502 | product scope | Several intro verdicts on one tweet in a thread's marks note | The latest one wins | The user's edit wins | Opus 5.5 | pending |
-| 2026-10-14 | #502 | UX | The hover labels of the verdict glyphs | `LooreTooltip`, as in threads. The builder cited Peter's voice-screen correction of 2026-10-14, which removed a tooltip, so the citation was wrong; the choice stands under the 2026-10-09 rule | The Glean tooltip is Loore's own (2026-10-09) | Opus 5.5 | pending |
-| 2026-10-14 | #502 | user-facing text | The verdict labels on quotes in agentic replies | Stay "Good quote" / "Bad quote": that verdict judges the quoting | candidate: a label names what is judged | Opus 5.5 | pending |
-| 2026-10-14 | #502 | data safety | An admin rerun of a gleaning and its old intro verdicts | Left as is (an admin-only action) | Admin tools stay admin tools | Opus 5.5 | pending |
-| 2026-10-14 | #502 | testing | Intro verdict counts in `recommendation_report.py` | A follow-up after the review | One PR, one purpose | Opus 5.5 | pending |
-| 2026-10-15 | #502 | UX | The "Delete all my writing" button while a deletion waits | Hidden when nothing new was written since the request (1f5ef085) | The section's existing text covers it | Opus 5.5 | pending |
-| 2026-10-15 | #502 | data safety | An admin's purge waits and the user clicks again | The job becomes the user's own request and the admin's Undo is refused (1f5ef085) | The user's edit wins; only the user restores their own request (#508) | Opus 5.5 | pending |
-| 2026-10-15 | #502 | data safety | `requested_at` of a writing deletion clicked again | Moves to the latest click, so cost rows up to it go with the job (1f5ef085) | One date for everything (Peter, 2026-10-15) | Opus 5.5 | pending |
-| 2026-10-15 | #502 | reliability | `cancel_jobs` checks | Re-checks its conditions inside the update, which also closes an older race between Restore or an admin's Undo and an account deletion's takeover (1f5ef085) | Fix the root cause | Opus 5.5 | pending |
+| 2026-10-13 | #508 | data safety | The admin's "Delete account" | Works like the user's own account deletion too: hidden and signed out at once, restorable for 30 days, with an Undo for the admin | Peter: "the same as user doing themselves" (2026-10-13) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-13 | #508 | data safety | Who may undo a waiting deletion | The admin only an admin's request; the user's own request stays theirs to restore | The user's edit wins | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-13 | #508 | data safety | An admin's request while another deletion waits for that user | Refused (409); the waiting request keeps its date | The user's edit wins; one request per user | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-13 | #508 | data safety | The user's "Delete all my writing" while an admin's waits | Returns the admin's request with its date; the user can restore it | Peter: "the same as user doing themselves" (2026-10-13) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-13 | #508 | data safety | "Delete account" while a writing deletion waits | Takes the writing deletion over; the admin's Undo puts it back with its own requester, due on the later of its own date and the account deletion's (review fix); ids and dates kept in `user_data_purge.replaced` | The user's edit wins; an Undo undoes only what the admin did | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-13 | #508 | user-facing text | The email after an admin deletes an account | The user's own deletion notice, with the last line "A Loore admin deleted this account. If you did not ask for this, sign in and restore it." | Peter: "the same as user doing themselves" (2026-10-13) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-13 | #508 | UX | The admin's Undo | Asks for a browser confirmation first | Reuse form patterns | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-13 | #508 | privacy | An erasure that cannot wait | No immediate deletion in the app; a job that deletes everything when due can still be made from a flask shell | Autonomy (reversible; nothing removed that a later decision may need) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-13 | #509 | reliability | How earlier picks reach the model in a Glean thread | By author and text, with no id; the marks note names a pick by its author and the opening of its text | Peter's definition of Glean again; the model is never handed a multi-digit id to copy | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-13 | #509 | UX | A `#N` in the model's verdict or quote-tweet | Never made a link, even when it is the number of a pick of this run | Problems show; fix the root cause | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-13 | #509 | privacy | Stored gleanings with a wrong link | Not rewritten; the model no longer reads the number | Nobody decrypts users' content | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-13 | #509 | reliability | Which turns the fix covers | Every later turn of a Glean thread, not only Glean again after a refresh: the numbering changes within a day too | Fix the root cause | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-13 | #509 | reliability | How much of a tweet names an earlier pick in the marks note | 60 characters, cut at a word (`PICK_EXCERPT_CHARS`) | Every added heuristic is named | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-14 | #502 | UX | Glean on the voice screen after a failed reply (web and iPhone) | Enabled at once and anchored on the failed reply; the server gleans from its parent | A failed reply is never read; Glean starts from its parent (#435 review) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-14 | #513, #514 | product scope | Two voice problems found in testing: a recording with no transcribed chunk still gets a reply (#513); after a cancel during "Thinking…", Glean stays disabled (#514) | Filed as issues, not built into train #502 | One PR, one purpose | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-14 | #502 | provider | Glean threads whose last gleaning of the user's ran on Haiku 5.5, and an Anthropic user's earlier pick of another provider's model (review findings on the new default) | Left as built: such a thread keeps Haiku 5.5 for Glean again, and an earlier pick from another provider doesn't become the default | Peter: "leave the machinery for honoring the provider" (2026-10-14) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-14 | #502 | UX | How a verdict tap is sent and shown | One request per tap, carrying the intro, the tweet or both; the glyphs light after the server answers | Problems show | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-14 | #502 | UX | An intro verdict and the tweet's read mark | An intro verdict alone doesn't mark the tweet read; a tweet verdict still does | candidate: only an action on the tweet marks it read | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-14 | #502 | user-facing text | The verdict labels on a tweet's reference page | "Good tweet" / "Bad tweet"; other kinds of reference keep "Good quote" / "Bad quote" | Peter's naming, "the intro" and the tweet (2026-10-14) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-14 | #502 | UX | "You rated this tweet good on …" | Moved into the pick's foot, next to the verdicts | The verdicts of a pick sit together (Peter's option B, 2026-10-14) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-14 | #502 | privacy | What an intro verdict stores | `FeedPick.intro_verdict` and its time, on the pick's row (the gleaning and the tweet); no action log, so no history of changes | A verdict on the intro keeps none of the intro's text (Peter, 2026-10-14) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-14 | #502 | product scope | Several intro verdicts on one tweet in a thread's marks note | The latest one wins | The user's edit wins | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-14 | #502 | UX | The hover labels of the verdict glyphs | `LooreTooltip`, as in threads. The builder cited Peter's voice-screen correction of 2026-10-14, which removed a tooltip, so the citation was wrong; the choice stands under the 2026-10-09 rule | The Glean tooltip is Loore's own (2026-10-09) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-14 | #502 | user-facing text | The verdict labels on quotes in agentic replies | Stay "Good quote" / "Bad quote": that verdict judges the quoting | candidate: a label names what is judged | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-14 | #502 | data safety | An admin rerun of a gleaning and its old intro verdicts | Left as is (an admin-only action) | Admin tools stay admin tools | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-14 | #502 | testing | Intro verdict counts in `recommendation_report.py` | A follow-up after the review | One PR, one purpose | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-15 | #502 | UX | The "Delete all my writing" button while a deletion waits | Hidden when nothing new was written since the request (1f5ef085) | The section's existing text covers it | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-15 | #502 | data safety | An admin's purge waits and the user clicks again | The job becomes the user's own request and the admin's Undo is refused (1f5ef085) | The user's edit wins; only the user restores their own request (#508) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-15 | #502 | data safety | `requested_at` of a writing deletion clicked again | Moves to the latest click, so cost rows up to it go with the job (1f5ef085) | One date for everything (Peter, 2026-10-15) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-15 | #502 | reliability | `cancel_jobs` checks | Re-checks its conditions inside the update, which also closes an older race between Restore or an admin's Undo and an account deletion's takeover (1f5ef085) | Fix the root cause | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
 | 2026-10-16 | #519 | reliability | Where a TTS answer with no playable audio is resent, and how often | To the same model and voice, within the existing cap of 3 attempts (`TTS_SLOW_RETRIES`), so at most 2 extra billed calls per chunk | A user's model is theirs; no fallback to `tts-1` (2026-10-13); #382's numbers change only at its weekly check (2026-10-13) | Opus 5.5 | accepted by merge (PR #519, 2026-10-16) |
 | 2026-10-16 | #519 | reliability | Which decode failures are resent | Only an empty or undecodable answer; any other decoder failure (for example, ffmpeg missing) fails at once, since every resend would fail the same way and be billed | Problems show; fix the cause | Opus 5.5 | accepted by merge (PR #519, 2026-10-16) |
 | 2026-10-16 | #519 | UX | How a failed speaker-icon audio job is announced | The #504 error sound, after the audio already queued has played, or at once if nothing played: #504's sound extended from voice mode to the speaker icon | Problems show; #504: so you know it failed without looking | Opus 5.5 | accepted by merge (PR #519, 2026-10-16) |
@@ -6257,26 +8309,42 @@ Rows of 2026-11-12 and 2026-11-13: the afternoon's payments work and the overnig
 | 2026-11-12 | #631 | testing | Checks before a first tester | The two rewritten iPhone UI tests and a short re-check of the private fixes run when Peter plans the first tester, not now | none: the coordinating builder's judgement | Fable 5.2 | pending |
 | 2026-11-12 | none (the selection of accounts to invite) | cost | A second selection run after a flawed first spec | Run with the flaws fixed (the payment factor as a mild weight, AI use counted once, exclusions judged strictly), about 12 USD more and 22.92 USD in all; the first run kept as the comparison | none: the coordinating builder's judgement while Peter was away | Fable 5.2 | pending |
 
-Rows of 2026-11-23 and 2026-11-24: choices decided without asking, or left as built and ticked by Peter on a node, in pull requests not yet merged: those of the follow-up train #787, #801, and the Circles pull request #631. The #792 and #801 rows are the coordinating builder's own decisions.
+Rows of 2026-11-23 and 2026-11-24: choices decided without asking, or left as built and ticked by Peter on a node, in pull requests not yet merged: those of the follow-up train #787, #801, and the Circles pull request #631. The #792 and #801 rows are the coordinating builder's own decisions. Since then #787 merged on 2026-11-24 and #801 with train #805 on 2026-11-25; only the #631 rows are still pending.
 
 | Date | PR | Kind | Choice | Decided | Rule | Model | Result |
 |---|---|---|---|---|---|---|---|
-| 2026-11-23 | #775 | provider | Where GPT-6.2 Astra is offered | In the short list of featured models, beside GPT-6 Astra, which #793 then retires | none: builder's judgement | Opus 5.5 | pending |
-| 2026-11-23 | #775 | provider | What GPT-6.2 Astra is used for | A chat model, not a Read or Glean model | Glean's default model, while Glean is tested | Opus 5.5 | pending |
+| 2026-11-23 | #775 | provider | Where GPT-6.2 Astra is offered | In the short list of featured models, beside GPT-6 Astra, which #793 then retires | none: builder's judgement | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-23 | #775 | provider | What GPT-6.2 Astra is used for | A chat model, not a Read or Glean model | Glean's default model, while Glean is tested | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
 | 2026-11-23 | #631 | user-facing text | The Public share step and the original recording | The Public step says nothing about the recording being playable; the Circles step does (ticked on node 202020) | Peter: for Circles, readers keep the recording and the share step says so | Opus 5.5 | pending |
 | 2026-11-23 | #631 | product scope | A reader on the free plan while payments are off | Cannot play a shared recording (ticked on node 202020) | none: builder's judgement | Opus 5.5 | pending |
-| 2026-11-24 | #793 | provider | The model a thread on a retired model continues on | The retired entry names its replacement, which is taken before the thread's and the account's own models: a thread on GPT-6 Astra moves to GPT-6.2 Astra also for an account on GPT-6 Luna | Peter: retire GPT-6 Astra and GPT-6 Sol (node 202045) | Opus 5.5 | pending |
-| 2026-11-24 | #793 | provider | GPT-6.2 Sol in the picker | Not in the short list of featured models; a chat and Read model, as GPT-6 Sol was | Peter: add GPT-6.2 Sol (node 202045) | Opus 5.5 | pending |
-| 2026-11-24 | #793 | provider | A person's own earlier Glean on GPT-6 Sol | The next Glean runs on GPT-6.2 Sol, not on the GPT-5.6 Luna default | A user's model is theirs | Opus 5.5 | pending |
-| 2026-11-24 | #793 | user-facing text | The "What's new" line of #775 "If you chose GPT-6 Astra, Loore keeps using GPT-6 Astra" | Removed | Peter: retire GPT-6 Astra (node 202045) | Opus 5.5 | pending |
-| 2026-11-24 | #792 | provider | Typed replies on the thread page and the thread's model | Fixed for the Beta like Voice: the page sends a model only when the person picked one there (ticked on node 202044) | Peter on Voice (#784): "this should be fixed in Beta" | Opus 5.5 | pending |
-| 2026-11-24 | #796 | reliability | Stripe refuses the read of an invoice (400 or 404) | Access still comes back; the payment is left to its own event | none: builder's judgement | Opus 5.5 | pending |
-| 2026-11-24 | #796 | reliability | Which invoice the hourly job reads | Only the latest, and only when Stripe says the subscription is active | none: builder's judgement | Opus 5.5 | pending |
-| 2026-11-24 | #798 | data safety | What shows that a tick was made on the current version | The text the page showed, for entries and artifacts; the todo page keeps its revision number | The user's edit wins | Opus 5.5 | pending |
-| 2026-11-24 | #798 | data safety | Ticks on proposal cards | The same rule as for entries | The user's edit wins | Opus 5.5 | pending |
-| 2026-11-24 | #798 | UX | How long the message about a newer version stays | 8 s instead of the usual 3, because it says what to do | Every added heuristic is named | Opus 5.5 | pending |
-| 2026-11-24 | #798 | user-facing text | The iPhone's message when a tick is undone | "Go back and open it again" instead of "reload the page" | none: builder's judgement | Opus 5.5 | pending |
-| 2026-11-24 | #801 | data safety | Edit and Save on a page that shows older text, and the AI's artifact write over a tick | Fixed for the Beta in one pull request after #798, without asking | Peter on the tick case: "That should be fixed for Beta" | Opus 5.5 | pending |
+| 2026-11-24 | #793 | provider | The model a thread on a retired model continues on | The retired entry names its replacement, which is taken before the thread's and the account's own models: a thread on GPT-6 Astra moves to GPT-6.2 Astra also for an account on GPT-6 Luna | Peter: retire GPT-6 Astra and GPT-6 Sol (node 202045) | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #793 | provider | GPT-6.2 Sol in the picker | Not in the short list of featured models; a chat and Read model, as GPT-6 Sol was | Peter: add GPT-6.2 Sol (node 202045) | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #793 | provider | A person's own earlier Glean on GPT-6 Sol | The next Glean runs on GPT-6.2 Sol, not on the GPT-5.6 Luna default | A user's model is theirs | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #793 | user-facing text | The "What's new" line of #775 "If you chose GPT-6 Astra, Loore keeps using GPT-6 Astra" | Removed | Peter: retire GPT-6 Astra (node 202045) | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #792 | provider | Typed replies on the thread page and the thread's model | Fixed for the Beta like Voice: the page sends a model only when the person picked one there (ticked on node 202044) | Peter on Voice (#784): "this should be fixed in Beta" | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #796 | reliability | Stripe refuses the read of an invoice (400 or 404) | Access still comes back; the payment is left to its own event | none: builder's judgement | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #796 | reliability | Which invoice the hourly job reads | Only the latest, and only when Stripe says the subscription is active | none: builder's judgement | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #798 | data safety | What shows that a tick was made on the current version | The text the page showed, for entries and artifacts; the todo page keeps its revision number | The user's edit wins | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #798 | data safety | Ticks on proposal cards | The same rule as for entries | The user's edit wins | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #798 | UX | How long the message about a newer version stays | 8 s instead of the usual 3, because it says what to do | Every added heuristic is named | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #798 | user-facing text | The iPhone's message when a tick is undone | "Go back and open it again" instead of "reload the page" | none: builder's judgement | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #801 | data safety | Edit and Save on a page that shows older text, and the AI's artifact write over a tick | Fixed for the Beta in one pull request after #798, without asking | Peter on the tick case: "That should be fixed for Beta" | Opus 5.5 | accepted by merge (PR #805, 2026-11-25) |
+
+Rows of 2026-12-10 and 2026-12-11: choices the builders of #870, #874 and #883 decided under Peter's rules or by their own judgement, in pull requests not yet merged (#870 and #874 are in train #880; #883 is a draft on that train's branch).
+
+| Date | PR | Kind | Choice | Decided | Rule | Model | Result |
+|---|---|---|---|---|---|---|---|
+| 2026-12-10 | #870 | product scope | Where adding what someone else wrote lives | The Import page's "Import References" section (Community Archive, X bookmarks, a PDF by someone else, the clipper's set-up) moves to References; Import keeps only the person's own writing; each page says what it is for and links the other | Peter's feedback while testing staging, 2026-12-10 (the builder's reading of it) | Opus 5.5 | pending |
+| 2026-12-10 | #870 | UX | "Add from other sources" on References | Collapsed under Paste a link; open when the list is empty on the first load or the address names one of its cards; after that only the person opens or closes it | none: builder's judgement | Opus 5.5 | pending |
+| 2026-12-10 | #870 | user-facing text | A changelog section for the move between Import and References | None: References (#855) and Save a link (#856) had none, and an announcement at the Beta is Peter's call | No new user-facing text without Peter | Opus 5.5 | pending |
+| 2026-12-10 | #874 | privacy | How the clipper connects with one press | The extension reads a one-time code from its own Loore tab, checked against a verifier it holds; no new extension permission | Peter: "one-click needed" (#868) | Opus 5.5 | pending |
+| 2026-12-10 | #874 | privacy | Turning External references on when connecting | One button whose words say it turns them on, with a plain account of who reads saved pages above it | Nothing leaves without your say; No AI means no AI | Opus 5.5 | pending |
+| 2026-12-10 | #874 | reliability | Connecting again | Revokes the token an earlier Connect made for the same Loore; a token created on the Import page and pasted is never revoked | none: builder's judgement | Opus 5.5 | pending |
+| 2026-12-10 | #874 | UX | The Loore tab after connecting | Stays open with "The Loore Clipper is connected"; the extension does not close it | none: builder's judgement | Opus 5.5 | pending |
+| 2026-12-11 | #883 | product scope | Which accounts the uninvited free period is offered to | Only accounts let in, or approved by hand, after the switch goes on (`UNINVITED_FREE_PERIOD_SINCE`); accounts let in earlier keep the subscribe page | none: builder's judgement | Opus 5.5 | pending |
+| 2026-12-11 | #883 | privacy | The current terms and the uninvited free period | Needed for the offer and for Start | none: builder's judgement | Opus 5.5 | pending |
+| 2026-12-11 | #883 | product scope | Accounts prepared in advance | Get no uninvited free period; their letter gives them theirs, and a declined or closed letter keeps the subscribe page | none: builder's judgement | Opus 5.5 | pending |
+| 2026-12-11 | #883 | reliability | Failed replies before the start | Only billed failures count toward the stop after repeated failures; invited people included | Peter: Loore stops after repeated failures (2026-10-06) | Opus 5.5 | pending |
 
 ## Backfilled decisions
 
@@ -6961,9 +9029,33 @@ Builder decisions listed in PRs that merged without Peter correcting them, backf
 | 2026-10-08 | #452 | cost | A Haiku 5.5 Read runs through the Batch API like other Reads | Opus 5.5 | accepted by merge (PR #451, 2026-10-08) |
 | 2026-10-08 | #452 | cost | A Haiku 5.5 Read sends no effort or thinking setting, so it runs at Haiku's default | Opus 5.5 | accepted by merge (PR #451, 2026-10-08) |
 | 2026-10-08 | #452 | cost | Sonnet 5.5's recorded cache-hit price corrected to 0.05× in the same PR | Opus 5.5 | accepted by merge (PR #451, 2026-10-08) |
+| 2026-10-08 | #424 | reliability | iPhone recording: when AVFAudio refuses a tap or a start mid-recording, the exception is caught, the restart counts as failed and is retried, then the turn holds with the "microphone stopped" alert and waits for Resume; the log keeps the exception's reason | Opus 5.5 | accepted by merge (PR #460, 2026-10-08) |
+| 2026-10-08 | #424 | UX | After a crash or kill mid-recording, the relaunch releases the dead session, so Voice offers Continue or Discard at once instead of after the server's 45 s window | Opus 5.5 | accepted by merge (PR #460, 2026-10-08) |
+| 2026-10-08 | #424 | UX | Resume while the headphones are still off continues on the phone's mic; no automatic resume when the headphones come back | Opus 5.5 | accepted by merge (PR #460, 2026-10-08) |
+| 2026-10-08 | #424 | product scope | Voice processing (echo cancellation) is left out until the recording log shows that the call mode alone is not enough, since it changes the recorded sound | Opus 5.5 | accepted by merge (PR #460, 2026-10-08) |
+| 2026-10-08 | #424 | product scope | Text mode still puts an abandoned recording's transcript into the box without asking; asking first stays a follow-up | Opus 5.5 | accepted by merge (PR #460, 2026-10-08) |
+| 2026-10-08 | #424 | reliability | Introduced values: restarts retried after 0.5, 1 and 2 s; a 2 s stall timeout and 2 stall restarts before reporting; 20 recording logs kept; a release request waits at most 5 s; a relaunch releases a session only within 40 s of its last upload (the server's 45 s window less those 5 s) and only when nothing is left to upload | Opus 5.5 | accepted by merge (PR #460, 2026-10-08) |
+| 2026-10-12 | #503 | UX | iPhone proposal card: a tap on a row selects it and shows its "+", the web's hover mapped to a tap; a second tap on the row, a tap on another row, its circle or the "+", or a change of the content clears it | Opus 5.5 | accepted by merge (PR #503, 2026-10-12) |
+| 2026-10-12 | #503 | UX | The "+" shows only on rows the owner can edit and never after an apply has started, as on the web | Opus 5.5 | accepted by merge (PR #503, 2026-10-12) |
+| 2026-10-12 | #503 | UX | VoiceOver: the hidden "+" is not exposed; each editable row's text has an "Add an item below" action instead, so the feature stays reachable | Opus 5.5 | accepted by merge (PR #503, 2026-10-12) |
+| 2026-10-12 | #503 | UX | Introduced values: the roomy sizes taken from the web's CSS (rem × 16) and a 620 pt Voice slot; where the web has no counterpart, the builder's own, flagged in the PR (line spacing from a simulator measurement, a 28 pt slot for the "+", the spacing above Apply and the sections, the 28 × 24 hit area kept) | Opus 5.5 | accepted by merge (PR #503, 2026-10-12) |
 | 2026-10-13 | #504 | reliability | iPhone: after any voice error sound, the existing upload and transcription sounds included, the audio session stays active for 0.7 s, the sound's length, before it is deactivated | Opus 5.5 | accepted by merge (PR #504, 2026-10-13) |
 | 2026-10-13 | #504 | UX | iPhone: a reply that fails while part of its audio is playing lets that audio play to the end, then plays the error sound, instead of returning to the record screen at once | Opus 5.5 | accepted by merge (PR #504, 2026-10-13) |
 | 2026-10-13 | #504 | product scope | Web: the TTS stream's `error` event stays unhandled, so the sound for a failed TTS comes with the next status check, up to 7 s later; handling it is a follow-up | Opus 5.5 | accepted by merge (PR #504, 2026-10-13) |
+| 2026-10-15 | #474 | product scope | The welcome page's "Reflect" button (#306) is unchanged: it leads to the home page, where the Reflect card is | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-15 | #501 | privacy | Failure details of a reply, a recording or a task started by a user reach their owner only; an admin who is not the owner gets what anyone else gets | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-15 | #501 | UX | Why a Read was cancelled: a key only the owner gets on the node (`llm_task_error`), shown as a small muted line under the cancelled Read whenever it is present, on the web and the iPhone | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-15 | #501 | reliability | Non-owners keep the `error` and `warnings` keys, as null and an empty list, so that no client breaks on a missing key | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-15 | #501 | privacy | A recording's transcription status takes the recording's author as its owner, as its warnings and stream already did | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-15 | #501 | privacy | A task's owner is kept in the broker's Redis from the task's start; when Redis can't be read, a task id without a record reads as unknown, so the route fails closed | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-15 | #501 | user-facing text | A failed task's text is returned only for errors written for the user; every other failure gets a fixed line ("Import failed", "The profile update failed.") | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-15 | #501 | reliability | Introduced value: the task-owner record expires after 24 h, as Celery's results do | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-15 | #510 | UX | Home cards for keyboards and screen readers: each card is one button named for what it starts ("Reflect by voice", "Glean in text"), with its line as the description; the switch is a radio group of two with one tab stop and arrow keys; focus goes to the card, then its switch, with visible focus rings | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-15 | #510 | UX | Share for a user who gleans: main's card unchanged, one card wide and centred, its content left-aligned while Reflect and Glean are centred | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-15 | #510 | UX | The Reflect and Glean cards glow and lift with main's exact values, in light mode too, shared with main's cards | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-15 | #510 | UX | Introduced values: cards 280 px wide with a 20 px gap and 28 px above the Share row; card padding 2.2, 1.6 and 1.9 rem; one column at 620 px and narrower; switch halves 34 px tall (42 px with the track) | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-15 | #512 | UX | iPhone home cards: a finger on the unchosen half of the switch turns its text primary, as the web's hover; the card has the press effect and no glow | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
+| 2026-10-15 | #512 | UX | Introduced values: switch segments 36 pt, so the switch is 44 pt tall (Apple's minimum tap target; the web's is 42 px); 4 pt from the switch's edge to the chosen half; a 0.2 s slide and 0.15 s for the halves' text colour; card padding 35.2, 25.6 and 30.4 pt from the mockup; the icons stay 13 pt | Opus 5.5 | accepted by merge (PR #502, 2026-10-15) |
 | 2026-10-16 | #517 | privacy | The profile chapter route uses exactly the profile audio route's check: the owner only, 403 for everyone else, admins included, since chapter titles are profile content | Sonnet 5.5 | accepted by merge (PR #517, 2026-10-16) |
 | 2026-10-16 | #521 | privacy | Word imports take the Markdown import's path to storage, so private imports are encrypted at rest; the conversion runs in the request and logs nothing | Sonnet 5.5 | accepted by merge (PR #521, 2026-10-16) |
 | 2026-10-16 | #521 | data safety | Re-importing a deleted Word document with "restore" imports it again in full (the deleted chain gives up its duplicate key); Markdown keeps restoring in place | Sonnet 5.5 | accepted by merge (PR #521, 2026-10-16) |
@@ -7046,6 +9138,17 @@ Builder decisions listed in PRs that merged without Peter correcting them, backf
 | 2026-10-21 | #551 | data safety | In these exports the budget resolver charges each node its stored units, as the selection does, so a window's newest entries are no longer dropped from the text while its cursor moves past them | Opus 5.5 | accepted by merge (PR #551, 2026-10-21) |
 | 2026-10-21 | #551 | product scope | The intentions backfill script gets the same input; poll drafts that read the profile, recent summary and intentions (`derived`) are unchanged | Opus 5.5 | accepted by merge (PR #551, 2026-10-21) |
 | 2026-10-21 | #551 | data safety | A `{quote:N}` the user wrote that points at a system node is kept as it renders today, so the user's writing stays whole | Opus 5.5 | accepted by merge (PR #551, 2026-10-21) |
+| 2026-11-04 | #597 | reliability | A content-policy block stops the job for that user, and nothing automatic lifts it: no expiry, no saved version or profile edit, no later call of the job that goes through | Opus 5.5 | accepted by merge (PR #597, 2026-11-04) |
+| 2026-11-04 | #597 | reliability | An import does not lift a profile block, unlike the refusal stop (#368), because the blocked writing would go out again with the new | Opus 5.5 | accepted by merge (PR #597, 2026-11-04) |
+| 2026-11-04 | #597 | UX | The admin's confirmed Build profile is the one action that resends a blocked profile request; its dialog says that the same writing is likely to be blocked again | Opus 5.5 | accepted by merge (PR #597, 2026-11-04) |
+| 2026-11-04 | #597 | reliability | Recent context and the digest get no such button: their stop lifts only from a flask shell, and the user keeps the previous summary and digest meanwhile | Opus 5.5 | accepted by merge (PR #597, 2026-11-04) |
+| 2026-11-04 | #597 | reliability | A blocked profile step is not a batch attempt, so the user is never handed to the synchronous path, which would send it again | Opus 5.5 | accepted by merge (PR #597, 2026-11-04) |
+| 2026-11-04 | #597 | provider | No other provider is tried after a block | Opus 5.5 | accepted by merge (PR #597, 2026-11-04) |
+| 2026-11-04 | #597 | privacy | The safety identifier is a keyed hash of the Loore user id with a purpose tag, never a username, an email or the raw id; rotating the secret gives everyone a new id | Opus 5.5 | accepted by merge (PR #597, 2026-11-04) |
+| 2026-11-04 | #597 | privacy | A call with no user sends `loore-system`; a batch request without a user is logged as a warning | Opus 5.5 | accepted by merge (PR #597, 2026-11-04) |
+| 2026-11-04 | #597 | privacy | Logs and Sentry carry a failed item's code, type and status only, never the provider's message or the request | Opus 5.5 | accepted by merge (PR #597, 2026-11-04) |
+| 2026-11-04 | #597 | provider | Anthropic requests are unchanged: Anthropic's own per-user field was not asked for | Opus 5.5 | accepted by merge (PR #597, 2026-11-04) |
+| 2026-11-04 | #597 | reliability | Introduced values: 32 hex characters of the hash (38 characters with the `loore-` prefix, under OpenAI's 64); three error codes count as a policy block (`bio_policy`, `invalid_prompt`, `image_content_policy_violation`) | Opus 5.5 | accepted by merge (PR #597, 2026-11-04) |
 | 2026-11-06 | #589 | product scope | The independent-version path applies where today's plan on the preferred model has two or more chunks; one-chunk builds and one-chunk chained updates run as before | Opus 5.5 | accepted by merge (PR #589, 2026-11-06) |
 | 2026-11-06 | #589 | product scope | The events paragraph is inserted in code in the window prompts only; removing it gives the generation prompt back byte for byte | Opus 5.5 | accepted by merge (PR #589, 2026-11-06) |
 | 2026-11-06 | #589 | provider | Version and merge models are chosen per pass; a provider-pair setting of another provider refuses to boot, and every request is checked before it is queued | Opus 5.5 | accepted by merge (PR #589, 2026-11-06) |
@@ -7108,6 +9211,15 @@ Builder decisions listed in PRs that merged without Peter correcting them, backf
 | 2026-11-06 | #605 | UX | The ⋮ is hidden while the edit form is open, so a delete never drops a draft; after a delete the URL is replaced, not pushed | Opus 5.5 | accepted by merge (PR #605, 2026-11-06) |
 | 2026-11-06 | #605 | privacy | No name is kept after the purge, so a link to it opens an empty artifact like any unused name; the purge also deletes the kind's view pings when no live version is left | Opus 5.5 | accepted by merge (PR #605, 2026-11-06) |
 | 2026-11-06 | #605 | reliability | A repeated DELETE answers 404 with `deleted: true`, so a second device can treat it as done; the page's view ping is not sent for a deleted kind | Opus 5.5 | accepted by merge (PR #605, 2026-11-06) |
+| 2026-11-06 | #586 | product scope | The profile update and integration prompts share one cut: an exact match on the first `## OUTPUT` or `## INPUT` heading line | Opus 5.5 | accepted by merge (PR #586, 2026-11-06) |
+| 2026-11-06 | #586 | product scope | The integration prompt gets its own `## OUTPUT` line, worded like the update template's | Opus 5.5 | accepted by merge (PR #586, 2026-11-06) |
+| 2026-11-06 | #586 | data safety | A user's own generation prompt without those headings is embedded whole; a user's own integration prompt without a `## OUTPUT` line gets the default output line appended, with their text unchanged | Opus 5.5 | accepted by merge (PR #586, 2026-11-06) |
+| 2026-11-06 | #586 | privacy | The first window's start is a query of timestamps (the user's earliest AI-readable, not deleted writing up to the first version's cutoff), not a new column: nothing is decrypted, and writing set to None does not move it | Opus 5.5 | accepted by merge (PR #586, 2026-11-06) |
+| 2026-11-06 | #586 | data safety | The merge step's label says that it merges a version the user wrote, and names the day they wrote it | Opus 5.5 | accepted by merge (PR #586, 2026-11-06) |
+| 2026-11-06 | #586 | product scope | The `cumulative=True` path stays: in the merge call the two versions get the coverage line only, and its month count runs from the first writing to the newer cutoff | Opus 5.5 | accepted by merge (PR #586, 2026-11-06) |
+| 2026-11-06 | #586 | data safety | "Newest" means the most recent writing that states a fact: a version the user wrote states the facts as of the day they wrote it, and a generated profile overrides it only where later writing shows that the fact changed | Opus 5.5 | accepted by merge (PR #586, 2026-11-06) |
+| 2026-11-06 | #586 | data safety | The edit date is the version's `created_at`, with no new column; a version re-edited in place before #414 shows the day it was first written | Opus 5.5 | accepted by merge (PR #586, 2026-11-06) |
+| 2026-11-06 | #586 | product scope | Introduced definition: the first window starts at the user's earliest AI-readable writing; when none is found, the labels say "the start" and the month count falls back to the oldest cutoff, as before | Opus 5.5 | accepted by merge (PR #586, 2026-11-06) |
 | 2026-11-11 | #622 | UX | Guards on Try again: Same as craft mode's LLM Response: hidden while an upload's transcription is unfinished or failed, while a reply is pending or done, on AI usage None, and before the first picks of a Glean thread; disabled while a request is in flight | Opus 5.5 | accepted by merge (PR #635, 2026-11-11) |
 | 2026-11-11 | #622 | UX | Craft mode's LLM Response on an upload whose transcription failed: No longer offered (review fix), so neither button sends a failed upload's placeholder to the model | Opus 5.5 | accepted by merge (PR #635, 2026-11-11) |
 | 2026-11-11 | #569 | data safety | Saves with no model step between them: One round: the later save is the user's own revision of the earlier text; editing the version a merge saved replaces that merge's round, whose changes still count as newer changes for older rounds | Opus 5.5 | accepted by merge (PR #635, 2026-11-11) |
@@ -7322,6 +9434,88 @@ Builder decisions listed in PRs that merged without Peter correcting them, backf
 | 2026-11-21 | #730 | user-facing text | The 59-minute warning keeps its time and reads "You've been recording for 59 minutes. One recording is turned into text up to two hours; for longer, continue in a new recording." (ticked on node 201992) | Fable 5.2 | accepted by merge (PR #730, 2026-11-21) |
 | 2026-11-21 | #730 | release/ops | The four-hour bound ships before the iPhone build that handles it; until then an older app's recording past four hours ends with "Part of your recording hasn't reached Loore yet (no connection?)", and the recovery banner offers the first four hours (ticked on node 201992) | Fable 5.2 | accepted by merge (PR #730, 2026-11-21) |
 | 2026-11-21 | #730 | testing | Not measured: a four-hour recording keeps about 230 MB in the web page and about 115 MB in iPhone dictation for "Save audio" (ticked on node 201992) | Fable 5.2 | accepted by merge (PR #730, 2026-11-21) |
+| 2026-11-23 | #735 | privacy | The artifact-name clean-up prints counts only and reports a database error by its type alone, so no name a user gave reaches its output | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #735 | data safety | The clean-up is a dry run by default; only `--apply` changes records | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #735 | data safety | A deleted artifact that the daily clean-up has not removed yet gives its old view records an id of its versions, so they are deleted with it; one also viewed since #729 then counts as one artifact instead of two | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #735 | privacy | Old view records of a name with no version left get a negative number per user and name, which keeps the count and drops the name | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #735 | data safety | Accounts whose content or account deletion is waiting are skipped and counted, and a later run cleans them, so a restore finds its records matched to its artifacts | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #735 | release/ops | The clean-up works in small batches: one statement per user and name, so a stop never splits a name between two ids, and a commit every 500 rows (introduced value) | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #735 | data safety | An artifact deleted, made again under the same name and deleted again before the clean-up keeps its oldest view records one daily clean-up longer (ticked on node 201999) | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #735 | data safety | A deletion request that starts in the same milliseconds as the clean-up's step for that account is not seen by that run (ticked on node 201999) | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #738 | UX | The four-hour stop message in iPhone Voice is the app's toast without its time limit, with a × to dismiss it; nothing in the turn waits for it | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #738 | UX | The two-hour and the four-hour messages stack, oldest on top; the same message is not shown twice, and sign-out clears them | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #738 | UX | At the four-hour stop iPhone Voice also posts a notification with the same words, as at 59 minutes, because Voice is used with the screen off | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #738 | UX | A four-hour stop found only at Stop gets the same message, sound and notification, and the turn is not stopped a second time | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #738 | UX | iPhone Voice says "longer than two hours" from the recorder's own audio length, so the text can stop up to about five minutes before the message appears | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #738 | UX | The two-hour message in Voice has no sound and no notification, as on the web, and shows once per recording | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #738 | UX | A lasting message is kept in memory only: if iOS ends the app in the background it goes, and the notification stays | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #739 | release/ops | Without the Community Archive key, every archive lookup gives the existing "key is missing" message before any request, also for handles that are not valid | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #739 | release/ops | The setting that chose between the retired interface and the export by an account's tweet count is removed | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #739 | UX | The pre-fill's progress estimate is the account's tweet count on X, and the admin panel's archived count goes, since the new interface gives no count | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #739 | release/ops | The settings for the archive's nightly export stay, since the export is not the retired interface and Glean still reads it | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #740 | cost | After the spam hold ends, a kept Yes or a stopped load continues at the person's next visit, not when the mark is removed, so Loore pays only as people arrive | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #740 | data safety | A Yes given while held is kept as one row in state held, which is never sent and reads nothing, so later visits do not read storage again | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #740 | data safety | A load the hold stopped continues in the same row from where it stopped; what was loaded stays and earlier parts are not read again | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #740 | data safety | A load that the person's No already cut short ends as stopped, not held; a later Yes loads the rest in a new load | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #740 | product scope | A load started by "Make ready" that the hold stopped is not continued by itself; the admin runs "Make ready" again, and the admin panel says which case applies | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #740 | reliability | Every stop of an account (deactivated, deleted, held as spam) is checked before each part of a load, not only at the start of each run | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #740 | product scope | What "held as spam" means is unchanged: with payments off nobody is held, and a load the hold stopped continues at the person's next visit | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #740 | reliability | The hold is logged as information, not as an error, like Deactivate and the person's No | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #740 | data safety | If the person's No and the spam mark land within the same minute of one running load, the load ends as held instead of stopped, and the entries loaded so far stay without their reply links until a later Yes (ticked on node 201999) | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #741 | UX | A late final merge of a starting point is followed by the existing profile watcher, progress answer and user data, as a third source after the two profile builds | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #741 | UX | Only a merge that ends after the person was let in gives the notice; one that ends within the wait gives none | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #741 | UX | No notice for an app opened only after the late merge finished, as for a usual build | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #741 | UX | A late merge that ends without a version says nothing: no failure or retry message | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #741 | UX | The server decides whether the late merge saved its version, so a version the person saved meanwhile does not read as the merge's | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #741 | product scope | The notice comes whoever started the load, the person's Yes or the admin's "Make ready" | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #741 | UX | On the iPhone the late merge gets the same "Your profile has been updated ✓" toast as a usual build | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #741 | reliability | The late merge is polled every 5 s, the sync build's existing interval | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #742 | cost | Tweets count as known when the export holds them, retweets and empty tweets included, so an account already in the export stops after one request | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #742 | data safety | Only entries from a read that covered everything older stop the read (a Community Archive pre-fill or the person's own archive upload); entries from the X API pull or with no record of their source do not, at the cost of a few extra requests | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #742 | privacy | A tweet the account holds from the X API pull that the archive also returns stays one entry with its marks, so it stays out of training | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #742 | reliability | An empty page never stops the read; a stop rests on tweets actually seen | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #742 | UX | The admin's "force the export" is kept as "export only"; an account the export does not hold fails with a message saying so | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #742 | release/ops | A pre-fill downloads the archive's newest export when the cached copy is older; with no export it reads the account through the interface, and an export that cannot be read counts as none | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #742 | cost | Timeline requests are made only for the account being filled and stop at the first page of known tweets; the export is a public file, not a paid call | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #742 | privacy | A No to the tweet seed is checked before the first request and after every page, and the tweets staged for that pre-fill are deleted at once | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #742 | privacy | Every tweet, from the export or the interface, is stored as Community Archive content: private, AI usage Chat, no X API mark; no X API call is made | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #742 | release/ops | The export is scanned for the one account with a memory cap, one thread and 1,000 rows at a time, under the export's readers' lock | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #742 | data safety | A half-finished read in #690's oldest-first order is started over, not resumed | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #742 | testing | The pre-fill's request count covers every timeline request, retries included, summed over the runs of one pre-fill | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #742 | reliability | The pre-fill's 30-minute run bound now counts from the start of the run, the export step included, so the time left for the import stays as sized | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #750 | UX | Write New Entry's typed path shows a refused automatic reply the way the thread page does, from one shared handling per app | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #750 | UX | Write New Entry's recorded path shows the server's refusal for 10 s, as the form's other branches do | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #750 | UX | A thread-length refusal on a new entry gives no toast; the entry's page shows the limit | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #750 | UX | On the iPhone, an edit that makes the thread too long switches the reply form to the limit at once; an inline reply that reaches the limit leaves the page it was written on as it was | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #750 | UX | On Write New Entry the usage limit and the subscription refusal keep their banner alone, with no toast | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #751 | UX | A Glean refused because the thread is too long shows the 8-second toast and the page goes back to the entry, as for other failed Gleans | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #751 | user-facing text | The toast uses the server's thread-length sentence, with the app's copy of it as the fallback | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #751 | UX | A chat reply refused for the thread's length still shows the limit in the reply form, with no toast | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #751 | product scope | A Glean's refusal still does not count toward the thread's length (#717); the message is the fix, not a new state | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #751 | UX | The toast shows only on the page that watches the Glean itself | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #751 | UX | The entry still offers Glean after this refusal; each press is refused again with the reason shown and nothing billed (ticked on node 201999) | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #764 | UX | A writing form counts as closed when the app releases its state, not when it leaves the screen, so a tab switch, a screen over it or scrolling does not stop its dictation | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #764 | data safety | A left recording is released only when the server has every piece; with pieces still on the phone it is offered after the usual 45 s | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #764 | data safety | The release of a left recording carries the device key, as on the web, so a recording another device continued is not released | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #764 | data safety | A continued recording still waiting for its claim sends nothing when left, as before | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #764 | UX | The Voice screen does not wait for a left recording's release before it asks for unfinished recordings; coming back within a second or so, the recording is offered on the next visit | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #765 | data safety | Unsent audio kept on the phone has no age limit, matching the existing "kept on this phone" promise (ticked on node 201999) | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #765 | data safety | A sign-out the server caused (a refused sign-in on any request, at launch, or leaving the restore question) keeps unsent audio; the person's own Logout deletes it after a question | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #765 | data safety | Logout deletes only the unsent audio of the account that logs out; on the "can't reach Loore" screen, where the account is unknown, it asks about and deletes all of it, and says so | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #765 | privacy | Upload queues left by earlier builds go to the first account that signs in; the server takes a recording's pieces only from its own account | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #765 | data safety | When the server refuses the sign-in, every upload stops at once and is held; when the same account signs in again, its recordings are read again and given-up pieces get another chance | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #765 | data safety | Continue recording numbers new pieces after every piece the phone holds and the server's; the waiting pieces go first, and uploading them before the claim was left out | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #765 | data safety | A recording the server no longer has is removed from the phone when the server says so for the signed-in account, so Logout no longer promises an upload that cannot happen | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #766 | data safety | On the iPhone, an unsaved edit older than the entry's last change is offered below the entry's current text instead of loaded | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #766 | UX | The older edit is shown in the todo editor's "Your text, not saved" box, with Use my edit, Copy and Discard | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #766 | data safety | Use my edit is offered only while the form's text is the entry's, so it never replaces new typing | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #766 | data safety | Typing next to an older edit keeps both texts on the server, and the box comes back on every open until the person uses or discards it | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #766 | data safety | At most one older edit is kept per entry, the most recent; one with the same text as the newest draft is not offered | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #766 | data safety | Discard deletes only the older edit and the trash button only the typing; Use my edit saves the older text before it deletes the older row | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #766 | data safety | A save made elsewhere (a tick on the thread page, an edit on the web) does not delete the iPhone's edit draft | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #766 | data safety | The server decides which draft is older from its own times; a change that is not to the text, such as privacy, also makes a draft count as older, so it is offered instead of loaded | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #766 | data safety | A draft marked older whose text is the entry's own is neither loaded nor offered | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
+| 2026-11-23 | #766 | product scope | The web edit form is not changed here; the same case on the web is filed as #767 | Opus 5.5 | accepted by merge (PR #745, 2026-11-23) |
 | 2026-11-24 | #794 | cost | Trials of accounts not prepared in advance: the number that starts the waiting list counts accounts let in, not trials started, so that it bounds cost (ticked on node 202020) | Fable 5.2 | accepted by merge (PR #794, 2026-11-24) |
 | 2026-11-24 | #794 | product scope | A Community Archive person whose data is loaded only on arrival counts as from outside and can reach the waiting page until the load has finished (ticked on node 202020) | Fable 5.2 | accepted by merge (PR #794, 2026-11-24) |
 | 2026-11-24 | #794 | product scope | When payments go on, people from the Alpha's waiting list who come back are let in up to the day's number and the rest keep waiting; Peter can raise the number on the day he invites them (ticked on node 202020) | Fable 5.2 | accepted by merge (PR #794, 2026-11-24) |
@@ -7331,3 +9525,206 @@ Builder decisions listed in PRs that merged without Peter correcting them, backf
 | 2026-11-24 | #794 | reliability | Introduced values: the hourly Stripe read waits 10 minutes after a paid period ends and asks about at most 200 accounts an hour (ticked on node 202050) | Fable 5.2 | accepted by merge (PR #794, 2026-11-24) |
 | 2026-11-24 | #794 | data safety | A backup restored onto another iPhone brings the unsent recordings but not the sign-in, as on production; once the person signs in, the recordings are sent (ticked on node 202050) | Opus 5.5 | accepted by merge (PR #794, 2026-11-24) |
 | 2026-11-24 | #794 | reliability | Introduced values, the limits for the Beta: 20 AI replies in progress per account, 200 public entries a day in other people's threads, 500 new clips a day, 20 Community Archive fetches a day, 24 manual X bookmark syncs and 10 X invite lookups a day, 40 open live connections, 20 billing-portal openings an hour, 5 AI drafts per poll answer; Sign in with X, deletion emails and request sizes have limits too (ticked on node 202050) | Opus 5.5 | accepted by merge (PR #794, 2026-11-24) |
+| 2026-11-24 | #779 | UX | The iPhone drops the toast where the thread page and Write New Entry take it from, as it already did for the usage limit; paths with no banner on screen (Voice, recording, dictation, Glean) keep their message | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #780 | user-facing text | The waiting page's address /alpha-thank-you, its component and file names and all identifiers stay as they are | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #781 | privacy | When a refused sign-in belongs to a deleted account, the server's 401 adds the account id, the deletion date and whether it can still be restored; only a holder of a sign-in cookie the server signed gets them, and every other 401 is unchanged | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #781 | data safety | Unsent audio of an account that can no longer come back (its deletion has started, or the account is gone) is removed from the phone at once | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #781 | data safety | The phone removes the audio at the server's deletion date itself, with no margin; after a deletion made on the phone whose answer had no date, 30 days from then | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #781 | data safety | When the phone cannot tell, the audio stays: a 401 that names a deleted account without a date, or a 401 without the new fields, keeps it as after any sign-out | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #781 | data safety | A sign-in of the deleted account on the phone counts as its restore: the date is cleared and the audio uploads | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #781 | data safety | Recordings adopted from an earlier build follow the account that took them and are removed with its audio; queues that no account has taken are left alone | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #743 | cost | A Haiku Glean's budget is Haiku's price step less the thread limit's 2 % margin, 98,000 tokens, taken from the price table rather than a second copy of the number | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #743 | UX | A thread with no room for a Haiku Glean refuses it before any call, nothing billed, with a sentence that names the model and says to pick another model or start a new thread; the thread-length sentences stay where the thread itself is too long | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #743 | provider | A Glean refused on Haiku is not moved to another model; it still runs on the model the person picked | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #743 | cost | With the thread limit turned off, a model's price step sets a Glean's size | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #743 | reliability | Counting a long thread's rest with Anthropic's free count endpoint before a Haiku Glean is left for later; until then only the 2 % margin keeps such a Glean under the step | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #775 | provider | Only the OpenAI chat default moves to GPT-6.2 Astra; the server's default model, the Anthropic chat default, the OpenAI profile models and the Read and Glean defaults stay | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #775 | cost | The price table's version goes from 9 to 10, since a new model's prices count as a change | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #775 | user-facing text | The What's new entry says the default reaches people whose picked OpenAI model is no longer offered, not people who picked none, and gives the two price differences (20 % and 60 %) rather than one figure; the model keeps OpenAI's name, GPT-6.2 Astra | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #775 | reliability | GPT-6.2 Astra's tokenizer is assumed to be o200k, as for the other GPT-6 models; it only chooses the estimate used before a person's first profile chunk is measured | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #788 | data safety | Fixed at the cause: the cascade now runs from an entry to its pins, so deleting a pin no longer deletes its entry, rather than a change in the edit route | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #788 | data safety | An edit removes only the pins of the placeholders it removed; a pin that no placeholder in the old text accounts for (a document a reply's turn read) stays | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #789 | provider | The fix is web only. On the iPhone, an account whose saved model is no longer offered still gets the picker's replacement saved when Account opens; it stays, since that is the model that runs anyway, and no issue is filed | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #790 | provider | The server decides a continued Voice turn's model and ignores the model the app sends, so iPhone builds already installed get the fix without a TestFlight build | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #790 | UX | Voice Mode on the thread page uses the thread's model also when the LLM Response picker shows another one; that picker's choice stays with LLM Response | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #790 | provider | A Voice turn in a thread whose model is no longer offered stays with that provider: on the account's model if it is of that provider, else on the provider's default | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #790 | provider | Only replies Loore made for this user in Loore set the thread's model; another member's replies and imported replies never do, and a thread on a provider the account has since left continues there | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #790 | provider | A read-only model sent with a continued Voice turn is neither refused nor used; the turn runs on the thread's model | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #790 | provider | The Glean default still takes its provider from the person's earlier replies, imported ones included; today this changes nothing, since both providers' Glean default is GPT-5.6 Luna | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #792 | UX | What the picker shows is what runs: with nothing picked, the server answers on the model the picker suggests, and a pick counts only while the picker still shows it | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #792 | provider | A model picked in the LLM Response picker also answers the next typed message on that page, as before | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #792 | release/ops | No server-side guard for iPhone builds already installed, which keep moving threads with typed replies until the next TestFlight build; the server cannot tell an unpicked account model from the same model picked | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #792 | UX | When the request for the picker's suggestion fails, the picker shows the account's model while LLM Response answers on the thread's model; it stays, since it needs that request to fail and moves nobody to another provider | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #793 | cost | No server default named GPT-6 Astra or GPT-6 Sol, so none moved; jobs that rerun a stored model (an older todo proposal, a frozen admin poll) still call the retired model, which OpenAI still serves, at its own price | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #793 | user-facing text | One What's new entry announces both retirements and GPT-6.2 Sol, under OpenAI's name for it | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #793 | cost | The price table's version goes from 10 to 11 | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #793 | data safety | A saved retired model is resolved to its replacement, never rewritten; an Account page loaded before the deploy that saves the replacement is left, since it saves the model that runs anyway | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #793 | reliability | A server setting that names a retired model with a fitting replacement starts on the replacement and writes one warning line per process, instead of refusing to start | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #793 | reliability | A server setting with an unknown model, another provider's model or a retired model without a replacement still stops the app from starting, as before; no issue filed | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #793 | UX | An iPhone app started before the deploy offers GPT-6 Astra and GPT-6 Sol until it is relaunched; the server refuses such a pick and the app shows no error, as with earlier retirements | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #793 | reliability | GPT-6.2 Sol's tokenizer is assumed to be o200k, as for the other GPT-6 models; it only affects size estimates made before a call | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #798 | release/ops | Old clients keep today's behaviour: a tick sent without the text it was made on is saved as before, on installed iPhone builds until the next TestFlight build and in web tabs until they are reloaded | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #798 | UX | Quick-add on the todo page still goes onto the newest list, since it only adds one line to Today; only ticks and the row "+" are refused on an older list | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #796 | reliability | The hourly job records a late first payment only from Stripe's own record of a paid invoice above zero, the test the payment event uses; nothing is inferred from the subscription being active | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #797 | privacy | A node counts as one's own when one wrote it or it is an AI reply one asked for, a Glean included; only the node directly above the reply counts, whoever's thread it is | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #797 | privacy | Under one's own public entry a reply set to Circles is saved as Circles too | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #797 | privacy | Craft mode's audio upload as a reply follows the same rule, so no way of replying refuses what another accepts | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-24 | #797 | UX | The reply form learns that the entry is one's own from the thread page, then from its own request; with neither, it stays locked to Public | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
+| 2026-11-25 | #801 | data safety | An edit's Save is checked against the text the form was opened on, not the entry's update time, which also changes with speech and privacy changes | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #801 | data safety | Every device's unsaved edit of an entry is kept until the person saves, discards or uses it; an autosave never deletes another draft, and the form shows the one on the current text with the newest older one below | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #801 | data safety | An AI artifact write based on a version ticked since is refused, and the AI redoes its change on the current text in the same turn; nothing is merged with the ticks mechanically | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #801 | privacy | A settings-only Save from a form opened on older text may make the entry more private but not more widely readable or more used by AI; a widening is refused like a text conflict | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #801 | UX | On the web an older unsaved edit offers Copy and Discard only, without the iPhone's "Use my edit", which would put older text over newer in one tap | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #801 | privacy | The text a draft's form was opened on is stored encrypted in a new column, cleared with the entry, and left out of the data download, which has no earlier versions of entries | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #801 | release/ops | Old clients keep today's behaviour: a Save without the text the form was opened on is stored as before, until the next TestFlight build or a reload | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #801 | reliability | Introduced values: 2 tries to lock the latest artifact version while checking an AI write; 8 s for the todo page's message | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #804 | cost | The models that get the no-cache option are those already flagged for cache diagnostics (GPT-5.6 and later), not a second flag | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #804 | reliability | A live one-shot call whose option OpenAI rejects is sent again without it and logged as an error; a Batch item rejected for it fails like any other 400 | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #804 | cost | Retries of one-shot jobs (the pre-fill merge's, a failed batch item's) pay full input, since they no longer read a first attempt's cache | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #804 | cost | The admin's batch reads keep writing the cache, like Glean | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #802 | provider | No fallback: when the account's digest model cannot be used, its digest is not built that night and it stays due | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #802 | cost | The digest's cap counts the whole request in OpenAI tokens with Loore's own counter, so a list in a denser language is cut sooner; the same list goes to Sonnet 5.5 | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #802 | product scope | The digest's item cap of 1,500 is dropped; the token cap alone bounds the request | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #802 | privacy | A digest rebuild at the cap decrypts only the lines it lists plus one | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #802 | product scope | A reference's save time is when it was saved, else when it was fetched, for rows from before save times were recorded | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #802 | product scope | References saved on the same day, as by an import, count as saved together and are ordered by their publishing date | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #802 | product scope | An undated reference keeps "?" as its date in the digest's prompt, and the prompt's header says how many earlier-saved references are left out | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #802 | cost | A change of digest model, prompt or cap rebuilds no digest; a digest is still made when a newer reference is saved | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #802 | cost | Introduced values: the digest's cap is Sol's 272,000-token price step less a 5 % margin (258,400 tokens); one token per line break, 4 tokens of message framing, 1.2 tokens a character when the counter cannot load, 500 rows per database fetch | Fable 5.2 | accepted by merge (PR #805, 2026-11-25) |
+| 2026-11-25 | #807 | privacy | Pressing Save to shares is the consent for a share block one wrote oneself; no pending proposal is needed, and the save makes a private draft | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #807 | privacy | Only a node's owner saves its share blocks: the entry's author, or the person an AI reply was written for; anyone else gets "Node not found" | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #807 | UX | The blocks saved are always the pressed node's own, from its current text; the save no longer walks up the thread to an AI proposal | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #807 | privacy | Writing, recording or importing a share block creates no share and no pending proposal; only the press saves it | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #807 | product scope | A spoken or typed confirmation still saves only the AI's pending proposal; a block one wrote is saved with the button | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #807 | data safety | After an edit, saved blocks are recognised by their text and type word, a changed type word counts as a new block, and an AI proposal's pending mark goes when no unsaved block remains | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #807 | privacy | An edit never changes a share already saved or published | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #807 | privacy | Which share blocks of a node were saved is returned to the node's owner only | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #806 | privacy | The digest still decrypts texts only up to the line that does not fit; keys are unwrapped in groups, so at most 63 keys past the cap are unwrapped while their texts stay unread | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #806 | provider | A digest submission the provider refuses or fails leaves the account due; it is never retried on another provider | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #806 | reliability | A digest run stopped by the time limit, a key-service outage or another error logs how far it got and raises, so it shows in Sentry; one account whose references do not decrypt is skipped | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #806 | reliability | The collector reads all pending batches' statuses from the providers' list endpoints, many per call, so one batch per account does not mean one status call per account | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #806 | reliability | Each account's digest is sent once a night; the 5 and 6 o'clock runs take only accounts due at 4:00 that no run reached, so a refusal's backoff and a failed batch still wait for the next night | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #806 | reliability | Only one digest sweep runs at a time, the builder's addition beyond the brief, so overlapping runs cannot send an account twice | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #806 | cost | A row is saved before each digest batch is created; on OpenAI a create whose answer was lost is found by a random token in its tag and collected, and an upload that no batch followed is deleted | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #806 | reliability | After a provider refuses for an account reason or a full queue, the run reads no further lists for that provider; those accounts wait for the next hour | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #806 | reliability | Introduced values: late runs until 6 o'clock local time; key groups of 8 to 64 rows; a one-hour sweep lock; a row left mid-create settled after one hour; 8 hex characters of token in each request id | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #806 | reliability | No change for OpenAI's limit of 2,000 batch creates an hour; when an hour's OpenAI digest accounts come near it, accounts would be sent in small groups | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-11-25 | #806 | privacy | A digest batch created at Anthropic whose answer was lost is given up without reading the results of batches Loore has not registered; the account gets its digest the next night, and the lost batch is billed once | Fable 5.2 | accepted by merge (PR #809, 2026-11-25) |
+| 2026-12-02 | #812 | release/ops | The Python locks are resolved with uv, once for every platform and only when they are refreshed; the server and the images install them with plain pip, and uv itself sits in the dev lock and is updated with the same wait | Fable 5.2 | accepted by merge (PR #812, 2026-12-02) |
+| 2026-12-02 | #812 | release/ops | Two locks: the server's, and a dev lock that adds the test tools at the same versions; the server installs only its own, so no test tool reaches it | Fable 5.2 | accepted by merge (PR #812, 2026-12-02) |
+| 2026-12-02 | #812 | release/ops | The wait before a release is taken is counted from 00:00 UTC of the day seven days back, so two refreshes on the same day write the same locks | Fable 5.2 | accepted by merge (PR #812, 2026-12-02) |
+| 2026-12-02 | #812 | reliability | A security update taken without the wait is recorded in an exceptions file, so the next monthly refresh does not move the package back to its older release | Fable 5.2 | accepted by merge (PR #812, 2026-12-02) |
+| 2026-12-02 | #812 | release/ops | A deploy installs exactly the lock and uninstalls nothing; it prints how many installed packages are not in the lock, kept as a warning, since uninstalling during a deploy could remove something installed by hand | Fable 5.2 | accepted by merge (PR #812, 2026-12-02) |
+| 2026-12-02 | #812 | release/ops | The names of installed packages that are not in the lock go only to the deploy log on the server, since the GitHub Actions log is public | Fable 5.2 | accepted by merge (PR #812, 2026-12-02) |
+| 2026-12-02 | #812 | testing | The monthly refresh installs the new locks on Linux x86_64 and arm64 and runs the lint gate and the backend tests itself before anything is pushed, so what is proposed is exactly what was tested | Fable 5.2 | accepted by merge (PR #812, 2026-12-02) |
+| 2026-12-02 | #812 | release/ops | No `--only-binary` flag: every locked package has a wheel for both platforms (checked for each), so pip builds nothing | Fable 5.2 | accepted by merge (PR #812, 2026-12-02) |
+| 2026-12-02 | #812 | testing | pytest moves to the 9.1 line to clear the first audit's finding; the cap stays below 9.2, the release that breaks the suite, and no test changes | Fable 5.2 | accepted by merge (PR #812, 2026-12-02) |
+| 2026-12-02 | #812 | release/ops | The monthly lock refresh runs on the 1st of the month, a few minutes off the full hour, when scheduled runs queue less | Fable 5.2 | accepted by merge (PR #812, 2026-12-02) |
+| 2026-12-03 | #814 | release/ops | The daily advisory check runs only on production with the admin alert address set, so local development, the tests and staging send no request, and nothing new has to be set on the server | Opus 5.5 | accepted by merge (PR #819, 2026-12-03) |
+| 2026-12-03 | #814 | release/ops | `flask dependency-check` runs the lookup whatever the switches say, since a person ran it on purpose; it sends nothing, changes no state, and can also check the dev lock | Opus 5.5 | accepted by merge (PR #819, 2026-12-03) |
+| 2026-12-03 | #814 | release/ops | pip-audit is removed from the dev lock rather than kept, since the server's check covers the dev lock by hand with the same code; CI and the dev image install 21 fewer packages | Opus 5.5 | accepted by merge (PR #819, 2026-12-03) |
+| 2026-12-03 | #814 | reliability | A finding is a package, a version and an advisory; a move to another version that the same advisory still affects counts as a change and sends an email | Opus 5.5 | accepted by merge (PR #819, 2026-12-03) |
+| 2026-12-03 | #814 | reliability | Advisory details are read only for an email that is about to go out, so a day with no change makes one request | Opus 5.5 | accepted by merge (PR #819, 2026-12-03) |
+| 2026-12-03 | #814 | release/ops | Package names stay out of logs and task results; they appear only in the admin's email and in the terminal | Opus 5.5 | accepted by merge (PR #819, 2026-12-03) |
+| 2026-12-03 | #814 | reliability | An unexpected error in the check still raises, at most one Sentry event a day; lookup, network and lock failures are logged as warnings, and a failed email as an error | Opus 5.5 | accepted by merge (PR #819, 2026-12-03) |
+| 2026-12-03 | #814 | release/ops | The refresh's run summary keeps the table of version changes for the person to paste into the pull request; it lists no advisory findings | Opus 5.5 | accepted by merge (PR #819, 2026-12-03) |
+| 2026-12-03 | #814 | reliability | Introduced values: the check runs once a day at a time no other fixed-time job uses, reminds once a week while findings remain, and emails the admin when it has not succeeded for more than 3 days, again weekly while that lasts | Opus 5.5 | accepted by merge (PR #819, 2026-12-03) |
+| 2026-12-03 | #814 | reliability | Introduced values: 10 s to connect and 30 s per read, at most 10 more pages of advisories per package version, no more record requests after the first unreadable one, and advisory summaries cut at 200 characters | Opus 5.5 | accepted by merge (PR #819, 2026-12-03) |
+| 2026-12-03 | #816 | UX | The iPhone checks for an X bookmarks connection when Disconnect X is tapped, not when the Account page opens, since the page can stay open for days; the cost is one small request before the dialog | Fable 5.2 | accepted by merge (PR #819, 2026-12-03) |
+| 2026-12-03 | #816 | UX | After Disconnect X the iPhone sets the fields the server's answer determines instead of reading the whole user again | Fable 5.2 | accepted by merge (PR #819, 2026-12-03) |
+| 2026-12-03 | #817 | provider | News and World risks gleans add no model rule: every call runs on the model a Glean in the same place would use, so Glean's model exception covers them (ticked on node 202192) | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | product scope | The state-run outlets in Sentinel's feed list (RT, RT Russia, ECNS) are left out of the news sources, since a glean recommends reading (ticked on node 202192) | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | cost | Every call of a news or World risks glean writes its own cost row as its answer arrives; the most the whole glean can cost is checked against the user's limit before scoring starts, and a first step that keeps nothing makes no second call | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | privacy | The scoring step's short reasons, which paraphrase the reader's profile and intentions, are stored encrypted, as is what Loore read of a picked article on the user's own row; the pick's metadata holds no content | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | privacy | The Sentinel sign-in token is stored encrypted, sent only to the configured site over https, and never printed, logged or returned by a route; a redirect is refused rather than followed with it | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | privacy | Every entry of a news or World risks glean counts as chat for the training licence, so external content never reaches training | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | product scope | At most 20 picks per news or World risks glean, one per story or development, with old news left out | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | reliability | An expired Sentinel sign-in is said in the Glean menu and on the Account page, and a glean with nothing to read is refused before any model call with a plain sentence | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | privacy | Both new gleans are attached under the user's own entry and refused in a thread that keeps AI out; their routes check Glean's own switch and the source's tick, and Glean on with no source ticked is not offered | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | product scope | Glean picks are not references until the user saves one, and removing a saved pick makes it a pick again | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | release/ops | Everything new is behind a switch that is off by default, except the bookmark on pick cards, which is its own commit | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | provider | News and World risks replies count as Glean replies when the next reply's model is looked up, so they never switch a thread's provider by inheritance | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | product scope | A saved tweet pick becomes the source the clipper saves a tweet as, not a new source, so the references page shows it as a Tweet | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | reliability | Introduced values for the news collector: a run every 30 minutes, one at a time, 15 s and 2 MB per source, and at most 100 articles per source per run (Hacker News 300, arXiv 200) | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | product scope | Introduced values for stored articles: descriptions cut to 600 characters and titles to 300, a description under 3 words treated as a link label, the same story within 48 hours stored once, articles kept 14 days, and a date more than an hour ahead replaced by the fetch time | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | product scope | Introduced thresholds for the added sources: Hacker News stories with at least 10 points, LessWrong and EA Forum frontpage posts with at least 30 karma; arXiv is off | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | product scope | The scoring step gives each article a score from 1 to 10 with anchors at 1, 3, 5, 8 and 10, after a reason of at most 12 words (stored cut at 120 characters); a score of 5 or more goes to the second step | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | cost | Each scoring call's output is capped at 80 tokens an article plus 200, and the calls run at the model's lowest effort, with 4,000 more tokens for models that think | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | reliability | Scoring calls run 8 at a time after the first, which runs alone; the step waits at most 120 s, and a read at most 30 s | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | product scope | The second step reads up to 6,000 characters of each article and cuts every text evenly down to 1,500 before it leaves an article out; extracted text under 400 characters counts as no article | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | reliability | Introduced limits for reading article pages: 10 s per request, every fetch of a glean ended by 75 s, 2 MB a page and 512 KB a robots.txt, 3 redirects, 8 workers with 2 per site, one attempt per article a day, and bounded extraction | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | product scope | A page dated 1 to 7 days before its feed date keeps the page's date; one dated more than 7 days earlier marks old news, which is never listed | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | cost | The news list gets the same room as a tweet Glean and is cut by 5 % of its articles per try when it does not fit; the scoring calls' shared prefix ends in an explicit cache breakpoint | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-03 | #817 | reliability | Introduced values for Sentinel: two fetches a day; 30 s a read, 60 s a request, 180 s a fetch, 5 MB and one retry; a sign-in waits at most 15 minutes and polls at most every 30 s; long summaries, links and scope lists are cut, and malformed items are not stored | Opus 5.5 | accepted by merge (PR #817, 2026-12-03) |
+| 2026-12-04 | #822 | UX | Glean's source switches on the Account page are buttons with the switch role rather than styled tick boxes, reached with Tab and toggled with Space or Enter | Sonnet 5.5 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #822 | product scope | The nav bar's Craft mode switch and the thread's Auto-generate switch stay as they are written, since swapping them for the new shared switch is not a mechanical change | Sonnet 5.5 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #822 | user-facing text | The locked last source's tooltip says "on" instead of "ticked" | Sonnet 5.5 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #822 | UX | The switch's keyboard focus ring: a 2 px accent outline, 3 px from the switch | Sonnet 5.5 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #821 | reliability | A hung ffmpeg install on CI gets three minutes per attempt and three attempts in all; a normal install takes well under one | Fable 5.2 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #824 | provider | Sending the hourly profile seeder's requests in slices changes nothing a provider receives: the same requests and text, the same provider and model for each user, no decryption added | Opus 5.5 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #823 | release/ops | Outside the Glean sources experiment the iPhone app is unchanged: every new control depends on a field the server sends only inside it | Opus 5.5 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #823 | product scope | On the iPhone, the bookmark that saves a pick to the references shows on every pick card for every Glean user, tweet picks included, as on the web | Opus 5.5 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #823 | UX | With one Glean source the iPhone keeps the old Glean button, aimed at that source; the source row on Home and the list beside Glean appear only with two or more | Opus 5.5 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #823 | UX | In a Reflect thread on the iPhone, which has no Glean group at its top, the entry's ⋯ menu lists the sources; choosing one gleans it and remembers it | Opus 5.5 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #823 | UX | Every choice of source on the iPhone is remembered for the user and shown at once on every screen; an answer that arrives after a later choice is dropped, so the last tap wins | Opus 5.5 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #823 | user-facing text | On the iPhone, the cards of a news or World risks glean's prompt are tagged "Glean: News" and "Glean: World risks", not "Read news" | Opus 5.5 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #823 | UX | The iPhone's Account page uses the app's pill switch for each source, with the source's one-line description under it, and a refused save shows the server's words | Opus 5.5 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #823 | product scope | A Glean source the iPhone app does not know is left out of its menus, since the app has no route for it | Opus 5.5 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #823 | UX | In Voice on the iPhone, a News or World risks glean with nothing new is shown, not said, as on the web; from the lock screen it also comes as a notification, "Nothing new to glean" | Opus 5.5 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #823 | UX | Saving or removing a pick with the bookmark makes the iPhone's References list reload | Opus 5.5 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #823 | UX | Introduced sizes: the Home card's source row takes most of the card's bottom padding, so the card is 13 pt taller (a rendering test allows 16), and the list of sources is at least 220 pt wide | Opus 5.5 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #823 | reliability | The counts of what is waiting in each source are asked one request at a time, a failed answer keeps the last one, and no timer runs | Opus 5.5 | accepted by merge (PR #825, 2026-12-04) |
+| 2026-12-04 | #827 | user-facing text | The noun in a gleaning's heading on the web follows the reply's Glean source, as on the iPhone ("articles" for News, "items" for World risks); a reply without a source counts as People ("tweets") | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #827 | user-facing text | The web's tags "Glean: News" and "Glean: World risks" name the source even when only one source is switched on, as on the iPhone | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #828 | product scope | The iPhone's Glean switch on the Account screen is shown to the accounts inside Glean's rollout, the web's condition | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #828 | UX | The iPhone's Glean switch is the pill switch of the source switches, with "Glean" beside it, not an Off/On select as on the web | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #828 | UX | A refused save of the iPhone's Glean switch shows a line under it, and the switch keeps the saved value; the web's save of this field says nothing | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #828 | data safety | While the Glean switch or a source switch is saving, the other waits, so that a late answer cannot undo a later change | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #828 | user-facing text | The helper text under the iPhone's Glean switch is the web's, unchanged | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #828 | UX | A Voice conversation started from the Glean card follows the Glean switch while it runs, in both directions, and the lock screen is refreshed with it | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #828 | UX | A glean already running when Glean is turned off finishes, and the Voice screen shows "Gleaning" until it is in | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #828 | UX | With Glean off, a first recording does not mark its new thread as a Glean thread, and Text mode checks Glean when the entry is sent, not when the screen opened | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #828 | UX | The review's two notes left as they are: a Voice screen opened while Glean was off gets its Glean button only when Voice is opened again, and a save whose answer is lost shows as failed until the app loads the account again, as on the web | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #829 | reliability | LessWrong, whose feed is about 2.9 MB, gets a size limit of its own of 8 MB, about three times today's size; every other feed keeps the 2 MB limit | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #829 | reliability | NPR and Indian Express, which answer the deployed server with 403 but work from other addresses, stay in the feed list and keep failing visibly in the feed report instead of being removed on a guess | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #829 | reliability | After the review: a feed item's description is cut to 200,000 characters of markup before the markup is stripped, about 30 times the 6,000 characters of text kept, so that memory stays flat whatever a feed's size limit | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #831 | cost | A billed People glean whose picks cannot be saved writes its cost row at the first failed save, not at a later collect, so that a poll cap or a rerun cannot lose it; a batch result gets exactly one row | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #831 | cost | Any error after the billed call writes the cost row, not only a database error, as in the News glean | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #831 | reliability | When the cost row's own commit fails, the original error goes on, and the log names only the error's type | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #832 | release/ops | The profile poller slices its submissions with the seeder's 15 MB limit and size measure, through one shared helper, so that one setting changes all three | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #832 | reliability | The poller's slices go out between jobs, not in the middle of one; a slice refused for a full queue now holds its users for the hourly seeder with no attempt counted, and the error shows one pass later if the condition lasts | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #832 | reliability | After the soft time limit stops a slice, the rest of the pass is held for the hourly seeder, not sent | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #832 | reliability | The seeder's slices close before the request that would pass 15 MB, so every submission stays within the limit unless one request is larger by itself | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #832 | reliability | The review's notes left as they are: a seeder pass stopped by the soft time limit can leave one built request neither sent nor held until the next hourly pass rebuilds it, and a job collected after a full-queue failure is held with no attempt counted, as a refused slice is | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #833 | UX | Introduced values: on the iPhone, 10 pt between a pick's two verdict pairs (was 18) and verdict buttons 36 pt wide (was 40), so that "The article" fits one row on a 414 pt wide phone; narrower phones may still wrap | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #836 | user-facing text | The People glean's tag reads "Glean: People", like "Glean: News" and "Glean: World risks", on the web and the iPhone (Peter had asked for "People") | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #836 | product scope | A viewer with one Glean source, everyone outside the sources experiment, still sees the plain tag "Glean" | Fable 5.2 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #838 | reliability | Built without asking, after Peter asked whether a failing news source reaches Sentry: a source that keeps failing is reported to Sentry instead of only to the logs | Sonnet 5.5 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #838 | reliability | A failing news source is reported as a warning, not as an error: one source down does not break Loore | Sonnet 5.5 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #838 | release/ops | Only the scheduled news job sends these reports; a news fetch run by hand never does | Sonnet 5.5 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #838 | reliability | Introduced value: a news source is reported after 24 hours without a successful fetch; one that never worked counts from its first failure | Sonnet 5.5 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #838 | reliability | Introduced value: at most one report a day for each failing news source | Sonnet 5.5 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #840 | UX | On the web Account page, "Start from your tweets" keeps its dropdown: it has a "Not answered yet" state, and no answer is not a no | Sonnet 5.5 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #840 | UX | Introduced values: every on/off row and Glean source on the web Account page is 12 rem wide (18 rem first, narrowed after the review so that a 320 px phone does not scroll sideways), sources not indented, so that all switches stand in one column | Sonnet 5.5 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #842 | UX | On the iPhone, a refused save of External references, Public sharing or Craft mode shows a line under its switch, as the Glean switch does; the old selects failed without a word | Opus 5.5 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #842 | UX | On the iPhone, "Start from your tweets" keeps its Yes / No select, since no answer is not a no | Opus 5.5 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #842 | UX | Craft mode turned on from the iPhone's Account screen still asks nothing, as the select did; the More menu keeps its "Turn on craft mode?" dialog | Opus 5.5 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #842 | UX | Introduced value: a 14 pt inset to the right of every switch outside the Glean panel, the panel's and the selects' inner padding, so that the panel's border lines up with the other input boxes and all switches stand in one column | Opus 5.5 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-04 | #842 | data safety | The review's note left as it is: the three new switches do not wait for each other, so an answer arriving out of order can show one setting as undone while the server has it, as with the old selects | Opus 5.5 | accepted by merge (PR #835, 2026-12-04) |
+| 2026-12-08 | #847 | privacy | "Draft it" for an invited person's first message runs only for an account nobody has used, and without the profile's shadow map, because the founder reads its result | Opus 5.5 | accepted by merge (PR #847, 2026-12-08) |
+| 2026-12-08 | #847 | privacy | A question the founder types goes into the reflection's prompt with its braces made plain, so that no founder text acts as a placeholder in a person's prompt | Opus 5.5 | accepted by merge (PR #847, 2026-12-08) |
+| 2026-12-08 | #847 | UX | Introduced value: an invited person's first message is at most 4,000 characters | Opus 5.5 | accepted by merge (PR #847, 2026-12-08) |
+| 2026-12-08 | #847 | reliability | Introduced value: a first message's audio with no change for 15 minutes counts as stalled and is asked for again | Opus 5.5 | accepted by merge (PR #847, 2026-12-08) |
+| 2026-12-08 | #847 | reliability | Introduced value: the letter screen's intentions run waits at most 48 hours for its batches | Opus 5.5 | accepted by merge (PR #847, 2026-12-08) |
+| 2026-12-08 | #847 | reliability | Introduced value: the founder's page waits at most 30 minutes for "Draft it" | Opus 5.5 | accepted by merge (PR #847, 2026-12-08) |
+| 2026-12-08 | #847 | reliability | Introduced value: one invitation's reading record keeps at most 2,000 events | Opus 5.5 | accepted by merge (PR #847, 2026-12-08) |
+| 2026-12-08 | #847 | UX | Speech says "Lore" for "Loore" in every speech request, live for everyone at the deploy, not behind the letters' flag; stored text and audio made earlier are unchanged | Fable 5.2 | accepted by merge (PR #847, 2026-12-08) |
+| 2026-12-08 | #847 | UX | Admin's "Email me about new signups" is Loore's switch, live at the deploy, still on by default | Fable 5.2 | accepted by merge (PR #847, 2026-12-08) |
+| 2026-12-08 | #847 | product scope | The whole letter is stored on each invitation, its opening included, and the founder can edit every part until the invitation is accepted | Opus 5.5 | accepted by merge (PR #847, 2026-12-08) |
+| 2026-12-08 | #847 | privacy | The letter screen drafts a letter only from public material, the profile prepared from public tweets and the tweets themselves, never from an account's own writing | Opus 5.5 | accepted by merge (PR #847, 2026-12-08) |
+| 2026-12-08 | #847 | cost | The letter screen drafts the letter through the Batch API | Opus 5.5 | accepted by merge (PR #847, 2026-12-08) |
+| 2026-12-08 | #847 | process | The letter pipeline was started at once, by a builder agent and a research agent, without asking first; the defaults were stated to Peter | Opus 5.5 | accepted by merge (PR #847, 2026-12-08) |
+| 2026-12-08 | #847 | user-facing text | The letter prompt ends with the founder's two closing sentences in an order the builder chose, signs the letter with the name he uses on X, and starts the personal part by addressing the person by their X handle | Opus 5.5 | accepted by merge (PR #847, 2026-12-08) |
+| 2026-12-08 | #853 | UX | A sign-in link asks before switching accounts only when another account is signed in; a signed-out browser, or the same account, signs in at once as before | Fable 5.2 | accepted by merge (PR #853, 2026-12-08) |
+| 2026-12-08 | #853 | reliability | Introduced values: request limits per address for public pages, the sign-in routes and the rest of the site, chosen so that a normal person is not blocked; a group opening the app at the same moment on one network could meet one, and a reload works | Fable 5.2 | accepted by merge (PR #853, 2026-12-08) |
+| 2026-12-08 | #853 | release/ops | Browsers keep the link-preview pictures of public pages for 5 minutes instead of an hour, and the server drops a picture with its page, so that a picture never outlasts a change to its page | Fable 5.2 | accepted by merge (PR #853, 2026-12-08) |
