@@ -85,7 +85,9 @@ def import_twitter_archive_impl(update_state, user_id, token, options,
 def _import_from_stash(update_state, user_id, token, options, lock):
     from backend.extensions import db
     from backend.routes.import_data import (
-        PROVENANCE_ARCHIVE_UPLOAD, _queued_privacy, create_twitter_nodes)
+        PROVENANCE_ARCHIVE_UPLOAD, PROVENANCE_IMPORT_CA,
+        _ARCHIVE_EXPIRED_MESSAGE, _queued_privacy, create_twitter_nodes)
+    from backend.utils import own_tweets
     from backend.utils import twitter_archive as ta
     from backend.utils.task_owner import UserFacingTaskError
 
@@ -94,7 +96,15 @@ def _import_from_stash(update_state, user_id, token, options, lock):
     if path is None or not path.exists():
         # Written for the user: /import/status returns it as it is.
         raise UserFacingTaskError(
-            "Import data expired — please upload the archive again.")
+            own_tweets.EXPIRED_MESSAGE
+            if options.get("source") == own_tweets.STASH_SOURCE
+            else _ARCHIVE_EXPIRED_MESSAGE)
+    # How the tweets reached Loore, from the stash the server wrote: the
+    # person's own upload, or their own tweets fetched from the Community
+    # Archive (A.184).
+    provenance = (PROVENANCE_IMPORT_CA
+                  if ta.stash_source(path) == own_tweets.STASH_SOURCE
+                  else PROVENANCE_ARCHIVE_UPLOAD)
 
     total = ta.stash_count(path)
     from backend.tasks.profile_batch import mark_import_activity
@@ -120,7 +130,7 @@ def _import_from_stash(update_state, user_id, token, options, lock):
             privacy_level=privacy_level,
             ai_usage=options.get("ai_usage", "none"),
             on_deleted=options.get("on_deleted"),
-            provenance=PROVENANCE_ARCHIVE_UPLOAD,
+            provenance=provenance,
             batch_size=BATCH_SIZE,
             on_progress=progress,
         )
@@ -134,6 +144,53 @@ def _import_from_stash(update_state, user_id, token, options, lock):
     result["user_id"] = user_id
     if private_note:
         result["private_note"] = private_note
+    return result
+
+
+@celery.task(bind=True,
+             name="backend.tasks.imports.analyze_own_community_archive")
+def analyze_own_community_archive(self, user_id):
+    """The Import page's "Your tweets from the Community Archive": read the
+    account's own tweets from the archive into a stash for the confirm
+    dialog (utils/own_tweets.analyze). A network read, not a heavy job:
+    the import that follows takes the heavy slot."""
+    return analyze_own_community_archive_impl(
+        lambda **meta: self.update_state(**meta), user_id,
+        task_id=self.request.id)
+
+
+def analyze_own_community_archive_impl(update_state, user_id, task_id=None):
+    """The task's work, with ``update_state`` passed in so it runs without
+    a worker. The account's fetch lock (own_tweets.LOCK_KEY) is held from
+    the start, refreshed from a thread and freed however it ends. Progress
+    meta carries ``user_id`` (the status route answers its owner only)
+    and ``done``, the tweets read so far."""
+    from backend.routes.external import CA_FETCH_BEAT_SECONDS
+    from backend.utils import own_tweets, run_locks
+    from backend.utils.task_owner import UserFacingTaskError
+    with flask_app.app_context():
+        lock = own_tweets.held_lock(user_id, task_id or "")
+        try:
+            try:
+                lock.beat()
+            except run_locks.RunLockLost:
+                logger.warning("Own Community Archive fetch key was taken "
+                               "by another fetch")
+
+            def progress(read):
+                update_state(state="PROGRESS", meta={
+                    "user_id": user_id, "done": read, "total": None})
+
+            progress(0)
+            with run_locks.heartbeat(lock, CA_FETCH_BEAT_SECONDS):
+                try:
+                    result = own_tweets.analyze(user_id, on_page=progress)
+                except own_tweets.OwnTweetsError as e:
+                    # Written for the person: /import/status returns it.
+                    raise UserFacingTaskError(str(e)) from e
+        finally:
+            lock.release()
+    result["user_id"] = user_id
     return result
 
 

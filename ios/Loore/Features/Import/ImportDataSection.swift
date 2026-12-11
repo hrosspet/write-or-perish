@@ -25,7 +25,9 @@ struct ImportDataSection: View {
     var body: some View {
         Group {
             if let model {
-                ImportOptions(model: model, close: close)
+                // The Import page only, not the Welcome sheet (web: `inline`).
+                ImportOptions(model: model, close: close, ownTweets: OwnTweetsText.offer(
+                    handle: app.user?.ownTweetsHandle, signedIn: app.user != nil, compact: compact))
             } else {
                 Color.clear.frame(height: 1)
             }
@@ -48,9 +50,22 @@ extension ImportKind {
 private struct ImportOptions: View {
     @Bindable var model: ImportModel
     var close: (() -> Void)?
+    /// Above the file importers (A.184): the card for the X account Loore knows
+    /// is the person's, or the line pointing to Connect X.
+    var ownTweets: OwnTweetsText.Offer = .nothing
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9.6) {
+            switch ownTweets {
+            case .card(let handle):
+                OwnTweetsCard(model: model, handle: handle)
+                    .padding(.bottom, 9.6)
+            case .hint:
+                OwnTweetsHint()
+                    .padding(.bottom, 9.6)
+            case .nothing:
+                EmptyView()
+            }
             if let error = model.error {
                 Text(error)
                     .font(LooreFont.sans(13.6, .light))
@@ -77,11 +92,12 @@ private struct ImportOptions: View {
                     Button("Debug: import \((path as NSString).lastPathComponent)") {
                         Task { await model.picked(URL(fileURLWithPath: path), kind: kind) }
                     }
+                    .disabled(!model.fileImportersEnabled)
                     .font(LooreFont.meta)
                     .accessibilityIdentifier("import.debugFile")
                 }
                 #endif
-                ForEach(ImportKind.allCases) { kind in
+                ForEach(ImportKind.fileKinds) { kind in
                     Button { model.openPicker(kind) } label: {
                         Text(kind.buttonTitle)
                             .font(LooreFont.sans(14.7, .light))
@@ -93,6 +109,9 @@ private struct ImportOptions: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    // Not while "Fetch my tweets" runs (web parity, A.184).
+                    .disabled(!model.fileImportersEnabled)
+                    .opacity(model.fileImportersEnabled ? 1 : 0.6)
                     .accessibilityIdentifier("import.\(kind.rawValue)")
                 }
             }
@@ -150,8 +169,8 @@ private struct ConfirmImportDialog: View {
         LooreDialogCard {
             ImportDialogTitle(text: title)
             summary
-            if analysis.kind == .markdown || analysis.kind == .twitter {
-                if analysis.kind == .twitter {
+            if analysis.kind == .markdown || analysis.kind.isTweets {
+                if analysis.kind.isTweets {
                     Button { model.includeReplies.toggle() } label: {
                         HStack(spacing: 8) {
                             Image(systemName: model.includeReplies ? "checkmark.square" : "square")
@@ -167,10 +186,10 @@ private struct ConfirmImportDialog: View {
                     .accessibilityValue(model.includeReplies ? "Checked" : "Not checked")
                 }
                 radioGroup("Import Type", selection: $model.importType, options: [
-                    ("separate_nodes", analysis.kind == .twitter
+                    ("separate_nodes", analysis.kind.isTweets
                         ? "Import as separate top-level nodes (one node per tweet)"
                         : "Import as separate top-level nodes (one thread per file)"),
-                    ("single_thread", analysis.kind == .twitter
+                    ("single_thread", analysis.kind.isTweets
                         ? "Import as a single thread (all tweets connected sequentially)"
                         : "Import as a single thread (all files connected sequentially)"),
                 ])
@@ -223,14 +242,14 @@ private struct ConfirmImportDialog: View {
         case .markdown: return "Confirm Import"
         case .claude: return "Confirm Claude Import"
         case .chatgpt: return "Confirm ChatGPT Import"
-        case .twitter: return "Confirm Twitter Import"
+        case .twitter, .communityArchive: return "Confirm Twitter Import"
         }
     }
 
     private var progressLabel: String {
         guard let progress = model.progress, progress.total > 0 else { return "Importing…" }
         switch analysis.kind {
-        case .twitter:
+        case .twitter, .communityArchive:
             return "Importing… \(progress.done) / \(progress.total)"
         case .claude, .chatgpt:
             return "Importing… \(jsLocaleNumber(progress.done)) of \(jsLocaleNumber(progress.total)) messages"
@@ -261,9 +280,32 @@ private struct ConfirmImportDialog: View {
                 line(Text("Estimated tokens: ") + bold(analysis.totalTokens))
                 line(Text("Each conversation will be imported as a separate thread."))
                 ForEach(analysis.notices, id: \.self) { line(Text($0)) }
-            case .twitter:
-                line(Text("Found ") + bold(analysis.totalTweets)
-                     + Text(" tweets (\(analysis.originalCount) original, \(analysis.replyCount) replies)"))
+            case .twitter, .communityArchive:
+                if analysis.kind == .communityArchive {
+                    // Own tweets from the Community Archive (A.184): whose and how
+                    // far the read went, how many are new, what happens to those
+                    // already in Loore, and what the read did not cover.
+                    line(Text(analysis.readLine))
+                        .accessibilityIdentifier("import.ownTweetsRead")
+                    line(Text(analysis.newLine(includeReplies: model.includeReplies)))
+                        .accessibilityIdentifier("import.ownTweetsNew")
+                    if let inLoore = analysis.inLooreLine(includeReplies: model.includeReplies) {
+                        line(Text(inLoore)).accessibilityIdentifier("import.ownTweetsInLoore")
+                    }
+                    if let withheld = analysis.withheldLine {
+                        line(Text(withheld)).accessibilityIdentifier("import.ownTweetsWithheld")
+                    }
+                    if let replies = analysis.repliesLine(includeReplies: model.includeReplies) {
+                        line(Text(replies)).accessibilityIdentifier("import.ownTweetsReplies")
+                    }
+                    if analysis.capped {
+                        line(Text(analysis.capLine))
+                            .accessibilityIdentifier("import.ownTweetsCapped")
+                    }
+                } else {
+                    line(Text("Found ") + bold(analysis.totalTweets)
+                         + Text(" tweets (\(analysis.originalCount) original, \(analysis.replyCount) replies)"))
+                }
                 if analysis.skippedRetweets > 0 {
                     line(Text("Skipped \(analysis.skippedRetweets) retweets"))
                 }

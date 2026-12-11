@@ -1677,3 +1677,33 @@ web's "Import Markdown, Word (.docx) or PDF" (it took only a .zip of Markdown on
   `zip_file`, a .doc, a PDF without `whose_writing`). `ImportDocumentsRenderingTests` draws the Import page, the
   confirm dialog for a PDF and the .doc refusal, light and dark, into `TEST_RUNNER_LOORE_SNAPSHOT_DIR`.
   `ImportDataSection(model:)`: a test can draw a given model.
+
+## Your own tweets from the Community Archive (Peter, 2026-12-11, A.184)
+
+The web's feature, mirrored ("we want the phone apps to mirror the web apps").
+
+- Import: above the four file importers, the card "Your tweets from the Community Archive" (`OwnTweetsCard.swift`) when
+  `user.own_tweets_handle` is set (new `CurrentUser.ownTweetsHandle`), on the Import screen only (not the Welcome sheet,
+  as the web shows it only inline). Its two paragraphs and the button are the web's words (`OwnTweetsText`); the
+  References link opens References at "Add from other sources".
+- **Fetch my tweets** (`ImportModel.fetchOwnTweets`): `POST /api/import/community-archive/analyze` with no body, then
+  `GET /api/import/status/<task>` every 1.5 s ("Reading your tweets… N" on the button); the result opens the X
+  archive's confirm dialog as a new `ImportKind.communityArchive` (not among the file pickers: `ImportKind.fileKinds`),
+  with "Found N tweets of @h in the Community Archive (…)", "k of them are not in Loore yet." (follows Include replies)
+  or "All of them are already in Loore.", and the cap line past 10,000. A failure shows the server's sentence under
+  the button. Confirm posts the Twitter body to `/api/import/community-archive/confirm`; polling, 409 and "Import
+  Finished" are the Twitter import's. Nothing new had to be built for the kind of import: the Twitter import already ran
+  as analyze → confirm → task polling.
+- References: the Community Archive card's sentence now ends "use the Import page."; typing the person's own handle
+  (no "@", any case) opens the question "These are your own tweets" with **Save as references**, **Import as
+  entries** (opens Import) and **Cancel**, before anything is saved.
+- Tests: `OwnTweetsImportTests.swift` (the user field, the file kinds, the words against the web's, the handle
+  comparison, the dialog lines, the fetch with no body and its dialog, a failed and a refused fetch, the confirm's
+  route and body). Not run on a device.
+- Without a known X account (Peter, 2026-12-11: "yes pls"): `OwnTweetsHint` in the card's place, the same title and
+  "Loore can bring in your tweets as entries once it knows your X account: connect X on your Account page.", whose
+  link opens Account at its X row (`OwnTweetsText.offer` decides card, line or nothing).
+- After the review of #890: the dialog's lines for how far the read went, tweets already in Loore, a no to "Start
+  from your tweets" and older replies (`ImportAnalysis.readLine`, `inLooreLine`, `withheldLine`, `repliesLine`, the
+  web's words); the file importers are disabled while the fetch runs (`fileImportersEnabled`, `openPicker` refuses)
+  and a finished fetch never replaces an open dialog.

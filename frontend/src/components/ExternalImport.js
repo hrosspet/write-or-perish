@@ -2,7 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import api from '../api';
 import { useUser } from '../contexts/UserContext';
 import NewTokenDialog from './NewTokenDialog';
-import { Link, useLocation } from 'react-router-dom';
+import OwnTweetsChoiceDialog from './OwnTweetsChoiceDialog';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+
+// A handle as typed or stored, for comparing: no "@", no case.
+const sameHandle = (a, b) => !!a && !!b
+  && a.trim().replace(/^@/, '').toLowerCase() === b.trim().replace(/^@/, '').toLowerCase();
 
 /**
  * "Add from other sources" on the References page (#155 / Download
@@ -86,8 +91,12 @@ const totalOf = (counts) => Object.values(counts || {})
 export default function ExternalImport({ onItemsChanged }) {
   const { user } = useUser();
   const location = useLocation();
+  const navigate = useNavigate();
   const [caUsername, setCaUsername] = useState('');
   const [caStatus, setCaStatus] = useState(null);
+  // The person's own X handle typed into the Community Archive card
+  // (A.184): ask whether references or entries before saving anything.
+  const [ownChoiceOpen, setOwnChoiceOpen] = useState(false);
   const [xStatus, setXStatus] = useState(null);
   const [xSyncMsg, setXSyncMsg] = useState(null);
   const [syncing, setSyncing] = useState(false);
@@ -211,7 +220,28 @@ export default function ExternalImport({ onItemsChanged }) {
     }, 5000);
   };
 
-  const fetchCA = async () => {
+  // "Fetch tweets": the person's own X account (user.own_tweets_handle,
+  // the one Loore knows is theirs) gets the choice first; any other
+  // handle is saved as references at once, as before.
+  const fetchCA = () => {
+    if (!caUsername.trim()) return;
+    if (sameHandle(caUsername, user && user.own_tweets_handle)) {
+      setOwnChoiceOpen(true);
+      return;
+    }
+    saveCA();
+  };
+
+  const chooseOwnTweets = (choice) => {
+    setOwnChoiceOpen(false);
+    if (choice === 'entries') {
+      navigate('/import#own-tweets');
+      return;
+    }
+    saveCA();
+  };
+
+  const saveCA = async () => {
     if (!caUsername.trim()) return;
     setBusy(true);
     setCaStatus(null);
@@ -310,7 +340,7 @@ export default function ExternalImport({ onItemsChanged }) {
           Save someone's tweets from the open Community Archive, which holds
           the tweets of every account that donated its archive. They are
           saved as references. To bring in your own tweets as your writing,
-          use Import Tweets on the{' '}
+          use the{' '}
           <Link to="/import" style={{ color: 'var(--accent)' }}>Import page</Link>.
         </p>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -481,6 +511,12 @@ export default function ExternalImport({ onItemsChanged }) {
       <NewTokenDialog
         token={newToken ? newToken.token : null}
         onClose={() => setNewToken(null)}
+      />
+      <OwnTweetsChoiceDialog
+        open={ownChoiceOpen}
+        handle={user && user.own_tweets_handle}
+        onChoose={chooseOwnTweets}
+        onClose={() => setOwnChoiceOpen(false)}
       />
     </div>
   );

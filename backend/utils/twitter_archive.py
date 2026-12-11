@@ -344,6 +344,41 @@ def stash_write(user_id, rows):
     return token
 
 
+# Where a stash's tweets came from, when not the person's own archive
+# upload: a file next to it holding one word. Written by the server only
+# (a client names a stash by its token and can never write one), so the
+# import reads the entries' provenance from it, never from a request.
+_SOURCE_SUFFIX = ".source"
+_SOURCE_RE = re.compile(r"^[a-z_]{1,32}$")
+
+
+def stash_rows(user_id, rows, source=None):
+    """Write *rows* (compact rows, already in import order) as a new stash
+    and, with *source*, the file that names where they came from. Returns
+    (token, path)."""
+    if source is not None and not _SOURCE_RE.match(source):
+        raise ValueError(f"Bad stash source {source!r}")
+    token, path = stash_new(user_id)
+    # The source first: a stash never exists without it, even for a moment.
+    if source is not None:
+        pathlib.Path(str(path) + _SOURCE_SUFFIX).write_text(source)
+    with open(path, "w", encoding="utf-8") as f:
+        for row in rows:
+            f.write(json.dumps(row, ensure_ascii=False))
+            f.write("\n")
+    return token, path
+
+
+def stash_source(path):
+    """The source a stash was written with (stash_rows), or None for the
+    person's own archive upload (analyze_archive_to_stash writes none)."""
+    try:
+        text = pathlib.Path(str(path) + _SOURCE_SUFFIX).read_text().strip()
+    except OSError:
+        return None
+    return text if _SOURCE_RE.match(text) else None
+
+
 def stash_iter(path):
     """Yield rows from a stash file, one at a time."""
     with open(path, encoding="utf-8") as f:
@@ -359,10 +394,12 @@ def stash_count(path):
 
 
 def stash_delete(path):
-    try:
-        os.remove(path)
-    except FileNotFoundError:
-        pass
+    """Remove a stash file and the file naming its source, if any."""
+    for name in (path, str(path) + _SOURCE_SUFFIX):
+        try:
+            os.remove(name)
+        except FileNotFoundError:
+            pass
 
 
 # ---- one import per account ------------------------------------------------
@@ -452,7 +489,8 @@ def sweep_expired(now=None):
     for user_dir in STASH_ROOT.iterdir():
         if not user_dir.is_dir():
             continue
-        for pattern in ("*.jsonl", "*.jsonl.unsorted"):
+        for pattern in ("*.jsonl", "*.jsonl.unsorted",
+                        "*.jsonl" + _SOURCE_SUFFIX):
             for f in user_dir.glob(pattern):
                 try:
                     if now - f.stat().st_mtime > STASH_TTL_SECONDS:

@@ -543,7 +543,8 @@ PREFILL_REFUSAL_CODES = ("ai_opt_out", "prefill_declined")
 
 # Node.provenance of the tweets a pre-fill brought in: Loore fetched them
 # from the Community Archive or the X API (routes/import_data). A user's
-# own archive upload is not one of them.
+# own archive upload is not one of them, and neither is their own import
+# from the Community Archive (import_ca, A.184): both are the person's.
 PREFILL_PROVENANCES = ("prefill_ca", "prefill_x")
 
 

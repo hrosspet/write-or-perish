@@ -13,7 +13,7 @@ jest.mock('../contexts/ToastContext', () => ({ useToast: () => ({ addToast: jest
 
 import React from 'react';
 import { render, screen, within, fireEvent, waitFor, act } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import api from '../api';
 import ExternalImport from './ExternalImport';
 
@@ -49,7 +49,7 @@ test('the Community Archive saves someone\'s tweets as references; own tweets go
   expect(ca).toHaveTextContent(
     "Save someone's tweets from the open Community Archive, which holds the tweets of every account "
     + 'that donated its archive. They are saved as references. To bring in your own tweets as your '
-    + 'writing, use Import Tweets on the Import page.',
+    + 'writing, use the Import page.',
   );
   expect(within(ca).getByRole('link', { name: 'Import page' })).toHaveAttribute('href', '/import');
   expect(await screen.findByRole('button', { name: 'Connect X' })).toBeInTheDocument();
@@ -150,4 +150,98 @@ test('tweets from a Community Archive fetch reach the list as they arrive', asyn
   await act(async () => { jest.advanceTimersByTime(5000); });
   await waitFor(() => expect(onItemsChanged).toHaveBeenCalledTimes(1));
   jest.useRealTimers();
+});
+
+// ── The person's own handle (A.184; Peter, 2026-12-11: "we need to
+// explain the choice") ─────────────────────────────────────────────────
+// Typing the X handle Loore knows is the person's asks first: as
+// references they are searched and quoted and stay out of the profile; as
+// entries, on the Import page, they also shape the profile and intentions.
+
+function Where() {
+  const loc = useLocation();
+  return <div data-testid="where">{`${loc.pathname}${loc.hash}`}</div>;
+}
+
+function renderWithImport() {
+  return render(
+    <MemoryRouter initialEntries={['/references']}>
+      <Routes>
+        <Route path="/references" element={<ExternalImport />} />
+        <Route path="/import" element={<Where />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+const typeAndFetch = (handle) => {
+  fireEvent.change(screen.getByPlaceholderText('@username'), { target: { value: handle } });
+  fireEvent.click(screen.getByRole('button', { name: 'Fetch tweets' }));
+};
+
+test('the own handle asks before saving, in plain words', async () => {
+  mockUser = { id: 1, own_tweets_handle: 'Alice_X' };
+  renderSources();
+  typeAndFetch(' @alice_x ');
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByRole('heading', { name: 'These are your own tweets' })).toBeInTheDocument();
+  expect(dialog).toHaveTextContent(
+    'As references, Loore can search and quote them, and they stay out of your profile. '
+    + 'As entries, on the Import page, they also shape your profile and intentions.');
+  expect(within(dialog).getByRole('button', { name: /^Save as references/ }))
+    .toHaveTextContent('Loore saves them on this page.');
+  expect(within(dialog).getByRole('button', { name: /^Import as entries/ }))
+    .toHaveTextContent('Opens the Import page, where you confirm the import.');
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test('"Save as references" saves them as before', async () => {
+  mockUser = { id: 1, own_tweets_handle: 'alice_x' };
+  api.post.mockResolvedValue({ data: { task_id: 't', status: 'pending' } });
+  renderSources();
+  typeAndFetch('@alice_x');
+  fireEvent.click(within(await screen.findByRole('dialog'))
+    .getByRole('button', { name: /^Save as references/ }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(
+    '/external/community-archive/fetch', { username: '@alice_x' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(await screen.findByText(/The tweets appear in your references below/)).toBeInTheDocument();
+});
+
+test('"Import as entries" opens the Import page\'s card and saves nothing', async () => {
+  mockUser = { id: 1, own_tweets_handle: 'alice_x' };
+  renderWithImport();
+  typeAndFetch('alice_x');
+  fireEvent.click(within(await screen.findByRole('dialog'))
+    .getByRole('button', { name: /^Import as entries/ }));
+  expect(await screen.findByTestId('where')).toHaveTextContent('/import#own-tweets');
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test('Escape or Cancel saves nothing', async () => {
+  mockUser = { id: 1, own_tweets_handle: 'alice_x' };
+  renderSources();
+  typeAndFetch('alice_x');
+  await screen.findByRole('dialog');
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  typeAndFetch('alice_x');
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test('someone else\'s handle is saved at once; so is any handle without a known X account', async () => {
+  mockUser = { id: 1, own_tweets_handle: 'alice_x' };
+  api.post.mockResolvedValue({ data: { task_id: 't', status: 'pending' } });
+  const { unmount } = renderSources();
+  typeAndFetch('@alice_x2');
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  unmount();
+  mockUser = { id: 1, own_tweets_handle: null };
+  renderSources();
+  typeAndFetch('@alice_x');
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole('dialog')).toBeNull();
 });

@@ -1104,6 +1104,13 @@ class Node(db.Model):
     #                      public by construction.
     #   "prefill_x"      — Loore fetched it via the X API; the pre-fill
     #                      refuses protected accounts, so public at fetch.
+    #   "import_ca"      — the person had Loore fetch their own tweets
+    #                      from the Community Archive, by the X account
+    #                      they proved is theirs (A.184). Public by
+    #                      construction like prefill_ca, but the person's
+    #                      own import: never withheld after a no to the
+    #                      tweet seed, and counted as their own writing
+    #                      wherever pre-filled tweets are not.
     # NULL = written in Loore, or imported before this column existed.
     # Never part of dedup: source_key alone decides a re-import match.
     provenance = db.Column(db.String(16), nullable=True)

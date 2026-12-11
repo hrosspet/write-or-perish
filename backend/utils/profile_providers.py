@@ -21,6 +21,10 @@ from backend.models import Node, NodeVersion, User, UserProfile, UserPrompt
 
 # Node.provenance values that are public by construction (models.Node):
 # Loore fetched the tweets from the Community Archive or the X API.
+# The person's own Community Archive import (import_ca, A.184) is public
+# too, but is left out, as their archive upload is: it needs an account
+# someone signed in to, which is never public-only, and when in doubt a
+# build counts as private.
 PUBLIC_PROVENANCES = ("prefill_ca", "prefill_x")
 # The origin (Node.origin, "loore" when NULL) of pre-filled tweets, as
 # profiles record it in source_origin_stats.
