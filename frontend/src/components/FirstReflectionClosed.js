@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  FREE_PERIOD_EVENT, LIMIT_BUTTON, LIMIT_LINE, LIMIT_REASON, askToStart,
-  fetchFreePeriod, freePeriodNotStarted,
+  ENDED_REFLECTION_BUTTON, ENDED_REFLECTION_LINE, FREE_PERIOD_EVENT,
+  LIMIT_BUTTON, LIMIT_LINE, LIMIT_REASON, askToStart, fetchFreePeriod,
+  freePeriodNotStarted,
 } from '../utils/freePeriod';
 
 // The first reflection's limit before the free period starts (first
@@ -63,6 +64,21 @@ const buttonStyle = {
   padding: '10px 18px', minHeight: '44px', cursor: 'pointer',
   fontFamily: 'var(--sans)', fontWeight: 500, fontSize: '0.92rem',
 };
+
+// After the free period ended without a subscription (#849): the thread
+// stays readable, and in the reply form's place the subscribe page's
+// words with the way to it ("/" shows only the subscribe page to such an
+// account). The server refuses any new turn (`no_subscription`).
+export function FirstReflectionEnded({ style }) {
+  return (
+    <div role="status" data-testid="first-reflection-ended" style={{ ...boxStyle, ...style }}>
+      <p style={lineStyle}>{ENDED_REFLECTION_LINE}</p>
+      <Link to="/" style={{ ...buttonStyle, display: 'inline-flex', alignItems: 'center', textDecoration: 'none', boxSizing: 'border-box' }}>
+        {ENDED_REFLECTION_BUTTON}
+      </Link>
+    </div>
+  );
+}
 
 // *readPath*: where the conversation is read (Voice links to its thread).
 export default function FirstReflectionClosed({ readPath = null, style }) {

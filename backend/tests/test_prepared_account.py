@@ -1003,3 +1003,40 @@ def test_trial_card_hash_is_unchanged_by_the_move(app):
     _db.session.commit()
     mark = TrialCard.query.one()
     assert mark.card_hash == digest and mark.user_id == anna_x.id
+
+
+def test_the_subscribe_page_asks_only_where_a_prepared_account_can_apply(app):
+    """The Beta walk of 2026-12-12: the subscribe page asked an invited
+    person whose free days had ended "Did someone prepare a Loore account
+    for you?". It asks only an empty email account without X that came
+    through no letter: the account the move of #714 is for."""
+    from backend.utils.subscriptions import user_payload_fields
+    asks = prepared_accounts.subscribe_page_asks
+    anna = _email_account()
+    assert asks(anna) is True
+    assert user_payload_fields(anna)["prepared_account_question"] is True
+    # Payments off: no subscribe page, no key at all.
+    app.config["PAYMENTS_ENABLED"] = False
+    assert "prepared_account_question" not in user_payload_fields(anna)
+    app.config["PAYMENTS_ENABLED"] = True
+    # An invited person: the account their letter came to, with its free
+    # days (ended here).
+    ended = _email_account(
+        username="mara", email="mara@example.com", free_period_source="cohort",
+        free_period_days=14,
+        free_period_started_at=datetime.utcnow() - timedelta(days=15),
+        free_period_ends_at=datetime.utcnow() - timedelta(days=1))
+    assert asks(ended) is False
+    # X connected, no email, writing of its own, a payment, let in.
+    assert asks(_email_account(username="xa", email="xa@example.com",
+                               twitter_id="77")) is False
+    assert asks(_email_account(username="noemail", email=None)) is False
+    writer = _email_account(username="ben", email="ben@example.com")
+    _db.session.add(Node(user_id=writer.id, content="", node_type="user"))
+    _db.session.commit()
+    assert asks(writer) is False
+    assert asks(_email_account(username="paid", email="paid@example.com",
+                               subscription_status="ended",
+                               subscription_ever_paid=True)) is False
+    assert asks(_email_account(username="active", email="act@example.com",
+                               subscription_status="active")) is False

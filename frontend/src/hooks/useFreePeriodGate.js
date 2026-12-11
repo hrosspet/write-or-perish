@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import api from '../api';
 import {
   FREE_PERIOD_EVENT, START_FAILED, freePeriodNotStarted, freePeriodOf,
-  notNowPath, opensBeforeStart, startFreePeriod,
+  notNowNote, notNowPath, opensBeforeStart, startFreePeriod,
 } from '../utils/freePeriod';
 
 // The free period that starts per person (first letters, #849): App's one
@@ -77,22 +77,29 @@ export default function useFreePeriodGate(user, setUser, blocked = false) {
   const fp = freePeriodOf(user);
   const open = notStarted && !blocked && (outside || refusedAt === here);
 
+  // Where "Not now" leads from here: null when the person stays (the
+  // dialog was opened by the first reflection's own page, its limit), else
+  // the address. The dialog's note says the same (notNowNote).
+  const notNowTarget = () => {
+    if (refusedAt === here && refusedReason && refusedReason !== 'account') return null;
+    const back = visited.current.filter((p) => p !== here);
+    const cohort = user && user.cohort;
+    const target = notNowPath(fp, back[back.length - 1], cohort);
+    // The page the first reflection's path names refused a call: the
+    // letter.
+    if (target !== here) return target;
+    return (fp && fp.paths && fp.paths.letter) || notNowPath(null, null, cohort);
+  };
+  const notNowTargetRef = useRef(notNowTarget);
+  notNowTargetRef.current = notNowTarget;
+
   const onNotNow = useCallback(() => {
     if (busy) return;
     setError(null);
     setRefusedAt(null);
-    const back = visited.current.filter((p) => p !== here);
-    // Opened by the first reflection's own page (its limit): it stays.
-    if (refusedAt === here && refusedReason && refusedReason !== 'account') return;
-    const cohort = user && user.cohort;
-    let target = notNowPath(fp, back[back.length - 1], cohort);
-    if (target === here) {
-      // The page the first reflection's path names refused a call: the
-      // letter.
-      target = (fp && fp.paths && fp.paths.letter) || notNowPath(null, null, cohort);
-    }
-    navigate(target);
-  }, [busy, fp, here, navigate, user, refusedAt, refusedReason]);
+    const target = notNowTargetRef.current();
+    if (target) navigate(target);
+  }, [busy, navigate]);
 
   const onStart = useCallback(async () => {
     setBusy(true);
@@ -134,6 +141,8 @@ export default function useFreePeriodGate(user, setUser, blocked = false) {
       busy,
       error,
       reflectionOpened: !!(fp && fp.paths && fp.paths.reflection),
+      // What "Not now" does from where the dialog was opened.
+      notNowNote: open ? notNowNote(notNowTarget()) : null,
     },
   };
 }
