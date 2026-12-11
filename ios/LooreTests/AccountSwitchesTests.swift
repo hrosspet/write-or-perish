@@ -222,8 +222,8 @@ final class AccountSwitchesTests: StubbedAppTestCase {
 
     // MARK: Words
 
-    /// The names and helper texts are the web's (AccountPage.js), "Experimental"
-    /// included; only the select's "On (experimental)" option is gone.
+    /// The names and helper texts are the web's (AccountPage.js), Public sharing's
+    /// "Experimental" included; only the select's "On (experimental)" option is gone.
     func testTheWordsAreTheWebs() {
         XCTAssertEqual(AccountModel.Switch.allCases.map(\.name), ["External references", "Public sharing", "Craft mode"])
         XCTAssertEqual(AccountModel.Switch.publicSharing.helper,
@@ -247,6 +247,13 @@ final class AccountSwitchesTests: StubbedAppTestCase {
             + "references or read them for its nightly digest; they stay on your References page."))
         XCTAssertTrue(AccountModel.externalReferencesHelperLead.hasPrefix("Let Loore also search your saved external"))
         XCTAssertTrue(AccountModel.externalReferencesHelperLead.hasSuffix("set up the Chrome clipper on the "))
+    }
+
+    /// No "Experimental" after the link since 2026-12-11 (Peter: "It's no longer
+    /// experimental, I've been using it for months"): the sentence ends there.
+    func testExternalReferencesHelperIsNotExperimental() {
+        XCTAssertEqual(AccountModel.externalReferencesHelperEnd, ".")
+        XCTAssertFalse(AccountModel.externalReferencesHelperLead.contains("Experimental"))
     }
 }
 

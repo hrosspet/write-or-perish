@@ -551,7 +551,8 @@ class Config:
     # as a within-turn LLM tool (and the read_full / {quote:ID} pull it
     # drives) is on for EVERY user (#329); only the saved-references half
     # of that search is per-user (User.external_content_enabled — the
-    # Account "External references" toggle, default off). This env var is
+    # Account "External references" toggle; a new account starts with it
+    # on while EXTERNAL_REFERENCES_DEFAULT_ON, below, is on). This env var is
     # the emergency KILL SWITCH only: set SEMANTIC_SEARCH_AGENTIC=false and
     # restart (it is read at boot) to drop both search tools and the
     # archive-search guidance for everyone. The #192 render-cache key
@@ -559,6 +560,20 @@ class Config:
     # guidance for the rest of their TTL.
     SEMANTIC_SEARCH_AGENTIC = os.environ.get(
         "SEMANTIC_SEARCH_AGENTIC", "true").lower() in ("1", "true", "yes")
+
+    # Every new account starts with "External references" on (Peter,
+    # 2026-12-11: "I want everyone to be able to save references and make
+    # them searchable"). Read where an account is made
+    # (utils/new_accounts.person_account): sign-up by email or X, with an
+    # invitation or without, and the accounts prepared ahead of their
+    # owner (whitelist, pre-fill bundle, scripts/load_user.py). Off (the
+    # default): a new account starts with it off, as before. It goes on
+    # with the Beta's legal pages; the accounts that exist then are
+    # switched on once with `flask external-references-on`. The switch
+    # stays on the Account page, and off keeps its meaning.
+    EXTERNAL_REFERENCES_DEFAULT_ON = os.environ.get(
+        "EXTERNAL_REFERENCES_DEFAULT_ON", "false").lower() in (
+        "1", "true", "yes")
 
     # --- The public side of Loore (Share/Commons/public pages, #228) ---
     # Deployed by default; the DARKNESS is per-user (User.
