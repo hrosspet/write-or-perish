@@ -103,6 +103,28 @@ export function deleteAccountXNote(xConnected, info) {
 }
 
 /**
+ * The dialog's first sentences, per case (the Beta walk of 2026-12-12: it
+ * said "deleted at once" and then "Nothing happens until you open it and
+ * confirm there"). An account without an email address is deleted at the
+ * press; one with an address only once it confirms from the emailed link.
+ * Either way the deletion waits its days before it is final.
+ */
+export function deleteAccountLead(byEmail) {
+  return byEmail
+    ? "Once you confirm from the link Loore emails you, your account is "
+      + "deleted and you are signed out everywhere. Nobody can see your "
+      + "public writing any more."
+    : "Your account is deleted at once and you are signed out everywhere. "
+      + "Nobody can see your public writing any more.";
+}
+
+export function deleteAccountRestore(byEmail, date, days) {
+  return byEmail
+    ? `If you change your mind, you can still restore it by signing in for ${days} days after you confirm.`
+    : `If you change your mind, you can still restore it by signing in until ${date} (${days} days).`;
+}
+
+/**
  * Asked before "Delete my account" (#269). Says what happens and when:
  * the account is deleted and signed out at once, can be restored by
  * signing in during the grace period, and is then deleted forever with
@@ -162,13 +184,9 @@ function DeleteAccountDialog({
         aria-labelledby="delete-account-title"
       >
         <h2 id="delete-account-title" style={titleStyle}>Delete your account?</h2>
+        <p style={bodyStyle}>{deleteAccountLead(byEmail)}</p>
         <p style={bodyStyle}>
-          Your account is deleted at once and you are signed out everywhere.
-          Nobody can see your public writing any more.
-        </p>
-        <p style={bodyStyle}>
-          If you change your mind, you can still restore it by signing in until{" "}
-          {date} ({days} days). After that it is deleted forever, with everything in it: your
+          {deleteAccountRestore(byEmail, date, days)} After that it is deleted forever, with everything in it: your
           entries and recordings, the AI's replies, your profile, intentions
           and other documents, your todo list, drafts, shares, saved
           references, imports, poll answers, settings and sign-in.
