@@ -19,7 +19,8 @@ extension ExternalItem {
 }
 
 /// The saved references, newest saved first (web `ReferencesPage`, map E §4.1):
-/// the intro, Save a link, "Add from other sources" and the list.
+/// the intro, "Add from other sources" and the list. Save a link is in the sheet
+/// of the "+" beside the search (Peter, 2026-12-11), the Log's "+" in the same place.
 struct ReferencesView: View {
     /// The web hash (`sources`, `x-bookmarks`, `clipper`): opens "Add from
     /// other sources" and scrolls to that part once the list has loaded.
@@ -40,15 +41,23 @@ struct ReferencesView: View {
     @State private var searching = false
     @State private var saveLink = SaveLinkModel()
     @State private var xConnected = false
-    /// A card to scroll to: a link saved again that the list already shows.
-    @State private var scrollTarget: Int?
+    /// A card to scroll to after a save: a new one just far enough to show it,
+    /// one saved before (listed) to the centre.
+    @State private var scrollTarget: ScrollRequest?
+
+    private struct ScrollRequest: Equatable {
+        var id: Int
+        var centred: Bool
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
             list
-                .onChange(of: scrollTarget) { _, id in
-                    guard let id else { return }
-                    withAnimation { proxy.scrollTo(id, anchor: .center) }
+                .onChange(of: scrollTarget) { _, target in
+                    guard let target else { return }
+                    withAnimation(reduceMotion ? nil : .default) {
+                        proxy.scrollTo(target.id, anchor: target.centred ? .center : nil)
+                    }
                     scrollTarget = nil
                 }
                 .task {
@@ -70,10 +79,9 @@ struct ReferencesView: View {
             VStack(alignment: .leading, spacing: 16) {
                 header.padding(.bottom, 24)
                 intro
-                SaveLinkField(model: saveLink, xConnected: xConnected) {
-                    Task { await saveTheLink() }
+                if !loading && error == nil && items.isEmpty {
+                    emptyNote
                 }
-                .padding(.bottom, 8)
                 sources
                 if loading {
                     LoadingLine(text: "Loading references...")
@@ -121,9 +129,20 @@ struct ReferencesView: View {
         .sheet(isPresented: $searching) {
             SearchView(scope: .external)
         }
+        .sheet(isPresented: $saveLink.sheetOpen, onDismiss: {
+            if let outcome = saveLink.sheetDismissed() { showSaveOutcome(outcome) }
+        }) {
+            SaveReferenceSheet(model: saveLink, xConnected: xConnected) {
+                Task {
+                    // Swiped away before Loore answered: shown when it does.
+                    if let outcome = await saveLink.saveFromSheet(api: app.api) { showSaveOutcome(outcome) }
+                }
+            }
+        }
     }
 
-    /// H2 "References" with a rule the title's width, and the search button.
+    /// H2 "References" with a rule the title's width, then "+" (Save a
+    /// reference) and search, where the Log has them.
     private var header: some View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 12.8) {
@@ -135,19 +154,28 @@ struct ReferencesView: View {
             }
             .fixedSize()
             Spacer()
-            Button { searching = true } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 18, weight: .light))
-                    .foregroundStyle(LooreColor.textMuted)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+            HStack(spacing: 0) {
+                PageHeaderIconButton(systemName: "plus", label: SaveReferenceSheet.title) { saveLink.openSheet() }
+                    .accessibilityIdentifier("references.add")
+                PageHeaderIconButton(systemName: "magnifyingglass", label: "Search your references") { searching = true }
+                    .keyboardShortcut("k", modifiers: .command)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Search your references")
-            .keyboardShortcut("k", modifiers: .command)
             .padding(-8)
         }
     }
+
+    /// No references yet: where adding one starts, since the field is no
+    /// longer on the page.
+    private var emptyNote: some View {
+        Text(Self.emptyNoteText)
+            .font(LooreFont.sans(15.2, .light))
+            .foregroundStyle(LooreColor.textMuted)
+            .lineSpacing(5)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("references.empty")
+    }
+
+    static let emptyNoteText = "Nothing saved yet. Tap + at the top to save a link, or add from other sources below."
 
     /// What a reference is, and where the person's own writing goes (web
     /// `ReferencesPage`'s intro; the app names the search icon, not a shortcut).
@@ -206,26 +234,17 @@ struct ReferencesView: View {
         return list
     }
 
-    /// Save a link: a new reference goes to the top of the list; one saved
-    /// before is scrolled to when the list shows it, else opened.
-    private func saveTheLink() async {
-        guard let outcome = await saveLink.save(api: app.api) else { return }
+    /// The sheet has closed after a save: its toast ("Saved", "Already in your
+    /// references", …) on this screen, where it can be seen, and the list's step:
+    /// a new reference on top, one saved before scrolled to or opened.
+    private func showSaveOutcome(_ outcome: SaveLinkOutcome) {
         if let toast = outcome.toast { app.toasts.show(toast.text, duration: toast.seconds) }
-        switch outcome {
-        case .saved(let item), .savedWithoutText(let item, _):
-            guard let item else { await fetch(1); return }
-            items.removeAll { $0.id == item.id }
-            items.insert(item, at: 0)
-        case .alreadySaved, .textFilledIn, .stillWithoutText:
-            guard let before = outcome.savedBefore, let id = before.id else { return }
-            if let index = items.firstIndex(where: { $0.id == id }) {
-                if let item = before.item { items[index] = item }
-                scrollTarget = id
-            } else {
-                app.open(.reference(id: id))
-            }
-        case .refused:
-            break
+        switch outcome.apply(to: &items) {
+        case .none: break
+        case .reload: Task { await fetch(1) }
+        case .reveal(let id): scrollTarget = ScrollRequest(id: id, centred: false)
+        case .scrollTo(let id): scrollTarget = ScrollRequest(id: id, centred: true)
+        case .open(let id): app.open(.reference(id: id))
         }
     }
 

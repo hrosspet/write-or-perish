@@ -2,7 +2,8 @@ import SwiftUI
 
 /// More: the web NavBar's ⋮ menu as a screen (design doc §5; map A §2.1), in the
 /// web's order: References · Import data · Admin · Account · My public page ·
-/// Light mode · Craft mode (+ Write new entry, Export data, Prompts) · About · Logout.
+/// Light mode · Craft mode (+ Export data, Prompts) · About · Logout. "Write new
+/// entry" left the craft items for the Log's "+" (Peter, 2026-12-11).
 struct MoreView: View {
     @Environment(AppState.self) private var app
     @Environment(\.colorScheme) private var systemScheme
@@ -14,7 +15,6 @@ struct MoreView: View {
     @State private var confirmLogout = false
     /// Logout would delete recorded audio that has not reached Loore (#763).
     @State private var logoutDeletesAudio = false
-    @State private var writingNewEntry = false
 
     var body: some View {
         let caps = app.capabilities
@@ -48,8 +48,6 @@ struct MoreView: View {
                     craftModeRow
                     if caps.craftMode {
                         VStack(spacing: 0) {
-                            MenuRow(title: "Write new entry", craft: true) { writingNewEntry = true }
-                                .accessibilityIdentifier("more.writeNew")
                             MenuRow(title: exporting ? "Exporting…" : "Export data", craft: true) { export() }
                                 .disabled(exporting)
                                 .accessibilityIdentifier("more.export")
@@ -100,9 +98,6 @@ struct MoreView: View {
             Button(logoutDeletesAudio ? words.cancel : "Cancel", role: .cancel) {}
         } message: {
             if logoutDeletesAudio { Text(SignOutQuestion.logOut.message) }
-        }
-        .sheet(isPresented: $writingNewEntry) {
-            WriteNewEntrySheet()
         }
         .sheet(item: $exportFile, onDismiss: removeExport) { file in
             ShareSheet(items: [file.url]) {
