@@ -2,9 +2,11 @@ import React, { useEffect, useRef } from 'react';
 import { useTheme } from '../contexts/ThemeContext';
 import {
   DIALOG_INTRO, NOT_NOW_LABEL, NOT_NOW_NOTE, NOT_NOW_NOTE_LETTER,
-  NO_PRICE_TEXT, PRICE_AFTER, PRICE_BEFORE, dialogIntroStrong, dialogTitle,
-  endDayText, priceWords, startLabel,
+  NO_PRICE_TEXT, PRICE_AFTER, PRICE_BEFORE, PRICING_LINK_LABEL,
+  PRICING_LINK_NEW_TAB, dialogIntroStrong, dialogTitle, endDayText,
+  priceWords, startLabel,
 } from '../utils/freePeriod';
+import { PRICING_PATH } from '../utils/pricing';
 
 // The dialog that starts the free period (first letters, #849; Peter's
 // design of 2026-12-10). It appears the first time a person whose period
@@ -94,6 +96,24 @@ const errorStyle = {
 
 const FOCUSABLE = 'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
+// The prices (pages/PricingPage), in a new tab so the dialog stays where
+// it is; after the price sentence in both of its forms. The web only: the
+// iPhone and Android apps name no price and link to none. Styled by
+// index.css's .loore-free-period-link (quiet, underlined, a visible focus).
+function PricingLink() {
+  return (
+    <a
+      className="loore-free-period-link"
+      href={PRICING_PATH}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={PRICING_LINK_NEW_TAB}
+    >
+      {PRICING_LINK_LABEL}
+    </a>
+  );
+}
+
 export default function FreePeriodDialog({
   freePeriod, onStart, onNotNow, busy = false, error = null,
   reflectionOpened = true, now,
@@ -179,9 +199,15 @@ export default function FreePeriodDialog({
             {PRICE_BEFORE}
             <strong style={strongStyle}>{`${price} a month`}</strong>
             {PRICE_AFTER}
+            {' '}
+            <PricingLink />
           </p>
         ) : (
-          <p style={textStyle}>{NO_PRICE_TEXT}</p>
+          <p style={textStyle}>
+            {NO_PRICE_TEXT}
+            {' '}
+            <PricingLink />
+          </p>
         )}
         <div style={buttonsStyle}>
           <button

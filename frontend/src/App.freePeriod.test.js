@@ -44,6 +44,8 @@ jest.mock('./hooks/useNodePrefetch', () => () => ({ pending: null, openNode: () 
 const mockCalls = [];
 let mockStartAnswer = null;
 let mockDashboardUser = null;
+// The public prices (GET /api/pricing): an answer, or 404 (payments off).
+let mockPricing = null;
 jest.mock('./api', () => ({
   __esModule: true,
   default: {
@@ -51,6 +53,12 @@ jest.mock('./api', () => ({
       mockCalls.push(['GET', path]);
       if (path === '/dashboard' && mockDashboardUser) {
         return Promise.resolve({ data: { user: mockDashboardUser } });
+      }
+      if (path === '/pricing' && mockPricing === 404) {
+        return Promise.reject({ response: { status: 404, data: {} } });
+      }
+      if (path === '/pricing' && mockPricing) {
+        return Promise.resolve({ data: mockPricing });
       }
       return new Promise(() => {});
     },
@@ -79,7 +87,7 @@ jest.mock('./components/NodeFormModal', () => () => null);
 jest.mock('./components/ProfileGenerationWatcher', () => () => null);
 
 import React from 'react';
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import App from './App';
 import { FREE_PERIOD_EVENT } from './utils/freePeriod';
@@ -127,6 +135,7 @@ beforeEach(() => {
   mockCalls.length = 0;
   mockStartAnswer = null;
   mockDashboardUser = null;
+  mockPricing = null;
   window.sessionStorage.clear();
   window.localStorage.clear();
 });
@@ -250,4 +259,47 @@ test('before the start the public terms and privacy pages open; the clipper Conn
   renderAt('/clipper/connect');
   expect(dialog()).toBeInTheDocument();
   expect(screen.queryByText('clipper-connect-page')).toBeNull();
+});
+
+const PRICES = {
+  currency: 'usd',
+  levels: [{ level: 'standard', amount_cents: 3000 }, { level: 'supporter', amount_cents: 9900 }],
+  free_days: 14,
+  contact_email: 'info@loore.org',
+};
+
+test('before the start the public prices open in their own page, without the dialog', async () => {
+  mockUser = held();
+  mockPricing = PRICES;
+  renderAt('/pricing');
+  expect(await screen.findByRole('heading', { level: 1, name: 'Pricing' })).toBeInTheDocument();
+  expect(dialog()).toBeNull();
+  expect(where()).toBe('/pricing');
+  // Their own days, with no card.
+  expect(screen.getByRole('region', { name: 'Free days' }))
+    .toHaveTextContent('Your 14 free days need no card.');
+});
+
+test('an account not let in sees the prices there, not the subscribe page; so does someone signed out', async () => {
+  mockPricing = PRICES;
+  for (const user of [held({ ...NOT_STARTED, state: 'ended' }), null]) {
+    mockUser = user;
+    if (user) expect(notLetIn(user)).toBe(true);
+    const { unmount } = renderAt('/pricing');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Pricing' })).toBeInTheDocument();
+    expect(screen.queryByText('subscribe-page')).toBeNull();
+    expect(where()).toBe('/pricing');
+    unmount();
+  }
+});
+
+test('with payments off /pricing is an unknown address: it goes to "/"', async () => {
+  mockUser = held();
+  mockPricing = 404;
+  renderAt('/pricing');
+  await waitFor(() => expect(where()).toBe('/'));
+  expect(screen.queryByRole('heading', { name: 'Pricing' })).toBeNull();
+  // "/" is outside the letter and the first reflection: the dialog, as
+  // for any other unknown address.
+  expect(dialog()).toBeInTheDocument();
 });

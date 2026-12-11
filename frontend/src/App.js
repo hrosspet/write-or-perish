@@ -9,6 +9,8 @@ import SubscriptionBanner from "./components/SubscriptionBanner";
 import DataDeletionBanner from "./components/DataDeletionBanner";
 import TermsModal from "./components/TermsModal";
 import TermsPage from "./pages/TermsPage";
+import PricingPage from "./pages/PricingPage";
+import { PRICING_PATH } from "./utils/pricing";
 import SubscribePage from "./pages/SubscribePage";
 import InvitePage from "./pages/InvitePage";
 import InviteMismatchPage from "./pages/InviteMismatchPage";
@@ -240,6 +242,13 @@ function App() {
   // navigation bar and no acceptance dialog over it.
   if (pathname === '/terms' || pathname === '/privacy') {
     return <TermsPage />;
+  }
+
+  // The prices: a public page for everyone, as the terms are (the free
+  // period's dialog opens it in a new tab). While payments are off the
+  // server has no prices, and the page goes where an unknown address goes.
+  if (pathname === PRICING_PATH || pathname === `${PRICING_PATH}/`) {
+    return <PricingPage />;
   }
 
   if (noSubscription) {
