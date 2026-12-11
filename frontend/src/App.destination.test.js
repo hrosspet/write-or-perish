@@ -369,3 +369,16 @@ test('a letter kept by an earlier load is forgotten when the person is on it', (
   renderAt('/invitation/abc');
   expect(kept()).toBeNull();
 });
+
+// The public prices (/pricing) are shown without the app around them too.
+test('an arrival on the prices is forgotten there, so the next load is not sent back to them', () => {
+  mockUser = { id: 1, approved: true, accepted_terms_at: 'x', has_own_entries: true };
+  const first = renderAt('/pricing');
+  expect(where()).toBe('/pricing');
+  expect(kept()).toBeNull();
+  first.unmount();
+  window.sessionStorage.setItem(KEY, JSON.stringify(
+    { path: '/pricing', load: 'an-earlier-load', at: Date.now() }));
+  renderAt('/pricing');
+  expect(kept()).toBeNull();
+});

@@ -1754,3 +1754,32 @@ a.records-header-link:focus-visible {
     animation: none;
   }
 }
+/* The dialog's "See pricing": a quiet underlined link in the text's own
+   colour, the same visited or not, with a visible keyboard focus. */
+.loore-free-period-link,
+.loore-free-period-link:link,
+.loore-free-period-link:visited {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-decoration-color: var(--text-muted);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+.loore-free-period-link:hover {
+  color: var(--accent-hover);
+  text-decoration-color: currentColor;
+}
+.loore-free-period-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+/* The public pricing page (pages/PricingPage.js): a visible keyboard
+   focus on its links. */
+.loore-pricing a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 2px;
+}

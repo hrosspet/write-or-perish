@@ -7,8 +7,9 @@ import {
   freePeriodRunningText,
 } from "../utils/freePeriod";
 import {
-  LEVEL_NAMES, formatDay, formatPrice, freeMonthLine, rememberSubscription,
-  subscriptionStatusLine,
+  LEVEL_CHANGES_TEXT, LEVEL_NAMES, LEVEL_NOTES, LOWER_PRICE_AFTER,
+  LOWER_PRICE_BEFORE, formatDay, formatPrice, freeMonthLine,
+  rememberSubscription, subscriptionStatusLine,
 } from "../utils/subscription";
 
 // The Subscription section of Settings (#438). Rendered only while the
@@ -18,13 +19,6 @@ import {
 // (it shows the state only, and nothing to buy).
 
 const LIVE = ["trialing", "active", "past_due"];
-
-const LEVEL_NOTES = {
-  standard: "Loore with AI replies, Voice mode and your profile kept up to date.",
-  supporter: "The same Loore. What you pay above Standard keeps a lower price open for people who can't afford it.",
-  // Offered without a code only to alpha testers (#438).
-  discounted: "The same Loore, at the price for alpha testers.",
-};
 
 // One trial per card (#697): a trial whose card had one on another
 // account was cancelled before anything was charged.
@@ -226,7 +220,7 @@ export default function SubscriptionSection({ user, setUser }) {
             </button>
           </div>
           <div style={helperStyle}>
-            Switch between Standard and Supporter, change your card, see invoices or cancel on Stripe's page. Moving up is charged for the rest of the month at once; moving down takes effect when the month you paid for ends. A cancelled subscription runs to the end of the period you paid for.
+            {`Switch between Standard and Supporter, change your card, see invoices or cancel on Stripe's page. ${LEVEL_CHANGES_TEXT}`}
           </div>
         </>
       ) : alpha && sub.free_month_upcoming ? (
@@ -294,7 +288,7 @@ export default function SubscriptionSection({ user, setUser }) {
           {!alpha && (
           <>
           <div style={helperStyle}>
-            Need a lower price? Write to {contact} for a code. No proof needed.
+            {`${LOWER_PRICE_BEFORE}${contact}${LOWER_PRICE_AFTER}`}
           </div>
           <form
             onSubmit={(e) => { e.preventDefault(); applyCode(); }}
