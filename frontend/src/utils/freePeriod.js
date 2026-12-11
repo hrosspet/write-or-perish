@@ -35,6 +35,22 @@ export function freePeriodEnded(user) {
   return !!(fp && fp.state === 'ended');
 }
 
+// A person who signed up uninvited (Peter, 2026-12-11; the server's
+// backend/utils/signup_reflection.py): no letter; their first reflection
+// opens on its own page with the question Loore prepares for everyone,
+// which the server sends (`question: {text, audio}`).
+export function isUninvited(fp) {
+  return !!(fp && fp.source === 'signup');
+}
+
+// The first reflection's page of an uninvited person, while it has not
+// been opened (no thread yet): every page outside goes there, before any
+// dialog ("the prepared first question, then the same dialog").
+export function firstQuestionFirst(fp) {
+  const paths = (fp && fp.paths) || {};
+  return !!(fp && fp.state === 'not_started' && paths.start && !paths.reflection);
+}
+
 // Pages a person before the start opens without the dialog: the account's
 // own (Account: the free period's line, the data download, deleting it;
 // the deletion and restore steps), the public about pages, and the
@@ -46,6 +62,8 @@ const OPEN_PAGES = [
   '/account-restore', '/prepared-account', '/switch-account',
   '/beta-thank-you', '/alpha-thank-you', '/confirm-email',
   '/vision', '/why-loore', '/how-to', '/landing', '/login',
+  // An uninvited person's first reflection's page.
+  '/first-reflection',
 ];
 
 export function opensBeforeStart(pathname, search = '') {
@@ -93,6 +111,8 @@ export function notNowPath(fp, lastOpen, cohort) {
   const paths = (fp && fp.paths) || {};
   if (paths.reflection) return paths.reflection;
   if (paths.letter) return paths.letter;
+  // An uninvited person has no letter: the first reflection's page.
+  if (paths.start) return paths.start;
   if (cohort && cohort.code) return `/invitation/${cohort.code}`;
   return '/account';
 }
@@ -104,6 +124,13 @@ export function dialogTitle(days) {
 
 export const DIALOG_INTRO = 'Your letter and your first reflection are yours '
   + 'either way. The rest of Loore opens when you start your free period: ';
+// An uninvited person has no letter.
+export const DIALOG_INTRO_UNINVITED = 'Your first reflection is yours either '
+  + 'way. The rest of Loore opens when you start your free period: ';
+
+export function dialogIntro(fp) {
+  return isUninvited(fp) ? DIALOG_INTRO_UNINVITED : DIALOG_INTRO;
+}
 
 export function dialogIntroStrong(days) {
   return `${days} days of everything, with no card.`;
@@ -161,9 +188,23 @@ export const ENDED_LINE = 'Loore opens again as soon as a subscription '
 // the dialog.
 export function notStartedAccountText(fp) {
   const days = (fp && fp.days) || 14;
+  if (isUninvited(fp)) {
+    return `Your ${days} free days have not started. Your first reflection `
+      + 'is open; the rest of Loore opens when you start them.';
+  }
   return `Your ${days} free days have not started. Your letter and your `
     + 'first reflection are open; the rest of Loore opens when you start '
     + 'them.';
+}
+
+// The first reflection's page of an uninvited person (FirstReflectionPage).
+export const FIRST_REFLECTION_EYEBROW = 'Your first reflection';
+export const LISTEN_LABEL = 'Listen to the question';
+export const FIRST_REFLECTION_NOTE = 'It is private: nobody but you reads it.';
+export const OPEN_FAILED = "Couldn't open your first reflection. Please try again.";
+
+export function openFirstReflection(mode) {
+  return api.post('/free-period/reflection', { mode });
 }
 
 // After the first reflection's limit (D4): where the reply or the record

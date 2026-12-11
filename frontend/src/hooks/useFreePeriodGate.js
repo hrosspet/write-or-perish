@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import api from '../api';
 import {
-  FREE_PERIOD_EVENT, START_FAILED, freePeriodNotStarted, freePeriodOf,
-  notNowPath, opensBeforeStart, startFreePeriod,
+  FREE_PERIOD_EVENT, START_FAILED, firstQuestionFirst, freePeriodNotStarted,
+  freePeriodOf, notNowPath, opensBeforeStart, startFreePeriod,
 } from '../utils/freePeriod';
 
 // The free period that starts per person (first letters, #849): App's one
@@ -75,7 +75,12 @@ export default function useFreePeriodGate(user, setUser, blocked = false) {
   }, [here, refusedAt]);
 
   const fp = freePeriodOf(user);
-  const open = notStarted && !blocked && (outside || refusedAt === here);
+  // An uninvited person whose first reflection has not been opened: a page
+  // outside goes to the first reflection's page, not to the dialog (Peter,
+  // 2026-12-11: "the prepared first question, then the same dialog").
+  const redirectTo = outside && firstQuestionFirst(fp) ? fp.paths.start : null;
+  const open = notStarted && !blocked && !redirectTo
+    && (outside || refusedAt === here);
 
   const onNotNow = useCallback(() => {
     if (busy) return;
@@ -126,6 +131,7 @@ export default function useFreePeriodGate(user, setUser, blocked = false) {
     notStarted,
     open,
     hideRoutes: outside,
+    redirectTo,
     routesKey,
     dialogProps: {
       freePeriod: fp,
@@ -133,7 +139,10 @@ export default function useFreePeriodGate(user, setUser, blocked = false) {
       onNotNow,
       busy,
       error,
-      reflectionOpened: !!(fp && fp.paths && fp.paths.reflection),
+      // An uninvited person's "Not now" always leads to their first
+      // reflection (its page, before the thread exists).
+      reflectionOpened: !!(fp && fp.paths
+        && (fp.paths.reflection || fp.paths.start)),
     },
   };
 }

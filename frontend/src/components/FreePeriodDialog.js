@@ -1,9 +1,9 @@
 import React, { useEffect, useRef } from 'react';
 import { useTheme } from '../contexts/ThemeContext';
 import {
-  DIALOG_INTRO, NOT_NOW_LABEL, NOT_NOW_NOTE, NOT_NOW_NOTE_LETTER,
-  NO_PRICE_TEXT, PRICE_AFTER, PRICE_BEFORE, dialogIntroStrong, dialogTitle,
-  endDayText, priceWords, startLabel,
+  NOT_NOW_LABEL, NOT_NOW_NOTE, NOT_NOW_NOTE_LETTER,
+  NO_PRICE_TEXT, PRICE_AFTER, PRICE_BEFORE, dialogIntro, dialogIntroStrong,
+  dialogTitle, endDayText, priceWords, startLabel,
 } from '../utils/freePeriod';
 
 // The dialog that starts the free period (first letters, #849; Peter's
@@ -162,7 +162,7 @@ export default function FreePeriodDialog({
       >
         <h2 id="free-period-title" style={titleStyle}>{dialogTitle(days)}</h2>
         <p id="free-period-intro" style={textStyle}>
-          {DIALOG_INTRO}
+          {dialogIntro(freePeriod)}
           <strong style={strongStyle}>{dialogIntroStrong(days)}</strong>
         </p>
         <div style={marksStyle(days)} aria-hidden="true">

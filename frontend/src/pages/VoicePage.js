@@ -25,7 +25,7 @@ import {
   GLEAN_DAY_DONE_REFUSAL, REFUSAL_SENTENCES, primeSpeech, sayRefusal,
 } from '../utils/spokenRefusal';
 import api from '../api';
-import { entryQuestion, EVERYDAY_QUESTION } from '../utils/entryPrompt';
+import { entryQuestion, questionAt, EVERYDAY_QUESTION } from '../utils/entryPrompt';
 import { useReflectionSignals } from '../components/cohort/reflectionSignals';
 import FirstReflectionClosed, { useFirstReflectionLimit } from '../components/FirstReflectionClosed';
 
@@ -605,7 +605,10 @@ function VoiceSession({
   const reflectionClosed = useFirstReflectionLimit(user, !!threadId, reflectionKey);
   // A fresh session asks the welcome question until the user's first entry
   // (#391); a continued thread keeps the everyday one.
-  const question = threadId ? EVERYDAY_QUESTION : entryQuestion(user);
+  // Opened under an uninvited person's first question: that question.
+  const question = threadId
+    ? (questionAt(user, threadId) || EVERYDAY_QUESTION)
+    : entryQuestion(user);
 
   // Glean (#435): a session opened from the Glean card (or continuing a
   // thread started there) shows a Glean button under the record button

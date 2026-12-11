@@ -437,7 +437,7 @@ def payload(user, now=None):
         # The question the first reflection opens with (and its audio,
         # when the file is there), the one place the clients read it.
         from backend.utils.signup_reflection import question_json
-        out["question"] = question_json()
+        out["question"] = question_json(user)
     if st == "not_started":
         # Where the web's "Not now" and navigation bar lead: the letter,
         # and the first reflection once it was opened; for an uninvited

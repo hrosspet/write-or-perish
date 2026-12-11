@@ -176,6 +176,7 @@ def test_the_press_makes_the_thread_with_the_question_and_no_model_call(
     assert Node.query.filter_by(prompt_key="cohort_first_reflection").count() == 1
     me = _me(app_on, sam)
     assert me["free_period"]["paths"]["reflection"] == f"/node/{qid}"
+    assert me["free_period"]["question"]["node_id"] == qid
 
 
 def test_the_gate_opens_the_thread_and_counts_turns_from_the_first_write(

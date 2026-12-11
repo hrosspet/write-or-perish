@@ -101,8 +101,17 @@ def question_audio_url():
     return None
 
 
-def question_json():
-    return {"text": QUESTION, "audio": question_audio_url()}
+def question_json(user=None):
+    """The question, its audio (None without the file), and, once the
+    person's thread exists, the node that holds it (Voice opened under it
+    shows it in place of its everyday question)."""
+    out = {"text": QUESTION, "audio": question_audio_url(), "node_id": None}
+    if user is not None:
+        record = record_of(getattr(user, "id", None))
+        node = question_node(record)
+        if node is not None and root_of(record, user.id) is not None:
+            out["node_id"] = node.id
+    return out
 
 
 # ── The record and the thread ───────────────────────────────────────────
@@ -274,7 +283,7 @@ def reflection_json(user):
     root = root_of(record, user.id)
     out = {"letter_path": None, "start_path": START_PATH, "open": None,
            "started": root is not None, "usage": None,
-           "question": question_json()}
+           "question": question_json(user)}
     if root is not None:
         out["open"] = open_paths(record, root, tip_of(root, user.id))
         out["root_id"] = root.id
