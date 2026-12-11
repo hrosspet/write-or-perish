@@ -94,8 +94,6 @@ internal fun pickedFile(context: Context, uri: Uri): PickedFile {
     return PickedFile({ resolver.openInputStream(uri) ?: throw IOException("the picked file could not be opened") }, name)
 }
 
-/** Zip types the picker offers (providers name zips in these three ways). */
-private val ZIP_TYPES = arrayOf("application/zip", "application/x-zip-compressed", "application/x-zip")
 
 /**
  * Import (port of `ImportView`, web `ImportPage`, §3.31): the person's own
@@ -194,7 +192,7 @@ fun ImportDataSection(app: AppState) {
                             if (!model.openPicker(kind)) return@clickable
                             pickingKind = kind.raw
                             try {
-                                picker.launch(ZIP_TYPES)
+                                picker.launch(kind.pickerTypes)
                             } catch (e: android.content.ActivityNotFoundException) {
                                 model.pickerFinished(false)
                                 pickingKind = null
@@ -206,7 +204,10 @@ fun ImportDataSection(app: AppState) {
             }
         }
     }
-    ImportDialogs(model, s)
+    // The PDF sentence's "References": nothing imported, the dialog closed, Save a reference at its PDF part.
+    ImportDialogs(model, s, onReferencesPdf = {
+        if (model.leaveForReferences()) app.open(AppRoute.References("pdf"))
+    })
 }
 
 /** The cards' frame (the iPhone's `card`): card background, border, radius 10. */

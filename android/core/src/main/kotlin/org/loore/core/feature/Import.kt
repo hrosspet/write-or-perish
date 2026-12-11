@@ -26,6 +26,7 @@ import org.loore.core.json.bool
 import org.loore.core.json.int
 import org.loore.core.json.intValue
 import org.loore.core.json.obj
+import org.loore.core.json.objects
 import org.loore.core.json.string
 import org.loore.core.model.AIUsage
 import org.loore.core.net.ApiError
@@ -49,6 +50,14 @@ enum class ImportKind(val raw: String) {
     TWITTER("twitter"),
     COMMUNITY_ARCHIVE("community_archive");
 
+    /**
+     * What the system picker offers: zips, and for the Markdown importer also a
+     * Word document (.docx, and a .doc to say it can't be imported) and a PDF,
+     * as the web's `accept=".zip,.docx,.doc,.pdf"`.
+     */
+    val pickerTypes: Array<String>
+        get() = if (this == MARKDOWN) ZIP_TYPES + DOCUMENT_TYPES else ZIP_TYPES
+
     /** Tweets: the X archive's dialog (Include replies, one node per tweet). */
     val isTweets: Boolean get() = this == TWITTER || this == COMMUNITY_ARCHIVE
 
@@ -56,7 +65,8 @@ enum class ImportKind(val raw: String) {
         get() = when (this) {
             CLAUDE -> "Import Claude"
             CHATGPT -> "Import ChatGPT"
-            MARKDOWN -> "Import Markdown (e.g. Obsidian)"
+            // A .zip of Markdown, a Word document or a PDF (web, 2026-12-11).
+            MARKDOWN -> "Import Markdown, Word (.docx) or PDF"
             TWITTER -> "Import Tweets"
             COMMUNITY_ARCHIVE -> OwnTweets.BUTTON
         }
@@ -110,6 +120,14 @@ enum class ImportKind(val raw: String) {
         }
 
     companion object {
+        /** Zip types (providers name zips in these three ways). */
+        val ZIP_TYPES = arrayOf("application/zip", "application/x-zip-compressed", "application/x-zip")
+        val DOCUMENT_TYPES = arrayOf(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/msword",
+            "application/pdf",
+        )
+
         /** The importers that open a file picker, in the page's order. */
         val fileKinds: List<ImportKind> = listOf(CLAUDE, CHATGPT, MARKDOWN, TWITTER)
 
@@ -136,6 +154,24 @@ class ImportAnalysis(val kind: ImportKind, val raw: JsonObject) {
     val notices: List<String>
         get() = (raw["notices"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content } ?: emptyList()
     val importToken: String? get() = raw.string("import_token")
+
+    /** The analyzed PDF (always a single upload): everything imported here is the person's own writing. */
+    val pdfFile: JsonObject? get() = raw.objects("files").firstOrNull { it.string("source_format") == "pdf" }
+    val pdfPages: Int get() = pdfFile?.int("pages") ?: 0
+    val pdfChapters: Int get() = pdfFile?.int("chapters") ?: 0
+
+    /** "N pages, M chapters from its bookmarks" (web `ImportData`). */
+    val pdfLine: String?
+        get() = pdfFile?.let {
+            "$pdfPages page${if (pdfPages == 1) "" else "s"}" + if (pdfChapters > 0) ", $pdfChapters chapters from its bookmarks" else ""
+        }
+
+    /** The files the server left out, one line per message ("a.pdf, c.pdf: …"), as the web groups them. */
+    val leftOutLines: List<String>
+        get() = raw.objects("errors")
+            .mapNotNull { e -> e.string("error")?.let { it to (e.string("name") ?: "") } }
+            .groupBy({ it.first }, { it.second })
+            .map { (message, names) -> "${names.joinToString(", ")}: $message" }
     val totalTweets: Int get() = count("total_tweets")
     val originalCount: Int get() = count("original_count")
     val replyCount: Int get() = count("reply_count")
@@ -439,6 +475,13 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
 
     private suspend fun analyze(open: () -> InputStream, displayName: String?, kind: ImportKind, directory: File) {
         val name = ImportFiles.safeName(displayName)
+        // A .doc is refused before anything is read or sent (web `localFileError`).
+        if (kind == ImportKind.MARKDOWN) {
+            ImportFiles.localFileError(name)?.let {
+                fail(it)
+                return
+            }
+        }
         val copy = try {
             withContext(Dispatchers.IO) {
                 val job = coroutineContext[Job]
@@ -450,12 +493,19 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
             return
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            fail(kind.analyzeError)
+            fail(if (kind == ImportKind.MARKDOWN) ImportFiles.FILE_READ_MESSAGE else kind.analyzeError)
             return
         }
-        var parts: List<Pair<String, File>> = listOf(name to copy)
+        // One file as it is: a .zip of Markdown, a Word document (without its pictures, which the server never
+        // reads; the original when that fails) or a PDF, under its own name and type.
+        val upload = if (kind == ImportKind.MARKDOWN && name.lowercase().endsWith(".docx")) {
+            withContext(Dispatchers.IO) { ImportFiles.docxWithoutMedia(copy, directory) } ?: copy
+        } else {
+            copy
+        }
+        var parts: List<Pair<String, File>> = listOf(name to upload)
         var field = "zip_file"
-        var mime = "application/zip"
+        var mime = if (kind == ImportKind.MARKDOWN) ImportFiles.documentMimeType(name) else "application/zip"
         if (kind.extractsConversations) {
             _state.update { it.copy(stage = Stage.EXTRACTING) }
             val extracted = try {
@@ -489,7 +539,7 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
             val raw = app.api.decode(response.body, kind.analyzePath) { it }
             opened(ImportAnalysis(kind, raw))
         } catch (e: ApiError) {
-            fail(analyzeMessage(e, kind))
+            fail(if (kind == ImportKind.MARKDOWN) ImportFiles.documentAnalyzeMessage(e, ImportFiles.isPdf(name)) else analyzeMessage(e, kind))
         }
     }
 
@@ -596,6 +646,17 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
 
     fun cancel() = _state.update { if (it.busy) it else it.copy(analysis = null) }
 
+    /**
+     * The PDF sentence's "References": nothing is imported, the dialog
+     * closes, and the caller opens References at Save a reference's PDF part.
+     * False while the confirm runs.
+     */
+    fun leaveForReferences(): Boolean {
+        if (_state.value.busy) return false
+        _state.update { it.copy(analysis = null, error = null) }
+        return true
+    }
+
     /** The confirm body the web sends for this importer. Privacy is always private (#677). */
     fun confirmBody(analysis: ImportAnalysis, onDeleted: String?): JsonObject {
         val s = _state.value
@@ -608,6 +669,8 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
                     put("files", analysis.raw["files"] ?: JsonArray(emptyList()))
                     put("import_type", s.importType)
                     put("date_ordering", s.dateOrdering)
+                    // The server asks every PDF whose writing it is; here it is the person's own (also on a 409 retry).
+                    if (analysis.pdfFile != null) put("whose_writing", "mine")
                 }
                 ImportKind.TWITTER, ImportKind.COMMUNITY_ARCHIVE -> {
                     put("import_token", analysis.importToken ?: "")
@@ -804,6 +867,14 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
             "check your Log in a few minutes before importing again (a repeat skips what already arrived)."
         const val LOST_TRACK_MESSAGE = "Lost track of the import — check your Log to see whether it finished."
         const val CONTINUES_MESSAGE = "The import continues in the background. Check your Log in a few minutes."
+
+        /** The files the server left out of a Markdown, Word or PDF import (web `ImportData`). */
+        const val LEFT_OUT = "These files could not be imported and are left out:"
+
+        /** Said where the person confirms a PDF (web `pdf-own-writing`): it goes in as their own writing. */
+        const val PDF_OWN_WRITING_LEAD = "Loore imports this PDF as your own writing. If someone else wrote it, save it on "
+        const val PDF_OWN_WRITING_LINK = "References"
+        const val PDF_OWN_WRITING_TAIL = " instead."
 
         /** Imports are always private (#677): no choice, this line in its place. Same wording as the web. */
         const val PRIVACY_NOTE = "Imported entries are private. You can share or publish the ones you choose afterwards."

@@ -1,0 +1,219 @@
+package org.loore.core.feature
+
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.loore.core.Seen
+import org.loore.core.StubbedAppTest
+import org.loore.core.json.LooreJson
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/**
+ * Import's fourth way, "Import Markdown, Word (.docx) or PDF" (the web's
+ * `ImportData` and `utils/docxUpload.js`; the iPhone's #889). The stub
+ * refuses what `/api/import/analyze` and `/api/import/confirm` refuse: no
+ * `zip_file`, a .doc, and a PDF confirmed without `whose_writing`.
+ */
+class ImportDocumentsTest : StubbedAppTest() {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val workRoot: File get() = File(tmp.root, ImportFiles.DIR)
+
+    private fun model() = ImportModel(app, scope, workRoot).apply { pollIntervalMillis = 20 }
+
+    private fun zipBytes(entries: Map<String, String>): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        ZipOutputStream(out).use { z ->
+            entries.forEach { (name, text) ->
+                z.putNextEntry(ZipEntry(name))
+                z.write(text.toByteArray())
+                z.closeEntry()
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private val pdfAnalysis = """{"files":[{"name":"essay.pdf","filename_without_ext":"essay","content":"# Essay","source_format":"pdf",""" +
+        """"pages":12,"chapters":3}],"total_files":1,"total_tokens":4200,"total_size":16800,"errors":[]}"""
+
+    /** The routes as the server answers them, refusals included. */
+    private fun stub(analyze: (Seen) -> Pair<Int, String> = { 200 to pdfAnalysis }) = backend.stub { r ->
+        when (r.call) {
+            "POST /api/import/analyze" -> when {
+                !r.body.contains("name=\"zip_file\"") -> json(400, """{"error":"No zip_file provided"}""")
+                Regex("filename=\"[^\"]*\\.doc\"").containsMatchIn(r.body) ->
+                    json(400, """{"error":"${ImportFiles.OLD_DOC_MESSAGE}"}""")
+                else -> analyze(r).let { (status, body) -> json(status, body) }
+            }
+            "POST /api/import/confirm" -> {
+                val body = r.json
+                val pdf = r.body.contains("\"source_format\":\"pdf\"")
+                val whose = body?.get("whose_writing")?.jsonPrimitive?.content
+                when {
+                    pdf && whose !in setOf("mine", "someone_else") ->
+                        json(400, """{"error":"Choose whose writing this is: yours, or someone else's."}""")
+                    body?.containsKey("on_deleted") != true && r.body.contains("deleted-again") ->
+                        json(409, """{"error":"deleted_content_matches","deleted_matches":1}""")
+                    else -> json(201, """{"created":1,"skipped":0,"restored":0,"updated":0}""")
+                }
+            }
+            else -> json(404, """{"error":"not found"}""")
+        }
+    }
+
+    @Test
+    fun theButtonAndThePickerTakeMarkdownWordAndPdf() {
+        assertEquals("Import Markdown, Word (.docx) or PDF", ImportKind.MARKDOWN.buttonTitle)
+        val types = ImportKind.MARKDOWN.pickerTypes.toList()
+        assertTrue(types.containsAll(listOf("application/zip", "application/pdf", "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document")))
+        assertFalse("the other importers keep zips", ImportKind.CLAUDE.pickerTypes.contains("application/pdf"))
+    }
+
+    @Test
+    fun aDocIsRefusedBeforeAnythingIsReadOrSent() = test {
+        stub()
+        val model = model()
+        var read = false
+        model.picked({ read = true; ByteArrayInputStream(ByteArray(10)) }, "Old notes.DOC", ImportKind.MARKDOWN)
+        assertEquals(
+            "Old Word (.doc) files can't be imported. Open it in Word or Google Docs, save it as .docx, and upload that.",
+            model.state.value.error,
+        )
+        assertFalse(read)
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun aPdfIsUploadedAloneAndConfirmedAsTheirOwnWriting() = test {
+        stub()
+        val model = model()
+        model.picked({ ByteArrayInputStream("%PDF-1.7 test".toByteArray()) }, "essay.pdf", ImportKind.MARKDOWN)
+        val sent = backend.seen.single { it.call == "POST /api/import/analyze" }
+        assertTrue(sent.body.contains("name=\"zip_file\"; filename=\"essay.pdf\""))
+        assertTrue(sent.body.contains("Content-Type: application/pdf"))
+        assertTrue(sent.body.contains("%PDF-1.7 test"))
+        val analysis = model.state.value.analysis!!
+        assertEquals("12 pages, 3 chapters from its bookmarks", analysis.pdfLine)
+        model.confirm()
+        assertEquals("mine", body("POST /api/import/confirm")?.get("whose_writing")?.jsonPrimitive?.content)
+        assertEquals("private", body("POST /api/import/confirm")?.get("privacy_level")?.jsonPrimitive?.content)
+        assertEquals(1, model.state.value.result?.created)
+    }
+
+    @Test
+    fun theDeletedQuestionsRetryStillSaysMine() = test {
+        stub(analyze = { 200 to pdfAnalysis.replace("# Essay", "deleted-again") })
+        val model = model()
+        model.picked({ ByteArrayInputStream("%PDF-1.7".toByteArray()) }, "essay.pdf", ImportKind.MARKDOWN)
+        model.confirm()
+        assertEquals(1, model.state.value.deletedMatches)
+        model.resolveDeleted("restore")
+        val retry = body("POST /api/import/confirm")!!
+        assertEquals("restore", retry["on_deleted"]?.jsonPrimitive?.content)
+        assertEquals("mine", retry["whose_writing"]?.jsonPrimitive?.content)
+        assertEquals(1, model.state.value.result?.created)
+    }
+
+    @Test
+    fun aZipOfMarkdownSendsNoWhoseWriting() = test {
+        stub(analyze = { 200 to """{"files":[{"name":"a.md","content":"# a"}],"total_files":1,"total_tokens":2,"total_size":3,"errors":[]}""" })
+        val model = model()
+        model.picked({ ByteArrayInputStream(zipBytes(mapOf("a.md" to "# a"))) }, "notes.zip", ImportKind.MARKDOWN)
+        assertTrue(backend.seen.single().body.contains("Content-Type: application/zip"))
+        model.confirm()
+        assertNull(body("POST /api/import/confirm")?.get("whose_writing"))
+    }
+
+    @Test
+    fun aDocxGoesUpWithoutItsPictures() = test {
+        stub(analyze = { 200 to """{"files":[{"name":"d.docx","content":"x","source_format":"docx"}],"total_files":1,"total_tokens":1,"total_size":1,"errors":[]}""" })
+        val docx = zipBytes(mapOf("[Content_Types].xml" to "<Types/>", "word/document.xml" to "<w:document/>", "word/media/image1.png" to "PNGDATA"))
+        val model = model()
+        model.picked({ ByteArrayInputStream(docx) }, "d.docx", ImportKind.MARKDOWN)
+        val sent = backend.seen.single().body
+        assertTrue(sent.contains("filename=\"d.docx\""))
+        assertTrue(sent.contains("Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
+        assertTrue(sent.contains("word/document.xml"))
+        assertFalse("the picture is left out", sent.contains("word/media/image1.png"))
+        assertTrue(workRoot.listFiles().isNullOrEmpty())
+    }
+
+    @Test
+    fun aDocxWithoutPicturesOrNotAZipGoesAsItIs() {
+        val dir = tmp.newFolder("docx")
+        val plain = File(dir, "plain.docx").apply { writeBytes(zipBytes(mapOf("word/document.xml" to "<w:document/>"))) }
+        assertNull(ImportFiles.docxWithoutMedia(plain, dir))
+        val broken = File(dir, "broken.docx").apply { writeText("not a zip") }
+        assertNull(ImportFiles.docxWithoutMedia(broken, dir))
+        assertArrayEquals(arrayOf("broken.docx", "plain.docx"), dir.list()!!.sortedArray())
+    }
+
+    @Test
+    fun aFileThatCannotBeReadSaysTheWebsSentence() = test {
+        stub()
+        val model = model()
+        model.picked({ throw java.io.IOException("gone") }, "essay.pdf", ImportKind.MARKDOWN)
+        assertEquals(ImportFiles.FILE_READ_MESSAGE, model.state.value.error)
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun uploadErrorsAreTheWebsWords() = test {
+        val cases = listOf(
+            Triple("x.pdf", 400 to """{"error":"This PDF has no text layer."}""", "This PDF has no text layer."),
+            Triple("x.pdf", 413 to "", "This file is too big to upload."),
+            Triple("x.pdf", 504 to "", "Reading this PDF took too long. Split it into smaller PDFs and upload them one by one."),
+            Triple("x.docx", 504 to "", "Converting this document took too long. Try splitting it into smaller documents."),
+            Triple("x.docx", 500 to "", "Something went wrong while reading this file. You can try again, or save the document again as .docx and upload that copy."),
+            Triple("x.pdf", 500 to "", "Something went wrong while reading this PDF. You can try again, or save it again as a PDF (Print, then Save as PDF) and upload that copy."),
+            Triple("x.zip", 502 to "", "Loore couldn't take the file just now. Please try again in a minute."),
+            Triple("x.zip", 422 to "", "Error analyzing import file. Please try again."),
+        )
+        for ((name, answer, message) in cases) {
+            stub(analyze = { answer })
+            val model = model()
+            model.picked({ ByteArrayInputStream("data".toByteArray()) }, name, ImportKind.MARKDOWN)
+            assertEquals(name, message, model.state.value.error)
+        }
+    }
+
+    @Test
+    fun leftOutFilesAreOneLinePerMessage() {
+        val analysis = ImportAnalysis(
+            ImportKind.MARKDOWN,
+            LooreJson.parseObject(
+                """{"files":[],"errors":[{"name":"a.pdf","error":"PDFs inside a zip are not imported."},""" +
+                    """{"name":"b.doc","error":"Old Word."},{"name":"c.pdf","error":"PDFs inside a zip are not imported."}]}""",
+            ),
+        )
+        assertEquals(listOf("a.pdf, c.pdf: PDFs inside a zip are not imported.", "b.doc: Old Word."), analysis.leftOutLines)
+        assertNull(analysis.pdfLine)
+        val onePage = ImportAnalysis(ImportKind.MARKDOWN, LooreJson.parseObject("""{"files":[{"source_format":"pdf","pages":1,"chapters":0}]}"""))
+        assertEquals("1 page", onePage.pdfLine)
+        assertEquals(
+            "Loore imports this PDF as your own writing. If someone else wrote it, save it on References instead.",
+            ImportModel.PDF_OWN_WRITING_LEAD + ImportModel.PDF_OWN_WRITING_LINK + ImportModel.PDF_OWN_WRITING_TAIL,
+        )
+    }
+
+    @Test
+    fun referencesClosesTheDialogAndImportsNothing() = test {
+        stub()
+        val model = model()
+        model.picked({ ByteArrayInputStream("%PDF".toByteArray()) }, "essay.pdf", ImportKind.MARKDOWN)
+        assertTrue(model.leaveForReferences())
+        assertNull(model.state.value.analysis)
+        assertFalse(calls.contains("POST /api/import/confirm"))
+    }
+}

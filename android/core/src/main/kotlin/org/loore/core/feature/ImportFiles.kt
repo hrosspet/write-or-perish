@@ -224,4 +224,97 @@ object ImportFiles {
     }
 
     fun totalSize(files: List<File>): Long = files.sumOf { it.length() }
+
+    // Markdown, Word (.docx) or PDF (web `ImportData`, `utils/docxUpload.js`; the iPhone's #889)
+
+    /** The server's `MSG_OLD_DOC`, said before any upload (web `localFileError`). */
+    const val OLD_DOC_MESSAGE =
+        "Old Word (.doc) files can't be imported. Open it in Word or Google Docs, save it as .docx, and upload that."
+
+    /** The web's `FILE_READ_MESSAGE`: the picked file could not be read (copied) on the phone. */
+    const val FILE_READ_MESSAGE =
+        "Loore couldn't read this file from your phone. If it's in Google Drive or another cloud app, open it there, " +
+            "download it, and pick it from Downloads."
+
+    private fun extension(name: String) = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+
+    /** A .doc is refused before anything is uploaded (web `localFileError`); null for anything else. */
+    fun localFileError(name: String): String? = if (extension(name) == "doc") OLD_DOC_MESSAGE else null
+
+    fun isPdf(name: String) = extension(name) == "pdf"
+
+    /** The part's type for the uploaded file: a Word document, a PDF, else a zip. */
+    fun documentMimeType(name: String): String = when (extension(name)) {
+        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        "pdf" -> "application/pdf"
+        else -> "application/zip"
+    }
+
+    /**
+     * A .docx without its `word/media/` pictures, which the server never
+     * reads (web `stripDocxMedia`): every other entry copied unchanged into
+     * [directory]. Null when it has no pictures or cannot be read as a zip;
+     * the caller then sends the original, as the web does.
+     */
+    fun docxWithoutMedia(source: File, directory: File): File? {
+        val isMedia = { e: ZipEntry -> e.name.startsWith("word/media/") }
+        val target = File(directory, "without-media-${UUID.randomUUID()}.docx")
+        return try {
+            ZipFile(source).use { zip ->
+                val entries = zip.entries().toList()
+                if (entries.none(isMedia)) return null
+                java.util.zip.ZipOutputStream(target.outputStream().buffered()).use { out ->
+                    for (entry in entries) {
+                        if (isMedia(entry)) continue
+                        out.putNextEntry(ZipEntry(entry.name))
+                        if (!entry.isDirectory) zip.getInputStream(entry).use { it.copyTo(out, CHUNK_SIZE) }
+                        out.closeEntry()
+                    }
+                }
+            }
+            target
+        } catch (e: Exception) {
+            target.delete()
+            null
+        }
+    }
+
+    /**
+     * The web's `describeAnalyzeError` for an upload to `/api/import/analyze`:
+     * the server's own sentence first, then the words for what failed, a PDF
+     * having its own where the advice differs.
+     */
+    fun documentAnalyzeMessage(error: org.loore.core.net.ApiError, pdf: Boolean): String {
+        error.serverMessage?.let { return it }
+        val status = error.status
+        if (error is org.loore.core.net.ApiError.Transport) {
+            val text = error.description.lowercase(java.util.Locale.ROOT)
+            if (text.contains("timeout") || text.contains("timed out")) {
+                return if (pdf) {
+                    "The upload took too long and was stopped. Large files on a slow connection can do this. Try again on Wi-Fi, or with a smaller PDF."
+                } else {
+                    "The upload took too long and was stopped. Large files on a slow connection can do this. Try again on Wi-Fi, " +
+                        "or with a copy of the document without pictures."
+                }
+            }
+        }
+        return when {
+            status == null ->
+                "The file didn't reach Loore. Check your connection and try again. If the file is in Google Drive or another " +
+                    "cloud app, download it to your phone first and pick it from Downloads."
+            status == 413 -> "This file is too big to upload."
+            status == 504 -> if (pdf) {
+                "Reading this PDF took too long. Split it into smaller PDFs and upload them one by one."
+            } else {
+                "Converting this document took too long. Try splitting it into smaller documents."
+            }
+            status == 502 || status == 503 -> "Loore couldn't take the file just now. Please try again in a minute."
+            status >= 500 -> if (pdf) {
+                "Something went wrong while reading this PDF. You can try again, or save it again as a PDF (Print, then Save as PDF) and upload that copy."
+            } else {
+                "Something went wrong while reading this file. You can try again, or save the document again as .docx and upload that copy."
+            }
+            else -> "Error analyzing import file. Please try again."
+        }
+    }
 }

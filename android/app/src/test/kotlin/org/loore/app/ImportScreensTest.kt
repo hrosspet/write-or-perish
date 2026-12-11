@@ -131,6 +131,34 @@ class ImportScreensTest {
         compose.onNodeWithTag("import.cancel").assertExists()
     }
 
+    /** A PDF (web `ImportData`): its pages and chapters, and the sentence that it goes in as their own writing. */
+    @Test
+    fun aPdfsConfirmDialogSaysItIsTheirOwnWriting() {
+        val app = app()
+        val model = ImportModel(app, CoroutineScope(SupervisorJob() + Dispatchers.Main), importWorkRoot(context))
+        val state = ImportModel.State(
+            analysis = analysis(
+                ImportKind.MARKDOWN,
+                """{"files":[{"name":"essay.pdf","source_format":"pdf","pages":12,"chapters":3}],"total_files":1,"total_size":16800,""" +
+                    """"total_tokens":4200,"errors":[{"name":"b.doc","error":"Old Word."}]}""",
+            ),
+            aiUsage = AIUsage.CHAT,
+        )
+        var references = 0
+        compose.setContent { LooreTheme(ThemeChoice.LIGHT) { ImportDialogs(model, state, onReferencesPdf = { references += 1 }) } }
+        compose.onNodeWithTag("import.confirmDialog").assertExists()
+        compose.onNodeWithText("Found 1 document (16,800 bytes)").assertExists()
+        compose.onNodeWithText("Estimated tokens: 4,200").assertExists()
+        compose.onNodeWithText("These files could not be imported and are left out:").assertExists()
+        compose.onNodeWithText("• b.doc: Old Word.").assertExists()
+        compose.onNodeWithTag("import.pdfPages").assertTextContains("12 pages, 3 chapters from its bookmarks")
+        compose.onNodeWithTag("import.pdfOwnWriting").assertTextContains(
+            "Loore imports this PDF as your own writing. If someone else wrote it, save it on References instead.",
+        )
+        compose.onNodeWithTag("privacy.note").assertTextContains(ImportModel.PRIVACY_NOTE)
+        compose.onNodeWithTag("aiUsage.select").assertTextContains("Chat · AI can use for responses", substring = true)
+    }
+
     @Test
     fun aBusyMarkdownDialogShowsItsProgressAndCannotBeCancelled() {
         val app = app()
@@ -140,7 +168,7 @@ class ImportScreensTest {
             stage = ImportModel.Stage.IMPORTING,
         )
         compose.setContent { LooreTheme(ThemeChoice.DARK) { ImportDialogs(model, state) } }
-        compose.onNodeWithText("Found 2 .md file(s) (1,200 bytes)").assertExists()
+        compose.onNodeWithText("Found 2 documents (1,200 bytes)").assertExists()
         // The title stays; the button turns into the progress line.
         compose.onNodeWithTag("import.confirm").assertTextContains("Importing…", substring = true)
         compose.onNodeWithTag("import.cancel").assertIsNotEnabled()

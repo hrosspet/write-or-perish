@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
@@ -67,7 +68,7 @@ import org.loore.core.text.JsText
  * confirm dialog.
  */
 @Composable
-internal fun ImportDialogs(model: ImportModel, s: ImportModel.State) {
+internal fun ImportDialogs(model: ImportModel, s: ImportModel.State, onReferencesPdf: () -> Unit = {}) {
     val result = s.result
     val deleted = s.deletedMatches
     val analysis = s.analysis
@@ -78,7 +79,7 @@ internal fun ImportDialogs(model: ImportModel, s: ImportModel.State) {
             onOK = { model.launch { acknowledgeResult() } },
         )
         deleted != null && analysis != null -> DeletedContentDialog(deleted) { choice -> model.launch { resolveDeleted(choice) } }
-        analysis != null -> ConfirmImportDialog(model, s, analysis)
+        analysis != null -> ConfirmImportDialog(model, s, analysis, onReferencesPdf)
     }
 }
 
@@ -87,11 +88,12 @@ private fun FieldLabel(text: String) = Text(text.uppercase(), style = LooreType.
 
 /** "Confirm Import" / "Confirm Claude Import" / "Confirm ChatGPT Import" / "Confirm Twitter Import". */
 @Composable
-private fun ConfirmImportDialog(model: ImportModel, s: ImportModel.State, analysis: ImportAnalysis) {
+private fun ConfirmImportDialog(model: ImportModel, s: ImportModel.State, analysis: ImportAnalysis, onReferencesPdf: () -> Unit) {
     val c = Loore.colors
     // Not closed by Back or a tap outside: the analysis would be lost with it (the iPhone's dialog has no backdrop close either).
     LooreDialog(analysis.kind.confirmTitle, onDismiss = {}, dismissible = false, tag = "import.confirmDialog") {
         Summary(analysis, s.includeReplies)
+        if (analysis.kind == ImportKind.MARKDOWN) DocumentLines(analysis, enabled = !s.busy, onReferencesPdf)
         if (analysis.kind.isTweets) {
             Row(
                 Modifier.fillMaxWidth()
@@ -183,6 +185,41 @@ private fun ownTweetsLines(analysis: ImportAnalysis, includeReplies: Boolean): L
     ).map(::AnnotatedString)
 }
 
+/**
+ * A Markdown, Word or PDF import's lines after the counts (web `ImportData`):
+ * the files the server left out, one line per message, and for a PDF its
+ * pages and chapters and the sentence that it goes in as the person's own
+ * writing, whose "References" leads to saving it as a reference instead.
+ */
+@Composable
+private fun DocumentLines(analysis: ImportAnalysis, enabled: Boolean, onReferencesPdf: () -> Unit) {
+    val c = Loore.colors
+    val leftOut = analysis.leftOutLines
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (leftOut.isNotEmpty()) {
+            Column(Modifier.testTag("import.leftOut"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(ImportModel.LEFT_OUT, style = LooreType.sans(14.4f), color = c.textSecondary)
+                leftOut.forEach { Text("• $it", style = LooreType.sans(14.4f), color = c.textSecondary) }
+            }
+        }
+        analysis.pdfLine?.let { Text(it, style = LooreType.sans(14.4f), color = c.textSecondary, modifier = Modifier.testTag("import.pdfPages")) }
+        if (analysis.pdfFile != null) {
+            Text(
+                buildAnnotatedString {
+                    append(ImportModel.PDF_OWN_WRITING_LEAD)
+                    withLink(
+                        androidx.compose.ui.text.LinkAnnotation.Clickable(
+                            "references", androidx.compose.ui.text.TextLinkStyles(SpanStyle(color = c.accent)),
+                        ) { if (enabled) onReferencesPdf() },
+                    ) { append(ImportModel.PDF_OWN_WRITING_LINK) }
+                    append(ImportModel.PDF_OWN_WRITING_TAIL)
+                },
+                style = LooreType.sans(14.4f), color = c.textSecondary, modifier = Modifier.testTag("import.pdfOwnWriting"),
+            )
+        }
+    }
+}
+
 /** The counts the analyze found, with the numbers in medium weight. */
 @Composable
 private fun Summary(analysis: ImportAnalysis, includeReplies: Boolean) {
@@ -191,7 +228,10 @@ private fun Summary(analysis: ImportAnalysis, includeReplies: Boolean) {
     fun AnnotatedString.Builder.bold(n: Int) = withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = c.textPrimary)) { append(JsText.localeNumber(n)) }
     val lines: List<AnnotatedString> = when (analysis.kind) {
         ImportKind.MARKDOWN -> listOf(
-            line { append("Found "); bold(analysis.totalFiles); append(" .md file(s) (${JsText.localeNumber(analysis.totalSize)} bytes)") },
+            line {
+                append("Found "); bold(analysis.totalFiles)
+                append(" document${if (analysis.totalFiles == 1) "" else "s"} (${JsText.localeNumber(analysis.totalSize)} bytes)")
+            },
             line { append("Estimated tokens: "); bold(analysis.totalTokens) },
         )
         ImportKind.CLAUDE, ImportKind.CHATGPT -> listOf(

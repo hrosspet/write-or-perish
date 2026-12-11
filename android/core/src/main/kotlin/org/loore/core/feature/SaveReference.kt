@@ -113,8 +113,7 @@ object PdfReferenceCopy {
     const val NO_PDF_TEXT = "Loore could not read a PDF from this file."
     const val TRUNCATED_SAVED = "Saved. The PDF was longer than a reference holds, so only its beginning was saved."
     const val SAVE_FAILED = "Could not save the PDF. Please try again."
-    const val FILE_READ =
-        "Loore couldn't read this file from your phone. If it's in Google Drive or another cloud app, open it there, download it, and pick it from Downloads."
+    const val FILE_READ = ImportFiles.FILE_READ_MESSAGE
     const val TOO_BIG = "This file is too big to upload."
 
     fun uploading(percent: Int?) = if (percent != null) "Uploading… $percent %" else "Uploading…"
@@ -123,26 +122,7 @@ object PdfReferenceCopy {
     fun notSaved(reason: String): String = if (reason == SAVE_FAILED) reason else "Could not save the PDF. ${SaveLinkCopy.sentence(reason)}"
 
     /** The web's `describeAnalyzeError` for a PDF: the server's own text wins. */
-    fun analyzeError(error: ApiError): String {
-        error.serverMessage?.let { return it }
-        val status = error.status
-        if (error is ApiError.Transport) {
-            val text = error.description.lowercase(Locale.ROOT)
-            if (text.contains("timeout") || text.contains("timed out")) {
-                return "The upload took too long and was stopped. Large files on a slow connection can do this. Try again on Wi-Fi, or with a smaller PDF."
-            }
-        }
-        return when {
-            status == null ->
-                "The file didn't reach Loore. Check your connection and try again. If the file is in Google Drive or another cloud app, download it to your phone first and pick it from Downloads."
-            status == 413 -> TOO_BIG
-            status == 504 -> "Reading this PDF took too long. Split it into smaller PDFs and upload them one by one."
-            status == 502 || status == 503 -> "Loore couldn't take the file just now. Please try again in a minute."
-            status >= 500 ->
-                "Something went wrong while reading this PDF. You can try again, or save it again as a PDF (Print, then Save as PDF) and upload that copy."
-            else -> "Error analyzing import file. Please try again."
-        }
-    }
+    fun analyzeError(error: ApiError): String = ImportFiles.documentAnalyzeMessage(error, pdf = true)
 }
 
 /** `POST /api/external/save-link`'s answer: 201 new, 200 already saved. */

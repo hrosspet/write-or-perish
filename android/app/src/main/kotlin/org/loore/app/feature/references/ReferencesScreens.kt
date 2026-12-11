@@ -78,7 +78,7 @@ import org.loore.core.text.LooreDateFormat
  * 2026-12-10): open when there are no references yet or when [anchor] asks
  * for one of its cards (`sources`, `x-bookmarks`, `clipper`), else closed
  * so the list stays near the top. A link shared into the app opens the
- * sheet with the field filled. The list and the sheet are kept for the
+ * sheet with the field filled; `#pdf` opens it too (Import's PDF sentence). The list and the sheet are kept for the
  * sign-in session, so a rotation keeps a typed link and a save answers
  * into the same list.
  */
@@ -135,6 +135,13 @@ fun ReferencesScreen(app: AppState, anchor: String? = null) {
     LaunchedEffect(total) {
         if (lastTotal != null && lastTotal != total) model.refresh()
         lastTotal = total
+    }
+    // `/references#pdf` (Import's PDF sentence, web `PDF_ANCHOR`): Save a reference opens, with its PDF part; once per visit.
+    var pdfAsked by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(anchor) {
+        if (anchor != "pdf" || pdfAsked) return@LaunchedEffect
+        pdfAsked = true
+        save.open()
     }
     // A link shared from another app (web `?save=`): the sheet with the field filled; nothing is saved before Save.
     val shared by app.sharedLink.collectAsState()
