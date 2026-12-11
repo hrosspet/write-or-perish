@@ -169,6 +169,9 @@ class ThreadModel(
             if (item.isArtifactWrite) app.signals.postArtifactsChanged()
             if (item.tool == "apply_todo_changes") app.signals.postTodoChanged()
         }
+        // A Voice conversation in this thread may be waiting for this decision
+        // (its Record, the lock screen's too, comes back when nothing waits).
+        model.onPendingChanged = { app.signals.postApprovalsDecided() }
         // The reply's Actions taken (and what it changed) are new.
         model.onGroupDone = { scope.launch { reload() } }
     }

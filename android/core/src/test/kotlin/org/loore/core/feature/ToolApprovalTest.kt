@@ -116,6 +116,17 @@ class ToolApprovalsModelTest : StubbedAppTest() {
     }
 
     @Test
+    fun aDecisionOnTheThreadPageTellsAWaitingVoiceConversation() = test {
+        backend.stub { json(200, """{"outcome":"approved","pending":[]}""") }
+        val thread = ThreadModel(10, null, app, NodePrefetch(scope, fetch = { ThreadModel.fetch(app.api, it) }), scope)
+        val before = app.signals.approvalsDecided.value
+        thread.approvals.update(listOf(a), autoOpen = false)
+        assertEquals("a refresh alone says nothing", before, app.signals.approvalsDecided.value)
+        thread.approvals.decide(a, approve = true)
+        assertEquals(before + 1, app.signals.approvalsDecided.value)
+    }
+
+    @Test
     fun eachAnswerReplacesTheRepliesCallsAndTheLastClosesTheDialog() = test {
         var approved = 0
         var done = 0

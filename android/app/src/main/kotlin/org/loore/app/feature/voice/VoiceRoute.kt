@@ -95,7 +95,58 @@ fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionMo
         onDispose { model.disappear() }
     }
     LaunchedEffect(model) { model.load() }
-    VoiceScreen(model, audio.inputLevel)
+    VoiceScreen(model, audio.inputLevel, proposal = { content, nodeId, meta ->
+        VoiceProposal(container, models, audio.voice, content, nodeId, meta)
+    })
+}
+
+/**
+ * The reply's proposal card under the player (the iPhone's `VoiceProposalSlot`):
+ * the thread's card over the voice turn's copy of the reply. A tick is
+ * shown at once and saved over the text on screen; an accepted proposal's
+ * status stays with the turn.
+ */
+@Composable
+private fun VoiceProposal(
+    container: AppContainer,
+    models: SessionModels,
+    voice: org.loore.core.voice.VoiceTurnController,
+    content: String,
+    nodeId: Int,
+    meta: List<org.loore.core.model.ToolCallMeta>?,
+) {
+    val app = container.app
+    val edits = remember(nodeId) { org.loore.core.feature.ContentEditQueue(models.scope) }
+    val host = remember(nodeId, voice) {
+        org.loore.app.feature.thread.ProposalCardHost(
+            // The reply is the model's answer in the person's own conversation.
+            canAct = true,
+            shareOnly = false,
+            applyContentEdit = { edit, failure ->
+                edits.apply(
+                    edit,
+                    org.loore.core.feature.ContentEditQueue.Target(
+                        onScreen = { voice.replyContent },
+                        show = voice::setReplyContent,
+                        save = { text, base ->
+                            app.api.put(org.loore.core.net.ApiPath.node(nodeId), kotlinx.serialization.json.buildJsonObject {
+                                put("content", kotlinx.serialization.json.JsonPrimitive(text))
+                                put("base_content", kotlinx.serialization.json.JsonPrimitive(base))
+                            }, org.loore.core.model.NodeUpdateResponse::from)
+                        },
+                        notify = { app.toasts.show(it, 8.0) },
+                        newerMessage = org.loore.core.feature.ThreadModel.NEWER_ENTRY_MESSAGE,
+                    ),
+                    failure,
+                )
+            },
+            toolMetaUpdated = { name, updates -> voice.updateToolMeta(name, updates) },
+        )
+    }
+    org.loore.app.feature.thread.ProposalCard(nodeId, content, meta, host, app, models, onLink = { link ->
+        val route = AppRoute.parse(link, app.environment) ?: return@ProposalCard
+        if (route is AppRoute.Thread) models.openThread(route.id) else app.open(route)
+    })
 }
 
 private const val ASKED_NOTIFICATIONS = "loore_asked_notifications"

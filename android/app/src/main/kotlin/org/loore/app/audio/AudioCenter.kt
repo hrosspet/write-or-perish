@@ -15,6 +15,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -61,6 +62,17 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     val sounds = Sounds { ThinkingCueLevel.from(container.prefs.string(THINKING_CUE_KEY)) }
     private val routing = AudioRouting(this.context)
     val backend = LiveVoiceBackend(api = { container.api }, deviceKey = { container.uploads.deviceKey })
+
+    /** Account → Voice: the thinking cue's volume, kept on this device. */
+    var thinkingCue: ThinkingCueLevel
+        get() = ThinkingCueLevel.from(container.prefs.string(THINKING_CUE_KEY))
+        set(value) = container.prefs.setString(THINKING_CUE_KEY, value.raw)
+
+    /** A short sample of [level] (not while a voice turn uses the audio). */
+    fun sampleThinkingCue(level: ThinkingCueLevel) {
+        if (controller?.isActive == true) return
+        sounds.sample(level)
+    }
 
     /** The client the audio requests go through. */
     val backendApi: org.loore.core.net.ApiClient get() = container.api
@@ -151,6 +163,20 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
             if (began) controller?.systemInterruptionBegan() else controller?.systemInterruptionEnded()
         }
         routing.onHeadsetLost = { controller?.headsetMicLost() }
+        scope.launch {
+            app.signals.approvalsDecided.drop(1).collect { toolApprovalsDecidedElsewhere() }
+        }
+    }
+
+    /**
+     * A change was decided on a thread page: a Voice conversation waiting for
+     * it asks the server again (only while something waits there), and so
+     * does an announcement at the end of the loaded queue.
+     */
+    private fun toolApprovalsDecidedElsewhere() {
+        recheckAnnouncement()
+        val v = controller ?: return
+        if (v.approvalWaiting) scope.launch { v.refreshApprovalsIfWaiting() }
     }
 
     fun makeRecorder(): VoiceRecorder = VoiceRecorder(

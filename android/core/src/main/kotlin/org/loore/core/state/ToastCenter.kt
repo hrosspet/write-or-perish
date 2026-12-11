@@ -80,4 +80,13 @@ class AppSignals {
      */
     val xBookmarksChanged = MutableStateFlow(0)
     fun postXBookmarksChanged() = xBookmarksChanged.update { it + 1 }
+
+    /**
+     * A change waiting for approval was decided on a thread page: a Voice
+     * conversation waiting for it asks the server again, and so does the
+     * announcement at the end of the loaded queue (the iPhone's
+     * `toolApprovalsDecidedElsewhere`).
+     */
+    val approvalsDecided = MutableStateFlow(0)
+    fun postApprovalsDecided() = approvalsDecided.update { it + 1 }
 }

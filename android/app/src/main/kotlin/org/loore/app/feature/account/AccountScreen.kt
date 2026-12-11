@@ -245,6 +245,7 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                     Text("View", style = LooreType.sans(15f), color = c.accent)
                 }
             }
+            VoiceSettingsSection()
             DeleteAccountSection(app)
             Text(
                 versionLine(app),
@@ -374,7 +375,13 @@ private fun PlainField(text: String) {
 
 /** A row of choices, one selected (the iPhone's select field). */
 @Composable
-private fun Choices(options: List<Pair<String, String>>, selected: String, enabled: Boolean, onSelect: (String) -> Unit) {
+private fun Choices(
+    options: List<Pair<String, String>>,
+    selected: String,
+    enabled: Boolean,
+    tagPrefix: String? = null,
+    onSelect: (String) -> Unit,
+) {
     val c = Loore.colors
     val shape = RoundedCornerShape(LooreRadius.control)
     Row(Modifier.alpha(if (enabled) 1f else 0.5f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -389,8 +396,38 @@ private fun Choices(options: List<Pair<String, String>>, selected: String, enabl
                     .border(1.dp, if (isSelected) c.accent else c.border, shape)
                     .combinedClickable(enabled = enabled && !isSelected, role = Role.RadioButton) { onSelect(value) }
                     .semantics { this.selected = isSelected }
+                    .then(if (tagPrefix != null) Modifier.testTag("$tagPrefix.$value") else Modifier)
                     .padding(vertical = 10.dp, horizontal = 16.dp),
             )
+        }
+    }
+}
+
+/**
+ * Account → Voice (the iPhone's `VoiceSettingsSection`, design §9.4): the
+ * thinking cue's volume, kept on this device, with a short sample on a
+ * change. The iPhone warns that without the cue iOS may pause Loore while
+ * the person waits; on Android the audio service keeps Loore running, so
+ * Off needs no warning here.
+ */
+@Composable
+private fun VoiceSettingsSection() {
+    val audio = org.loore.app.feature.listen.LocalAudioCenter.current ?: return
+    val c = Loore.colors
+    var level by remember { mutableStateOf(audio.thinkingCue) }
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("VOICE", style = LooreType.eyebrow, color = c.textMuted, modifier = Modifier.semantics { heading() })
+        Text("Sound while Loore thinks", style = LooreType.sans(15f), color = c.textPrimary)
+        Choices(
+            org.loore.core.audio.ThinkingCueLevel.entries.map { it.raw to it.title },
+            selected = level.raw,
+            enabled = true,
+            tagPrefix = "account.voiceCue",
+        ) { raw ->
+            val chosen = org.loore.core.audio.ThinkingCueLevel.from(raw)
+            level = chosen
+            audio.thinkingCue = chosen
+            audio.sampleThinkingCue(chosen)
         }
     }
 }

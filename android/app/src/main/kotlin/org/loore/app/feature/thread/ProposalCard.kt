@@ -52,39 +52,69 @@ import org.loore.core.state.AppState
  */
 @Composable
 fun ProposalCard(thread: ThreadModel, node: NodeDetail, app: AppState, models: SessionModels, onLink: (String) -> Unit) {
+    val host = ProposalCardHost(
+        canAct = thread.isOwner,
+        shareOnly = !thread.isLLMNode,
+        applyContentEdit = thread::applyContentEdit,
+        toolMetaUpdated = { name, updates -> thread.updateToolMeta(name, updates) },
+    )
+    ProposalCard(node.id, node.content, node.toolCallsMeta, host, app, models, onLink)
+}
+
+/** What the card needs from the page it sits on: the thread page or the Voice screen. */
+class ProposalCardHost(
+    /** The owner sees the buttons and ticks. */
+    val canAct: Boolean,
+    /** A person's own entry: only its shares are offered. */
+    val shareOnly: Boolean,
+    /** A tick or an added task: shown at once, saved over the text on screen (#795). */
+    val applyContentEdit: (edit: (String) -> String, failure: (String) -> String) -> Unit,
+    /** An accepted proposal's status, kept with the reply. */
+    val toolMetaUpdated: (String, kotlinx.serialization.json.JsonObject) -> Unit,
+)
+
+@Composable
+fun ProposalCard(
+    nodeId: Int,
+    content: String,
+    toolCallsMeta: List<org.loore.core.model.ToolCallMeta>?,
+    host: ProposalCardHost,
+    app: AppState,
+    models: SessionModels,
+    onLink: (String) -> Unit,
+) {
     val c = Loore.colors
-    val canAct = thread.isOwner
-    val model = remember(node.id) {
-        ProposalModel(app, node.id, models.scope, onApplied = { name, updates -> thread.updateToolMeta(name, updates) }, inFlight = models.llmInFlight)
+    val canAct = host.canAct
+    val model = remember(nodeId) {
+        ProposalModel(app, nodeId, models.scope, onApplied = { name, updates -> host.toolMetaUpdated(name, updates) }, inFlight = models.llmInFlight)
     }
     DisposableEffect(model) { onDispose { model.stop() } }
-    LaunchedEffect(node.toolCallsMeta) { model.readMeta(node.toolCallsMeta) }
+    LaunchedEffect(toolCallsMeta) { model.readMeta(toolCallsMeta) }
     val state by model.state.collectAsState()
-    val content = node.content
-    val shareOnly = !thread.isLLMNode
-    if (!ProposalModel.shows(content, node.toolCallsMeta, shareOnly)) return
+    val shareOnly = host.shareOnly
+    if (!ProposalModel.shows(content, toolCallsMeta, shareOnly)) return
     val parsed = ProposalParser.parseOrientResponse(content)
     val shares = ProposalParser.parseShareBlocks(content)
-    fun has(name: String) = node.toolCallsMeta?.any { it.name == name } == true
+    fun has(name: String) = toolCallsMeta?.any { it.name == name } == true
     val hasTodo = parsed.completed != null || parsed.newTasks != null || parsed.priority != null
     Column(Modifier.padding(top = 8.dp).fillMaxWidth().testTag("proposal"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!shareOnly && hasTodo) {
             val toggleable = canAct && model.toggleable
             val insert: (String, String) -> Unit = { item, newText ->
-                thread.applyContentEdit({ text -> org.loore.core.markdown.MarkdownEdits.insertItemAfter(text, item, newText) }) {
+                host.applyContentEdit({ text -> org.loore.core.markdown.MarkdownEdits.insertItemAfter(text, item, newText) }) {
                     "Couldn't add task — reverted ($it)"
                 }
             }
             parsed.completed?.let {
                 TodoList("Completed", ProposalParser.parseTodoItems(it), true, toggleable, onToggle = { item ->
-                    thread.applyContentEdit({ text -> ProposalParser.moveProposalItem(text, item, "completed", "new task", prepend = true) }) {
+                    host.applyContentEdit({ text -> ProposalParser.moveProposalItem(text, item, "completed", "new task", prepend = true) }) {
                         "Couldn't save change — reverted ($it)"
                     }
                 }, onInsertAfter = insert)
             }
             parsed.newTasks?.let {
                 TodoList("New Tasks", ProposalParser.parseTodoItems(it), false, toggleable, onToggle = { item ->
-                    thread.applyContentEdit({ text -> ProposalParser.moveProposalItem(text, item, "new task", "completed") }) {
+                    host.applyContentEdit({ text -> ProposalParser.moveProposalItem(text, item, "new task", "completed") }) {
                         "Couldn't save change — reverted ($it)"
                     }
                 }, onInsertAfter = insert)
@@ -171,7 +201,7 @@ fun ProposalCard(thread: ThreadModel, node: NodeDetail, app: AppState, models: S
                 }
             }
         }
-        if (!shareOnly && node.toolCallsMeta?.any { it.name == "update_ai_preferences" && it.status == "success" } == true) {
+        if (!shareOnly && toolCallsMeta?.any { it.name == "update_ai_preferences" && it.status == "success" } == true) {
             Status("Preferences updated", c.success)
         }
     }
