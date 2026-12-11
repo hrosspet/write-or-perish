@@ -1453,7 +1453,7 @@ of PR #881; the Android app needs the same widening). No server change.
   x.com), as before. A frame inside the page is left alone; about:, data: and blob: load; any other scheme (an app's
   own, mailto:, file:) is not loaded.
 - When a step of Sign in with X leaves those sites, it opens in Safari and the sheet says "This step opened in
-  Safari. Come back and try again, or sign in by email link." (`WebLoginSheet.leftForSafariNotice`); the spinner
+  your browser. Come back and try again, or sign in by email link." (`WebLoginSheet.leftForSafariNotice`); the spinner
   stops (`didFailProvisionalNavigation`). X's "Sign in with Apple / Google" is a popup window
   (`window.open`), which the sheet does not show: an X account that signs in only that way cannot use Sign in with X
   in the app and signs in with the email link. Hosting X's popup would be separate work.
@@ -1484,3 +1484,15 @@ of PR #881; the Android app needs the same widening). No server change.
   jar, and sending the jar's cookies, which the server echoes).
 - Before a TestFlight build carries this: one real Sign in with X on a phone (Debug build, `-LooreEnvironment
   staging`, an X account with a password and 2-step verification), as listed in PR #881.
+
+### Found on a phone, 2026-12-11 (PR 881)
+
+- A link on X's page that asks for a new window (help, terms) opens in the browser; the sign-in goes on in the
+  sheet and no notice shows. The notice is for a step of the sign-in itself that left, and it goes when the
+  sign-in goes on.
+- The sheet's web views share one in-memory store for the run of the app, emptied before each attempt
+  (`WebLoginView.store`). With a new store per attempt, X's own login did not finish on the second attempt of a
+  run: X showed its login page again and never came back to Loore.
+- A web sign-in is taken only with the remember cookie every sign-in sets; the sheet reads its store for up to
+  three seconds until that cookie is there. A sign-in that ends without one says "Sign in with X did not
+  finish. Please try again."

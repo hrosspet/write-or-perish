@@ -237,6 +237,7 @@ final class WebLoginCoordinatorTests: XCTestCase {
     private final class Seen: @unchecked Sendable {
         var loading = true
         var left: [URL] = []
+        var leftSteps: [Bool] = []
         var finished: [Result<WebLoginResult, AuthFailure>] = []
     }
 
@@ -245,7 +246,7 @@ final class WebLoginCoordinatorTests: XCTestCase {
     private lazy var coordinator: WebLoginView.Coordinator = { [seen] in
         WebLoginView.Coordinator(environment: .production,
                                  isLoading: Binding(get: { seen.loading }, set: { seen.loading = $0 }),
-                                 onLeave: { seen.left.append($0) },
+                                 onLeave: { seen.left.append($0); seen.leftSteps.append($1) },
                                  onFinish: { seen.finished.append($0) })
     }()
 
@@ -259,9 +260,10 @@ final class WebLoginCoordinatorTests: XCTestCase {
     func testAStepOutsideLooreAndXIsNotLoadedGoesOutAndStopsTheSpinner() {
         XCTAssertEqual(policy("https://example.com/help"), .cancel)
         XCTAssertEqual(seen.left, [URL(string: "https://example.com/help")!])
+        XCTAssertEqual(seen.leftSteps, [true], "a step of the sign-in that left: the sheet says so")
         XCTAssertFalse(seen.loading)
         XCTAssertEqual(WebLoginSheet.leftForSafariNotice,
-                       "This step opened in Safari. Come back and try again, or sign in by email link.")
+                       "This step opened in your browser. Come back and try again, or sign in by email link.")
     }
 
     func testXsPagesLoadAndAnAppsSchemeIsNeitherLoadedNorOpened() {
@@ -277,6 +279,7 @@ final class WebLoginCoordinatorTests: XCTestCase {
         let help = "https://help.x.com/en/forgot-password"
         XCTAssertEqual(policy(help, newWindow: true), .cancel)
         XCTAssertEqual(seen.left, [URL(string: help)!])
+        XCTAssertEqual(seen.leftSteps, [false], "a link the person tapped: the sign-in goes on, no notice")
     }
 
     func testAPageThatNeverStartedStopsTheSpinner() {

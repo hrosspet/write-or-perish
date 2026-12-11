@@ -17,14 +17,20 @@ struct WebLoginSheet: View {
     @State private var isLoading = true
     @State private var leftForSafari = false
 
-    /// Shown when a step of the sign-in opened in Safari, where it cannot finish.
-    static let leftForSafariNotice = "This step opened in Safari. Come back and try again, or sign in by email link."
+    /// Shown when a step of the sign-in opened in the browser, where it cannot finish.
+    static let leftForSafariNotice = "This step opened in your browser. Come back and try again, or sign in by email link."
 
     var body: some View {
         NavigationStack {
-            WebLoginView(environment: environment, isLoading: $isLoading, onLeave: { url in
-                leftForSafari = true
+            WebLoginView(environment: environment, isLoading: $isLoading, onLeave: { url, stepOfSignIn in
+                // A help or terms link the person tapped opens beside the
+                // sign-in, which goes on here: nothing to say. Only a step of
+                // the sign-in itself that left is said.
+                if stepOfSignIn { leftForSafari = true }
                 UIApplication.shared.open(url)
+            }, onPageStart: {
+                // The sign-in goes on in the sheet: the notice is over.
+                leftForSafari = false
             }, onFinish: { result in
                 onFinish(result)
                 dismiss()
@@ -67,7 +73,10 @@ struct WebLoginView: UIViewRepresentable {
     let environment: AppEnvironment
     @Binding var isLoading: Bool
     /// A step that leaves Loore's and X's addresses: not loaded here.
-    let onLeave: (URL) -> Void
+    /// The second value: true for a step of the sign-in itself, false for a
+    /// link the person tapped that asks for a new window (help, terms).
+    let onLeave: (URL, Bool) -> Void
+    var onPageStart: () -> Void = {}
     let onFinish: (Result<WebLoginResult, AuthFailure>) -> Void
 
     static func startURL(for environment: AppEnvironment) -> URL {
@@ -77,16 +86,26 @@ struct WebLoginView: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(environment: environment, isLoading: $isLoading, onLeave: onLeave, onFinish: onFinish)
+        Coordinator(environment: environment, isLoading: $isLoading, onLeave: onLeave,
+                    onPageStart: onPageStart, onFinish: onFinish)
     }
+
+    /// One in-memory store for every attempt of this run of the app, emptied
+    /// before each attempt: nothing of X's login lingers on the device, and
+    /// nothing of one attempt reaches the next. A second store made in the
+    /// same run left X's own login page unable to finish (it came back to
+    /// its login page), so the store is made once.
+    private static let store = WKWebsiteDataStore.nonPersistent()
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        // A fresh, in-memory jar per attempt: nothing of X's login lingers on the device.
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = Self.store
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
-        webView.load(URLRequest(url: Self.startURL(for: environment)))
+        let start = URLRequest(url: Self.startURL(for: environment))
+        Self.store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {
+            webView.load(start)
+        }
         return webView
     }
 
@@ -95,15 +114,18 @@ struct WebLoginView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         let environment: AppEnvironment
         @Binding var isLoading: Bool
-        let onLeave: (URL) -> Void
+        let onLeave: (URL, Bool) -> Void
+        let onPageStart: () -> Void
         let onFinish: (Result<WebLoginResult, AuthFailure>) -> Void
         private var finished = false
 
-        init(environment: AppEnvironment, isLoading: Binding<Bool>, onLeave: @escaping (URL) -> Void,
+        init(environment: AppEnvironment, isLoading: Binding<Bool>, onLeave: @escaping (URL, Bool) -> Void,
+             onPageStart: @escaping () -> Void = {},
              onFinish: @escaping (Result<WebLoginResult, AuthFailure>) -> Void) {
             self.environment = environment
             _isLoading = isLoading
             self.onLeave = onLeave
+            self.onPageStart = onPageStart
             self.onFinish = onFinish
         }
 
@@ -132,7 +154,7 @@ struct WebLoginView: UIViewRepresentable {
                 // redirect cancelled here also ends in `didFailProvisionalNavigation`.
                 decisionHandler(.cancel)
                 isLoading = false
-                onLeave(other)
+                onLeave(other, !opensNewWindow)
             case .finish(let landing):
                 decisionHandler(.cancel)
                 finish(on: landing, webView: webView)
@@ -146,17 +168,39 @@ struct WebLoginView: UIViewRepresentable {
                 onFinish(.failure(AuthFailure(message: MagicLink.message(for: code))))
                 return
             }
-            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+            // The answer that sends the browser to this page also sets the
+            // sign-in cookies, and the web view's store can show them a moment
+            // after the navigation is decided. Read the store until the
+            // remember cookie every sign-in sets is there, for a few seconds;
+            // the restore question comes without it, after a short wait.
+            let restoreQuestion = AccountDeletion.isRestoreLanding(url.absoluteString)
+            readCookies(from: webView.configuration.websiteDataStore.httpCookieStore, landing: url,
+                        triesLeft: restoreQuestion ? Self.restoreTries : Self.signInTries)
+        }
+
+        /// How often the store is read (`readInterval` apart) before what it holds is taken.
+        static let signInTries = 20
+        static let restoreTries = 3
+        static let readInterval: TimeInterval = 0.15
+
+        private func readCookies(from store: WKHTTPCookieStore, landing: URL, triesLeft: Int) {
+            store.getAllCookies { cookies in
                 let auth = CookieVault.authCookies(from: cookies, host: self.environment.host)
-                if auth.isEmpty {
+                let signedIn = auth.contains { $0.name == "remember_token" }
+                if !signedIn, triesLeft > 1 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Self.readInterval) {
+                        self.readCookies(from: store, landing: landing, triesLeft: triesLeft - 1)
+                    }
+                } else if auth.isEmpty {
                     self.onFinish(.failure(AuthFailure(message: "Sign in with X did not finish. Please try again.")))
                 } else {
-                    self.onFinish(.success(WebLoginResult(cookies: auth, landing: url)))
+                    self.onFinish(.success(WebLoginResult(cookies: auth, landing: landing)))
                 }
             }
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            onPageStart()
             isLoading = true
         }
 

@@ -525,8 +525,10 @@ xcrun devicectl device copy from --device <device id> \
 - [ ] Sign in with X (needs a real X account, with 2-step verification): X's login
       page, its checks and its authorisation stay in the sheet, and the spinner stops;
       Safari never opens. Connect X (Account) and the X bookmarks connect (References)
-      the same. A link on X's page to another site opens in Safari, and the sheet says
-      "This step opened in Safari. …".
+      the same. A help or terms link on X's page opens in the browser and the sign-in
+      goes on in the sheet, with no notice.
+- [ ] Sign in with X, Logout, Sign in with X again without closing the app: X asks
+      for the login again and the second sign-in finishes.
 - [ ] Logout, quit and reopen at once: the sign-in screen.
 - [ ] Emoji in entries, replies and the Updates sheet render.
 - [ ] VoiceOver: walk Home, Voice, a thread (open a Log card, reply, kebab), Log,
