@@ -493,14 +493,46 @@ Design §3.5 and §3.6; nothing of it was tried on an emulator or a phone yet.
   twitter.com and any subdomain of either (`SessionWebFlowHosts.isX`; X's
   sign-in steps move between their subdomains and cannot be tried against
   X here). Not t.co. Any other site opens in Custom Tabs and the flow stays
-  open, and the sheet says "This step opened in your browser. Come back and
-  try again, or sign in by email link." (the connect flows say the first two
-  sentences); the web view shows no address, so it never shows another
+  open, and when a step of the flow itself left that way (a main-frame
+  navigation the rule sends out) the sheet says "This step opened in your
+  browser. Come back and try again, or sign in by email link." (the connect
+  flows say the first two sentences) until the next page starts loading in
+  the sheet; the web view shows no address, so it never shows another
   site's page. Frames inside X's pages (a captcha) are not checked. The
   app's session cookie goes only to the environment's own host.
 - **X accounts that sign in only with Apple or Google** cannot use Sign in
   with X in the app: X shows that step as a popup, which the web view does
   not host. They sign in with the email link.
+- **Ported from a phone check of the iPhone's Sign in with X (PR 881,
+  2026-12-11):**
+  - A link that asks for a new window (`target=_blank`, `window.open`; X's
+    help and terms links) opens in the browser, whatever its site, and the
+    page stays in the sheet with no notice: multiple windows are on, and
+    `onCreateWindow` reads the address through a web view made for that
+    alone (its first request may start before it is stopped). A window a
+    script opens without a tap is refused.
+  - A web sign-in is taken only when the cookie header holds
+    `remember_token`, which every sign-in sets; the restore landing
+    (`/account-restore`) comes with `session` alone. Otherwise the sign-in
+    screen says "Sign in with X did not finish. Please try again." On the
+    landing the store is read every 150 ms for up to 3 s until
+    `remember_token` is there (the restore landing up to 3 reads).
+  - Every attempt starts from an empty store, emptied before the first
+    load: `WebViewData.prepare` deletes web storage, then removes every
+    cookie, and only the removal's answer (after the app's cookies are set,
+    for the flows that carry them) starts the load; each flow's web view is
+    new and starts with an empty cache. There is one cookie store for the
+    whole process (`CookieManager`), never a new store per attempt: on the
+    iPhone a new in-memory store per attempt made X's login loop back to its
+    login page on the second attempt of one app run. Not tried against X
+    here.
+  - Tried on the emulator against a stub page standing in for X's (served
+    at the backend's `/auth/login` by the test stub): the `target=_blank`
+    link and the `window.open` button opened the browser and the page
+    stayed, with no notice; a link to another site in the page showed the
+    notice, which went when the next page loaded in the sheet; a finish that
+    set only `session` gave "Sign in with X did not finish. Please try
+    again." about 3 s after the landing.
 - **Where it lives:** the rules in `:core` (`core/auth/WebFlow.kt`:
   `WebFlow.decide`, `WebLoginRouting`, `SessionWebView.leaves`,
   `SessionWebFlowHosts`; `AuthService.adoptWebLoginCookieHeader`;

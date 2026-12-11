@@ -246,9 +246,12 @@ the emulator"). The list for the first device run (the iPhone's list in
 - Sign in with X, Connect X and Disconnect on staging (the local callback
   is not registered); the X pages (x.com, twitter.com and their
   subdomains) stay in the sheet; a link to another site opens in the
-  browser and the sheet says so. An X account that signs in only with Apple
-  or Google cannot use Sign in with X in the app (X shows that step as a
-  popup); it uses the email link.
+  browser and the sheet says so. A help or terms link on X's page opens in
+  the browser and the sign-in goes on in the sheet, with no notice. An X
+  account that signs in only with Apple or Google cannot use Sign in with X
+  in the app (X shows that step as a popup); it uses the email link.
+- Sign in with X, Logout, Sign in with X again without closing the app: X
+  asks for the login again and the second sign-in finishes.
 - Sign out with a recording kept on the phone (airplane mode at Stop): every
   sign-out button asks first; "Stay signed in" keeps it and it uploads when
   the phone is back online.
