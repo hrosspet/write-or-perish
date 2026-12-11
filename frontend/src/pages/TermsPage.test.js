@@ -42,4 +42,8 @@ test('/privacy opens the same page at the privacy section', () => {
   expect(section.textContent).toBe('4. Privacy & How Your Data Is Handled');
   expect(window.HTMLElement.prototype.scrollIntoView).toHaveBeenCalled();
   expect(document.title).toBe('Privacy — Loore');
+  // Its own heading (the Beta walk of 2026-12-12: it was "Terms &
+  // Conditions").
+  expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Privacy');
+  expect(screen.queryByRole('heading', { level: 1, name: 'Terms & Conditions' })).toBeNull();
 });
