@@ -16,7 +16,8 @@ struct ImportDataSection: View {
         Group {
             if let model {
                 // The Import page only, not the Welcome sheet (web: `inline`).
-                ImportOptions(model: model, ownTweetsHandle: compact ? nil : app.user?.ownTweetsHandle)
+                ImportOptions(model: model, ownTweets: OwnTweetsText.offer(
+                    handle: app.user?.ownTweetsHandle, signedIn: app.user != nil, compact: compact))
             } else {
                 Color.clear.frame(height: 1)
             }
@@ -27,15 +28,21 @@ struct ImportDataSection: View {
 
 private struct ImportOptions: View {
     @Bindable var model: ImportModel
-    /// The X account Loore knows is the person's (A.184): its card above the
-    /// file importers. Nil: no card.
-    var ownTweetsHandle: String?
+    /// Above the file importers (A.184): the card for the X account Loore knows
+    /// is the person's, or the line pointing to Connect X.
+    var ownTweets: OwnTweetsText.Offer = .nothing
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9.6) {
-            if let ownTweetsHandle {
-                OwnTweetsCard(model: model, handle: ownTweetsHandle)
+            switch ownTweets {
+            case .card(let handle):
+                OwnTweetsCard(model: model, handle: handle)
                     .padding(.bottom, 9.6)
+            case .hint:
+                OwnTweetsHint()
+                    .padding(.bottom, 9.6)
+            case .nothing:
+                EmptyView()
             }
             if let error = model.error {
                 Text(error)

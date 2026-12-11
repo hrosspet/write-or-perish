@@ -23,6 +23,11 @@ export const ownTweetsSource = (handle) =>
   + "may miss your newest tweets. Import Tweets below, with the archive file "
   + "X lets you download, brings in everything up to the day you downloaded it.";
 export const OWN_TWEETS_BUTTON = "Fetch my tweets";
+// The line in the card's place for an account whose X account Loore doesn't
+// know (Peter, 2026-12-11: "yes pls" to one line pointing to Connect X).
+export const OWN_TWEETS_HINT_LEAD =
+  "Loore can bring in your tweets as entries once it knows your X account: ";
+export const OWN_TWEETS_HINT_LINK = "connect X on your Account page";
 
 const cardStyle = {
   background: "var(--bg-card)",
@@ -48,6 +53,23 @@ const buttonStyle = {
   borderRadius: "6px", color: "var(--bg-deep)",
   fontFamily: "var(--sans)", fontSize: "0.85rem", fontWeight: 400,
 };
+
+/**
+ * In the card's place when Loore knows no X account of the person's: the
+ * same title and one sentence with a link to Connect X on the Account page
+ * (its X row, /account#x). Once X is connected, the card shows instead.
+ */
+export function OwnTweetsHint() {
+  return (
+    <div id="own-tweets" data-testid="own-tweets-hint" style={cardStyle}>
+      <h3 style={titleStyle}>{OWN_TWEETS_TITLE}</h3>
+      <p style={{ ...helpStyle, margin: 0 }}>
+        {OWN_TWEETS_HINT_LEAD}
+        <a href="/account#x" style={{ color: "var(--accent)" }}>{OWN_TWEETS_HINT_LINK}</a>.
+      </p>
+    </div>
+  );
+}
 
 export default function OwnTweetsCard({ handle, fetching, read, message, disabled, onFetch }) {
   return (

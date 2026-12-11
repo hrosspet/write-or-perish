@@ -79,6 +79,38 @@ test('the card shows only when Loore knows the X account', () => {
 test('not in the picker of the Welcome page, only on the Import page', () => {
   render(<MemoryRouter><ImportData /></MemoryRouter>);
   expect(screen.queryByTestId('own-tweets-card')).toBeNull();
+  mockUser = { id: 1, default_ai_usage: 'chat', own_tweets_handle: null };
+  render(<MemoryRouter><ImportData /></MemoryRouter>);
+  expect(screen.queryByTestId('own-tweets-hint')).toBeNull();
+});
+
+// Peter, 2026-12-11, on one line pointing to Connect X: "yes pls".
+test('without a known X account, one line points to Connect X on Account', () => {
+  mockUser = { id: 1, default_ai_usage: 'chat', own_tweets_handle: null };
+  renderImport();
+  const hint = screen.getByTestId('own-tweets-hint');
+  expect(within(hint).getByRole('heading', { level: 3 }))
+    .toHaveTextContent('Your tweets from the Community Archive');
+  expect(hint).toHaveTextContent(
+    'Loore can bring in your tweets as entries once it knows your X account: '
+    + 'connect X on your Account page.');
+  expect(within(hint).getByRole('link', { name: 'connect X on your Account page' }))
+    .toHaveAttribute('href', '/account#x');
+  expect(within(hint).queryByRole('button')).toBeNull();
+  expect(screen.queryByTestId('own-tweets-card')).toBeNull();
+});
+
+test('with a known X account the card shows, not the line', () => {
+  renderImport();
+  expect(card()).toBeInTheDocument();
+  expect(screen.queryByTestId('own-tweets-hint')).toBeNull();
+});
+
+test('nothing shows before the account is known', () => {
+  mockUser = null;
+  renderImport();
+  expect(screen.queryByTestId('own-tweets-hint')).toBeNull();
+  expect(screen.queryByTestId('own-tweets-card')).toBeNull();
 });
 
 test('the card explains entries against references, and the archive against the file', () => {

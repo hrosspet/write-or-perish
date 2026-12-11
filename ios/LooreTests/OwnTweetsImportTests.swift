@@ -43,6 +43,21 @@ final class OwnTweetsImportTests: StubbedAppTestCase {
         XCTAssertEqual(OwnTweetsText.importAsEntries, "Import as entries")
     }
 
+    // Peter, 2026-12-11, on one line pointing to Connect X: "yes pls".
+    func testWithoutAKnownXAccountOneLinePointsToConnectX() {
+        XCTAssertEqual(OwnTweetsText.hintLead + OwnTweetsText.hintLink + OwnTweetsText.hintTail,
+                       "Loore can bring in your tweets as entries once it knows your X account: connect X on your Account page.")
+        XCTAssertEqual(OwnTweetsText.offer(handle: nil, signedIn: true, compact: false), .hint)
+        XCTAssertEqual(OwnTweetsText.offer(handle: "", signedIn: true, compact: false), .hint)
+        XCTAssertEqual(OwnTweetsText.offer(handle: "alice_x", signedIn: true, compact: false),
+                       .card(handle: "alice_x"), "a known X account gets the card, not the line")
+        XCTAssertEqual(OwnTweetsText.offer(handle: nil, signedIn: false, compact: false), .nothing,
+                       "nothing before the account is known")
+        XCTAssertEqual(OwnTweetsText.offer(handle: nil, signedIn: true, compact: true), .nothing,
+                       "not in the Welcome sheet")
+        XCTAssertEqual(OwnTweetsText.offer(handle: "alice_x", signedIn: true, compact: true), .nothing)
+    }
+
     func testTheOwnHandleIsComparedWithoutAtOrCase() {
         XCTAssertTrue(OwnTweetsText.sameHandle(" @Alice_X ", "alice_x"))
         XCTAssertFalse(OwnTweetsText.sameHandle("alice_x2", "alice_x"))

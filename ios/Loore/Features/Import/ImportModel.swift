@@ -80,7 +80,23 @@ enum OwnTweetsText {
         "Loore reads the tweets of @\(handle), your X account, from the open Community Archive. The archive has only what was uploaded to it, so it may miss your newest tweets. Import Tweets below, with the archive file X lets you download, brings in everything up to the day you downloaded it."
     }
     static let button = "Fetch my tweets"
+    /// In the card's place when Loore knows no X account of the person's
+    /// (Peter, 2026-12-11: "yes pls" to one line pointing to Connect X).
+    static let hintLead = "Loore can bring in your tweets as entries once it knows your X account: "
+    static let hintLink = "connect X on your Account page"
+    static let hintTail = "."
     static let reading = "Reading your tweets…"
+
+    /// What the Import screen shows above the file importers: the card for a
+    /// known X account, else (a signed-in account, on the Import screen, not the
+    /// Welcome sheet) the line pointing to Connect X, else nothing.
+    enum Offer: Equatable { case card(handle: String), hint, nothing }
+
+    static func offer(handle: String?, signedIn: Bool, compact: Bool) -> Offer {
+        guard !compact, signedIn else { return .nothing }
+        if let handle, !handle.isEmpty { return .card(handle: handle) }
+        return .hint
+    }
     static let fetchFailed = "Could not fetch your tweets. Please try again."
     static let lost = "Lost track of the fetch. Please try again."
 

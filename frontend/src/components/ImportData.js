@@ -17,7 +17,7 @@ import ProfileRebuildQuestion from "./ProfileRebuildQuestion";
 import { noteBothProvidersLater } from "../hooks/useBothProvidersQuestion";
 import { keptFromTrainNote } from "../utils/aiUsage";
 import { useUser } from "../contexts/UserContext";
-import OwnTweetsCard from "./OwnTweetsCard";
+import OwnTweetsCard, { OwnTweetsHint } from "./OwnTweetsCard";
 
 // Imports are always private (#677); same wording on the iPhone app.
 const IMPORT_PRIVACY_NOTE =
@@ -1111,10 +1111,11 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
         if (inline) {
           // Render import options directly on the page; above them, for an
           // account whose X account Loore knows, its tweets from the
-          // Community Archive (A.184).
+          // Community Archive (A.184), and for any other signed-in account
+          // the line that points to Connect X.
           return (
             <>
-              {ownTweetsHandle && (
+              {ownTweetsHandle ? (
                 <OwnTweetsCard
                   handle={ownTweetsHandle}
                   fetching={ownTweets.fetching}
@@ -1123,7 +1124,7 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
                   disabled={importing}
                   onFetch={handleFetchOwnTweets}
                 />
-              )}
+              ) : user && <OwnTweetsHint />}
               {importOptions}
             </>
           );
