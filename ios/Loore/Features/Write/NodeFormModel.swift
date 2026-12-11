@@ -402,6 +402,18 @@ final class NodeFormModel {
     /// What a send does about the automatic reply.
     var autoGenerateOn: Bool { useAutoGenerate && !autoGenerateLocked }
 
+    /// With the selectors hidden (craft mode off), a new top-level entry that
+    /// will not be private says so near Send: the Log's simplified Write New
+    /// Entry and Text mode (Peter, 2026-12-11, "yes pls" to one line "This entry
+    /// will be public" when it is not Private). Only Private and Public can be
+    /// sent from these forms (`newEntryPrivacy`), so Public is the one line.
+    var hiddenPrivacyNotice: String? {
+        guard config.hidePowerFeatures, !config.isEdit, config.parentId == nil else { return nil }
+        return effectivePrivacy == .public ? Self.publicEntryNotice : nil
+    }
+
+    static let publicEntryNotice = "This entry will be public."
+
     var showsAgenticToggles: Bool {
         config.allowAgenticPrompt && !config.isEdit && config.parentId == nil && !config.hidePowerFeatures
             && aiUsage != .off

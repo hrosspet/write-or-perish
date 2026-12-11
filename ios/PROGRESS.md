@@ -1487,6 +1487,12 @@ No server change.
   unknown stored AI usage. That includes "circles": `/textmode/start` (an agentic entry, Text mode) takes only
   private, anonymous and public (backend textmode.py); `/nodes/` and `save-as-node` take circles. The first version
   of this PR said every route took it (its test's stub took any body); the second review found it.
+- **"This entry will be public."** (Peter, 2026-12-11, "yes pls" to one line "This entry will be public" when it is
+  not Private): a new top-level entry in a form with hidden selectors that will be sent public says so in one
+  secondary line just above Send (`NodeFormModel.hiddenPrivacyNotice`, `nodeForm.privacyNotice`): the Log's
+  simplified Write New Entry and Text mode without craft mode, which is the same form for a new entry. No line when
+  Private, none in the craft form (its selector shows the level), none for replies; nothing about AI usage. Only
+  Private and Public can be sent from these forms (`newEntryPrivacy`), so there is no other sentence.
 - **Circles is shown and not selectable** in the privacy selector (`PrivacySelectorView.unselectablePrivacy`,
   `SelectField(unselectable:)`), as on the web (PR 885) and Account: a remembered Circles otherwise left the
   simplified form, which has no selector, refused by `/textmode/start` with no way out there. An entry already at

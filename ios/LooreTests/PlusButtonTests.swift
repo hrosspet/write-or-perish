@@ -434,6 +434,32 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
                        #"{"ai_usage":"chat","auto_generate":true,"content":"hello","privacy_level":"private"}"#)
     }
 
+    /// Peter, 2026-12-11 ("yes pls"): with the selectors hidden, a new entry that
+    /// will not be private says "This entry will be public." near Send.
+    func testAHiddenPublicIsSaidInOneLine() throws {
+        XCTAssertNil(model(craftMode: false).hiddenPrivacyNotice, "private: no line")
+        defaults.set("public", forKey: DefaultsKey.lastPrivacyLevel)
+        XCTAssertEqual(model(craftMode: false).hiddenPrivacyNotice, "This entry will be public.")
+        XCTAssertNil(model(craftMode: true).hiddenPrivacyNotice, "the selector shows it")
+        // Text mode without craft mode is the same form for a new entry.
+        var textMode = NodeFormConfig(parentId: nil, hidePowerFeatures: true, hideAudioUpload: true)
+        textMode.aiUsageFromGlobalDefault = true
+        XCTAssertEqual(NodeFormModel(config: textMode, app: app, defaults: defaults).hiddenPrivacyNotice,
+                       "This entry will be public.")
+        // A reply is no new entry (its own public-reply question stays).
+        let reply = NodeFormModel(config: NodeFormConfig(parentId: 7, parentPrivacy: .public, hidePowerFeatures: true),
+                                  app: app, defaults: defaults)
+        XCTAssertNil(reply.hiddenPrivacyNotice)
+        // From the account's default, and nothing about AI usage.
+        defaults.removeObject(forKey: DefaultsKey.lastPrivacyLevel)
+        try signIn(privacy: "public", aiUsage: "none")
+        XCTAssertEqual(model(craftMode: false).hiddenPrivacyNotice, "This entry will be public.")
+        // A remembered Circles goes out private (the fallback): no line.
+        try signIn(privacy: "private", aiUsage: "chat")
+        defaults.set("circles", forKey: DefaultsKey.lastPrivacyLevel)
+        XCTAssertNil(model(craftMode: false).hiddenPrivacyNotice)
+    }
+
     /// The craft form's selector lists Circles but does not offer it (web PR 885).
     func testCirclesIsListedButNotSelectable() {
         XCTAssertTrue(PrivacySelectorView.privacyOptions.contains { $0.0 == .circles })
@@ -540,6 +566,8 @@ final class PlusButtonRenderingTests: StubbedAppTestCase {
     }
 
     func testTheLogAndItsWriteNewEntrySheets() throws {
+        // The forms read the device's remembered choices from the standard defaults.
+        UserDefaults.standard.removeObject(forKey: DefaultsKey.lastPrivacyLevel)
         let log = AnyView(NavigationStack { LogView() })
         try draw("log", page: log)
         try draw("log-plus-craft", page: log, sheet: AnyView(WriteNewEntrySheet(craftMode: true)))
@@ -548,6 +576,13 @@ final class PlusButtonRenderingTests: StubbedAppTestCase {
         try draw("log-plus-simplified-ax3", page: log, sheet: AnyView(WriteNewEntrySheet(craftMode: false)),
                  typeSize: .accessibility3)
         try draw("log-ax5", page: log, typeSize: .accessibility5)
+        // An account whose Default privacy is Public: the simplified form says so.
+        let publicUser = Self.userJSON.replacingOccurrences(of: #""default_privacy_level":"private""#,
+                                                            with: #""default_privacy_level":"public""#)
+        app.useForTesting(api: app.api, user: try decode(CurrentUser.self, publicUser))
+        let simplified = AnyView(WriteNewEntrySheet(craftMode: false))
+        try draw("log-plus-simplified-public", page: log, sheet: simplified)
+        try draw("log-plus-simplified-public-ax3", page: log, sheet: simplified, typeSize: .accessibility3)
     }
 
     /// Not `async`: while an async test spins the run loop, the views' own tasks
