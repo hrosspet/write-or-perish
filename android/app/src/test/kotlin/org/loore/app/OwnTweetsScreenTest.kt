@@ -2,6 +2,7 @@ package org.loore.app
 
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -75,7 +76,13 @@ class OwnTweetsScreenTest {
     @Test
     fun theirOwnHandleOnTheCommunityArchiveCardAsksFirst() {
         val app = app("ada")
-        compose.setContent { LooreTheme(ThemeChoice.DARK) { ImportScreen(app) } }
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) {
+                androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                    org.loore.app.feature.importdata.ExternalImportSection(app)
+                }
+            }
+        }
         compose.onNodeWithTag("import.caHelp").performScrollTo().assertTextEquals(
             OwnTweets.CA_HELP_LEAD + OwnTweets.CA_HELP_LINK + OwnTweets.CA_HELP_TAIL,
         )
@@ -86,7 +93,9 @@ class OwnTweetsScreenTest {
         compose.onNodeWithText("@ada").assertExists()
         compose.onNodeWithText(OwnTweets.CHOICE_TEXT).assertExists()
         compose.onNodeWithText("Save as references").assertExists()
+        compose.onNodeWithText("Loore saves them on this page.").assertExists()
         compose.onNodeWithText("Import as entries").assertExists()
+        compose.onNodeWithText("Opens the Import page, where you confirm the import.").assertExists()
         compose.onNodeWithText("Cancel").performClick()
         compose.onNodeWithTag("import.ownTweetsChoice").assertDoesNotExist()
     }

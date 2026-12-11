@@ -49,14 +49,15 @@ import org.loore.core.text.JsText
  * Above the file importers (A.184; web `OwnTweetsCard` / `OwnTweetsHint`,
  * the iPhone's `OwnTweetsCard`): "Your tweets from the Community Archive" for
  * an account whose X account Loore knows, else the line pointing to Connect X.
- * Import screen only (not Welcome). [onCommunityArchiveCard] scrolls to the
- * Community Archive card further down this page.
+ * Import screen only (not Welcome). [onReferencesSources] opens References'
+ * "Add from other sources", where the Community Archive card saves tweets as
+ * references.
  */
 @Composable
-fun OwnTweetsOffer(app: AppState, onCommunityArchiveCard: () -> Unit) {
+fun OwnTweetsOffer(app: AppState, onReferencesSources: () -> Unit) {
     val user by app.user.collectAsState()
     when (val offer = OwnTweets.offer(user?.ownTweetsHandle, signedIn = user != null)) {
-        is OwnTweets.Offer.Card -> OwnTweetsCard(app, offer.handle, onCommunityArchiveCard)
+        is OwnTweets.Offer.Card -> OwnTweetsCard(app, offer.handle, onReferencesSources)
         OwnTweets.Offer.Hint -> OwnTweetsHint { app.open(AppRoute.Account("x")) }
         OwnTweets.Offer.Nothing -> Unit
     }
@@ -77,14 +78,14 @@ private fun OwnTweetsFrame(tag: String, content: @Composable () -> Unit) {
 
 /** "Fetch my tweets": the server reads them (`ImportModel.fetchOwnTweets`); the X archive's confirm dialog opens with the result. */
 @Composable
-private fun OwnTweetsCard(app: AppState, handle: String, onCommunityArchiveCard: () -> Unit) {
+private fun OwnTweetsCard(app: AppState, handle: String, onReferencesSources: () -> Unit) {
     val c = Loore.colors
     val context = LocalContext.current
     val workRoot = remember(context) { importWorkRoot(context) }
     val model = rememberKept("import") { scope -> ImportModel(app, scope, workRoot) }
     val s by model.state.collectAsState()
     OwnTweetsFrame("import.ownTweets") {
-        LinkedHelp(OwnTweets.EXPLAINED_LEAD, OwnTweets.EXPLAINED_LINK, OwnTweets.EXPLAINED_TAIL, "import.ownTweetsExplained", onCommunityArchiveCard)
+        LinkedHelp(OwnTweets.EXPLAINED_LEAD, OwnTweets.EXPLAINED_LINK, OwnTweets.EXPLAINED_TAIL, "import.ownTweetsExplained", onReferencesSources)
         HelpText(OwnTweets.source(handle), "import.ownTweetsSource")
         if (s.fetchingOwnTweets) {
             Row(

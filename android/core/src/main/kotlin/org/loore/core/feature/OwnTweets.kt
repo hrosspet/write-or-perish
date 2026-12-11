@@ -6,22 +6,18 @@ import org.loore.core.text.JsText
  * "Your tweets from the Community Archive" (A.184; Peter, 2026-12-11: "we
  * need to explain the choice"): the web's words (`OwnTweetsCard.js`,
  * `ImportData.js`, `OwnTweetsChoiceDialog.js`) and the iPhone's
- * `OwnTweetsText`. Needs the server from `feat/own-tweets-from-community-archive`.
- *
- * Four sentences differ from the web's, because on Android the Community
- * Archive card is on the Import page (the web and the iPhone moved it to
- * References in #870): the card's pointer to it ([EXPLAINED_LINK]), the
- * Community Archive card's pointer back ([CA_HELP_LINK]), and the two
- * choices' second lines ([SAVE_AS_REFERENCES_SUB], [IMPORT_AS_ENTRIES_SUB]).
+ * `OwnTweetsText`, verbatim. Needs the server from
+ * `feat/own-tweets-from-community-archive`. The Community Archive card is on
+ * References ("Add from other sources", #870), as on the web.
  */
 object OwnTweets {
     const val TITLE = "Your tweets from the Community Archive"
     const val EXPLAINED_LEAD = "Bring in your own tweets as entries. Loore treats them as your writing: they shape your profile " +
         "and intentions, and the AI reads them like anything else you wrote. If you only want to search and quote them, " +
-        "save them as references "
+        "save them as references on the "
 
-    /** Web: "on the References page" (its Community Archive card is there); on Android the card is below on this page. */
-    const val EXPLAINED_LINK = "with the Community Archive card below"
+    /** Opens References at "Add from other sources" (web `/references#sources`). */
+    const val EXPLAINED_LINK = "References page"
     const val EXPLAINED_TAIL = " instead."
 
     fun source(handle: String) =
@@ -40,12 +36,10 @@ object OwnTweets {
     const val FETCH_FAILED = "Could not fetch your tweets. Please try again."
     const val LOST = "Lost track of the fetch. Please try again."
 
-    /** The Community Archive card's help (web `ExternalImport`), its last sentence pointing up this page on Android. */
+    /** The Community Archive card's help on References (web `ExternalImport`). */
     const val CA_HELP_LEAD = "Save someone's tweets from the open Community Archive, which holds the tweets of every account " +
-        "that donated its archive. They are saved as references. To bring in your own tweets as your writing, use "
-
-    /** Web: "the Import page" (link); on Android the card is at the top of this page. */
-    const val CA_HELP_LINK = "“Your tweets from the Community Archive” above"
+        "that donated its archive. They are saved as references. To bring in your own tweets as your writing, use the "
+    const val CA_HELP_LINK = "Import page"
     const val CA_HELP_TAIL = "."
 
     /** The Community Archive card's question when the typed handle is the person's own. */
@@ -54,12 +48,10 @@ object OwnTweets {
         "As entries, on the Import page, they also shape your profile and intentions."
     const val SAVE_AS_REFERENCES = "Save as references"
 
-    /** Web: "Loore saves them on this page." (References); on Android they are listed on References, not here. */
-    const val SAVE_AS_REFERENCES_SUB = "Loore saves them as references."
+    const val SAVE_AS_REFERENCES_SUB = "Loore saves them on this page."
     const val IMPORT_AS_ENTRIES = "Import as entries"
 
-    /** Web: "Opens the Import page, where you confirm the import."; on Android that card is on this page. */
-    const val IMPORT_AS_ENTRIES_SUB = "Goes to the card at the top of this page, where you confirm the import."
+    const val IMPORT_AS_ENTRIES_SUB = "Opens the Import page, where you confirm the import."
 
     /** What the Import screen shows above the file importers. */
     sealed interface Offer {

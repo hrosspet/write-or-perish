@@ -30,7 +30,12 @@ class AppRouteTest {
     @Test
     fun webPaths() {
         assertEquals(AppRoute.Account("model"), AppRoute.parse("/account#model", env))
-        assertEquals(AppRoute.ImportData("x-bookmarks"), AppRoute.parse("/import#x-bookmarks", env))
+        // The X Bookmarks card moved to References (#870), as on the web.
+        assertEquals(AppRoute.References("x-bookmarks"), AppRoute.parse("/import#x-bookmarks", env))
+        assertEquals(AppRoute.References("x-bookmarks"), AppRoute.parse("/import?x_connect=ok", env))
+        assertEquals(AppRoute.ImportData("own-tweets"), AppRoute.parse("/import#own-tweets", env))
+        assertEquals(AppRoute.References("sources"), AppRoute.parse("/references#sources", env))
+        assertEquals(AppRoute.References(), AppRoute.parse("/references", env))
         assertEquals(AppRoute.Profile, AppRoute.parse("/dashboard", env))
         assertEquals(AppRoute.Log, AppRoute.parse("/feed", env))
         assertEquals(AppRoute.Artifacts("ai_preferences"), AppRoute.parse("/ai-preferences", env))

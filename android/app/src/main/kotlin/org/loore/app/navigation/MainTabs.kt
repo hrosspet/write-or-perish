@@ -252,7 +252,7 @@ private fun RouteScreen(route: AppRoute, tab: AppTab, index: Int, container: App
         is AppRoute.TextMode -> org.loore.app.feature.write.TextModeScreen(app, models, route.glean)
         is AppRoute.Voice -> org.loore.app.feature.voice.VoiceRoute(route, container, models)
         is AppRoute.ImportData -> org.loore.app.feature.importdata.ImportScreen(app, route.anchor)
-        AppRoute.References -> org.loore.app.feature.references.ReferencesScreen(app)
+        is AppRoute.References -> org.loore.app.feature.references.ReferencesScreen(app, route.anchor)
         is AppRoute.Reference -> org.loore.app.feature.references.ReferenceScreen(app, route.id, route.fromNode)
         AppRoute.Welcome -> org.loore.app.feature.gates.WelcomeScreen(app, models)
         AppRoute.Share -> org.loore.app.feature.share.ShareScreen(app, models::openThread, onLink = { openLink(app, models, it) })

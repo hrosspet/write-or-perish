@@ -69,6 +69,7 @@ import kotlinx.coroutines.flow.drop
 import org.loore.core.feature.ImportFiles
 import org.loore.core.feature.ImportKind
 import org.loore.core.feature.OwnTweets
+import org.loore.core.feature.ReferencesCopy
 import org.loore.core.feature.ImportModel
 import org.loore.core.feature.ImportReferencesModel
 import org.loore.core.nav.AppRoute
@@ -97,20 +98,21 @@ internal fun pickedFile(context: Context, uri: Uri): PickedFile {
 private val ZIP_TYPES = arrayOf("application/zip", "application/x-zip-compressed", "application/x-zip")
 
 /**
- * Import (port of `ImportView`, web `ImportPage` = `ImportData` +
- * `ExternalImport`, §3.31). [anchor] `x-bookmarks` scrolls to the X card.
+ * Import (port of `ImportView`, web `ImportPage`, §3.31): the person's own
+ * writing only (Peter, 2026-12-10). What someone else wrote is saved on
+ * References ("Add from other sources", #870). [anchor] `own-tweets` (the
+ * Community Archive card's "Import as entries") scrolls to that card.
  */
 @Composable
 fun ImportScreen(app: AppState, anchor: String? = null) {
     val c = Loore.colors
     val scroll = rememberScrollState()
-    // The scrolled content and the X card, as laid out (read once, when the scroll runs).
-    val placed = remember { arrayOfNulls<LayoutCoordinates>(3) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // The scrolled content and the own tweets card, as laid out (read once, when the scroll runs).
+    val placed = remember { arrayOfNulls<LayoutCoordinates>(2) }
     // Once per visit, not again after a rotation.
     var scrolled by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(anchor) {
-        if (anchor != "x-bookmarks" || scrolled) return@LaunchedEffect
+        if (anchor != "own-tweets" || scrolled) return@LaunchedEffect
         delay(500)
         val content = placed[0]
         val card = placed[1]
@@ -126,23 +128,17 @@ fun ImportScreen(app: AppState, anchor: String? = null) {
                 .testTag("import"),
         ) {
             Text("Import Data", style = LooreType.serif(22.4f), color = c.textPrimary,
-                modifier = Modifier.padding(bottom = 24.dp).semantics { heading() })
-            // Your tweets from the Community Archive (A.184), above the file importers.
-            OwnTweetsOffer(app, onCommunityArchiveCard = {
-                val content = placed[0]
-                val card = placed[2]
-                if (content != null && card != null && content.isAttached && card.isAttached) {
-                    scope.launch { scroll.animateScrollTo(content.localPositionOf(card, Offset.Zero).y.toInt()) }
-                }
-            })
-            ImportDataSection(app)
-            ExternalImportSection(
-                app, Modifier.padding(top = 28.dp),
-                onXCardPlaced = { placed[1] = it },
-                onCommunityArchiveCardPlaced = { placed[2] = it },
-                // "Import as entries" and the Community Archive card's pointer: the own tweets card at the top.
-                onOwnTweets = { scope.launch { scroll.animateScrollTo(0) } },
+                modifier = Modifier.padding(bottom = 12.8.dp).semantics { heading() })
+            // What this page is for, and where what someone else wrote goes (web `ImportPage`).
+            LinkedHelp(
+                ReferencesCopy.IMPORT_INTRO_LEAD, ReferencesCopy.IMPORT_INTRO_LINK, ReferencesCopy.IMPORT_INTRO_TAIL,
+                "import.intro", onLink = { app.open(AppRoute.References()) }, bottom = 24,
             )
+            // Your tweets from the Community Archive (A.184), above the file importers.
+            Box(Modifier.onGloballyPositioned { placed[1] = it }) {
+                OwnTweetsOffer(app, onReferencesSources = { app.open(AppRoute.References("sources")) })
+            }
+            ImportDataSection(app)
         }
     }
 }
@@ -238,16 +234,16 @@ private fun Status(text: String) {
 }
 
 /**
- * "Import References" (port of `ExternalImportSection`): Community Archive,
- * X bookmarks (sync, connect, JSON import) and the Chrome clipper's tokens.
+ * References' "Add from other sources" (web `ExternalImport`; on the Import
+ * page until #870, 2026-12-10): Community Archive, X bookmarks (sync,
+ * connect, JSON import) and the Chrome clipper's tokens. [onCardPlaced] gets
+ * the X and clipper cards' places (`x-bookmarks`, `clipper`) for an anchor.
  */
 @Composable
 fun ExternalImportSection(
     app: AppState,
     modifier: Modifier = Modifier,
-    onXCardPlaced: (LayoutCoordinates) -> Unit = {},
-    onCommunityArchiveCardPlaced: (LayoutCoordinates) -> Unit = {},
-    onOwnTweets: () -> Unit = {},
+    onCardPlaced: (anchor: String, LayoutCoordinates) -> Unit = { _, _ -> },
 ) {
     val c = Loore.colors
     val context = LocalContext.current
@@ -281,15 +277,11 @@ fun ExternalImportSection(
     fun connectX() {
         connectingX = true
     }
+    // "Import as entries" and the help's link: the Import page's own tweets card (web `/import#own-tweets`).
+    val toOwnTweets = { app.open(AppRoute.ImportData("own-tweets")) }
     Column(modifier.fillMaxWidth()) {
-        Text("Import References", style = LooreType.serif(22.4f), color = c.textPrimary,
-            modifier = Modifier.padding(bottom = 8.dp).semantics { heading() })
-        Help(ImportReferencesModel.headline(s.countsLine))
-        if (s.countsLine != null) {
-            LooreButton("View references", { app.open(AppRoute.References) }, modifier = Modifier.padding(bottom = 16.dp).testTag("import.viewReferences"))
-        }
-        Card("Community Archive", Modifier.onGloballyPositioned(onCommunityArchiveCardPlaced), tag = "import.caCard") {
-            LinkedHelp(OwnTweets.CA_HELP_LEAD, OwnTweets.CA_HELP_LINK, OwnTweets.CA_HELP_TAIL, "import.caHelp", onOwnTweets)
+        Card("Community Archive", tag = "import.caCard") {
+            LinkedHelp(OwnTweets.CA_HELP_LEAD, OwnTweets.CA_HELP_LINK, OwnTweets.CA_HELP_TAIL, "import.caHelp", toOwnTweets)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 LooreTextField(
                     s.caUsername, model::setCAUsername, placeholder = "@username",
@@ -301,7 +293,7 @@ fun ExternalImportSection(
             }
             s.caStatus?.let { Status(it) }
         }
-        Card("X Bookmarks", Modifier.onGloballyPositioned(onXCardPlaced), tag = "import.xCard") {
+        Card("X Bookmarks", Modifier.onGloballyPositioned { onCardPlaced("x-bookmarks", it) }, tag = "import.xCard") {
             val x = s.xStatus
             when {
                 x != null && x.revoked -> {
@@ -316,7 +308,7 @@ fun ExternalImportSection(
                     Help("New bookmarks sync automatically once a night — the button is just for syncing right now.", Modifier.padding(top = 10.dp))
                 }
                 x != null && x.configured -> {
-                    Help("Connect your X account to pull in your bookmarks. X's API serves roughly the 100 most recent; after that, new bookmarks sync in nightly.")
+                    Help("Connect your X account to save your X bookmarks here as references. X's API serves roughly the 100 most recent; after that, new bookmarks sync in nightly.")
                     LooreButton("Connect X", ::connectX, kind = ButtonKind.FILLED, modifier = Modifier.testTag("import.connectX"))
                 }
                 else -> Help("Direct sync isn't configured yet. You can still import a bookmarks JSON export:")
@@ -336,13 +328,15 @@ fun ExternalImportSection(
                 }
             }
         }
-        if (user?.externalContentEnabled == true) ClipperCard(model, s)
+        if (user?.externalContentEnabled == true) {
+            Box(Modifier.onGloballyPositioned { onCardPlaced("clipper", it) }) { ClipperCard(model, s) }
+        }
     }
     s.newToken?.let { token -> NewTokenDialog(token, onClose = model::closeNewToken) }
     s.ownTweetsChoice?.let { handle ->
         OwnTweetsChoiceDialog(handle) { asReferences ->
             model.chooseOwnTweets(asReferences)
-            if (asReferences == false) onOwnTweets()
+            if (asReferences == false) toOwnTweets()
         }
     }
 }
@@ -376,7 +370,12 @@ private fun ClipperCard(model: ImportReferencesModel, s: ImportReferencesModel.S
             if (addressCopied) append(" (Copied)")
             append(", turn on Developer mode, choose “Load unpacked” and pick the ")
             withStyle(SpanStyle(fontFamily = FontFamily.Monospace, color = c.textSecondary)) { append("extension/") }
-            append(" folder of the Loore repository. Then paste a token below into the extension’s options. A token can only add references; it cannot read anything.")
+            append(
+                " folder of the Loore repository. Then click the extension’s button and press Connect to Loore: Loore opens, you press " +
+                    "Connect, and the extension gets its own token. Or create a token below and paste it in the extension’s Options " +
+                    "under Advanced. A token can add references and replace one saved before with a fuller copy; it cannot read your " +
+                    "entries or the text of your references.",
+            )
         }
         Text(install, style = LooreType.sans(12.8f).copy(lineHeight = 20.sp), color = c.textMuted, modifier = Modifier.padding(bottom = 14.dp))
         if (s.tokens.isNotEmpty()) {

@@ -88,9 +88,11 @@ fun PageHeader(title: String, modifier: Modifier = Modifier, subtitle: String? =
 }
 
 /**
- * The plus in a page header's trailing slot (the Log's Write new entry):
- * muted as the header's Search, 22 dp on a 40 dp button with Material's
- * 48 dp touch target (as `IconButton`).
+ * The plus in a page header's trailing slot (the Log's Write new entry,
+ * References' Save a reference): in the accent, as the page's one action,
+ * the header's Search beside it staying muted (web `AddButton`, the
+ * iPhone's "+"); 22 dp on a 40 dp button with Material's 48 dp touch target
+ * (as `IconButton`).
  */
 @Composable
 fun HeaderPlus(contentDescription: String, testTag: String, onClick: () -> Unit) {
@@ -103,7 +105,7 @@ fun HeaderPlus(contentDescription: String, testTag: String, onClick: () -> Unit)
             .testTag(testTag),
         contentAlignment = Alignment.Center,
     ) {
-        androidx.compose.material3.Icon(LooreGlyphs.plus, contentDescription = null, tint = Loore.colors.textMuted, modifier = Modifier.size(22.dp))
+        androidx.compose.material3.Icon(LooreGlyphs.plus, contentDescription = null, tint = Loore.colors.accent, modifier = Modifier.size(22.dp))
     }
 }
 

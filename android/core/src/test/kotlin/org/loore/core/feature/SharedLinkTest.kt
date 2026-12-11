@@ -1,0 +1,60 @@
+package org.loore.core.feature
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import org.loore.core.StubbedAppTest
+import org.loore.core.model.CurrentUser
+import org.loore.core.nav.AppRoute
+import org.loore.core.nav.AppTab
+
+/**
+ * A link shared into Loore from another app (the web's share target,
+ * `linkFromShare`): the link, the sheet it opens on References, and the
+ * sign-in first when signed out.
+ */
+class SharedLinkTest : StubbedAppTest() {
+    @Test
+    fun theLinkIsFoundInTheTextOrTheSubject() {
+        assertEquals("https://example.com/a", SharedLink.from(" https://example.com/a ", null))
+        // Apps send "Title https://…" or the link at the end of a sentence.
+        assertEquals("https://example.com/a?b=1", SharedLink.from("A page worth reading https://example.com/a?b=1", "A page"))
+        assertEquals("https://example.com/a", SharedLink.from("See https://example.com/a.", null))
+        assertEquals("http://example.com/a", SharedLink.from("(http://example.com/a)", null))
+        assertEquals("https://x.com/ada/status/1", SharedLink.from("HTTPS words? no: https://x.com/ada/status/1!", null))
+        // The text has none: the subject's.
+        assertEquals("https://example.com/s", SharedLink.from("just words", "https://example.com/s"))
+        assertNull(SharedLink.from("just words", "a title"))
+        assertNull(SharedLink.from(null, null))
+        assertNull(SharedLink.from("example.com/a", null))
+    }
+
+    @Test
+    fun signedInTheLinkOpensReferencesWithTheSheet() {
+        app.receiveShare("Read this https://example.com/a", null)
+        assertEquals("https://example.com/a", app.sharedLink.value)
+        assertEquals(AppTab.MORE, app.router.selectedTab.value)
+        assertEquals(listOf<AppRoute>(AppRoute.References()), app.router.path(AppTab.MORE))
+    }
+
+    @Test
+    fun withoutALinkItSaysSoAndOpensNothing() {
+        app.receiveShare("Just a thought, no link", "Notes")
+        assertNull(app.sharedLink.value)
+        assertEquals("There is no web link in what you shared. Loore saves pages and links.", app.toasts.toasts.value.last().message)
+        assertEquals(AppTab.REFLECT, app.router.selectedTab.value)
+    }
+
+    @Test
+    fun signedOutTheSheetWaitsForTheSignIn() {
+        backend.stub { json(200, "{}") }
+        app.useForTesting(null)
+        app.receiveShare("https://example.com/a", null)
+        assertNull("nothing opens before the sign-in", app.sharedLink.value)
+        app.didLoad(CurrentUser(id = 5, approved = true, termsUpToDate = false))
+        assertNull("the Terms screen comes first", app.sharedLink.value)
+        app.didLoad(CurrentUser(id = 5, approved = true, termsUpToDate = true))
+        assertEquals("https://example.com/a", app.sharedLink.value)
+        assertEquals(listOf<AppRoute>(AppRoute.References()), app.router.path(AppTab.MORE))
+    }
+}

@@ -84,9 +84,9 @@ class ReferencesPlusTest {
     @Test
     fun anEmptyListSaysHowToAddOne() {
         var opened = 0
-        compose.setContent { LooreTheme(ThemeChoice.DARK) { EmptyReferences(onSave = { opened += 1 }, onImportPage = {}) } }
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { EmptyReferences(onSave = { opened += 1 }) } }
         compose.onNodeWithTag("references.empty").assertTextEquals(
-            "Nothing saved yet. Save a link or a PDF, or add references from the sources on the Import page.",
+            "Nothing saved yet. Save a link or a PDF, or add references from the sources below.",
         )
         assertEquals(0, opened)
     }

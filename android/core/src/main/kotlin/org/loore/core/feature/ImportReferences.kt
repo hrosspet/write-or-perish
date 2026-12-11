@@ -104,6 +104,9 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
         /** The handle typed is the person's own X account (A.184): "These are your own tweets" asks first. */
         val ownTweetsChoice: String? = null,
     ) {
+        /** How many references the account holds; a change means new ones arrived (web `noteCounts`). */
+        val total: Int get() = counts.values.sum()
+
         /** "12 archive tweets · 3 bookmarks · 1 clipped pages", or null with none. */
         val countsLine: String?
             get() {
@@ -192,7 +195,7 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
         scope.launch {
             try {
                 app.api.send(ApiRequest.json("POST", ApiPath.COMMUNITY_ARCHIVE_FETCH, buildJsonObject { put("username", username) }))
-                _state.update { it.copy(caStatus = "Fetching in the background — counts update below.") }
+                _state.update { it.copy(caStatus = "Fetching in the background. The tweets appear in your references below as they arrive.") }
                 archivePoll?.cancel()
                 archivePoll = scope.launch {
                     repeat(12) {
@@ -352,9 +355,6 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
             "X disconnected ${x.handle?.let { "(@$it) " } ?: ""}— access was revoked or expired. Reconnect to resume nightly bookmark sync."
 
         /** The headline's help line, with what was imported so far. */
-        fun headline(countsLine: String?): String =
-            "Content you've saved elsewhere, made searchable next to your own writing (Cmd+K → Semantic)." +
-                (countsLine?.let { " Imported so far: $it." } ?: "")
     }
 }
 

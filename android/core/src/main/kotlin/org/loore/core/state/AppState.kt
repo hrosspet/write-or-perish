@@ -148,6 +148,16 @@ class AppState(
     @Volatile
     var skipUpdates = false
 
+    /**
+     * A link shared into the app from another app, for References to open
+     * "Save a reference" with it filled in; References takes it once.
+     */
+    val sharedLink = MutableStateFlow<String?>(null)
+
+    /** A shared link that arrived before the person could see the app (signed out, a gate): opened once they can. */
+    @Volatile
+    private var pendingSharedLink: String? = null
+
     /** Debug builds: a route to open once the user can see the app (`loore.route`). */
     @Volatile
     var launchRoute: String? = null
@@ -231,7 +241,7 @@ class AppState(
         val saved = stacksBeforeProcessEnded ?: return
         stacksBeforeProcessEnded = null
         if (saved.userId != user.id || !user.approved || user.notLetIn || !user.termsUpToDate) return
-        if (launchRoute != null || pendingLandingPath != null) return
+        if (launchRoute != null || pendingLandingPath != null || pendingSharedLink != null) return
         router.restore(saved, environment, capabilities.showsCommons)
     }
 
@@ -302,9 +312,29 @@ class AppState(
             launchRoute = null
             AppRoute.parse(path, environment)?.let(::open)
         }
+        pendingSharedLink?.let { link ->
+            pendingSharedLink = null
+            sharedLink.value = link
+            open(AppRoute.References())
+        }
         val path = pendingLandingPath ?: return
         pendingLandingPath = null
         AppRoute.parse(path, environment)?.let(::open)
+    }
+
+    /**
+     * Text shared into the app from another app (`ACTION_SEND`): its link
+     * opens References with "Save a reference" filled in, now or, signed
+     * out, after the sign-in. Without a link it says so and opens nothing.
+     */
+    fun receiveShare(text: String?, subject: String?) {
+        val link = org.loore.core.feature.SharedLink.from(text, subject)
+        if (link == null) {
+            toasts.show(org.loore.core.feature.SharedLink.NO_LINK, 6.0)
+            return
+        }
+        pendingSharedLink = link
+        openLandingIfReady()
     }
 
     // Navigation

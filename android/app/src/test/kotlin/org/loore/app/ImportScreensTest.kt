@@ -7,6 +7,7 @@ import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -65,13 +66,35 @@ class ImportScreensTest {
         }
     }
 
+    /** The Import page takes the person's own writing only (#870): the intro, the four importers, no reference cards. */
     @Test
-    fun thePageOffersTheFourImportersAndTheReferenceCards() {
+    fun thePageOffersTheFourImportersOnly() {
         val app = app()
         compose.setContent { LooreTheme(ThemeChoice.DARK) { ImportScreen(app) } }
         compose.onNodeWithText("Import Data").assertIsDisplayed()
+        compose.onNodeWithTag("import.intro").assertTextContains(
+            "Bring in what you wrote elsewhere: notes, journals, documents you wrote, your tweets and your conversations " +
+                "with ChatGPT or Claude. Everything imported here becomes your entries, and Loore treats it as written by you " +
+                "(in imported conversations, the AI's replies stay AI replies). For things written by someone else, use References.",
+        )
         ImportKind.fileKinds.forEach { compose.onNodeWithTag("import.${it.raw}").assertExists().assertTextContains(it.buttonTitle) }
-        compose.onNodeWithText("Import References").assertExists()
+        compose.onNodeWithText("Import References").assertDoesNotExist()
+        compose.onNodeWithTag("import.caCard").assertDoesNotExist()
+        compose.onNodeWithTag("import.xCard").assertDoesNotExist()
+    }
+
+    /** References' "Add from other sources" (#870): the Community Archive, X bookmarks and the clipper. */
+    @Test
+    fun theSourcesOfferTheReferenceCards() {
+        val app = app()
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) {
+                androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                    org.loore.app.feature.importdata.ExternalImportSection(app)
+                }
+            }
+        }
+        compose.onNodeWithText("Import References").assertDoesNotExist()
         compose.onNodeWithTag("import.caCard").assertExists()
         compose.onNodeWithTag("import.xCard").assertExists()
         // No X status (the server is not reached): the JSON import is offered.

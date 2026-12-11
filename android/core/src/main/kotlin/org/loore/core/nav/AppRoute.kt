@@ -29,7 +29,8 @@ sealed interface AppRoute {
     /** null = the web's default kind (`memory`). */
     data class Artifacts(val kind: String? = null) : AppRoute
     data object NewArtifact : AppRoute
-    data object References : AppRoute
+    /** [anchor] is the web hash: sources, x-bookmarks or clipper open "Add from other sources" (#870). */
+    data class References(val anchor: String? = null) : AppRoute
     data class Reference(val id: Int, val fromNode: Int? = null) : AppRoute
     data object Prompts : AppRoute
     data class Prompt(val key: String) : AppRoute
@@ -55,7 +56,7 @@ sealed interface AppRoute {
             Profile, Todo, is Artifacts, NewArtifact -> AppTab.ARTIFACTS
             Log -> AppTab.LOG
             Commons -> AppTab.COMMONS
-            is Account, is ImportData, References, is Reference, Prompts, is Prompt, Admin, is ConfirmEmail,
+            is Account, is ImportData, is References, is Reference, Prompts, is Prompt, Admin, is ConfirmEmail,
             is ConfirmAccountDeletion -> AppTab.MORE
             is Thread, Waitlist, is WebPage, is External -> null
         }
@@ -91,7 +92,7 @@ sealed interface AppRoute {
             Todo -> "Todo"
             is Artifacts -> "Artifacts"
             NewArtifact -> "New artifact"
-            References -> "References"
+            is References -> "References"
             is Reference -> "Reference"
             Prompts -> "Prompts"
             is Prompt -> "Prompt"
@@ -120,7 +121,7 @@ sealed interface AppRoute {
             Todo -> "/todo"
             is Artifacts -> kind?.let { "/artifacts/$it" } ?: "/artifacts"
             NewArtifact -> "/artifacts?create=1"
-            References -> "/references"
+            is References -> "/references"
             is Reference -> "/references/$id"
             Prompts -> "/prompts"
             is Prompt -> "/prompts/$key"
@@ -187,11 +188,14 @@ sealed interface AppRoute {
                 first == "artifacts" && parts.size == 1 -> if (query("create") == "1") NewArtifact else Artifacts(null)
                 first == "artifacts" && parts.size == 2 -> Artifacts(parts[1])
                 first == "ai-preferences" && parts.size == 1 -> Artifacts("ai_preferences")
-                first == "references" && parts.size == 1 -> References
-                first == "references" && parts.size == 2 -> parts[1].toIntOrNull()?.let { Reference(it) } ?: References
+                first == "references" && parts.size == 1 -> References(anchor)
+                first == "references" && parts.size == 2 -> parts[1].toIntOrNull()?.let { Reference(it) } ?: References()
                 first == "prompts" && parts.size == 1 -> Prompts
                 first == "prompts" && parts.size == 2 -> Prompt(parts[1])
                 first == "account" && parts.size == 1 -> Account(anchor)
+                // The X Bookmarks card moved to References (#870): old notices link to /import#x-bookmarks,
+                // and an X connect started before that comes back to /import?x_connect=… (web `ImportPage`).
+                first == "import" && parts.size == 1 && (anchor == "x-bookmarks" || query("x_connect") != null) -> References("x-bookmarks")
                 first == "import" && parts.size == 1 -> ImportData(anchor)
                 first == "share" && parts.size == 1 -> Share
                 first == "commons" && parts.size == 1 -> Commons

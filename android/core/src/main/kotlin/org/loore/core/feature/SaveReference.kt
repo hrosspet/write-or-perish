@@ -62,9 +62,8 @@ object SaveLinkCopy {
     const val X_BOOKMARKS_NOTE = "For tweets, bookmarking on X also works: bookmarks come in every night."
     const val PDF_LINE = "Or save a PDF someone else wrote, such as a paper or a book. A PDF you wrote belongs on the Import page."
     const val PDF_LINE_LINK = "Import page"
-    const val EMPTY = "Nothing saved yet. Save a link or a PDF, or add references from the sources on the Import page."
+    const val EMPTY = "Nothing saved yet. Save a link or a PDF, or add references from the sources below."
     const val EMPTY_SAVE_LINK = "Save a link or a PDF"
-    const val EMPTY_IMPORT_LINK = "Import page"
 
     private val TWEET_SOURCES = setOf("twitter_bookmark", "twitter_like", "community_archive")
 
@@ -82,6 +81,28 @@ object SaveLinkCopy {
         val t = JsText.trim(text)
         return if (t.isNotEmpty() && t.last() in ".!?") t else "$t."
     }
+}
+
+/** The References page's words (web `ReferencesPage`, #870 and the plus). */
+object ReferencesCopy {
+    /** What a reference is, and where the person's own writing goes (Peter, 2026-12-10). On a phone the search icon is named. */
+    const val INTRO_LEAD = "A reference is something written by someone else that you save here, such as a web page, a tweet " +
+        "or a PDF. You can read and search it next to your own writing (the search icon above), and it stays out of your " +
+        "profile. For your own writing, use the "
+    const val INTRO_LINK = "Import page"
+    const val INTRO_TAIL = "."
+    const val SOURCES = "Add from other sources"
+    const val SEARCH = "Search your references"
+
+    /** The anchors that open "Add from other sources" (web `SOURCE_ANCHORS`). */
+    val SOURCE_ANCHORS = setOf("sources", "x-bookmarks", "clipper")
+
+    /** The Import page's intro (web `ImportPage`, Peter, 2026-12-10): the person's own writing only. */
+    const val IMPORT_INTRO_LEAD = "Bring in what you wrote elsewhere: notes, journals, documents you wrote, your tweets and " +
+        "your conversations with ChatGPT or Claude. Everything imported here becomes your entries, and Loore treats it as " +
+        "written by you (in imported conversations, the AI's replies stay AI replies). For things written by someone else, use "
+    const val IMPORT_INTRO_LINK = "References"
+    const val IMPORT_INTRO_TAIL = "."
 }
 
 object PdfReferenceCopy {

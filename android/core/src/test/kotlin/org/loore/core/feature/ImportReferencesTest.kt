@@ -43,10 +43,6 @@ class ImportReferencesTest : StubbedAppTest() {
         assertEquals("per_page=1", backend.seen.first { it.path == "/api/external/items" }.query)
         assertEquals(2, s.xStatus?.lastSyncCreated)
         assertEquals("Connected as @someone · last synced 2026-12-01", ImportReferencesModel.connectedLine(s.xStatus!!))
-        assertEquals(
-            "Content you've saved elsewhere, made searchable next to your own writing (Cmd+K → Semantic). Imported so far: 12 archive tweets · 3 bookmarks.",
-            ImportReferencesModel.headline(s.countsLine),
-        )
         assertNull(ImportReferencesModel.State().countsLine)
         assertEquals(
             "X disconnected (@someone) — access was revoked or expired. Reconnect to resume nightly bookmark sync.",
@@ -65,7 +61,7 @@ class ImportReferencesTest : StubbedAppTest() {
         model.fetchCommunityArchive()
         assertTrue(eventually { model.state.value.caStatus != null })
         assertEquals("someone", body("POST /api/external/community-archive/fetch")?.get("username")?.jsonPrimitive?.content)
-        assertEquals("Fetching in the background — counts update below.", model.state.value.caStatus)
+        assertEquals("Fetching in the background. The tweets appear in your references below as they arrive.", model.state.value.caStatus)
         assertTrue(eventually { app.signals.referencesChanged.value == references + 1 })
         assertEquals(12, calls.count { it == "GET /api/external/items" })
         assertEquals("12 archive tweets · 3 bookmarks", model.state.value.countsLine)

@@ -26,6 +26,8 @@ class MainActivity : ComponentActivity() {
         val container = (application as LooreApplication).container(intent, restored = savedInstanceState != null)
         askForLocalNetworkIfNeeded(container.environment)
         container.start(savedInstanceState?.getStringArrayList(SAVED_STACKS))
+        // A link shared from another app; not again when Android re-creates the Activity.
+        if (savedInstanceState == null) receiveShare(intent)
         setContent {
             val choice by container.theme.choice.collectAsState()
             val light = when (choice) {
@@ -53,6 +55,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Loore is already running (`singleTask`): a share from another app arrives here. */
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        receiveShare(intent)
+    }
+
+    /**
+     * Text shared from another app (`ACTION_SEND`, `text/plain`): its link
+     * opens "Save a reference" on References (after the sign-in when signed out).
+     */
+    private fun receiveShare(intent: android.content.Intent?) {
+        val text = SharedText.of(intent) ?: return
+        (application as LooreApplication).container(null).app.receiveShare(text.first, text.second)
+    }
+
     /** The tabs' stacks, for the Activity Android re-creates after it ended the process (§3.1). */
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -74,6 +91,18 @@ class MainActivity : ComponentActivity() {
 }
 
 private const val SAVED_STACKS = "loore.stacks"
+
+/** What another app shared (`ACTION_SEND` with text): its text and subject, or null for any other intent. */
+object SharedText {
+    fun of(intent: android.content.Intent?): Pair<String?, String?>? {
+        if (intent?.action != android.content.Intent.ACTION_SEND) return null
+        val type = intent.type ?: return null
+        if (!type.startsWith("text/")) return null
+        val text = intent.getCharSequenceExtra(android.content.Intent.EXTRA_TEXT)?.toString()
+        val subject = intent.getCharSequenceExtra(android.content.Intent.EXTRA_SUBJECT)?.toString()
+        return text to subject
+    }
+}
 
 /** When the debug build asks for local-network access (Android 17, API 37). */
 object LocalNetworkAccess {

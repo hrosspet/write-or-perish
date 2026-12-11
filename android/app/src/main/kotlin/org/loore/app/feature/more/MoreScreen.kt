@@ -92,7 +92,7 @@ fun MoreScreen(app: AppState, theme: ThemeManager) {
                 if (caps.shareEnabled && username.isNotEmpty()) {
                     MenuRow("My public page", "more.publicPage") { app.open(AppRoute.WebPage("/@$username")) }
                 }
-                MenuRow("References", "more.references") { app.open(AppRoute.References) }
+                MenuRow("References", "more.references") { app.open(AppRoute.References()) }
             }
             MenuGroup {
                 val isLight = when (themeChoice) {

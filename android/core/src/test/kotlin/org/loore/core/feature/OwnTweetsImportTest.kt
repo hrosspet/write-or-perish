@@ -89,6 +89,20 @@ class OwnTweetsImportTest : StubbedAppTest() {
             "Loore can bring in your tweets as entries once it knows your X account: connect X on your Account page.",
             OwnTweets.HINT_LEAD + OwnTweets.HINT_LINK + OwnTweets.HINT_TAIL,
         )
+        // The web's words, verbatim, now that the Community Archive card is on References (#870).
+        assertEquals(
+            "Bring in your own tweets as entries. Loore treats them as your writing: they shape your profile and intentions, " +
+                "and the AI reads them like anything else you wrote. If you only want to search and quote them, save them as " +
+                "references on the References page instead.",
+            OwnTweets.EXPLAINED_LEAD + OwnTweets.EXPLAINED_LINK + OwnTweets.EXPLAINED_TAIL,
+        )
+        assertEquals(
+            "Save someone's tweets from the open Community Archive, which holds the tweets of every account that donated its " +
+                "archive. They are saved as references. To bring in your own tweets as your writing, use the Import page.",
+            OwnTweets.CA_HELP_LEAD + OwnTweets.CA_HELP_LINK + OwnTweets.CA_HELP_TAIL,
+        )
+        assertEquals("Loore saves them on this page.", OwnTweets.SAVE_AS_REFERENCES_SUB)
+        assertEquals("Opens the Import page, where you confirm the import.", OwnTweets.IMPORT_AS_ENTRIES_SUB)
         assertEquals(
             "Loore reads the tweets of @ada, your X account, from the open Community Archive. The archive has only what was " +
                 "uploaded to it, so it may miss your newest tweets. Import Tweets below, with the archive file X lets you " +
@@ -328,7 +342,7 @@ class OwnTweetsImportTest : StubbedAppTest() {
         )
     }
 
-    // The Community Archive card on Import References
+    // The Community Archive card on References' "Add from other sources"
 
     private fun references() = ImportReferencesModel(app, scope, workRoot).apply { archivePollMillis = 20 }
 

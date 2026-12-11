@@ -164,25 +164,18 @@ fun SaveReferenceSheet(model: SaveReferenceModel, onImportPage: () -> Unit) {
     }
 }
 
-/**
- * An empty References list: the way to save one (the plus's sheet) and where
- * the other sources are (the web: "…from the sources below"; on Android they
- * are on the Import page).
- */
+/** An empty References list: the way to save one (the plus's sheet), and the sources below (web `references-empty`). */
 @Composable
-fun EmptyReferences(onSave: () -> Unit, onImportPage: () -> Unit, modifier: Modifier = Modifier) {
+fun EmptyReferences(onSave: () -> Unit, modifier: Modifier = Modifier) {
     val c = Loore.colors
     val links = TextLinkStyles(SpanStyle(color = c.accent))
     Text(
         buildAnnotatedString {
             val text = SaveLinkCopy.EMPTY
             val save = text.indexOf(SaveLinkCopy.EMPTY_SAVE_LINK)
-            val import = text.lastIndexOf(SaveLinkCopy.EMPTY_IMPORT_LINK)
             append(text.substring(0, save))
             withLink(LinkAnnotation.Clickable("save", links) { onSave() }) { append(SaveLinkCopy.EMPTY_SAVE_LINK) }
-            append(text.substring(save + SaveLinkCopy.EMPTY_SAVE_LINK.length, import))
-            withLink(LinkAnnotation.Clickable("import", links) { onImportPage() }) { append(SaveLinkCopy.EMPTY_IMPORT_LINK) }
-            append(text.substring(import + SaveLinkCopy.EMPTY_IMPORT_LINK.length))
+            append(text.substring(save + SaveLinkCopy.EMPTY_SAVE_LINK.length))
         },
         style = LooreType.body,
         color = c.textSecondary,
