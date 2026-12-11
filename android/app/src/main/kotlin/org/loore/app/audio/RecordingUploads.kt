@@ -29,7 +29,7 @@ class RecordingUploads(context: Context, private val api: ApiClient, private val
 
     val uploader = ChunkUploader(File(appContext.noBackupFilesDir, "voice-uploads"), deviceKey, scope).apply {
         transport = { r ->
-            val (status, body) = api.uploadFile(r.url, r.contentType, r.body)
+            val (status, body) = r.content?.let { api.uploadBytes(r.url, r.contentType, it) } ?: api.uploadFile(r.url, r.contentType, r.body)
             ChunkUploader.UploadAnswer(status, body)
         }
         onBackgroundCopy = { sid -> UploadWorker.enqueue(appContext, sid) }

@@ -40,7 +40,7 @@ class ChunkUploaderTest {
     private fun chunk(i: Int) = RecordedChunk(i, ByteArray(32) { i.toByte() }, 15.0)
 
     private fun indexOf(request: ChunkUploader.UploadRequest): Int {
-        val body = request.body.readBytes().toString(Charsets.ISO_8859_1)
+        val body = request.readBody().toString(Charsets.ISO_8859_1)
         val marker = "name=\"chunk_index\"\r\n\r\n"
         val at = body.indexOf(marker)
         if (at < 0) return -1
@@ -645,5 +645,78 @@ class ChunkUploaderTest {
         assertEquals(m.toJson(), back.toJson())
         assertEquals(ChunkUploader.ChunkStatus.FAILED, back.chunks[2]?.status)
         assertEquals("the server held chunks 0 and 1, which this manifest has no record of", 2, back.priorCount)
+    }
+
+    // Review 4, finding 2: full storage.
+
+    @Test
+    fun aChunkTheStorageCannotTakeIsSentFromMemoryAndSaidOnce() = test {
+        val u = uploader()
+        val full = mutableListOf<String>()
+        u.onStorageFull = { full += it }
+        val sent = mutableListOf<Int>()
+        val fromMemory = mutableListOf<Boolean>()
+        u.transport = { r -> sent += indexOf(r); fromMemory += (r.content != null); answer(202) }
+        u.open("s1", "https://x/api/drafts/streaming/s1/audio-chunk")
+        val dir = File(root, "s1")
+        assertTrue(dir.setWritable(false))
+        try {
+            u.enqueue("s1", chunk(0))
+            u.enqueue("s1", chunk(1))
+            waitFor { sent.size == 2 }
+            assertEquals(listOf(0, 1), sent)
+            assertEquals("both sent from memory", listOf(true, true), fromMemory)
+            assertEquals("said once per session", listOf("s1"), full)
+            assertEquals(2, u.outcome("s1").stored)
+        } finally {
+            dir.setWritable(true)
+        }
+    }
+
+    @Test
+    fun aHeldChunkIsWrittenOnceThereIsRoomAndStaysQueuedOffline() = test {
+        val u = uploader()
+        u.transport = { throw IOException("offline") }
+        u.resumePending(5)
+        u.open("s1", "https://x/api/drafts/streaming/s1/audio-chunk")
+        val dir = File(root, "s1")
+        assertTrue(dir.setWritable(false))
+        u.enqueue("s1", chunk(0))
+        assertFalse(File(dir, "chunk_0.body").exists())
+        assertTrue("held in memory counts as unsent", u.holdsUnsentAudio(5))
+        dir.setWritable(true)
+        // Stop: one more attempt, which first writes the held body.
+        val outcome = u.settle("s1")
+        assertEquals(listOf(0), outcome.failed)
+        assertTrue("written once there is room", File(dir, "chunk_0.body").exists())
+        assertTrue(u.holdsUnsentAudio(5))
+    }
+
+    @Test
+    fun aFolderWithBodiesButNoManifestIsRebuiltNotDeleted() = test {
+        val dir = File(root, "s9").apply { mkdirs() }
+        File(dir, "chunk_0.body").writeBytes(Multipart.body("loore-abc", chunk(0), key))
+        File(dir, "chunk_1.body").writeBytes(Multipart.body("loore-def", chunk(1), key))
+        File(dir, "manifest.json").writeText("{not json")
+        val u = uploader()
+        val requests = mutableListOf<ChunkUploader.UploadRequest>()
+        val sent = mutableListOf<Int>()
+        u.transport = { r -> requests += r; sent += indexOf(r); answer(202) }
+        u.resumePending(5)
+        waitFor { requests.size == 2 }
+        assertEquals(listOf(0, 1), sent)
+        assertEquals("multipart/form-data; boundary=loore-abc", requests[0].contentType)
+        assertEquals("multipart/form-data; boundary=loore-def", requests[1].contentType)
+        assertEquals(ChunkUploader.chunkPath("s9"), requests[0].url)
+        waitFor { !File(dir, "chunk_1.body").exists() }
+        assertFalse(File(dir, "chunk_0.body").exists())
+    }
+
+    @Test
+    fun aFolderWithNeitherManifestNorBodiesIsStillCleared() = test {
+        val dir = File(root, "s8").apply { mkdirs() }
+        File(dir, "manifest.json.tmp").writeText("{")
+        uploader().resumePending(5)
+        assertFalse(dir.exists())
     }
 }

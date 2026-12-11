@@ -63,6 +63,11 @@ import java.util.UUID
  *   account can be restored and leaves the phone after (#777).
  * - A continued recording is numbered past every piece of it this phone
  *   still holds, which go first; no queued file is written over (#754).
+ * - Full storage (review 4, finding 2): a chunk whose body cannot be written
+ *   is kept in memory and sent from there, its write tried again before each
+ *   attempt; [onStorageFull] says so once per session, and the recorder stops
+ *   cleanly. A session folder whose manifest is missing or unreadable but
+ *   still holds bodies is rebuilt from them at the next launch, never deleted.
  *
  * Confined to one thread: every function is called on [scope]'s
  * single-threaded dispatcher (the app's main thread), as the iPhone's is on
@@ -93,6 +98,14 @@ class ChunkUploader(
         const val SESSION_NOT_FOUND_MESSAGE =
             "This recording was ended in another tab or on another device, so recording stopped here. Any audio this phone had not sent yet is not part of it."
         const val REFUSED_MESSAGE = "Loore can't take this recording right now. It is kept on this phone."
+        const val STORAGE_FULL_MESSAGE =
+            "This phone's storage is full, so recording stopped here. What you recorded so far is being sent to Loore; " +
+                "free up some space so nothing is lost if the app closes."
+
+        /** A rebuilt manifest's upload path: the Voice backend's, resolved on the signed-in backend. */
+        fun chunkPath(sessionId: String): String = "/api/drafts/streaming/$sessionId/audio-chunk"
+
+        private val BODY_NAME = Regex("""^chunk_(\d+)\.body$""")
 
         /**
          * Whether a relaunch may release a session it was recording: only while
@@ -219,8 +232,14 @@ class ChunkUploader(
         }
     }
 
-    /** One prepared upload: POST [url] with the multipart body in [body]. */
-    class UploadRequest(val url: String, val contentType: String, val body: File)
+    /**
+     * One prepared upload: POST [url] with the multipart body in [body], or,
+     * when the storage could not take it, in [content] (held in memory;
+     * [body] is then where it will be written once there is room).
+     */
+    class UploadRequest(val url: String, val contentType: String, val body: File, val content: ByteArray? = null) {
+        fun readBody(): ByteArray = content ?: body.readBytes()
+    }
 
     class UploadAnswer(val status: Int, val body: ByteArray)
 
@@ -262,6 +281,9 @@ class ChunkUploader(
      */
     var onBackgroundCopy: ((String) -> Unit)? = null
 
+    /** A chunk's body could not be written (the storage is full): once per session. */
+    var onStorageFull: ((String) -> Unit)? = null
+
     /** The account signed in now (#763): only sessions recorded under it upload. */
     var account: Int? = null
         private set
@@ -282,6 +304,10 @@ class ChunkUploader(
 
     /** One request at a time per recording, between the worker and a background pass. */
     private val sendLocks = mutableMapOf<String, Mutex>()
+
+    /** Bodies the storage could not take, by session and index: sent from memory, written when there is room. */
+    private val inMemory = mutableMapOf<String, MutableMap<Int, ByteArray>>()
+    private val storageFullSaid = mutableSetOf<String>()
 
     init {
         root.mkdirs()
@@ -316,7 +342,7 @@ class ChunkUploader(
         manifest.closed = false
         // Given-up chunks whose body is still here get another chance, as at a relaunch.
         for (record in manifest.chunks.values) {
-            if (record.status == ChunkStatus.FAILED && bodyFile(sessionId, record.index).exists()) record.status = ChunkStatus.PENDING
+            if (record.status == ChunkStatus.FAILED && hasBody(sessionId, record.index)) record.status = ChunkStatus.PENDING
         }
         persist(sessionId)
         startWorker(sessionId)
@@ -337,11 +363,14 @@ class ChunkUploader(
         }
         val boundary = "loore-" + UUID.randomUUID().toString()
         val contentType = "multipart/form-data; boundary=$boundary"
+        val body = Multipart.body(boundary, chunk, deviceKey)
         try {
             directory(sessionId).mkdirs()
-            writeAtomically(bodyFile(sessionId, chunk.index), Multipart.body(boundary, chunk, deviceKey))
+            writeAtomically(bodyFile(sessionId, chunk.index), body)
         } catch (_: IOException) {
-            // The record stays; with no body it is given up at its turn.
+            // The storage is full: the bytes stay in memory and are sent from there.
+            inMemory.getOrPut(sessionId) { mutableMapOf() }[chunk.index] = body
+            if (storageFullSaid.add(sessionId)) onStorageFull?.invoke(sessionId)
         }
         manifest.chunks[chunk.index] = ChunkRecord(chunk.index, ChunkStatus.PENDING, contentType, bytes = chunk.data.size)
         persist(sessionId)
@@ -389,6 +418,8 @@ class ChunkUploader(
     fun forget(sessionId: String) {
         workers.remove(sessionId)?.cancel()
         dropFromMemory(sessionId)
+        inMemory.remove(sessionId)
+        storageFullSaid.remove(sessionId)
         directory(sessionId).deleteRecursively()
     }
 
@@ -420,7 +451,8 @@ class ChunkUploader(
         }
         val abandoned = mutableListOf<String>()
         for (dir in sessionDirectories()) {
-            val manifest = savedManifest(dir)
+            // A manifest the full storage could not write: the folder's bodies are not deleted for it.
+            val manifest = savedManifest(dir) ?: rebuiltManifest(dir)
             if (manifest == null) {
                 dir.deleteRecursively()
                 continue
@@ -436,7 +468,7 @@ class ChunkUploader(
             manifest.account = account
             manifest.accountDeletedOn = null
             for (record in manifest.chunks.values) {
-                if (record.status == ChunkStatus.FAILED && bodyFile(manifest.sessionId, record.index).exists()) {
+                if (record.status == ChunkStatus.FAILED && hasBody(manifest.sessionId, record.index)) {
                     record.status = ChunkStatus.PENDING
                 }
             }
@@ -482,6 +514,8 @@ class ChunkUploader(
         heldSessions.clear()
         account = null
         isHeld = false
+        inMemory.clear()
+        storageFullSaid.clear()
         for (dir in sessionDirectories()) {
             val recordedBy = savedManifest(dir)?.account
             if (owner != null && recordedBy != null && recordedBy != owner) continue
@@ -496,6 +530,12 @@ class ChunkUploader(
             val recordedBy = manifest?.account
             if (owner != null && recordedBy != null && recordedBy != owner) continue
             if (dir.listFiles()?.any { it.name.endsWith(".body") } == true) return true
+        }
+        // Bodies the full storage could not take (their folder may not exist).
+        for ((sid, held) in inMemory) {
+            if (held.isEmpty()) continue
+            val recordedBy = manifests[sid]?.account
+            if (owner == null || recordedBy == null || recordedBy == owner) return true
         }
         return false
     }
@@ -565,7 +605,7 @@ class ChunkUploader(
             val m = manifests[sessionId] ?: return true
             val status = m.chunks[index]?.status
             if (status == ChunkStatus.STORED || status == ChunkStatus.BEYOND || status == ChunkStatus.FATAL) continue
-            if (!bodyFile(sessionId, index).exists()) continue
+            if (!hasBody(sessionId, index)) continue
             val result = attemptUpload(sessionId, index)
             when (result) {
                 AttemptResult.Stored -> stored(sessionId, index)
@@ -580,7 +620,7 @@ class ChunkUploader(
             if (index == m.firstIndex && manifests[sessionId]?.chunks?.get(index)?.status != ChunkStatus.STORED) break
         }
         val left = manifests[sessionId]?.chunks?.values?.any {
-            (it.status == ChunkStatus.PENDING || it.status == ChunkStatus.FAILED) && bodyFile(sessionId, it.index).exists()
+            (it.status == ChunkStatus.PENDING || it.status == ChunkStatus.FAILED) && hasBody(sessionId, it.index)
         } ?: false
         return !left
     }
@@ -663,6 +703,7 @@ class ChunkUploader(
         degraded.remove(sessionId)
         mark(sessionId, index, ChunkStatus.STORED)
         bodyFile(sessionId, index).delete()
+        inMemory[sessionId]?.remove(index)
     }
 
     private fun sayRefusal(sessionId: String, message: String) {
@@ -676,6 +717,7 @@ class ChunkUploader(
             if (record.index >= index && record.status != ChunkStatus.STORED) {
                 record.status = ChunkStatus.BEYOND
                 bodyFile(sessionId, record.index).delete()
+                inMemory[sessionId]?.remove(record.index)
             }
         }
         manifest.limitFrom = minOf(manifest.limitFrom ?: index, index)
@@ -687,6 +729,7 @@ class ChunkUploader(
     private fun drop(sessionId: String, index: Int) {
         mark(sessionId, index, ChunkStatus.BEYOND)
         bodyFile(sessionId, index).delete()
+        inMemory[sessionId]?.remove(index)
     }
 
     private fun failFatally(sessionId: String, index: Int, message: String) {
@@ -694,6 +737,7 @@ class ChunkUploader(
         fatalMessages[sessionId] = message
         // Nothing of a dead session can be sent: delete its audio now.
         manifests[sessionId]?.chunks?.keys?.forEach { bodyFile(sessionId, it).delete() }
+        inMemory.remove(sessionId)
         onFatal?.invoke(sessionId, message)
     }
 
@@ -721,7 +765,7 @@ class ChunkUploader(
             val status = manifests[sessionId]?.chunks?.get(index)?.status
             if (!currentCoroutineContext().isActive || status == ChunkStatus.STORED || status == ChunkStatus.BEYOND) continue
             val isInit = index == manifest.firstIndex
-            if (!bodyFile(sessionId, index).exists()) {
+            if (!hasBody(sessionId, index)) {
                 if (isInit) return
                 continue
             }
@@ -744,7 +788,7 @@ class ChunkUploader(
         val manifest = manifests[sessionId] ?: return
         if (manifest.chunks.values.any { it.status == ChunkStatus.FATAL }) return
         for (record in manifest.chunks.values) {
-            if (record.status == ChunkStatus.FAILED && bodyFile(sessionId, record.index).exists()) record.status = ChunkStatus.PENDING
+            if (record.status == ChunkStatus.FAILED && hasBody(sessionId, record.index)) record.status = ChunkStatus.PENDING
         }
         persist(sessionId)
     }
@@ -758,12 +802,14 @@ class ChunkUploader(
                 manifest == null || record == null || !mayUpload(sessionId) -> AttemptResult.GiveUp
                 // A background pass may have stored it while this one waited.
                 record.status == ChunkStatus.STORED -> AttemptResult.Stored
-                !bodyFile(sessionId, index).exists() -> AttemptResult.GiveUp
+                !hasBody(sessionId, index) -> AttemptResult.GiveUp
                 else -> {
                     record.attempts += 1
                     val began = now()
                     try {
-                        val answer = transport(UploadRequest(manifest.uploadUrl, record.contentType, bodyFile(sessionId, index)))
+                        val file = bodyFile(sessionId, index)
+                        val held = writeHeldBody(sessionId, index)
+                        val answer = transport(UploadRequest(manifest.uploadUrl, record.contentType, file, held))
                         val result = classify(answer.status, answer.body)
                         if (result == AttemptResult.Stored) manifests[sessionId]?.lastUploadAt = began
                         result
@@ -791,6 +837,50 @@ class ChunkUploader(
     private fun directory(sessionId: String) = File(root, sessionId)
 
     private fun bodyFile(sessionId: String, index: Int) = File(directory(sessionId), "chunk_$index.body")
+
+    private fun hasBody(sessionId: String, index: Int): Boolean =
+        inMemory[sessionId]?.containsKey(index) == true || bodyFile(sessionId, index).exists()
+
+    /**
+     * A body held in memory is written again before each attempt: on success
+     * it leaves memory and the file is sent (null); else the bytes are.
+     */
+    private fun writeHeldBody(sessionId: String, index: Int): ByteArray? {
+        val bytes = inMemory[sessionId]?.get(index) ?: return null
+        return try {
+            directory(sessionId).mkdirs()
+            writeAtomically(bodyFile(sessionId, index), bytes)
+            inMemory[sessionId]?.remove(index)
+            persist(sessionId)
+            null
+        } catch (_: IOException) {
+            bytes
+        }
+    }
+
+    /**
+     * A folder whose manifest is missing or unreadable (the storage was full
+     * when it was written) but which still holds chunk bodies: a manifest made
+     * from them, every body pending, the session closed, its account unknown
+     * (the first account that signs in takes it, as a queue from an earlier
+     * build). Each body's boundary comes from its first line. Null when the
+     * folder holds no body.
+     */
+    private fun rebuiltManifest(dir: File): Manifest? {
+        val bodies = dir.listFiles()?.mapNotNull { f ->
+            BODY_NAME.find(f.name)?.groupValues?.get(1)?.toIntOrNull()?.let { it to f }
+        }.orEmpty()
+        if (bodies.isEmpty()) return null
+        val chunks = mutableMapOf<Int, ChunkRecord>()
+        for ((index, file) in bodies) {
+            val boundary = runCatching {
+                file.inputStream().use { input -> input.bufferedReader(Charsets.ISO_8859_1).readLine() }
+            }.getOrNull()?.removePrefix("--")?.takeIf { it.startsWith("loore-") } ?: continue
+            chunks[index] = ChunkRecord(index, ChunkStatus.PENDING, "multipart/form-data; boundary=$boundary")
+        }
+        if (chunks.isEmpty()) return null
+        return Manifest(dir.name, chunkPath(dir.name), chunks, closed = true, firstIndex = chunks.keys.min())
+    }
 
     private fun persist(sessionId: String) {
         manifests[sessionId]?.let(::write)

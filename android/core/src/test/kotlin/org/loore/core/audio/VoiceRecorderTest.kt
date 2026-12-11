@@ -101,6 +101,20 @@ class VoiceRecorderTest {
         assertFalse(recorder.isRecording)
     }
 
+    /** Review 4, finding 2: full storage stops the recording as the recording's limit does, with its own words. */
+    @Test
+    fun fullStorageStopsTheRecordingWithItsWords() = test {
+        val (uploader, recorder) = setup()
+        val limits = mutableListOf<String>()
+        recorder.onLimit = { limits += it }
+        recorder.start("s7", "http://x/c", 0, 0.0)
+        uploader.onStorageFull!!.invoke("another")
+        assertTrue("another session's storage says nothing here", limits.isEmpty())
+        uploader.onStorageFull!!.invoke("s7")
+        assertEquals(listOf(ChunkUploader.STORAGE_FULL_MESSAGE), limits)
+        recorder.stop()
+    }
+
     @Test
     fun aPauseDropsTheSamplesAndKeepsTheMicrophoneOn() = test {
         val (_, recorder) = setup()

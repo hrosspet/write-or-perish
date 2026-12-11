@@ -211,12 +211,19 @@ class ApiClient(
      * headers and cookies; no silent retry. Returns the status and body of
      * any answer; throws [IOException] only when no answer came.
      */
-    suspend fun uploadFile(url: String, contentType: String, file: java.io.File, timeoutSeconds: Long = 120): Pair<Int, ByteArray> {
+    suspend fun uploadFile(url: String, contentType: String, file: java.io.File, timeoutSeconds: Long = 120): Pair<Int, ByteArray> =
+        upload(url, file.asRequestBody(contentType.toMediaType()), timeoutSeconds)
+
+    /** As [uploadFile], for a body held in memory (a chunk the full storage could not take). */
+    suspend fun uploadBytes(url: String, contentType: String, bytes: ByteArray, timeoutSeconds: Long = 120): Pair<Int, ByteArray> =
+        upload(url, bytes.toRequestBody(contentType.toMediaType()), timeoutSeconds)
+
+    private suspend fun upload(url: String, body: okhttp3.RequestBody, timeoutSeconds: Long): Pair<Int, ByteArray> {
         // A path (the Voice backend's upload URL) is on this client's backend.
         val absolute = if (url.startsWith("/")) origin.trimEnd('/') + url else url
         val request = Request.Builder()
             .url(absolute)
-            .post(file.asRequestBody(contentType.toMediaType()))
+            .post(body)
             .header("Accept", "application/json")
             .header("X-Timezone", timeZone())
             .header(CLIENT_HEADER, CLIENT_NAME)

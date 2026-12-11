@@ -196,6 +196,8 @@ class VoiceRecorder(
         indexShift = 0
         uploader.onFatal = { sid, message -> if (sid == this.sessionId) onFatal?.invoke(message) }
         uploader.onLimit = { sid, message -> if (sid == this.sessionId) onLimit?.invoke(message) }
+        // Full storage (review 4, finding 2): the recording stops as at the recording's limit, with what it has.
+        uploader.onStorageFull = { sid -> if (sid == this.sessionId) onLimit?.invoke(ChunkUploader.STORAGE_FULL_MESSAGE) }
         if (!holdChunks) indexShift = uploader.open(sessionId, uploadUrl, firstChunkIndex) - firstChunkIndex
         notes.note("recorder start: session ${sessionId.take(8)}, first chunk $firstChunkIndex" + if (holdChunks) " (held until the claim answers)" else "")
         writer = makeWriter(firstChunkIndex)
