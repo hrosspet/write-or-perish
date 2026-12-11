@@ -1,0 +1,216 @@
+// Your own tweets from the Community Archive, as entries (A.184; Peter,
+// 2026-12-11: "yes, but we need to explain the choice"). The Import page
+// shows the card to an account whose X account Loore knows
+// (user.own_tweets_handle); the card says what entries mean against
+// references and what the archive has against the X archive file. The
+// fetch names no handle (the server takes the account's), runs in the
+// background, and opens the X archive's confirm dialog with how many
+// tweets are new; the confirm sends that dialog's values to the
+// Community Archive's confirm.
+const mockPost = jest.fn();
+const mockGet = jest.fn();
+jest.mock('../api', () => ({
+  __esModule: true,
+  default: {
+    post: (...args) => mockPost(...args),
+    get: (...args) => mockGet(...args),
+  },
+}));
+
+let mockUser = null;
+jest.mock('../contexts/UserContext', () => ({
+  useUser: () => ({ user: mockUser }),
+}));
+
+import React from 'react';
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import ImportData, { ownTweetsNewLine } from './ImportData';
+
+const fetched = {
+  import_token: 'ca-1', source: 'community_archive', handle: 'alice_x',
+  total_tweets: 4, original_count: 3, reply_count: 1, skipped_retweets: 1,
+  total_tokens: 40, original_tokens: 30, total_size: 160,
+  new_count: 3, new_original_count: 2, capped: false, max_tweets: 10000,
+};
+
+const finished = {
+  message: 'Import successful', created: 2, skipped: 1, restored: 0,
+  updated: 0, thread_count: 2, nodes_created: 2,
+};
+
+function renderImport(props = {}) {
+  return render(<MemoryRouter><ImportData inline {...props} /></MemoryRouter>);
+}
+
+// The fetch's status polls: one "running" with a count, then *last*.
+function statusAnswers(last) {
+  const answers = [
+    { status: 'running', done: 200, total: null },
+    last,
+  ];
+  mockGet.mockImplementation(() => Promise.resolve({ data: answers.length > 1 ? answers.shift() : answers[0] }));
+}
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  mockPost.mockReset();
+  mockGet.mockReset();
+  mockUser = { id: 1, default_ai_usage: 'chat', own_tweets_handle: 'alice_x' };
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+});
+
+const card = () => screen.getByTestId('own-tweets-card');
+
+test('the card shows only when Loore knows the X account', () => {
+  mockUser = { id: 1, default_ai_usage: 'chat', own_tweets_handle: null };
+  const { unmount } = renderImport();
+  expect(screen.queryByTestId('own-tweets-card')).toBeNull();
+  expect(screen.getByLabelText('Import Tweets')).toBeInTheDocument();
+  unmount();
+  mockUser = { id: 1, default_ai_usage: 'chat', own_tweets_handle: 'alice_x' };
+  renderImport();
+  expect(card()).toHaveAttribute('id', 'own-tweets');
+});
+
+test('not in the picker of the Welcome page, only on the Import page', () => {
+  render(<MemoryRouter><ImportData /></MemoryRouter>);
+  expect(screen.queryByTestId('own-tweets-card')).toBeNull();
+});
+
+test('the card explains entries against references, and the archive against the file', () => {
+  renderImport();
+  expect(within(card()).getByRole('heading', { level: 3 }))
+    .toHaveTextContent('Your tweets from the Community Archive');
+  expect(card()).toHaveTextContent(
+    'Bring in your own tweets as entries. Loore treats them as your writing: they shape '
+    + 'your profile and intentions, and the AI reads them like anything else you wrote. '
+    + 'If you only want to search and quote them, save them as references on the '
+    + 'References page instead.',
+  );
+  expect(within(card()).getByRole('link', { name: 'References page' }))
+    .toHaveAttribute('href', '/references#sources');
+  expect(card()).toHaveTextContent(
+    'Loore reads the tweets of @alice_x, your X account, from the open Community '
+    + 'Archive. The archive has only what was uploaded to it, so it may miss your newest '
+    + 'tweets. Import Tweets below, with the archive file X lets you download, brings in '
+    + 'everything up to the day you downloaded it.',
+  );
+});
+
+test('the fetch names no handle and opens the X archive dialog with the new tweets', async () => {
+  mockPost.mockResolvedValueOnce({ data: { task_id: 't-1', status: 'queued', handle: 'alice_x' } });
+  statusAnswers({ status: 'completed', result: fetched });
+  renderImport();
+  fireEvent.click(within(card()).getByRole('button', { name: 'Fetch my tweets' }));
+  expect(mockPost).toHaveBeenCalledWith('/import/community-archive/analyze');
+  expect(mockPost.mock.calls[0]).toHaveLength(1);
+  // The file imports wait while the archive is read.
+  expect(screen.getByLabelText('Import Tweets')).toBeDisabled();
+  await act(async () => { await Promise.resolve(); });
+  await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/import/status/t-1'));
+  expect(await within(card()).findByText('200')).toBeInTheDocument();
+  await act(async () => { jest.advanceTimersByTime(1500); });
+
+  expect(await screen.findByText('Confirm Twitter Import')).toBeInTheDocument();
+  expect(screen.getByText(/Found/).closest('p')).toHaveTextContent(
+    'Found 4 tweets of @alice_x in the Community Archive (3 original, 1 replies)');
+  // Replies are off by default, as for the archive file: 2 new originals.
+  expect(screen.getByTestId('own-tweets-new')).toHaveTextContent('2 of them are not in Loore yet.');
+  fireEvent.click(screen.getByLabelText('Include replies (1)'));
+  expect(screen.getByTestId('own-tweets-new')).toHaveTextContent('3 of them are not in Loore yet.');
+  expect(screen.queryByTestId('own-tweets-capped')).toBeNull();
+  expect(screen.getByText('Skipped 1 retweets')).toBeInTheDocument();
+});
+
+test('the confirm sends the dialog\'s values to the Community Archive\'s confirm', async () => {
+  mockPost.mockImplementation((url) => {
+    if (url === '/import/community-archive/analyze') {
+      return Promise.resolve({ data: { task_id: 't-1' } });
+    }
+    return Promise.resolve({ data: { task_id: 'imp-1', status: 'queued', total: 4 } });
+  });
+  mockGet.mockImplementation((url) => Promise.resolve({
+    data: url.endsWith('t-1')
+      ? { status: 'completed', result: fetched }
+      : { status: 'completed', result: finished },
+  }));
+  renderImport();
+  fireEvent.click(within(card()).getByRole('button', { name: 'Fetch my tweets' }));
+  await screen.findByText('Confirm Twitter Import');
+  fireEvent.click(screen.getByLabelText(/Import as a single thread/));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm Import' }));
+  await waitFor(() => expect(mockPost).toHaveBeenCalledWith(
+    '/import/community-archive/confirm', {
+      import_token: 'ca-1', import_type: 'single_thread', include_replies: false,
+      privacy_level: 'private', ai_usage: 'chat',
+    }));
+  expect(mockPost).not.toHaveBeenCalledWith('/import/twitter/confirm', expect.anything());
+  expect(await screen.findByText('Import Finished')).toBeInTheDocument();
+});
+
+test('nothing new: the dialog says so', async () => {
+  mockPost.mockResolvedValueOnce({ data: { task_id: 't-1' } });
+  mockGet.mockResolvedValue({ data: { status: 'completed', result: {
+    ...fetched, new_count: 0, new_original_count: 0 } } });
+  renderImport();
+  fireEvent.click(within(card()).getByRole('button', { name: 'Fetch my tweets' }));
+  expect(await screen.findByTestId('own-tweets-new'))
+    .toHaveTextContent('All of them are already in Loore.');
+});
+
+test('a large account is told the dialog holds its newest tweets', async () => {
+  mockPost.mockResolvedValueOnce({ data: { task_id: 't-1' } });
+  mockGet.mockResolvedValue({ data: { status: 'completed', result: { ...fetched, capped: true } } });
+  renderImport();
+  fireEvent.click(within(card()).getByRole('button', { name: 'Fetch my tweets' }));
+  expect(await screen.findByTestId('own-tweets-capped')).toHaveTextContent(
+    'These are your newest 10,000 tweets, the most Loore reads from the archive at once. '
+    + 'For older ones, use Import Tweets with your X archive file.');
+});
+
+test('a fetch that fails says why in the card, and nothing opens', async () => {
+  const notThere = 'The Community Archive has no tweets of @alice_x. It holds only the tweets '
+    + 'people have uploaded to it. To bring in your tweets, use Import Tweets with the archive '
+    + 'file X lets you download.';
+  mockPost.mockResolvedValueOnce({ data: { task_id: 't-1' } });
+  mockGet.mockResolvedValue({ data: { status: 'failed', error: notThere } });
+  renderImport();
+  fireEvent.click(within(card()).getByRole('button', { name: 'Fetch my tweets' }));
+  expect(await within(card()).findByRole('alert')).toHaveTextContent(notThere);
+  expect(screen.queryByText('Confirm Twitter Import')).toBeNull();
+  expect(within(card()).getByRole('button', { name: 'Fetch my tweets' })).toBeEnabled();
+});
+
+test('a refused fetch shows the server\'s sentence', async () => {
+  mockPost.mockRejectedValueOnce({ response: { status: 429, data: {
+    error: 'You fetched from the Community Archive many times today. Please try again tomorrow.',
+    code: 'too_many_fetches' } } });
+  renderImport();
+  fireEvent.click(within(card()).getByRole('button', { name: 'Fetch my tweets' }));
+  expect(await within(card()).findByRole('alert')).toHaveTextContent(
+    'You fetched from the Community Archive many times today. Please try again tomorrow.');
+  expect(mockGet).not.toHaveBeenCalled();
+});
+
+test('the new-tweets line counts the way the replies choice says', () => {
+  expect(ownTweetsNewLine({ new_count: 1, new_original_count: 1 }, false))
+    .toBe('1 of them is not in Loore yet.');
+  expect(ownTweetsNewLine({ new_count: 1200, new_original_count: 0 }, false))
+    .toBe('All of them are already in Loore.');
+  expect(ownTweetsNewLine({ new_count: 1200, new_original_count: 0 }, true))
+    .toBe('1,200 of them are not in Loore yet.');
+});
+
+test('the archive file\'s dialog stays as it was', async () => {
+  mockPost.mockResolvedValueOnce({ data: { ...fetched, source: undefined, handle: undefined, import_token: 'tw-1' } });
+  renderImport();
+  fireEvent.change(screen.getByLabelText('Import Tweets'), {
+    target: { files: [new File(['zip'], 'x.zip', { type: 'application/zip' })] } });
+  await screen.findByText('Confirm Twitter Import');
+  expect(screen.getByText(/Found/).closest('p')).toHaveTextContent('Found 4 tweets (3 original, 1 replies)');
+  expect(screen.queryByTestId('own-tweets-new')).toBeNull();
+});

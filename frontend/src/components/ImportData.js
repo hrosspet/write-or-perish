@@ -17,6 +17,7 @@ import ProfileRebuildQuestion from "./ProfileRebuildQuestion";
 import { noteBothProvidersLater } from "../hooks/useBothProvidersQuestion";
 import { keptFromTrainNote } from "../utils/aiUsage";
 import { useUser } from "../contexts/UserContext";
+import OwnTweetsCard from "./OwnTweetsCard";
 
 // Imports are always private (#677); same wording on the iPhone app.
 const IMPORT_PRIVACY_NOTE =
@@ -85,6 +86,27 @@ const POLL_MAX_FAILURES = 5;
 
 const LOST_TWITTER_MESSAGE =
   "Lost track of the import — reload the page to check whether it finished.";
+
+// Your own tweets from the Community Archive (A.184): the stash's source in
+// the fetch's result, and the words of its dialog and card.
+export const OWN_TWEETS_SOURCE = "community_archive";
+const OWN_TWEETS_LOST_MESSAGE =
+  "Lost track of the fetch. Please try again.";
+const OWN_TWEETS_FETCH_FAILED = "Could not fetch your tweets. Please try again.";
+
+// "Found N tweets of @handle in the Community Archive …": how many of them
+// are not entries yet, for the replies choice the dialog shows.
+export function ownTweetsNewLine(data, includeReplies) {
+  const fresh = includeReplies ? data.new_count : data.new_original_count;
+  if (!fresh) return "All of them are already in Loore.";
+  return `${fresh.toLocaleString()} of them ${fresh === 1 ? "is" : "are"} not in Loore yet.`;
+}
+
+export function ownTweetsCapLine(data) {
+  return `These are your newest ${(data.max_tweets || 0).toLocaleString()} `
+    + "tweets, the most Loore reads from the archive at once. For older ones, "
+    + "use Import Tweets with your X archive file.";
+}
 // A second confirm of a ChatGPT/Claude import answers with the running job,
 // so the user can pick it up again from the same dialog.
 const LOST_CONVERSATIONS_MESSAGE =
@@ -307,13 +329,20 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
   // gets (#593, Peter 2026-11-10), each time a confirm dialog opens. The
   // value shown is the value sent: it also applies to entries this archive
   // already brought in. "none" only if the account isn't known.
-  const accountAiUsage = useUser()?.user?.default_ai_usage || "none";
+  const user = useUser()?.user;
+  const accountAiUsage = user?.default_ai_usage || "none";
   const [importAiUsage, setImportAiUsage] = useState(accountAiUsage);
   const [error, setError] = useState("");
 
   const [showTwitterImportDialog, setShowTwitterImportDialog] = useState(false);
   const [twitterImportData, setTwitterImportData] = useState(null);
   const [includeReplies, setIncludeReplies] = useState(false);
+  // The X account Loore knows is the person's (A.184): the Import page's
+  // card fetches its tweets from the Community Archive into the dialog
+  // above. Null: no card.
+  const ownTweetsHandle = user?.own_tweets_handle || null;
+  const [ownTweets, setOwnTweets] = useState({ fetching: false, read: 0, message: null });
+  const fromArchive = twitterImportData?.source === OWN_TWEETS_SOURCE;
 
   const [showClaudeImportDialog, setShowClaudeImportDialog] = useState(false);
   const [claudeImportData, setClaudeImportData] = useState(null);
@@ -586,10 +615,55 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
       });
   };
 
+  // "Fetch my tweets" (A.184): the server reads the account's own X
+  // account from the Community Archive in the background (nothing in the
+  // request names a handle); its result opens the X archive's confirm
+  // dialog with the numbers, the new ones counted.
+  const handleFetchOwnTweets = () => {
+    if (ownTweets.fetching || importing) return;
+    setError("");
+    setOwnTweets({ fetching: true, read: 0, message: null });
+    const fail = (message) => setOwnTweets({
+      fetching: false, read: 0, message: message || OWN_TWEETS_FETCH_FAILED,
+    });
+    let failedPolls = 0;
+    const poll = (taskId) => {
+      api.get(`/import/status/${taskId}`)
+        .then(({ data }) => {
+          failedPolls = 0;
+          if (data.status === "completed") {
+            setOwnTweets({ fetching: false, read: 0, message: null });
+            setTwitterImportData({ ...(data.result || {}), source: OWN_TWEETS_SOURCE });
+            setImportAiUsage(accountAiUsage);
+            setShowTwitterImportDialog(true);
+            return;
+          }
+          if (data.status === "failed") return fail(data.error);
+          if (data.status === "running") {
+            setOwnTweets((cur) => ({ ...cur, read: data.done || 0 }));
+          }
+          setTimeout(() => poll(taskId), POLL_INTERVAL_MS);
+        })
+        .catch(() => {
+          failedPolls += 1;
+          if (failedPolls < POLL_MAX_FAILURES) {
+            setTimeout(() => poll(taskId), POLL_INTERVAL_MS * failedPolls);
+            return;
+          }
+          fail(OWN_TWEETS_LOST_MESSAGE);
+        });
+    };
+    api.post("/import/community-archive/analyze")
+      .then((response) => poll(response.data.task_id))
+      .catch((err) => fail(err.response?.data?.error));
+  };
+
   const handleConfirmTwitterImport = (onDeleted) => {
     if (!twitterImportData) return;
     runBackgroundImport({
-      path: "/import/twitter/confirm",
+      path: twitterImportData.source === OWN_TWEETS_SOURCE
+        ? "/import/community-archive/confirm"
+        : "/import/twitter/confirm",
       body: {
         import_token: twitterImportData.import_token,
         import_type: importType,
@@ -973,7 +1047,7 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
         const importLabelStyle = {
           display: "block",
           padding: "14px 20px",
-          cursor: importing ? "not-allowed" : "pointer",
+          cursor: importing || ownTweets.fetching ? "not-allowed" : "pointer",
           fontFamily: "var(--sans)",
           fontSize: "0.92rem",
           fontWeight: 300,
@@ -982,7 +1056,7 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
           borderRadius: "8px",
           textAlign: "center",
           transition: "border-color 0.3s ease",
-          opacity: importing ? 0.6 : 1,
+          opacity: importing || ownTweets.fetching ? 0.6 : 1,
         };
 
         const importOptions = (
@@ -1001,19 +1075,19 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
               <>
                 <label style={importLabelStyle}>
                   Import Claude
-                  <input type="file" accept=".zip" onChange={handleClaudeImportFile} style={{ display: "none" }} />
+                  <input type="file" accept=".zip" disabled={ownTweets.fetching} onChange={handleClaudeImportFile} style={{ display: "none" }} />
                 </label>
                 <label style={importLabelStyle}>
                   Import ChatGPT
-                  <input type="file" accept=".zip" onChange={handleChatGPTImportFile} style={{ display: "none" }} />
+                  <input type="file" accept=".zip" disabled={ownTweets.fetching} onChange={handleChatGPTImportFile} style={{ display: "none" }} />
                 </label>
                 <label style={importLabelStyle}>
                   Import Markdown, Word (.docx) or PDF
-                  <input type="file" accept=".zip,.docx,.doc,.pdf" onChange={handleImportFile} style={{ display: "none" }} />
+                  <input type="file" accept=".zip,.docx,.doc,.pdf" disabled={ownTweets.fetching} onChange={handleImportFile} style={{ display: "none" }} />
                 </label>
                 <label style={importLabelStyle}>
                   Import Tweets
-                  <input type="file" accept=".zip" onChange={handleTwitterImportFile} style={{ display: "none" }} />
+                  <input type="file" accept=".zip" disabled={ownTweets.fetching} onChange={handleTwitterImportFile} style={{ display: "none" }} />
                 </label>
               </>
             )}
@@ -1021,8 +1095,24 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
         );
 
         if (inline) {
-          // Render import options directly on the page
-          return importOptions;
+          // Render import options directly on the page; above them, for an
+          // account whose X account Loore knows, its tweets from the
+          // Community Archive (A.184).
+          return (
+            <>
+              {ownTweetsHandle && (
+                <OwnTweetsCard
+                  handle={ownTweetsHandle}
+                  fetching={ownTweets.fetching}
+                  read={ownTweets.read}
+                  message={ownTweets.message}
+                  disabled={importing}
+                  onFetch={handleFetchOwnTweets}
+                />
+              )}
+              {importOptions}
+            </>
+          );
         }
 
         return (
@@ -1370,8 +1460,22 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
           <ModalTitle>Confirm Twitter Import</ModalTitle>
           <p style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
             Found <strong style={{ color: "var(--text-primary)" }}>{twitterImportData.total_tweets}</strong> tweets
-            ({twitterImportData.original_count} original, {twitterImportData.reply_count} replies)
+            {fromArchive && <> of @{twitterImportData.handle} in the Community Archive</>}
+            {" "}({twitterImportData.original_count} original, {twitterImportData.reply_count} replies)
           </p>
+          {/* Your own tweets from the Community Archive (A.184): how many
+              are not entries yet, and when the archive held more than
+              Loore reads at once. */}
+          {fromArchive && (
+            <p data-testid="own-tweets-new" style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
+              {ownTweetsNewLine(twitterImportData, includeReplies)}
+            </p>
+          )}
+          {fromArchive && twitterImportData.capped && (
+            <p data-testid="own-tweets-capped" style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.9rem" }}>
+              {ownTweetsCapLine(twitterImportData)}
+            </p>
+          )}
           {twitterImportData.skipped_retweets > 0 && (
             <p style={{ color: "var(--text-muted)", fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.85rem" }}>
               Skipped {twitterImportData.skipped_retweets} retweets
