@@ -34,6 +34,7 @@ from backend.utils import run_locks, soft_limit
 from backend.utils.api_keys import get_openai_chat_key
 from backend.utils.embeddings import (
     EMBEDDING_MODEL, MAX_EMBED_CHARS, content_hash, embed_texts, pack_vector,
+    reference_index_filters,
 )
 from backend.utils.encryption import key_service_unavailable
 from backend.utils.error_privacy import describe_exception
@@ -218,17 +219,10 @@ def _candidate_external_items(limit):
         .join(User, User.id == ExternalItem.user_id)
         .filter(ExternalItemEmbedding.id.is_(None),
                 User.external_content_enabled.is_(True),
-                User.default_ai_usage.in_(AI_ALLOWED),
-                ~User.id.in_(account_on_hold_user_ids()),   # #269
-                ~kept_from_embeddings_clause(),
-                *_paid_features_filter(),
-                # A Read pick nobody saved is not a reference (#352).
-                ExternalItem.saved(),
-                # A link saved without its text (Save a link, a page
-                # Loore could not read) has nothing to embed; left in, it
-                # would come back in every sweep ahead of older rows.
-                # Empty text is stored as it is, never encrypted.
-                ExternalItem.content != "")
+                # AI allowed, not on hold, not kept from the embedding
+                # model's provider, background work allowed, a saved
+                # reference with text (utils/embeddings).
+                *reference_index_filters())
         .order_by(ExternalItem.id.desc())
         .limit(limit)
         .all()

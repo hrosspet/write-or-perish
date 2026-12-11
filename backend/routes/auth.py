@@ -18,6 +18,7 @@ from backend.utils.email import (
     send_magic_link_email, send_x_connected_notice, is_valid_email)
 from backend.utils.reserved_usernames import derive_available_username
 from backend.utils import referrals
+from backend.utils.new_accounts import person_account
 import logging
 from urllib.parse import urlparse, quote
 
@@ -95,8 +96,9 @@ def _create_x_user(twitter_id, screen_name):
     insert fails on the unique X id, so re-read and use the winner's row.
     """
     for _attempt in range(2):
-        user = User(twitter_id=twitter_id, twitter_handle=screen_name,
-                    username=derive_available_username(screen_name))
+        user = person_account(twitter_id=twitter_id,
+                              twitter_handle=screen_name,
+                              username=derive_available_username(screen_name))
         db.session.add(user)
         try:
             db.session.commit()
@@ -733,7 +735,7 @@ def _finish_email_sign_in(user, email, next_url, invite):
     if user is None:
         # New user — create account
         username = generate_unique_username(email)
-        user = User(
+        user = person_account(
             twitter_id=None,
             username=username,
             email=email,

@@ -974,6 +974,8 @@ def create_app():
     app.cli.add_command(unclaimed_accounts_command)
     from backend.activity_cli import artifact_names_cleanup_command
     app.cli.add_command(artifact_names_cleanup_command)
+    from backend.references_cli import external_references_on_command
+    app.cli.add_command(external_references_on_command)
     from backend.news_cli import (
         news_fetch_command, news_sentinel_fetch_command,
         news_sentinel_login_command, news_sentinel_logout_command)
