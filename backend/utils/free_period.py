@@ -667,6 +667,26 @@ def reflection_usage(user, refl=None, rows=None, exclude_id=None,
     return Usage(counted, audio, len(writes), replies_open)
 
 
+def turns_on_record(user, root_id, record):
+    """The person's turns as the limit counts them (reflection_usage), for
+    the founder's row: in every first-reflection thread of the account,
+    deleted writes too, a long entry's parts once, and every write after
+    their first (which answers "are you ready?"), or all of them when the
+    record says the first message itself asked the question. From
+    metadata and what the record kept only: no content is read (an opening
+    not checked yet counts as one that did not ask)."""
+    if user is None or not root_id:
+        return 0
+    rows = _thread_rows(_reflection_roots(user, root_id))
+    turns = _turns(_own_writes(rows, user))
+    openings = sorted(
+        (r for r in rows if r.parent_id == root_id and r.node_type == "llm"
+         and r.llm_task_status == "completed"), key=lambda r: r.id)
+    said = bool(openings and getattr(
+        record, "reflection_question_node_id", None) == openings[0].id)
+    return len(turns) if said else max(0, len(turns) - 1)
+
+
 def note_limit_reached(user, refl, usage):
     """Keep the time the limit was first reached (the founder's funnel).
     Does not commit."""
