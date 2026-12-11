@@ -25,13 +25,17 @@ jest.mock('../contexts/UserContext', () => ({
 import React from 'react';
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import ImportData, { ownTweetsNewLine } from './ImportData';
+import ImportData, {
+  ownTweetsNewLine, ownTweetsReadLine, ownTweetsInLooreLine, ownTweetsWithheldLine, ownTweetsRepliesLine,
+} from './ImportData';
 
 const fetched = {
   import_token: 'ca-1', source: 'community_archive', handle: 'alice_x',
   total_tweets: 4, original_count: 3, reply_count: 1, skipped_retweets: 1,
   total_tokens: 40, original_tokens: 30, total_size: 160,
   new_count: 3, new_original_count: 2, capped: false, max_tweets: 10000,
+  stopped: 'end', replies_complete: true, in_loore_count: 0, in_loore_original_count: 0,
+  prefill_count: 0, withheld_count: 0,
 };
 
 const finished = {
@@ -148,7 +152,7 @@ test('the fetch names no handle and opens the X archive dialog with the new twee
   await act(async () => { jest.advanceTimersByTime(1500); });
 
   expect(await screen.findByText('Confirm Twitter Import')).toBeInTheDocument();
-  expect(screen.getByText(/Found/).closest('p')).toHaveTextContent(
+  expect(screen.getByTestId('own-tweets-read')).toHaveTextContent(
     'Found 4 tweets of @alice_x in the Community Archive (3 original, 1 replies)');
   // Replies are off by default, as for the archive file: 2 new originals.
   expect(screen.getByTestId('own-tweets-new')).toHaveTextContent('2 of them are not in Loore yet.');
@@ -191,7 +195,7 @@ test('nothing new: the dialog says so', async () => {
   renderImport();
   fireEvent.click(within(card()).getByRole('button', { name: 'Fetch my tweets' }));
   expect(await screen.findByTestId('own-tweets-new'))
-    .toHaveTextContent('All of them are already in Loore.');
+    .toHaveTextContent('None of them are new to Loore.');
 });
 
 test('a large account is told the dialog holds its newest tweets', async () => {
@@ -245,9 +249,78 @@ test('the new-tweets line counts the way the replies choice says', () => {
   expect(ownTweetsNewLine({ new_count: 1, new_original_count: 1 }, false))
     .toBe('1 of them is not in Loore yet.');
   expect(ownTweetsNewLine({ new_count: 1200, new_original_count: 0 }, false))
-    .toBe('All of them are already in Loore.');
+    .toBe('None of them are new to Loore.');
   expect(ownTweetsNewLine({ new_count: 1200, new_original_count: 0 }, true))
     .toBe('1,200 of them are not in Loore yet.');
+});
+
+// The review of #890: the dialog says what happens to tweets already in
+// Loore, and how far the read went.
+test('the first line says whether the read reached the end', () => {
+  const base = { ...fetched, total_tweets: 200, original_count: 180, reply_count: 20 };
+  expect(ownTweetsReadLine({ ...base, stopped: 'end' })).toBe(
+    'Found 200 tweets of @alice_x in the Community Archive (180 original, 20 replies)');
+  expect(ownTweetsReadLine({ ...base, stopped: 'known_page' })).toBe(
+    'Read the 200 newest tweets of @alice_x in the Community Archive (180 original, 20 replies). '
+    + 'The older ones are already in Loore.');
+  expect(ownTweetsReadLine({ ...base, stopped: 'cap' })).toBe(
+    'Read the 200 newest tweets of @alice_x in the Community Archive (180 original, 20 replies).');
+});
+
+test('tweets already in Loore: how many take the AI usage chosen here', () => {
+  const data = { in_loore_count: 450, in_loore_original_count: 400 };
+  expect(ownTweetsInLooreLine(data, true)).toBe(
+    '450 tweets already in Loore become part of this import and take the AI usage chosen here.');
+  expect(ownTweetsInLooreLine(data, false)).toBe(
+    '400 tweets already in Loore become part of this import and take the AI usage chosen here.');
+  expect(ownTweetsInLooreLine({ in_loore_count: 1, in_loore_original_count: 1 }, false)).toBe(
+    '1 tweet already in Loore becomes part of this import and takes the AI usage chosen here.');
+  expect(ownTweetsInLooreLine({ in_loore_count: 0, in_loore_original_count: 0 }, true)).toBeNull();
+});
+
+test('after a no to the tweet seed, the dialog says the AI reads them from now on', () => {
+  expect(ownTweetsWithheldLine({ withheld_count: 450 })).toBe(
+    'You said no to “Start from your tweets”, so the AI has not read the 450 tweets Loore prepared '
+    + 'for you. After this import it reads them, unless AI usage is None.');
+  expect(ownTweetsWithheldLine({ withheld_count: 1 })).toBe(
+    'You said no to “Start from your tweets”, so the AI has not read the tweet Loore prepared '
+    + 'for you. After this import it reads it, unless AI usage is None.');
+  expect(ownTweetsWithheldLine({ withheld_count: 0 })).toBeNull();
+});
+
+test('the dialog of a pre-filled account after a no, as the person sees it', async () => {
+  mockPost.mockResolvedValueOnce({ data: { task_id: 't-1' } });
+  mockGet.mockResolvedValue({ data: { status: 'completed', result: {
+    ...fetched, total_tweets: 200, original_count: 180, reply_count: 20,
+    new_count: 0, new_original_count: 0, stopped: 'known_page', replies_complete: true,
+    in_loore_count: 450, in_loore_original_count: 450, prefill_count: 450, withheld_count: 450 } } });
+  renderImport();
+  fireEvent.click(within(card()).getByRole('button', { name: 'Fetch my tweets' }));
+  expect(await screen.findByTestId('own-tweets-read')).toHaveTextContent(
+    'Read the 200 newest tweets of @alice_x in the Community Archive (180 original, 20 replies). '
+    + 'The older ones are already in Loore.');
+  expect(screen.getByTestId('own-tweets-new')).toHaveTextContent('None of them are new to Loore.');
+  expect(screen.getByTestId('own-tweets-in-loore')).toHaveTextContent(
+    '450 tweets already in Loore become part of this import and take the AI usage chosen here.');
+  expect(screen.getByTestId('own-tweets-withheld')).toHaveTextContent(
+    'so the AI has not read the 450 tweets Loore prepared for you.');
+  expect(screen.queryByTestId('own-tweets-replies')).toBeNull();
+});
+
+test('older replies: said only when replies are included and the read stopped before them', async () => {
+  mockPost.mockResolvedValueOnce({ data: { task_id: 't-1' } });
+  mockGet.mockResolvedValue({ data: { status: 'completed', result: {
+    ...fetched, stopped: 'known_page', replies_complete: false } } });
+  renderImport();
+  fireEvent.click(within(card()).getByRole('button', { name: 'Fetch my tweets' }));
+  await screen.findByTestId('own-tweets-new');
+  expect(screen.queryByTestId('own-tweets-replies')).toBeNull();
+  fireEvent.click(screen.getByLabelText('Include replies (1)'));
+  expect(screen.getByTestId('own-tweets-replies')).toHaveTextContent(
+    'Loore did not read older pages, so older replies may be missing. '
+    + 'To bring in all your replies, use Import Tweets with your X archive file.');
+  expect(ownTweetsRepliesLine({ stopped: 'end', replies_complete: true }, true)).toBeNull();
+  expect(ownTweetsRepliesLine({ stopped: 'known_page', replies_complete: true }, true)).toBeNull();
 });
 
 test('the archive file\'s dialog stays as it was', async () => {

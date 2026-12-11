@@ -1454,3 +1454,10 @@ The web's feature, mirrored ("we want the phone apps to mirror the web apps").
 - Tests: `OwnTweetsImportTests.swift` (the user field, the file kinds, the words against the web's, the handle
   comparison, the dialog lines, the fetch with no body and its dialog, a failed and a refused fetch, the confirm's
   route and body). Not run on a device.
+- Without a known X account (Peter, 2026-12-11: "yes pls"): `OwnTweetsHint` in the card's place, the same title and
+  "Loore can bring in your tweets as entries once it knows your X account: connect X on your Account page.", whose
+  link opens Account at its X row (`OwnTweetsText.offer` decides card, line or nothing).
+- After the review of #890: the dialog's lines for how far the read went, tweets already in Loore, a no to "Start
+  from your tweets" and older replies (`ImportAnalysis.readLine`, `inLooreLine`, `withheldLine`, `repliesLine`, the
+  web's words); the file importers are disabled while the fetch runs (`fileImportersEnabled`, `openPicker` refuses)
+  and a finished fetch never replaces an open dialog.

@@ -70,6 +70,7 @@ private struct ImportOptions: View {
                     Button("Debug: import \((path as NSString).lastPathComponent)") {
                         Task { await model.picked(URL(fileURLWithPath: path), kind: kind) }
                     }
+                    .disabled(!model.fileImportersEnabled)
                     .font(LooreFont.meta)
                     .accessibilityIdentifier("import.debugFile")
                 }
@@ -86,6 +87,9 @@ private struct ImportOptions: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    // Not while "Fetch my tweets" runs (web parity, A.184).
+                    .disabled(!model.fileImportersEnabled)
+                    .opacity(model.fileImportersEnabled ? 1 : 0.6)
                     .accessibilityIdentifier("import.\(kind.rawValue)")
                 }
             }
@@ -243,12 +247,22 @@ private struct ConfirmImportDialog: View {
                 ForEach(analysis.notices, id: \.self) { line(Text($0)) }
             case .twitter, .communityArchive:
                 if analysis.kind == .communityArchive {
-                    // Own tweets from the Community Archive (A.184): whose, how
-                    // many are new, and the newest only past the cap.
-                    line(Text("Found ") + bold(analysis.totalTweets)
-                         + Text(" tweets of @\(analysis.handle) in the Community Archive (\(analysis.originalCount) original, \(analysis.replyCount) replies)"))
+                    // Own tweets from the Community Archive (A.184): whose and how
+                    // far the read went, how many are new, what happens to those
+                    // already in Loore, and what the read did not cover.
+                    line(Text(analysis.readLine))
+                        .accessibilityIdentifier("import.ownTweetsRead")
                     line(Text(analysis.newLine(includeReplies: model.includeReplies)))
                         .accessibilityIdentifier("import.ownTweetsNew")
+                    if let inLoore = analysis.inLooreLine(includeReplies: model.includeReplies) {
+                        line(Text(inLoore)).accessibilityIdentifier("import.ownTweetsInLoore")
+                    }
+                    if let withheld = analysis.withheldLine {
+                        line(Text(withheld)).accessibilityIdentifier("import.ownTweetsWithheld")
+                    }
+                    if let replies = analysis.repliesLine(includeReplies: model.includeReplies) {
+                        line(Text(replies)).accessibilityIdentifier("import.ownTweetsReplies")
+                    }
                     if analysis.capped {
                         line(Text(analysis.capLine))
                             .accessibilityIdentifier("import.ownTweetsCapped")

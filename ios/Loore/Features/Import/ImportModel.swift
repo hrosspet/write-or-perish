@@ -152,12 +152,53 @@ struct ImportAnalysis {
     var newOriginalCount: Int { int("new_original_count") }
     var capped: Bool { (raw["capped"] as? NSNumber)?.boolValue ?? false }
     var maxTweets: Int { int("max_tweets") }
+    /// How the read ended: "end", "known_page" or "cap".
+    var stopped: String { (raw["stopped"] as? String) ?? "end" }
+    var repliesComplete: Bool { (raw["replies_complete"] as? NSNumber)?.boolValue ?? true }
+    var inLooreCount: Int { int("in_loore_count") }
+    var inLooreOriginalCount: Int { int("in_loore_original_count") }
+    var withheldCount: Int { int("withheld_count") }
+
+    /// The first line (web `ownTweetsReadLine`): "Found" at the end of the
+    /// timeline, "Read the N newest" when the read stopped earlier.
+    var readLine: String {
+        let counts = "(\(originalCount) original, \(replyCount) replies)"
+        let n = jsLocaleNumber(totalTweets)
+        if stopped == "end" { return "Found \(n) tweets of @\(handle) in the Community Archive \(counts)" }
+        return "Read the \(n) newest tweets of @\(handle) in the Community Archive \(counts)."
+            + (stopped == "known_page" ? " The older ones are already in Loore." : "")
+    }
 
     /// "N of them are not in Loore yet." for the replies choice (web `ownTweetsNewLine`).
     func newLine(includeReplies: Bool) -> String {
         let fresh = includeReplies ? newCount : newOriginalCount
-        if fresh == 0 { return "All of them are already in Loore." }
+        if fresh == 0 { return "None of them are new to Loore." }
         return "\(jsLocaleNumber(fresh)) of them \(fresh == 1 ? "is" : "are") not in Loore yet."
+    }
+
+    /// What the confirm does to tweets already in Loore (web `ownTweetsInLooreLine`); nil: none.
+    func inLooreLine(includeReplies: Bool) -> String? {
+        let m = includeReplies ? inLooreCount : inLooreOriginalCount
+        if m == 0 { return nil }
+        if m == 1 { return "1 tweet already in Loore becomes part of this import and takes the AI usage chosen here." }
+        return "\(jsLocaleNumber(m)) tweets already in Loore become part of this import and take the AI usage chosen here."
+    }
+
+    /// After a no to "Start from your tweets" (web `ownTweetsWithheldLine`); nil: none.
+    var withheldLine: String? {
+        let w = withheldCount
+        if w == 0 { return nil }
+        if w == 1 {
+            return "You said no to “Start from your tweets”, so the AI has not read the tweet Loore prepared for you. After this import it reads it, unless AI usage is None."
+        }
+        return "You said no to “Start from your tweets”, so the AI has not read the \(jsLocaleNumber(w)) tweets Loore prepared for you. After this import it reads them, unless AI usage is None."
+    }
+
+    /// With replies included, when the read stopped before older replies
+    /// could be shown to be in Loore (web `ownTweetsRepliesLine`); nil otherwise.
+    func repliesLine(includeReplies: Bool) -> String? {
+        guard includeReplies, stopped == "known_page", !repliesComplete else { return nil }
+        return "Loore did not read older pages, so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file."
     }
 
     /// Web `ownTweetsCapLine`.
@@ -361,7 +402,13 @@ final class ImportModel {
 
     // MARK: Pick and analyze
 
+    /// The file importers wait while "Fetch my tweets" runs (as on the web):
+    /// a finished fetch must not replace an open dialog, nor its read drop a
+    /// picked archive's stash on the server.
+    var fileImportersEnabled: Bool { !fetchingOwnTweets }
+
     func openPicker(_ kind: ImportKind) {
+        guard fileImportersEnabled else { return }
         picking = kind
         showingPicker = true
     }
@@ -491,6 +538,12 @@ final class ImportModel {
                 failures = 0
                 switch status["status"]?.stringValue {
                 case "completed":
+                    // Another dialog open meanwhile (it cannot be opened from the
+                    // file importers while this runs): it is not replaced.
+                    guard analysis == nil else {
+                        ownTweetsMessage = OwnTweetsText.fetchFailed
+                        return
+                    }
                     let object = (try? JSONSerialization.jsonObject(
                         with: JSONEncoder().encode(status["result"] ?? .object([:])))) as? [String: Any] ?? [:]
                     var raw = object

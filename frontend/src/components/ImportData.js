@@ -96,12 +96,52 @@ const OWN_TWEETS_FETCH_FAILED = "Could not fetch your tweets. Please try again."
 // HEURISTIC: the iPhone's stall limit for background imports (10 minutes).
 const OWN_TWEETS_STALL_MS = 10 * 60 * 1000;
 
-// "Found N tweets of @handle in the Community Archive …": how many of them
-// are not entries yet, for the replies choice the dialog shows.
+// The first line: "Found" when the read reached the end of the timeline,
+// "Read the N newest" when it stopped earlier (at tweets already in Loore,
+// or at the cap, which its own line explains).
+export function ownTweetsReadLine(data) {
+  const counts = `(${data.original_count} original, ${data.reply_count} replies)`;
+  const n = (data.total_tweets || 0).toLocaleString();
+  if (data.stopped === "end" || !data.stopped) {
+    return `Found ${n} tweets of @${data.handle} in the Community Archive ${counts}`;
+  }
+  return `Read the ${n} newest tweets of @${data.handle} in the Community Archive ${counts}.`
+    + (data.stopped === "known_page" ? " The older ones are already in Loore." : "");
+}
+
+// How many of them are not entries yet, for the replies choice the dialog shows.
 export function ownTweetsNewLine(data, includeReplies) {
   const fresh = includeReplies ? data.new_count : data.new_original_count;
-  if (!fresh) return "All of them are already in Loore.";
+  if (!fresh) return "None of them are new to Loore.";
   return `${fresh.toLocaleString()} of them ${fresh === 1 ? "is" : "are"} not in Loore yet.`;
+}
+
+// What the confirm does to entries already in Loore (the review of #890):
+// they become part of this import and take its AI usage. Null: none.
+export function ownTweetsInLooreLine(data, includeReplies) {
+  const m = (includeReplies ? data.in_loore_count : data.in_loore_original_count) || 0;
+  if (!m) return null;
+  return m === 1
+    ? "1 tweet already in Loore becomes part of this import and takes the AI usage chosen here."
+    : `${m.toLocaleString()} tweets already in Loore become part of this import and take the AI usage chosen here.`;
+}
+
+// After a no to "Start from your tweets": the prepared tweets this import
+// takes over are read by the AI again. Null: none.
+export function ownTweetsWithheldLine(data) {
+  const w = data.withheld_count || 0;
+  if (!w) return null;
+  return w === 1
+    ? "You said no to “Start from your tweets”, so the AI has not read the tweet Loore prepared for you. After this import it reads it, unless AI usage is None."
+    : `You said no to “Start from your tweets”, so the AI has not read the ${w.toLocaleString()} tweets Loore prepared for you. After this import it reads them, unless AI usage is None.`;
+}
+
+// With Include replies on, when the read stopped before older replies could
+// be shown to be in Loore. Null otherwise.
+export function ownTweetsRepliesLine(data, includeReplies) {
+  if (!includeReplies || data.stopped !== "known_page" || data.replies_complete) return null;
+  return "Loore did not read older pages, so older replies may be missing. "
+    + "To bring in all your replies, use Import Tweets with your X archive file.";
 }
 
 export function ownTweetsCapLine(data) {
@@ -1473,17 +1513,37 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
       {showTwitterImportDialog && twitterImportData && (
         <ModalShell onDismiss={dismissGuard(handleCancelTwitterImport)} maxWidth="520px">
           <ModalTitle>Confirm Twitter Import</ModalTitle>
-          <p style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
-            Found <strong style={{ color: "var(--text-primary)" }}>{twitterImportData.total_tweets}</strong> tweets
-            {fromArchive && <> of @{twitterImportData.handle} in the Community Archive</>}
-            {" "}({twitterImportData.original_count} original, {twitterImportData.reply_count} replies)
-          </p>
+          {fromArchive ? (
+            <p data-testid="own-tweets-read" style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
+              {ownTweetsReadLine(twitterImportData)}
+            </p>
+          ) : (
+            <p style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
+              Found <strong style={{ color: "var(--text-primary)" }}>{twitterImportData.total_tweets}</strong> tweets
+              ({twitterImportData.original_count} original, {twitterImportData.reply_count} replies)
+            </p>
+          )}
           {/* Your own tweets from the Community Archive (A.184): how many
-              are not entries yet, and when the archive held more than
-              Loore reads at once. */}
+              are new, what happens to those already in Loore, and when
+              the read did not cover everything. */}
           {fromArchive && (
             <p data-testid="own-tweets-new" style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
               {ownTweetsNewLine(twitterImportData, includeReplies)}
+            </p>
+          )}
+          {fromArchive && ownTweetsInLooreLine(twitterImportData, includeReplies) && (
+            <p data-testid="own-tweets-in-loore" style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
+              {ownTweetsInLooreLine(twitterImportData, includeReplies)}
+            </p>
+          )}
+          {fromArchive && ownTweetsWithheldLine(twitterImportData) && (
+            <p data-testid="own-tweets-withheld" style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
+              {ownTweetsWithheldLine(twitterImportData)}
+            </p>
+          )}
+          {fromArchive && ownTweetsRepliesLine(twitterImportData, includeReplies) && (
+            <p data-testid="own-tweets-replies" style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.9rem" }}>
+              {ownTweetsRepliesLine(twitterImportData, includeReplies)}
             </p>
           )}
           {fromArchive && twitterImportData.capped && (

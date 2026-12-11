@@ -730,6 +730,63 @@ def _claim_prefilled_tweets(user_id, uploaded, changes,
     return was_withheld
 
 
+def _take_over_prefill_copies(user_id, archive_texts, ai_usage, changes):
+    """The person's own Community Archive import (A.184) takes over the
+    account's pre-fill copies of its tweets, all of them, not only those
+    on the pages it read (the read stops where the account already holds
+    everything older; Peter's coordinator, 2026-12-11, under the rule that
+    the person's own input wins over the pre-fill's, #662).
+
+    Which: own_tweets.taken_over of own_tweets.prefill_copies: alive,
+    never edited (an edit wins, and the tweet stays the pre-fill's), and
+    either read by this import (*archive_texts*: {source_key: (text,
+    token_count)}, its own copy, which replaces the stored text) or from
+    the Community Archive pre-fill, whose text is the archive's already.
+    An X API copy it did not read keeps its pre-fill: its text is X's
+    API's, which never trains (#689).
+
+    Each becomes this import's (provenance import_ca) and takes its AI
+    usage. After a no to the tweet seed it was left out of what AI reads
+    (utils/privacy.withheld_prefill_clauses), so it counts as an entry
+    this import added when the import lets AI read it; otherwise it counts
+    only when its AI usage moves into or out of what AI reads (#625).
+
+    Returns {node_id: whether its AI usage changed}."""
+    from backend.utils.encryption import new_dek
+    from backend.utils.own_tweets import prefill_copies, taken_over
+    from backend.utils.privacy import (
+        PREFILL_PROVENANCES, withheld_prefill_clauses)
+    copies = prefill_copies(user_id)
+    keys = taken_over(copies, set(archive_texts))
+    key_of = {copies[key][0]: key for key in keys}
+    withheld = bool(withheld_prefill_clauses(user_id))
+    ids = sorted(key_of)
+    result = {}
+    for start in range(0, len(ids), 1000):
+        chunk = ids[start:start + 1000]
+        dek = None
+        for node in Node.query.filter(
+                Node.id.in_(chunk), Node.deleted_at.is_(None),
+                Node.provenance.in_(PREFILL_PROVENANCES)).all():
+            key = key_of[node.id]
+            if key in archive_texts:
+                text, token_count = archive_texts[key]
+                if node.privacy_level != "public" and dek is None:
+                    dek = new_dek()  # one KMS call per chunk; None when off
+                node.set_content(text, dek=dek)
+                node.token_count = token_count
+            node.provenance = PROVENANCE_IMPORT_CA
+            changed = node.ai_usage != ai_usage
+            if withheld:
+                changes.entry_added(node.created_at, node.token_count)
+            elif changed:
+                changes.setting_changed(node)
+            node.ai_usage = ai_usage
+            result[node.id] = changed
+        db.session.flush()
+    return result
+
+
 def _release_deleted_docx_key(file_data, source_key, key_index,
                               deleted_keys, on_deleted):
     """Re-importing a deleted Word document or PDF with "restore" is a new
@@ -2052,9 +2109,19 @@ def create_twitter_nodes(user_id, rows, total, import_type, include_replies,
     # person's own upload: a pre-fill's copy it claims takes this text.
     uploaded_texts = {}
     skipped_alive_ids = []  # for the result's kept_from_train (#689)
+    # The person's own Community Archive import (A.184): {source_key:
+    # (text, token_count)} of every tweet it read, replies left out
+    # included, for taking over the account's pre-fill copies.
+    archive_texts = {}
 
     for tweet_data in rows:
         done += 1
+        if provenance == PROVENANCE_IMPORT_CA:
+            text = tweet_data.get('full_text', '') or ''
+            if text.strip() and len(text) <= NODE_CHAR_CAP:
+                archive_texts[_tweet_source_key(tweet_data)] = (
+                    text, tweet_data.get(
+                        'token_count', approximate_token_count(text)))
         if not include_replies and tweet_data.get('is_reply', False):
             continue
 
@@ -2100,8 +2167,8 @@ def create_twitter_nodes(user_id, rows, total, import_type, include_replies,
                 matched.skip(key_index[source_key])
                 if source_key not in deleted_keys:
                     skipped_alive_ids.append(key_index[source_key])
-                    if provenance in OWN_TWEET_IMPORT_PROVENANCES:
-                        # The import's own copy, for a claim (#689).
+                    if provenance == PROVENANCE_ARCHIVE_UPLOAD:
+                        # The upload's own copy, for a claim (#689).
                         uploaded_texts[key_index[source_key]] = (
                             content, token_count)
             if import_type == 'single_thread':
@@ -2147,7 +2214,7 @@ def create_twitter_nodes(user_id, rows, total, import_type, include_replies,
                 on_progress(done)
 
     withheld_claimed = set()
-    if provenance in OWN_TWEET_IMPORT_PROVENANCES:
+    if provenance == PROVENANCE_ARCHIVE_UPLOAD:
         withheld_claimed = _claim_prefilled_tweets(
             user_id, uploaded_texts, changes, provenance=provenance)
     claimed_updated = 0
@@ -2158,8 +2225,27 @@ def create_twitter_nodes(user_id, rows, total, import_type, include_replies,
                            if i not in withheld_claimed]
         claimed_updated = _apply_settings_to_skipped(
             sorted(withheld_claimed), ai_usage)
-    nodes_updated = claimed_updated + matched.apply(ai_usage, changes=changes)
-    nodes_skipped -= nodes_updated
+    # The person's own Community Archive import takes over every pre-fill
+    # copy of the account (A.184), not only the ones it read: they take
+    # its AI usage here and are not applied again below. Those it skipped
+    # are in nodes_skipped; the others were not counted yet.
+    taken_updated_skipped = taken_updated_other = 0
+    if provenance == PROVENANCE_IMPORT_CA:
+        taken = _take_over_prefill_copies(
+            user_id, archive_texts, ai_usage, changes)
+        skipped_set = set(matched.skipped)
+        matched.skipped = [i for i in matched.skipped if i not in taken]
+        for node_id, changed in taken.items():
+            if not changed:
+                continue
+            if node_id in skipped_set:
+                taken_updated_skipped += 1
+            else:
+                taken_updated_other += 1
+    matched_updated = matched.apply(ai_usage, changes=changes)
+    nodes_updated = (claimed_updated + matched_updated
+                     + taken_updated_skipped + taken_updated_other)
+    nodes_skipped -= claimed_updated + matched_updated + taken_updated_skipped
     db.session.commit()
     if on_progress:
         on_progress(total)

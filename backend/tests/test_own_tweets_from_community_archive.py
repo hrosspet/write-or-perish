@@ -328,6 +328,61 @@ def test_the_read_stops_at_a_page_the_account_already_holds(
     assert len(v1.requests) == 2
     assert result["total_tweets"] == 6
     assert result["new_count"] == 3
+    assert result["stopped"] == "known_page"
+
+
+def _reply(i):
+    return _tweet(i, f"a reply {i}", reply_to="999")
+
+
+def test_a_default_re_run_stops_at_a_page_of_held_originals(
+        app, v1, imports_mod):  # noqa: F811
+    """The review's probe 3a: an earlier run without replies holds the
+    originals only. A page is judged by its originals, so the re-run stops
+    on the first page instead of reading to the cap every time."""
+    alice = _person()
+    _held(alice, [9, 8, 6, 5, 3, 2], "import_ca")
+    v1.routes[TIMELINE] = [_timeline(
+        [_reply(10), 9, 8], [_reply(7), 6, 5], [_reply(4), 3, 2])]
+    result = _analyze(imports_mod, alice)
+    assert len(v1.requests) == 1
+    assert (result["stopped"], result["replies_complete"]) == (
+        "known_page", False)
+    assert (result["new_count"], result["new_original_count"]) == (1, 0)
+
+
+def test_replies_after_a_run_without_them_are_said_to_be_partial(
+        app, v1, imports_mod):  # noqa: F811
+    """The review's probe 3b: the first page's originals are held and it has
+    no replies; the replies on the next page are not. The read stops on the
+    first page (the default's rule), and says that replies older than it may
+    be missing, so the dialog can tell a person who includes replies."""
+    alice = _person()
+    _held(alice, range(1, 9), "import_ca")
+    v1.routes[TIMELINE] = [_timeline([8, 7, 6], [5, 4, _reply(20)], [3, 2, 1])]
+    result = _analyze(imports_mod, alice)
+    assert len(v1.requests) == 1
+    assert (result["stopped"], result["replies_complete"]) == (
+        "known_page", False)
+
+
+def test_a_stop_page_whose_replies_are_held_says_replies_are_complete(
+        app, v1, imports_mod):  # noqa: F811
+    """A pre-fill holds replies too: its page proves the older replies."""
+    alice = _person()
+    _held(alice, [7, 6, 5, 4], "prefill_ca")
+    v1.routes[TIMELINE] = [_timeline([9, 8], [7, _reply(6), 5], [4])]
+    result = _analyze(imports_mod, alice)
+    assert len(v1.requests) == 2
+    assert (result["stopped"], result["replies_complete"]) == (
+        "known_page", True)
+
+
+def test_the_end_of_the_timeline_is_complete(app, v1, imports_mod):  # noqa: F811
+    alice = _person()
+    v1.routes[TIMELINE] = [_timeline([2, _reply(1)])]
+    result = _analyze(imports_mod, alice)
+    assert (result["stopped"], result["replies_complete"]) == ("end", True)
 
 
 def test_pages_of_retweets_do_not_stop_the_read(
@@ -537,6 +592,7 @@ def test_tweets_from_the_archive_upload_are_not_imported_again(
     v1.routes[TIMELINE] = [_timeline([4, 3, 2, 1])]
     summary = _analyze(imports_mod, alice)
     assert summary["new_count"] == 2
+    assert (summary["in_loore_count"], summary["prefill_count"]) == (2, 0)
     result = _import(imports_mod, alice, summary["import_token"])
     assert (result["created"], result["skipped"]) == (2, 2)
     entries = _entries(alice)
@@ -571,6 +627,8 @@ def test_a_pre_filled_account_sees_only_its_new_tweets(
     summary = _analyze(imports_mod, alice)
     assert len(v1.requests) == 2
     assert summary["new_count"] == 2
+    assert (summary["in_loore_count"], summary["prefill_count"],
+            summary["withheld_count"]) == (3, 3, 0)
     result = _import(imports_mod, alice, summary["import_token"])
     assert result["created"] == 2
     entries = _entries(alice)
@@ -614,12 +672,127 @@ def test_after_a_no_to_the_tweet_seed_the_import_brings_them_back(
     v1.routes[TIMELINE] = [_timeline([2, 1])]
     summary = _analyze(imports_mod, alice)
     assert summary["new_count"] == 0
+    assert summary["withheld_count"] == 2
     result = _import(imports_mod, alice, summary["import_token"])
     assert result["created"] == 0
     readable = Node.query.filter(Node.human_owner_id == alice.id,
                                  *withheld_prefill_clauses(alice.id)).count()
     assert readable == 2
     assert handed == [alice.id]
+
+
+def _pre_filled(user, n, provenance="prefill_ca"):
+    """n pre-filled tweets with the archive's text, as a pre-fill makes."""
+    for i in range(1, n + 1):
+        node = Node(user_id=user.id, human_owner_id=user.id,
+                    node_type="user", privacy_level="private",
+                    ai_usage="chat", source_key=f"twitter:{i}",
+                    origin="twitter", provenance=provenance)
+        node.set_content(f"thought {i}")
+        _db.session.add(node)
+    _db.session.commit()
+
+
+def test_every_pre_filled_tweet_is_taken_over_after_a_no(
+        app, v1, imports_mod, monkeypatch):  # noqa: F811
+    """The review's probe 1: 450 pre-filled tweets, nothing newer in the
+    archive, and a no to the tweet seed. One page is read (it holds only
+    tweets the pre-fill brought in), and still all 450 become this import's
+    and are read by AI again; the dialog's numbers say so beforehand."""
+    from backend.routes import import_data
+    from backend.utils.privacy import withheld_prefill_clauses
+    handed = []
+    monkeypatch.setattr(import_data, "_maybe_update_profile_after_import",
+                        lambda uid, earliest, tokens: handed.append(uid))
+    alice = _person()
+    alice.prefill_consent = "no"
+    _db.session.commit()
+    _pre_filled(alice, 450)
+    pages = [list(range(450, 250, -1)), list(range(250, 50, -1)),
+             list(range(50, 0, -1))]
+    v1.routes[TIMELINE] = [_timeline(*pages)]
+    summary = _analyze(imports_mod, alice)
+    assert len(v1.requests) == 1
+    assert (summary["stopped"], summary["total_tweets"],
+            summary["new_count"]) == ("known_page", 200, 0)
+    assert (summary["in_loore_count"], summary["in_loore_original_count"],
+            summary["prefill_count"], summary["withheld_count"]) == (
+        450, 450, 450, 450)
+    result = _import(imports_mod, alice, summary["import_token"])
+    assert result["created"] == 0
+    entries = _entries(alice)
+    assert {n.provenance for n in entries.values()} == {"import_ca"}
+    assert Node.query.filter(Node.human_owner_id == alice.id,
+                             *withheld_prefill_clauses(alice.id)).count() == 450
+    assert handed == [alice.id]
+
+
+def test_a_pre_fill_taken_over_takes_the_dialogs_ai_usage(
+        app, v1, imports_mod):  # noqa: F811
+    """Also the copies the read did not reach: None chosen in the dialog
+    leaves none of the pre-filled tweets at Chat."""
+    alice = _person()
+    _pre_filled(alice, 300)
+    v1.routes[TIMELINE] = [_timeline(list(range(300, 100, -1)),
+                                     list(range(100, 0, -1)))]
+    summary = _analyze(imports_mod, alice)
+    assert len(v1.requests) == 1
+    result = _import(imports_mod, alice, summary["import_token"],
+                     ai_usage="none")
+    assert {(n.provenance, n.ai_usage) for n in _entries(alice).values()} == {
+        ("import_ca", "none")}
+    # 200 were read (skipped as held), 100 were not; all 300 changed.
+    assert (result["updated"], result["skipped"]) == (300, 0)
+
+
+def test_an_x_api_copy_the_read_did_not_reach_stays_the_pre_fills(
+        app, v1, imports_mod):  # noqa: F811
+    """Its text is X's API's, which never trains (#689): it is not taken
+    over, and the dialog's count leaves it out."""
+    alice = _person()
+    _held(alice, [3, 2], "prefill_ca")
+    _held(alice, [1], "prefill_x")
+    v1.routes[TIMELINE] = [_timeline([3, 2], [1])]
+    summary = _analyze(imports_mod, alice)
+    assert len(v1.requests) == 1
+    assert (summary["prefill_count"], summary["in_loore_count"]) == (2, 2)
+    _import(imports_mod, alice, summary["import_token"])
+    entries = _entries(alice)
+    assert entries["twitter:1"].provenance == "prefill_x"
+    assert entries["twitter:1"].get_content() == "held copy of 1"
+    assert entries["twitter:3"].provenance == "import_ca"
+
+
+def test_replies_left_out_are_still_taken_over_when_pre_filled(
+        app, v1, imports_mod):  # noqa: F811
+    """With Include replies off, a pre-filled reply is not imported anew but
+    still becomes this import's, with the archive's text; the count
+    without replies says so."""
+    alice = _person()
+    _held(alice, [2], "prefill_ca")
+    v1.routes[TIMELINE] = [_timeline([3, _reply(2), 1])]
+    summary = _analyze(imports_mod, alice)
+    assert (summary["in_loore_count"], summary["in_loore_original_count"]) \
+        == (1, 1)
+    _import(imports_mod, alice, summary["import_token"])
+    reply = _entries(alice)["twitter:2"]
+    assert (reply.provenance, reply.get_content()) == ("import_ca", "a reply 2")
+
+
+def test_an_entry_set_to_none_by_hand_is_counted_before_it_changes(
+        app, v1, imports_mod):  # noqa: F811
+    """The review's example: a tweet the person set to None, fetched again
+    for newer tweets and confirmed at Chat, takes Chat: the dialog's count
+    includes it beforehand, the result counts it as updated."""
+    alice = _person()
+    _held(alice, [1], "import_ca", ai_usage="none")
+    _held(alice, [2], "import_ca")
+    v1.routes[TIMELINE] = [_timeline([3, 2, 1])]
+    summary = _analyze(imports_mod, alice)
+    assert (summary["new_count"], summary["in_loore_count"]) == (1, 2)
+    result = _import(imports_mod, alice, summary["import_token"])
+    assert (result["created"], result["updated"], result["skipped"]) == (1, 1, 1)
+    assert _entries(alice)["twitter:1"].ai_usage == "chat"
 
 
 def test_a_deleted_entry_asks_before_it_comes_back(

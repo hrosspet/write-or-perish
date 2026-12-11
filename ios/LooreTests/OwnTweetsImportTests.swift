@@ -72,13 +72,76 @@ final class OwnTweetsImportTests: StubbedAppTestCase {
         XCTAssertEqual(analysis.newLine(includeReplies: false), "2 of them are not in Loore yet.")
         XCTAssertEqual(analysis.newLine(includeReplies: true), "3 of them are not in Loore yet.")
         let none = ImportAnalysis(kind: .communityArchive, raw: ["new_count": 0, "new_original_count": 0])
-        XCTAssertEqual(none.newLine(includeReplies: true), "All of them are already in Loore.")
+        XCTAssertEqual(none.newLine(includeReplies: true), "None of them are new to Loore.")
         let one = ImportAnalysis(kind: .communityArchive, raw: ["new_count": 1, "new_original_count": 1])
         XCTAssertEqual(one.newLine(includeReplies: false), "1 of them is not in Loore yet.")
         let capped = ImportAnalysis(kind: .communityArchive, raw: ["capped": true, "max_tweets": 10000])
         XCTAssertTrue(capped.capped)
         XCTAssertEqual(capped.capLine,
                        "These are your newest 10,000 tweets, the most Loore reads from the archive at once. For older ones, use Import Tweets with your X archive file.")
+    }
+
+    // The review of #890: the dialog says how far the read went and what
+    // happens to tweets already in Loore (the web's words).
+    func testTheDialogSaysWhatHappensToTweetsAlreadyInLoore() {
+        let base: [String: Any] = ["handle": "alice_x", "total_tweets": 200, "original_count": 180, "reply_count": 20]
+        func analysis(_ extra: [String: Any]) -> ImportAnalysis {
+            ImportAnalysis(kind: .communityArchive, raw: base.merging(extra) { _, new in new })
+        }
+        XCTAssertEqual(analysis(["stopped": "end"]).readLine,
+                       "Found 200 tweets of @alice_x in the Community Archive (180 original, 20 replies)")
+        XCTAssertEqual(analysis(["stopped": "known_page"]).readLine,
+                       "Read the 200 newest tweets of @alice_x in the Community Archive (180 original, 20 replies). The older ones are already in Loore.")
+        XCTAssertEqual(analysis(["stopped": "cap"]).readLine,
+                       "Read the 200 newest tweets of @alice_x in the Community Archive (180 original, 20 replies).")
+        let held = analysis(["in_loore_count": 450, "in_loore_original_count": 400, "withheld_count": 450])
+        XCTAssertEqual(held.inLooreLine(includeReplies: true),
+                       "450 tweets already in Loore become part of this import and take the AI usage chosen here.")
+        XCTAssertEqual(held.inLooreLine(includeReplies: false),
+                       "400 tweets already in Loore become part of this import and take the AI usage chosen here.")
+        XCTAssertEqual(analysis(["in_loore_count": 1, "in_loore_original_count": 1]).inLooreLine(includeReplies: false),
+                       "1 tweet already in Loore becomes part of this import and takes the AI usage chosen here.")
+        XCTAssertNil(analysis([:]).inLooreLine(includeReplies: true))
+        XCTAssertEqual(held.withheldLine,
+                       "You said no to “Start from your tweets”, so the AI has not read the 450 tweets Loore prepared for you. After this import it reads them, unless AI usage is None.")
+        XCTAssertNil(analysis([:]).withheldLine)
+        let partial = analysis(["stopped": "known_page", "replies_complete": false])
+        XCTAssertNil(partial.repliesLine(includeReplies: false))
+        XCTAssertEqual(partial.repliesLine(includeReplies: true),
+                       "Loore did not read older pages, so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file.")
+        XCTAssertNil(analysis(["stopped": "known_page", "replies_complete": true]).repliesLine(includeReplies: true))
+        XCTAssertNil(analysis(["stopped": "end"]).repliesLine(includeReplies: true))
+    }
+
+    /// The review's point 4: the file importers wait while the fetch runs, and
+    /// a finished fetch never replaces an open dialog.
+    func testTheFileImportersWaitWhileTheFetchRuns() async {
+        var release = false
+        StubURLProtocol.install { request in
+            if request.url?.path == "/api/import/community-archive/analyze" {
+                return .json(202, #"{"task_id":"f1"}"#)
+            }
+            return release
+                ? .json(200, #"{"status":"completed","result":{"import_token":"ca-1","handle":"alice_x"}}"#)
+                : .json(200, #"{"status":"running","done":10,"total":null}"#)
+        }
+        let model = ImportModel(app: app)
+        model.pollInterval = 0.05
+        XCTAssertTrue(model.fileImportersEnabled)
+        let fetching = Task { await model.fetchOwnTweets() }
+        for _ in 0..<40 where !model.fetchingOwnTweets { try? await Task.sleep(nanoseconds: 25_000_000) }
+        XCTAssertTrue(model.fetchingOwnTweets)
+        XCTAssertFalse(model.fileImportersEnabled)
+        model.openPicker(.twitter)
+        XCTAssertFalse(model.showingPicker, "no file picker while the fetch runs")
+        // Should a dialog be open anyway when the fetch ends, it stays.
+        model.analysis = ImportAnalysis(kind: .markdown, raw: ["total_files": 1])
+        release = true
+        await fetching.value
+        XCTAssertEqual(model.analysis?.kind, .markdown)
+        XCTAssertTrue(model.fileImportersEnabled)
+        model.openPicker(.twitter)
+        XCTAssertTrue(model.showingPicker)
     }
 
     func testTheFetchNamesNoHandleAndOpensTheDialog() async {
