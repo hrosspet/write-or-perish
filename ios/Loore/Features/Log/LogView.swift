@@ -78,10 +78,12 @@ struct LogView: View {
     private var header: some View {
         PageHeader(title: "Log") {
             HStack(spacing: 0) {
-                PageHeaderIconButton(systemName: "plus", label: "Write new entry") { writing = true }
-                    .accessibilityIdentifier("log.writeNew")
                 PageHeaderIconButton(systemName: "magnifyingglass", label: "Search your entries") { searching = true }
                     .keyboardShortcut("k", modifiers: .command)
+                PageHeaderIconButton(systemName: "plus", label: "Write new entry", color: LooreColor.accent) {
+                    writing = true
+                }
+                .accessibilityIdentifier("log.writeNew")
             }
             .padding(-8)
         }

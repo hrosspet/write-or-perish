@@ -101,13 +101,15 @@ struct ButtonIcon: View {
 }
 
 /// An icon action at the right end of a page's title: the Log's and References'
-/// "+" and search (Peter, 2026-12-11: the same "+" on both). A light, muted
-/// glyph that grows with Dynamic Type, in a tap area of at least 44 pt. Put a row
-/// of them in an `HStack(spacing: 0)` with `.padding(-8)`, so the glyphs line up
-/// with the page's right margin.
+/// search and "+" (Peter, 2026-12-11: the same "+" on both; search, then "+",
+/// the "+" in the accent colour, as on the web and Android). A light glyph that
+/// grows with Dynamic Type, in a tap area of at least 44 pt. Put a row of them
+/// in an `HStack(spacing: 0)` with `.padding(-8)`, so the glyphs line up with the
+/// page's right margin.
 struct PageHeaderIconButton: View {
     let systemName: String
     let label: String
+    var color: Color = LooreColor.textMuted
     let action: () -> Void
     @ScaledMetric(relativeTo: .title3) private var glyph: CGFloat = 18
 
@@ -115,7 +117,7 @@ struct PageHeaderIconButton: View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: glyph, weight: .light))
-                .foregroundStyle(LooreColor.textMuted)
+                .foregroundStyle(color)
                 // The gap between two glyphs grows with them.
                 .frame(minWidth: max(44, glyph + 26), minHeight: max(44, glyph + 26))
                 .contentShape(Rectangle())

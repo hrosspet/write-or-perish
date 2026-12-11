@@ -313,6 +313,69 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
                        #"{"ai_usage":"chat","auto_generate":false,"content":"hello","privacy_level":"public"}"#)
     }
 
+    // MARK: The web review's findings, checked here (2026-12-11)
+
+    private func signIn(privacy: String, aiUsage: String) throws {
+        let json = """
+        {"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"plan":"alpha","craft_mode":false,
+         "default_privacy_level":"\(privacy)","default_ai_usage":"\(aiUsage)","timezone":"UTC"}
+        """
+        app.useForTesting(api: app.api, user: try decode(CurrentUser.self, json))
+    }
+
+    /// (1) A form that hides the controls stores no choice, on opening or on
+    /// sending: a later change of the account's defaults reaches the next entry.
+    func testTheSimplifiedFormStoresNoChoiceSoLaterAccountDefaultsReachTheNextEntry() async throws {
+        try signIn(privacy: "public", aiUsage: "chat")
+        let first = await send(craftMode: false)
+        XCTAssertEqual(first.bodies.first,
+                       #"{"ai_usage":"chat","auto_generate":false,"content":"hello","privacy_level":"public"}"#)
+        for key in [DefaultsKey.lastPrivacyLevel, DefaultsKey.lastAIUsage, DefaultsKey.agenticReply,
+                    DefaultsKey.autoGenerate] {
+            XCTAssertNil(defaults.object(forKey: key), key)
+        }
+        try signIn(privacy: "private", aiUsage: "none")
+        let next = await send(craftMode: false)
+        XCTAssertEqual(next.calls, ["POST /api/nodes/"])
+        XCTAssertEqual(next.bodies.first,
+                       #"{"ai_usage":"none","content":"hello","parent_id":null,"privacy_level":"private"}"#)
+    }
+
+    /// (2) AI usage None turns Record and Upload off; the reason names a place
+    /// the person can reach.
+    func testWithAIUsageNoneTheReasonNamesWhatThePersonCanReach() throws {
+        try signIn(privacy: "private", aiUsage: "none")
+        XCTAssertEqual(model(craftMode: true).audioDisabledReason, NodeFormModel.aiOffReason, "the selector is there")
+        XCTAssertEqual(model(craftMode: false).audioDisabledReason,
+                       "Set Default AI usage to Chat or Train in Account to record or upload audio — transcription needs AI access.")
+        // None remembered from the craft form: Account's default would not change it.
+        try signIn(privacy: "private", aiUsage: "chat")
+        defaults.set("none", forKey: DefaultsKey.lastAIUsage)
+        XCTAssertEqual(model(craftMode: false).audioDisabledReason, NodeFormModel.aiOffReasonCraft)
+        // Text mode with craft off always takes the account's default.
+        try signIn(privacy: "private", aiUsage: "none")
+        var textMode = NodeFormConfig(parentId: nil, hidePowerFeatures: true, hideAudioUpload: true)
+        textMode.aiUsageFromGlobalDefault = true
+        let text = NodeFormModel(config: textMode, app: app, defaults: defaults)
+        XCTAssertEqual(text.audioDisabledReason, NodeFormModel.aiOffReasonAccount)
+    }
+
+    /// (3) A stored value the app does not know is no choice: the account's
+    /// default stands in, in both forms. "circles" is kept: every route that
+    /// saves a new entry accepts it.
+    func testAStoredValueTheAppDoesNotKnowFallsBackToTheAccountDefault() async throws {
+        defaults.set("friends", forKey: DefaultsKey.lastPrivacyLevel)
+        defaults.set("sometimes", forKey: DefaultsKey.lastAIUsage)
+        XCTAssertEqual(model(craftMode: false).privacy, .private)
+        XCTAssertEqual(model(craftMode: false).aiUsage, .chat)
+        XCTAssertEqual(model(craftMode: true).privacy, .private)
+        let sent = await send(craftMode: false)
+        XCTAssertEqual(sent.bodies.first,
+                       #"{"ai_usage":"chat","auto_generate":true,"content":"hello","privacy_level":"private"}"#)
+        defaults.set("circles", forKey: DefaultsKey.lastPrivacyLevel)
+        XCTAssertEqual(model(craftMode: false).privacy, .circles)
+    }
+
     func testDefaultAIUsageNoneSavesAPlainEntryWithNoReplyFromEither() async throws {
         app.useForTesting(api: app.api, user: try decode(CurrentUser.self, Self.noneUserJSON))
         let craft = await send(craftMode: true)

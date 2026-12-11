@@ -20,7 +20,7 @@ extension ExternalItem {
 
 /// The saved references, newest saved first (web `ReferencesPage`, map E §4.1):
 /// the intro, "Add from other sources" and the list. Save a link is in the sheet
-/// of the "+" beside the search (Peter, 2026-12-11), the Log's "+" in the same place.
+/// of the "+" right of the search (Peter, 2026-12-11), the Log's "+" in the same place.
 struct ReferencesView: View {
     /// The web hash (`sources`, `x-bookmarks`, `clipper`): opens "Add from
     /// other sources" and scrolls to that part once the list has loaded.
@@ -141,8 +141,8 @@ struct ReferencesView: View {
         }
     }
 
-    /// H2 "References" with a rule the title's width, then "+" (Save a
-    /// reference) and search, where the Log has them.
+    /// H2 "References" with a rule the title's width, then search and "+" (Save
+    /// a reference, in the accent colour), where the Log has them.
     private var header: some View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 12.8) {
@@ -155,10 +155,12 @@ struct ReferencesView: View {
             .fixedSize()
             Spacer()
             HStack(spacing: 0) {
-                PageHeaderIconButton(systemName: "plus", label: SaveReferenceSheet.title) { saveLink.openSheet() }
-                    .accessibilityIdentifier("references.add")
                 PageHeaderIconButton(systemName: "magnifyingglass", label: "Search your references") { searching = true }
                     .keyboardShortcut("k", modifiers: .command)
+                PageHeaderIconButton(systemName: "plus", label: SaveReferenceSheet.title, color: LooreColor.accent) {
+                    saveLink.openSheet()
+                }
+                .accessibilityIdentifier("references.add")
             }
             .padding(-8)
         }

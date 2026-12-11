@@ -1446,10 +1446,11 @@ same as now. If not, a simplified view without the privacy, ai usage, agentic re
 shown. The choices should be prefilled as they are prefilled now." Platforms: "all three - web, iphone, android".
 No server change.
 
-- **Where the "+" is.** In the page title's row, left of the search icon, on both screens: the Log hides the
-  navigation bar and both pages already keep their search there. `PageHeaderIconButton` (Buttons.swift) draws both
-  icons: a light, muted SF Symbol (`plus`, `magnifyingglass`) that grows with Dynamic Type (the search icon was a
-  fixed 18 pt), in a tap area of at least 44 pt.
+- **Where the "+" is.** In the page title's row, right of the search icon (search, then "+"), on both screens, as on
+  the web and Android: the Log hides the navigation bar and both pages already keep their search there.
+  `PageHeaderIconButton` (Buttons.swift) draws both icons: a light SF Symbol (`magnifyingglass` muted, `plus` in
+  `LooreColor.accent`, as the web draws it) that grows with Dynamic Type (the search icon was a fixed 18 pt), in a tap
+  area of at least 44 pt.
 - **References.** The "Paste a link" field left the page. The "+" (VoiceOver "Save a reference") opens the "Save a
   reference" sheet (`SaveReferenceSheet`, SaveLink.swift; medium and large detents): the same field, Paste and Save,
   the refusal under the field, the X bookmarks note. The field does not take the keyboard by itself: a focused field
@@ -1475,6 +1476,14 @@ No server change.
   Agentic Reply and Auto-generate as last set, else on. So a public or circles entry still gets no automatic reply,
   and an account whose Default AI usage is None saves a plain entry with no reply. The paperclip (upload audio or
   video) stays in both: Peter named four controls.
+- **Hidden controls only read** (the web review's three findings, 2026-12-11). (1) The simplified form stores no
+  choice when it opens or sends (the stored values change only through the selectors and toggles), so a later
+  change of Account's defaults reaches the next entry. (2) With AI usage None, Record and Upload are off; their
+  VoiceOver hint (`audioDisabledReason`) in a form with hidden selectors now names Account's Default AI usage when
+  the form took it from there, else craft mode (a None remembered from the craft form, a reply's thread); it named
+  the hidden selector before, in Text mode and replies too. (3) A stored privacy or AI usage the app does not know
+  falls back to the account's default in every new-entry form; "circles" is kept, as `/textmode/start`, `/nodes/`
+  and `save-as-node` accept it.
 - **More.** "Write new entry" left the craft items (Export data and Prompts stay). Welcome's first-entry prompt still
   opens the craft form, as before (`WriteNewEntrySheet`'s default).
 - `SheetTitleBar` (ThreadSheets.swift): `NodeFormSheet`'s serif title and ×, shared with the new sheet.
@@ -1488,7 +1497,9 @@ No server change.
   the four controls and changes nothing else; the Log follows the account's craft mode; the hidden values equal the
   craft form's prefilled ones on a fresh device, with remembered choices and for Default AI usage None; opening the
   simplified form stores nothing; both forms send the same requests for an agentic entry, an entry with a reply asked
-  after it, a remembered Public and Default AI usage None). `PlusButtonRenderingTests` draws the Log and References,
+  after it, a remembered Public and Default AI usage None; account defaults Public/Chat, a send, then Private/None:
+  the next entry goes out private with None and nothing was stored; the AI-usage-None reason per form; an unknown
+  stored value falls back, "circles" stays). `PlusButtonRenderingTests` draws the Log and References,
   each sheet, the empty References screen and both pages at accessibility size 3, light and dark, into
   `TEST_RUNNER_LOORE_SNAPSHOT_DIR`; it skips without it.
 - Seen in those renders (each sheet presented with SwiftUI's `.sheet` over its page; a sheet presented through UIKit
