@@ -112,6 +112,19 @@ def shows_price():
     return bool(_config().get("FREE_PERIOD_DIALOG_SHOWS_PRICE", True))
 
 
+def uninvited_free_days_without_card(config=None):
+    """Whether a new account that signs up without a letter is offered its
+    free days without a card (D6). False: that source is not built, and
+    such an account gets the subscribe page's trial with a card. The
+    uninvited sign-up's free period (draft PR #883, its switch
+    UNINVITED_FREE_PERIOD) is to make this True while its switch is on and
+    its UNINVITED_FREE_PERIOD_SINCE is set. The public pricing page reads
+    it (subscriptions.public_prices, ``uninvited_without_card``): True, it
+    says a new account's free days need no card, in place of the card
+    trial's sentence."""
+    return False
+
+
 def _now():
     return datetime.utcnow()
 
