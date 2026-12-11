@@ -150,6 +150,9 @@ _OPEN_EXACT = {
     # The public pricing page's numbers (routes/pricing): the same for
     # everyone, nothing of any account.
     ("GET", "/api/pricing"),
+    # What a page shown before sign-in needs to know about this server
+    # (routes/public_status: the Beta's wording): the same for everyone.
+    ("GET", "/api/public/status"),
 }
 _OPEN_PREFIXES = ("/api/billing", "/api/terms", "/api/webhooks",
                   "/api/health", "/api/ready", "/api/live")
