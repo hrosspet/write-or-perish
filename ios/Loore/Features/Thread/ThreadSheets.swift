@@ -99,12 +99,15 @@ struct NodeFormSheet: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                SheetTitleBar(title: title, onClose: onClose)
-                NodeFormView(config: sheetConfig, onSuccess: onSuccess)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    SheetTitleBar(title: title, onClose: onClose)
+                    NodeFormView(config: sheetConfig, onSuccess: onSuccess)
+                }
+                .padding(LooreSpacing.lg)
             }
-            .padding(LooreSpacing.lg)
+            .revealsNodeFormActions(proxy)
         }
         .scrollDismissesKeyboard(.interactively)
         .background(LooreColor.bgCard.ignoresSafeArea())

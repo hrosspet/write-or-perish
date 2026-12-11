@@ -12,24 +12,27 @@ struct TextModeView: View {
     @State private var formToken = 0
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                Text("What's on your mind?")
-                    .font(LooreFont.serif(25.6, .light, relativeTo: .largeTitle))
-                    .foregroundStyle(LooreColor.textPrimary)
-                    .multilineTextAlignment(.center)
-                    .padding(.bottom, 32)
-                    .accessibilityAddTraits(.isHeader)
-                NodeFormView(config: config) { result in
-                    formToken += 1
-                    Self.open(result, app: app)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    Text("What's on your mind?")
+                        .font(LooreFont.serif(25.6, .light, relativeTo: .largeTitle))
+                        .foregroundStyle(LooreColor.textPrimary)
+                        .multilineTextAlignment(.center)
+                        .padding(.bottom, 32)
+                        .accessibilityAddTraits(.isHeader)
+                    NodeFormView(config: config) { result in
+                        formToken += 1
+                        Self.open(result, app: app)
+                    }
+                    .id("\(formToken)-\(app.capabilities.craftMode)")
                 }
-                .id("\(formToken)-\(app.capabilities.craftMode)")
+                .padding(.horizontal, LooreSpacing.gutter)
+                .padding(.top, 60)
+                .padding(.bottom, 40)
+                .looreReadableWidth(1170)
             }
-            .padding(.horizontal, LooreSpacing.gutter)
-            .padding(.top, 60)
-            .padding(.bottom, 40)
-            .looreReadableWidth(1170)
+            .revealsNodeFormActions(proxy)
         }
         .scrollDismissesKeyboard(.interactively)
         .background {

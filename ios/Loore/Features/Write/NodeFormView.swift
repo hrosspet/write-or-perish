@@ -106,6 +106,9 @@ private struct NodeFormBody: View {
                     .accessibilityIdentifier("nodeForm.privacyNotice")
             }
             buttons.padding(.top, 8)
+                // Above the keyboard while the text is typed (KeyboardActions.swift).
+                .modifier(KeepsFormActionsAboveKeyboard(id: NodeFormActionsID(form: ObjectIdentifier(model)),
+                                                        focused: focused))
         }
         .looreDialog(isPresented: Binding(get: { model.dialog != nil }, set: { if !$0 { model.cancelDialog() } })) {
             switch model.dialog {
