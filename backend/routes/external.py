@@ -1455,9 +1455,10 @@ def clip_status():
 # ── Personal API tokens ──────────────────────────────────────────────────
 
 def _clipper_available(user):
-    """The clipper rides the per-user external-content opt-in (Account
-    page, shipped off — the #229 easter-egg pattern): no point minting
-    tokens for references Loore would never search."""
+    """The clipper rides the per-user "External references" switch
+    (Account page; on for new accounts while EXTERNAL_REFERENCES_DEFAULT_ON
+    is on): no point minting tokens for references Loore would never
+    search."""
     return bool(user.external_content_enabled)
 
 
@@ -1576,6 +1577,8 @@ def clipper_connect():
             "again later.")}), 429
     if turn_on:
         current_user.external_content_enabled = True
+        # The person's own choice, as on the Account page.
+        current_user.external_content_set_at = datetime.utcnow()
     code = connect.issue_code(current_user, challenge)
     db.session.commit()
     return _no_store(jsonify({

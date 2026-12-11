@@ -713,6 +713,18 @@ def test_a_real_sign_of_a_person_keeps_the_account_on_the_lab(world, monkeypatch
     assert counts.get("exported", 0) == 0 and counts["skipped_signed_in"] == 1
 
 
+def test_external_references_on_is_no_sign_of_a_person(world, monkeypatch):
+    """New accounts start with External references on while
+    EXTERNAL_REFERENCES_DEFAULT_ON is on, and `flask external-references-on`
+    switches it on for accounts nobody used: the switch says nothing about
+    a person (Peter, 2026-12-11)."""
+    with world.lab.app_context():
+        _seed_lab_member(email="alice@placeholder.invalid",
+                         external_content_enabled=True)
+    counts = _export(world, monkeypatch)
+    assert counts["exported"] == 1 and "skipped_signed_in" not in counts
+
+
 def test_a_real_export_names_its_archive_snapshot(world, monkeypatch):
     """The manifest records the Community Archive export the operator
     names; a real run without one stops before writing anything."""
@@ -1219,8 +1231,7 @@ def _person_signs(user):
         "profile models": bool(user.profile_both_providers)
         or user.profile_both_providers_answered_at is not None,
         "glean": user.glean_enabled is not None,
-        "settings": bool(user.craft_mode or user.public_sharing_enabled
-                         or user.external_content_enabled),
+        "settings": bool(user.craft_mode or user.public_sharing_enabled),
         "defaults": (user.default_ai_usage or "chat") != "chat"
         or (user.default_privacy_level or "private") != "private",
         "time zone": (user.timezone or "UTC") != "UTC",

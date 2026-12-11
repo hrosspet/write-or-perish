@@ -2,20 +2,20 @@ import React, { useEffect, useRef, useState } from 'react';
 import api from '../api';
 import { useUser } from '../contexts/UserContext';
 import NewTokenDialog from './NewTokenDialog';
-import PdfReferenceUpload from './PdfReferenceUpload';
 import { Link, useLocation } from 'react-router-dom';
 
 /**
  * "Add from other sources" on the References page (#155 / Download
  * substrate): what someone else wrote, saved as references: Community
- * Archive tweets, X bookmarks, a PDF by someone else, and web clips from
- * the Chrome clipper (#232). References are searchable next to the
- * person's own entries and never enter the profile. Until 2026-12-10 this
- * stood on the Import page, which now takes the person's own writing only.
+ * Archive tweets, X bookmarks, and web clips from the Chrome clipper
+ * (#232). References are searchable next to the person's own entries and
+ * never enter the profile. Until 2026-12-10 this stood on the Import page,
+ * which now takes the person's own writing only. A PDF by someone else
+ * (a card here until 2026-12-11) is saved with the page's plus, beside a
+ * link (SaveReferenceModal): single saves there, connections here.
  *
  * `onItemsChanged` runs when new references may have arrived (a fetch or
- * sync that added some, a bookmarks file, a PDF), so the list can show
- * them; `onAlreadySaved(null, {id})` when a PDF was saved before.
+ * sync that added some, a bookmarks file), so the list can show them.
  */
 
 const cardStyle = {
@@ -83,7 +83,7 @@ const tokenRowStyle = {
 const totalOf = (counts) => Object.values(counts || {})
   .reduce((sum, n) => sum + (Number(n) || 0), 0);
 
-export default function ExternalImport({ onItemsChanged, onAlreadySaved }) {
+export default function ExternalImport({ onItemsChanged }) {
   const { user } = useUser();
   const location = useLocation();
   const [caUsername, setCaUsername] = useState('');
@@ -410,22 +410,9 @@ export default function ExternalImport({ onItemsChanged, onAlreadySaved }) {
         )}
       </div>
 
-      <div id="pdf" style={{ ...cardStyle, scrollMarginTop: '72px' }}>
-        <h3 style={titleStyle}>A PDF by someone else</h3>
-        <p style={helpStyle}>
-          Save a PDF someone else wrote, such as a paper or a book, as a
-          reference: you can search it and listen to it chapter by chapter,
-          and it stays out of your profile. A PDF you wrote belongs on the{' '}
-          <Link to="/import" style={{ color: 'var(--accent)' }}>Import page</Link>.
-        </p>
-        <PdfReferenceUpload
-          onSaved={itemsChanged}
-          onAlreadySaved={(id) => onAlreadySaved && onAlreadySaved(null, { id })}
-        />
-      </div>
-
-      {/* Rides the external-content opt-in (Account, shipped off): the
-          clipper only makes sense once Loore searches references. */}
+      {/* Rides the Account's "External references" switch (on for new
+          accounts while EXTERNAL_REFERENCES_DEFAULT_ON is on): the clipper
+          only makes sense once Loore searches references. */}
       {user && user.external_content_enabled && (
       <div id="clipper" style={{ ...cardStyle, scrollMarginTop: '72px' }}>
         <h3 style={titleStyle}>Chrome clipper</h3>

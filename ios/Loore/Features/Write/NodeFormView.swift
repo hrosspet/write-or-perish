@@ -97,6 +97,14 @@ private struct NodeFormBody: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(LooreColor.border))
                 .padding(.top, 8)
             }
+            if let notice = model.hiddenPrivacyNotice {
+                Text(notice)
+                    .font(LooreFont.sans(13.6, .light))
+                    .foregroundStyle(LooreColor.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("nodeForm.privacyNotice")
+            }
             buttons.padding(.top, 8)
         }
         .looreDialog(isPresented: Binding(get: { model.dialog != nil }, set: { if !$0 { model.cancelDialog() } })) {

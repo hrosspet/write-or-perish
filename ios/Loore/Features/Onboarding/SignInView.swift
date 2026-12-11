@@ -351,7 +351,7 @@ struct SignInView: View {
         switch result {
         case .success(let login):
             do {
-                try app.auth.adoptWebLoginCookies(login.cookies)
+                try app.auth.adoptWebLoginCookies(login.cookies, landing: login.landing)
                 let landing = WebLoginRouting.appLanding(login.landing)
                 Task { await app.signInCompleted(landing: landing) }
             } catch {

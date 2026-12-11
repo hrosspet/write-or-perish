@@ -30,6 +30,12 @@ struct PrivacySelectorView: View {
     /// Imports are always private (#677): no choice, this line in its place.
     var privacyNote: String?
 
+    /// Shown, not selectable, as on the web (PR 885) and Account: a new entry
+    /// cannot be sent as Circles (`/textmode/start` refuses it), and a form
+    /// without this control would be stuck on a remembered Circles. An entry
+    /// already at Circles still shows it as its level.
+    static let unselectablePrivacy: Set<PrivacyLevel> = [.circles]
+
     static let privacyOptions: [(PrivacyLevel, String)] = [
         (.private, "🔒 Private · Only I can see this"),
         (.circles, "👥 Circles · Shared with specific groups (coming soon)"),
@@ -68,7 +74,8 @@ struct PrivacySelectorView: View {
                 } else if lockPrivacy {
                     FieldDescription(text: "Public — inherited from the thread.")
                 } else {
-                    SelectField(options: Self.privacyOptions, selection: $privacy, disabled: disabled)
+                    SelectField(options: Self.privacyOptions, selection: $privacy, disabled: disabled,
+                                unselectable: Self.unselectablePrivacy)
                     FieldDescription(text: Self.privacyDescription(privacy))
                 }
             }
@@ -117,6 +124,8 @@ struct SelectField<Value: Hashable>: View {
     /// Shown while the selection is none of the options (web: a disabled first
     /// option such as "Not answered yet", which the menu does not offer).
     var placeholder = ""
+    /// Options listed but greyed out (web: `<option disabled>`).
+    var unselectable: Set<Value> = []
 
     var body: some View {
         Menu {
@@ -130,6 +139,7 @@ struct SelectField<Value: Hashable>: View {
                         Text(option.1)
                     }
                 }
+                .disabled(unselectable.contains(option.0))
             }
         } label: {
             HStack {

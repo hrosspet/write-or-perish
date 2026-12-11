@@ -429,12 +429,14 @@ def _new_account(x_id, handle):
     """An account for the bundle's X id under its handle (or a free
     variant of it), unapproved, as a whitelist opens one. Its owner's X
     sign-in finds it by the X id."""
+    from backend.utils.new_accounts import person_account
     from backend.utils.reserved_usernames import (
         derive_available_username, validate_username)
     base = pb.clean_handle(handle) or f"x{x_id}"
     username = base if validate_username(base) is None else \
         derive_available_username(base)
-    user = User(twitter_id=str(x_id), username=username, approved=False)
+    user = person_account(twitter_id=str(x_id), username=username,
+                          approved=False)
     db.session.add(user)
     try:
         db.session.commit()

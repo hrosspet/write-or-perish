@@ -9,7 +9,8 @@ placeholder. At LLM-call time it renders as up to two parts:
   SEMANTIC_SEARCH_AGENTIC env killswitch (defaulting on);
 * the saved-references paragraph — appended only when the node owner has
   the "External references" toggle on (Account page,
-  User.external_content_enabled, default off), so the model never reasons
+  User.external_content_enabled; on for new accounts while
+  EXTERNAL_REFERENCES_DEFAULT_ON is on), so the model never reasons
   about a corpus the search will not return.
 
 Both prompt-render paths (render_system_message and the generation loop)

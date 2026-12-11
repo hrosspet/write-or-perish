@@ -9,6 +9,8 @@ import SubscriptionBanner from "./components/SubscriptionBanner";
 import DataDeletionBanner from "./components/DataDeletionBanner";
 import TermsModal from "./components/TermsModal";
 import TermsPage from "./pages/TermsPage";
+import PricingPage from "./pages/PricingPage";
+import { PRICING_PATH } from "./utils/pricing";
 import SubscribePage from "./pages/SubscribePage";
 import InvitePage from "./pages/InvitePage";
 import InviteMismatchPage from "./pages/InviteMismatchPage";
@@ -242,6 +244,20 @@ function App() {
     return <TermsPage />;
   }
 
+  // The prices: a public page for everyone, as the terms are (the free
+  // period's dialog opens it in a new tab). While payments are off the
+  // server has no prices, and the page goes where an unknown address goes.
+  // As on a letter's page, an arrival here is forgotten here, so the next
+  // page load is not sent back to the prices.
+  if (pathname === PRICING_PATH || pathname === `${PRICING_PATH}/`) {
+    return (
+      <>
+        <ForgetArrivalHere />
+        <PricingPage />
+      </>
+    );
+  }
+
   if (noSubscription) {
     return (
       <>
@@ -270,7 +286,7 @@ function App() {
   return (
     <AudioProvider>
       <div>
-        <NavBar onNewEntryClick={() => setShowNewEntry(true)} />
+        <NavBar />
         <SpendCapBanner />
         <SubscriptionBanner />
         <div style={{ paddingTop: "60px" }}>
@@ -279,6 +295,10 @@ function App() {
         <CohortProfileBanner />
         {/* The free period ends soon (#849). */}
         <FreePeriodNotice />
+        {/* Write new entry, from the Log's plus. Without craft mode
+            (Peter, 2026-12-11) the form leaves out privacy, AI usage,
+            Agentic Reply and Auto-generate; it still sends the values
+            those controls would show, prefilled as with craft mode. */}
         {showNewEntry && (
           <NodeFormModal
             title="Write New Entry"
@@ -287,6 +307,7 @@ function App() {
               ref: nodeFormRef,
               parentId: null,
               allowAgenticPrompt: true,
+              hidePowerFeatures: !(user && user.craft_mode),
               onSuccess: (data) => {
                 setShowNewEntry(false);
                 markHasOwnEntries();
@@ -379,7 +400,9 @@ function App() {
           <Route path="/artifacts/profile" element={<Navigate to="/profile" replace />} />
           <Route path="/todo" element={<ProtectedRoute><TodoPage /></ProtectedRoute>} />
           {/* Log (renamed from feed) */}
-          <Route path="/log" element={<ProtectedRoute><Log onSearchClick={() => openSearch('archive')} /></ProtectedRoute>} />
+          <Route path="/log" element={<ProtectedRoute>
+            <Log onSearchClick={() => openSearch('archive')} onNewEntryClick={() => setShowNewEntry(true)} />
+          </ProtectedRoute>} />
           {/* Backward compatibility redirects */}
           <Route path="/feed" element={<Navigate to="/log" replace />} />
           <Route path="/dashboard" element={<Navigate to="/profile" replace />} />

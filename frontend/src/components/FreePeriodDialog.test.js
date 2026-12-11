@@ -12,7 +12,7 @@ jest.mock('../api', () => ({
 }));
 
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { cleanup, render, screen, fireEvent } from '@testing-library/react';
 import FreePeriodDialog from './FreePeriodDialog';
 import {
   NO_PRICE_TEXT, NOT_NOW_NOTE, NOT_NOW_NOTE_LETTER, endDayText,
@@ -83,15 +83,46 @@ test('Start starts; Not now, Escape and a click beside the card are "Not now"', 
   expect(onNotNow).toHaveBeenCalledTimes(3);
 });
 
-test('Tab stays inside the dialog', () => {
+test('Tab stays inside the dialog: the pricing link, Start, Not now, round again', () => {
   renderDialog();
+  const link = screen.getByRole('link', { name: 'See pricing (opens in a new tab)' });
   const start = screen.getByRole('button', { name: 'Start the 14 days' });
   const notNow = screen.getByRole('button', { name: 'Not now' });
+  // The focus still opens on Start, though the link comes first.
+  expect(document.activeElement).toBe(start);
+  const order = Array.from(screen.getByRole('dialog').querySelectorAll(
+    'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'));
+  expect(order).toEqual([link, start, notNow]);
   notNow.focus();
   fireEvent.keyDown(window, { key: 'Tab' });
-  expect(document.activeElement).toBe(start);
+  expect(document.activeElement).toBe(link);
   fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
   expect(document.activeElement).toBe(notNow);
+  // From outside the card, Tab comes back to its first item.
+  document.body.focus();
+  start.blur();
+  fireEvent.keyDown(window, { key: 'Tab' });
+  expect(document.activeElement).toBe(link);
+});
+
+test('"See pricing" opens the public prices in a new tab, with the price named or not', () => {
+  for (const fp of [FP, { ...FP, price: null }]) {
+    const { onNotNow } = renderDialog({ freePeriod: fp });
+    const link = screen.getByRole('link', { name: 'See pricing (opens in a new tab)' });
+    expect(link).toHaveTextContent('See pricing');
+    expect(link).toHaveAttribute('href', '/pricing');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link.getAttribute('rel')).toContain('noopener');
+    // It sits after the price sentence, inside the card: a click on it
+    // is not "Not now".
+    expect(link.closest('p')).toHaveTextContent(
+      fp.price ? 'Nothing is charged unless you choose it then. See pricing'
+        : `${NO_PRICE_TEXT} See pricing`);
+    link.addEventListener('click', (e) => e.preventDefault()); // jsdom: no tabs
+    fireEvent.click(link);
+    expect(onNotNow).not.toHaveBeenCalled();
+    cleanup();
+  }
 });
 
 test('while it starts, the buttons wait; a failure is said', () => {

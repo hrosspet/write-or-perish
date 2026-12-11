@@ -1,7 +1,9 @@
 import SwiftUI
 
 /// The Log (web `components/Log.js`, map E §2): the user's thread roots,
-/// newest first, with cursor paging, rename and delete.
+/// newest first, with cursor paging, rename and delete. The "+" beside the
+/// search opens Write New Entry for everyone (Peter, 2026-12-11): the craft form
+/// with craft mode on, the simplified one without it (`WriteNewEntrySheet`).
 struct LogView: View {
     @Environment(AppState.self) private var app
     @State private var cards: [LogCard] = []
@@ -15,6 +17,7 @@ struct LogView: View {
     @State private var renaming = false
     @State private var deleteTarget: LogCard?
     @State private var searching = false
+    @State private var writing = false
 
     var body: some View {
         ScrollView {
@@ -67,22 +70,21 @@ struct LogView: View {
         .sheet(isPresented: $searching) {
             SearchView(scope: .archive)
         }
+        .sheet(isPresented: $writing) {
+            WriteNewEntrySheet(craftMode: app.capabilities.craftMode)
+        }
     }
 
     private var header: some View {
         PageHeader(title: "Log") {
-            Button {
-                searching = true
-            } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 18, weight: .light))
-                    .foregroundStyle(LooreColor.textMuted)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+            HStack(spacing: 0) {
+                PageHeaderIconButton(systemName: "magnifyingglass", label: "Search your entries") { searching = true }
+                    .keyboardShortcut("k", modifiers: .command)
+                PageHeaderIconButton(systemName: "plus", label: "Write new entry", color: LooreColor.accent) {
+                    writing = true
+                }
+                .accessibilityIdentifier("log.writeNew")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Search your entries")
-            .keyboardShortcut("k", modifiers: .command)
             .padding(-8)
         }
     }

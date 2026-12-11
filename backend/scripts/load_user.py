@@ -146,12 +146,14 @@ def _run(path, as_username, merge, create_approved, twitter_id=None):
     username = as_username or dump["user"]["username"]
     user = User.query.filter_by(username=username).first()
     if user is None:
+        from backend.utils.new_accounts import person_account
         u = dump["user"]
         # A dump made before #538 may carry the user's "description": the
         # field is gone, so it is not loaded.
-        user = User(username=username,
-                    preferred_model=u.get("preferred_model"),
-                    plan=u.get("plan") or "alpha", approved=bool(create_approved))
+        user = person_account(username=username,
+                              preferred_model=u.get("preferred_model"),
+                              plan=u.get("plan") or "alpha",
+                              approved=bool(create_approved))
         if u.get("timezone") and hasattr(user, "timezone"):
             user.timezone = u["timezone"]
         db.session.add(user)

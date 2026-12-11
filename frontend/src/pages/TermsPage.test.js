@@ -26,12 +26,14 @@ test('signed out, /terms shows the terms with no accept button', () => {
   expect(document.title).toBe('Terms & Conditions — Loore');
 });
 
-test('the page and the dialog render the same text', () => {
-  const { container: shared } = render(<TermsText />);
+test('the page and the dialog render the same text; only the dialog has the sentence about its button', () => {
+  const { container: shared } = render(<TermsText agreeSentence={false} />);
   const { container: onPage } = page('/terms');
   const { container: inDialog } = render(<TermsModal onAccepted={() => {}} />);
   expect(onPage.textContent).toContain(shared.textContent);
   expect(inDialog.textContent).toContain(shared.textContent);
+  expect(inDialog.textContent).toContain('By clicking "I Agree"');
+  expect(onPage.textContent).not.toContain('By clicking');
 });
 
 test('/privacy opens the same page at the privacy section', () => {

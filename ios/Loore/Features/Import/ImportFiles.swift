@@ -28,6 +28,82 @@ enum ImportFiles {
         }
     }
 
+    // MARK: Markdown, Word (.docx) or PDF (web `utils/docxUpload.js`)
+
+    /// The backend's `MSG_OLD_DOC`, said before any upload (web `localFileError`).
+    static let oldDocMessage =
+        "Old Word (.doc) files can't be imported. Open it in Word or Google Docs, save it as .docx, and upload that."
+    /// The picked file could not be copied into the app (web `FILE_READ_MESSAGE`).
+    static let fileReadMessage =
+        "Loore couldn't read this file from your phone. If it's in Google Drive or another cloud app, open it there, download it, and pick it from Downloads."
+
+    static func mimeType(forExtension ext: String) -> String {
+        switch ext.lowercased() {
+        case "pdf": return "application/pdf"
+        case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        default: return "application/zip"
+        }
+    }
+
+    /// The web's `describeAnalyzeError` for the Markdown / Word / PDF importer:
+    /// the server's sentence when it gave one, else words for what went wrong.
+    static func documentAnalyzeMessage(_ error: APIError, pdf: Bool) -> String {
+        if let message = error.serverMessage, !message.isEmpty { return message }
+        if case .transport(let code, _) = error {
+            if code == NSURLErrorTimedOut {
+                return pdf
+                    ? "The upload took too long and was stopped. Large files on a slow connection can do this. Try again on Wi-Fi, or with a smaller PDF."
+                    : "The upload took too long and was stopped. Large files on a slow connection can do this. Try again on Wi-Fi, or with a copy of the document without pictures."
+            }
+            return "The file didn't reach Loore. Check your connection and try again. If the file is in Google Drive or another cloud app, download it to your phone first and pick it from Downloads."
+        }
+        switch error.status {
+        case 413?: return "This file is too big to upload."
+        case 504?:
+            return pdf ? "Reading this PDF took too long. Split it into smaller PDFs and upload them one by one."
+                : "Converting this document took too long. Try splitting it into smaller documents."
+        case 502?, 503?: return "Loore couldn't take the file just now. Please try again in a minute."
+        case let status? where status >= 500:
+            return pdf
+                ? "Something went wrong while reading this PDF. You can try again, or save it again as a PDF (Print, then Save as PDF) and upload that copy."
+                : "Something went wrong while reading this file. You can try again, or save the document again as .docx and upload that copy."
+        default: return "Error analyzing import file. Please try again."
+        }
+    }
+
+    /// A .docx rebuilt without its `word/media/` entries (pictures), which the
+    /// server never reads (web `stripDocxMedia`); every other entry is copied
+    /// unchanged. Nil when there are none or the file can't be read as a zip:
+    /// the original goes then, and the server says what is wrong with it.
+    static func docxWithoutMedia(_ source: URL, into directory: URL) -> URL? {
+        guard let archive = try? Archive(url: source, accessMode: .read) else { return nil }
+        let isMedia: (Entry) -> Bool = { $0.path.hasPrefix("word/media/") }
+        guard archive.contains(where: isMedia) else { return nil }
+        let target = directory.appendingPathComponent("without-media-\(UUID().uuidString).docx")
+        do {
+            let out = try Archive(url: target, accessMode: .create)
+            for entry in archive where !isMedia(entry) {
+                if entry.type == .directory {
+                    try out.addEntry(with: entry.path, type: .directory, uncompressedSize: Int64(0),
+                                     provider: { _, _ in Data() })
+                    continue
+                }
+                var data = Data()
+                _ = try archive.extract(entry, bufferSize: chunkSize) { data.append($0) }
+                let bytes = data
+                try out.addEntry(with: entry.path, type: .file, uncompressedSize: Int64(bytes.count),
+                                 compressionMethod: .deflate,
+                                 provider: { position, size in
+                                     bytes.subdata(in: Int(position)..<Int(position) + size)
+                                 })
+            }
+            return target
+        } catch {
+            try? FileManager.default.removeItem(at: target)
+            return nil
+        }
+    }
+
     /// A private temporary directory for one import's files.
     static func workDirectory() throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("import-\(UUID().uuidString)", isDirectory: true)

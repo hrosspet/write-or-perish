@@ -139,13 +139,24 @@ class User(db.Model, UserMixin):
     # (#208 quote-as-response): whether semantic_search also returns
     # imported tweets / bookmarks / clipped pages, the references guidance
     # paragraph, and the Chrome clipper. Own-archive search is on for
-    # everyone (#329) and is not gated here. Ships as an Account toggle,
-    # default OFF (same activation pattern as public_sharing_enabled).
-    # SEMANTIC_SEARCH_AGENTIC (env) remains only as an emergency
-    # killswitch, defaulting true.
+    # everyone (#329) and is not gated here. An Account toggle. The
+    # column's default stays off: a new account starts with it on only
+    # while EXTERNAL_REFERENCES_DEFAULT_ON (config) is on, set where the
+    # account is made (utils/new_accounts.person_account), and the
+    # accounts that existed then are switched on once by `flask
+    # external-references-on`. SEMANTIC_SEARCH_AGENTIC (env) remains only
+    # as an emergency killswitch, defaulting true.
     external_content_enabled = db.Column(
         db.Boolean, nullable=False, default=False,
         server_default=db.text("false"))
+    # When the person last set External references themselves: the
+    # Account switch (web or iPhone) or the clipper's "Turn on External
+    # references and connect". Never written by a job, an admin or the
+    # creation of an account. NULL: not since this column exists
+    # (2026-12-11); before it nothing recorded the person's own choice.
+    # `flask external-references-on` leaves an account with a time here
+    # as the person set it.
+    external_content_set_at = db.Column(db.DateTime, nullable=True)
     # When the Saved References Digest first left part of this account's
     # list out at its cap and said so to Sentry, once (Peter, 2026-11-24:
     # "I'd like to know when users start crossing that threshold");

@@ -52,6 +52,9 @@ EXPECTED_OPEN = {
     # Its own data as a file (Peter, 2026-11-13: "yes, Ben should be able
     # to export"): test_not_let_in_recording_and_export.
     ("GET", "/api/export/threads"),
+    # The public pricing page's numbers: the same for everyone
+    # (test_public_pricing).
+    ("GET", "/api/pricing"),
 }
 OPEN_PREFIXES = ("/api/billing", "/api/terms", "/api/webhooks",
                  "/api/health", "/api/ready", "/api/live")

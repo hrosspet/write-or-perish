@@ -147,6 +147,9 @@ _OPEN_EXACT = {
     # is the web's check before the download, which builds nothing.
     ("GET", "/api/export/threads"),
     ("HEAD", "/api/export/threads"),
+    # The public pricing page's numbers (routes/pricing): the same for
+    # everyone, nothing of any account.
+    ("GET", "/api/pricing"),
 }
 _OPEN_PREFIXES = ("/api/billing", "/api/terms", "/api/webhooks",
                   "/api/health", "/api/ready", "/api/live")
@@ -773,6 +776,46 @@ def checkout_levels(user):
 def level_price_cents(level, config=None):
     cfg = _config(config)
     return int(cfg.get(f"SUBSCRIPTION_PRICE_CENTS_{level.upper()}") or 0)
+
+
+# The public pricing page (/pricing on the web; Peter, 2026-12-11: "only
+# the public pricing page is needed and the link on the dialog"). Its one
+# route answers everyone, signed out or in, approved or not, with or
+# without access: the app's gates let it through (open_without_
+# subscription above, create_app's block_unapproved_users).
+PRICING_PATH = "/api/pricing"
+
+
+def is_pricing_request(method, path):
+    return method == "GET" and (path.rstrip("/") or "/") == PRICING_PATH
+
+
+def public_prices(config=None):
+    """What the public pricing page shows: the levels anyone may choose
+    without a code, their monthly amounts before tax and their currency,
+    the free days (SUBSCRIPTION_TRIAL_DAYS: a subscription's trial, and a
+    free period whose source names no length of its own) and the address
+    to ask for a lower price. And which kinds of free days this server
+    gives, so the page says only what is true here: ``letters`` (COHORT_V1:
+    an invited person's free days need no card) and ``uninvited_without_
+    card`` (a new account without a letter needs no card either; utils/
+    free_period.uninvited_free_days_without_card, False until the
+    uninvited sign-up's period is built).
+    The same answer for everyone: nothing of any account. The discounted
+    level is left out: its price is opened by a code and shown nowhere
+    (Peter, 2026-11-12)."""
+    from backend.utils.free_period import uninvited_free_days_without_card
+    cfg = _config(config)
+    return {
+        "currency": (cfg.get("SUBSCRIPTION_CURRENCY") or "usd").lower(),
+        "levels": [{"level": level,
+                    "amount_cents": level_price_cents(level, cfg)}
+                   for level in OFFERED_LEVELS],
+        "free_days": int(cfg.get("SUBSCRIPTION_TRIAL_DAYS") or 0),
+        "contact_email": cfg.get("SUBSCRIPTION_CONTACT_EMAIL"),
+        "letters": bool(cfg.get("COHORT_V1")),
+        "uninvited_without_card": bool(uninvited_free_days_without_card(cfg)),
+    }
 
 
 def subscription_state(user, config=None):

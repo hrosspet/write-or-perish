@@ -1731,6 +1731,59 @@ a.records-header-link:focus-visible {
   outline-offset: 4px;
   border-radius: 2px;
 }
+/* The header's search button and plus (RecordsHeader.js). */
+.records-header-icon:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+  border-radius: 6px;
+}
+/* Below 360px the names and their gap get smaller, so the search button
+   and the plus stay in the row on a 320px phone (measurements in
+   RecordsHeader.js). The sizes are inline styles, hence !important. */
+@media (max-width: 359px) {
+  .records-header-name { font-size: 1.75rem !important; }
+  .records-header-names { gap: 1.25rem !important; }
+}
+
+/* Keyboard focus in the Save a reference dialog (SaveReferenceModal.js)
+   and on the dialogs' close button (NodeFormModal.js): the global rule
+   removes the outline, and the controls' borders are inline styles. */
+.save-reference button:focus-visible,
+.save-reference a:focus-visible,
+.loore-modal-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.save-reference input:focus-visible {
+  outline: 1px solid var(--accent-dim);
+  outline-offset: 0;
+}
+/* The dialog's card takes the focus when nothing inside does (so Tab
+   starts inside it); it needs no ring of its own. */
+.loore-modal-card:focus {
+  outline: none;
+}
+
+/* A text button that reads as one of the app's accent links (the empty
+   References page's "Save a link or a PDF"). */
+.loore-text-button {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+  border-radius: 2px;
+}
+.loore-text-button:hover,
+.loore-text-button:active {
+  background: none;
+  color: var(--accent-hover);
+}
+.loore-text-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
 /* The dialog that starts the free period (#849, FreePeriodDialog.js): a
    short fade, none with reduced motion. */
@@ -1753,4 +1806,33 @@ a.records-header-link:focus-visible {
   .loore-free-period-card {
     animation: none;
   }
+}
+/* The dialog's "See pricing": a quiet underlined link in the text's own
+   colour, the same visited or not, with a visible keyboard focus. */
+.loore-free-period-link,
+.loore-free-period-link:link,
+.loore-free-period-link:visited {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-decoration-color: var(--text-muted);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+.loore-free-period-link:hover {
+  color: var(--accent-hover);
+  text-decoration-color: currentColor;
+}
+.loore-free-period-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+/* The public pricing page (pages/PricingPage.js): a visible keyboard
+   focus on its links. */
+.loore-pricing a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 2px;
 }

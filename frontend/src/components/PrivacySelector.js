@@ -86,7 +86,10 @@ const PrivacySelector = ({
           style={selectStyle}
         >
           <option value="private">🔒 Private · Only I can see this</option>
-          <option value="circles">👥 Circles · Shared with specific groups (coming soon)</option>
+          {/* Not selectable, as on the Account page: /textmode/start
+              refuses it, and a form without this control would be stuck
+              on a remembered Circles. */}
+          <option value="circles" disabled>👥 Circles · Shared with specific groups (coming soon)</option>
           <option value="public">🌐 Public · Anyone can see this</option>
         </select>
         <div style={descStyle}>

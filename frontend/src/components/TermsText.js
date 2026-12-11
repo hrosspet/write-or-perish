@@ -29,7 +29,14 @@ const tldrItem = {
   marginBottom: "0.5rem",
 };
 
-function TermsText() {
+// The closing sentence, shown where there is a button to click.
+function AgreeSentence({ shown, style, children }) {
+  return shown ? <p style={style}>{children}</p> : null;
+}
+
+// `agreeSentence`: the closing sentence about clicking "I Agree" belongs to
+// the dialog that has the button; the public page leaves it out.
+function TermsText({ agreeSentence = true }) {
   return (
     <>
       {/* TL;DR */}
@@ -256,9 +263,9 @@ function TermsText() {
         <em>Terms Version: 2.0 &mdash; Last updated: February 9, 2026</em>
       </p>
 
-      <p style={text}>
+      <AgreeSentence shown={agreeSentence} style={text}>
         By clicking "I Agree", you confirm that you have read and understand these terms and that you consent to the terms described above.
-      </p>
+      </AgreeSentence>
 
     </>
   );

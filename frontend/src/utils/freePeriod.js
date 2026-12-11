@@ -123,6 +123,10 @@ export const PRICE_AFTER = ' plus tax where it applies. Nothing is charged '
 export const NO_PRICE_TEXT = 'Loore is a paid product. Before the days end, '
   + 'it tells you the price and offers a subscription. Nothing is charged '
   + 'unless you choose it then.';
+// After either sentence, the web dialog's link to the public prices
+// (/pricing, in a new tab).
+export const PRICING_LINK_LABEL = 'See pricing';
+export const PRICING_LINK_NEW_TAB = 'See pricing (opens in a new tab)';
 
 export function startLabel(days) {
   return `Start the ${days} days`;
