@@ -7,7 +7,8 @@ import WebKit
 /// cookie jar, so the backend's request-token check passes. When the web view
 /// is about to open the frontend after login, the navigation is cancelled and
 /// the `session` / `remember_token` cookies are handed to the app, with the
-/// page the login was sending the browser to.
+/// page the login was sending the browser to. The pages stay on Loore's and
+/// X's own addresses (`WebFlow.xSignIn`); any other link opens in the browser.
 struct WebLoginSheet: View {
     let environment: AppEnvironment
     let onFinish: (Result<WebLoginResult, AuthFailure>) -> Void
@@ -21,7 +22,7 @@ struct WebLoginSheet: View {
                 dismiss()
             }
             .ignoresSafeArea(edges: .bottom)
-            .navigationTitle("Sign in with X")
+            .navigationTitle(WebFlow.xSignIn.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -84,12 +85,28 @@ struct WebLoginView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            guard let url = navigationAction.request.url,
-                  WebLoginRouting.isFrontendLanding(url, environment: environment) else {
-                decisionHandler(.allow)
+            guard let url = navigationAction.request.url else {
+                decisionHandler(.cancel)
                 return
             }
-            decisionHandler(.cancel)
+            // No target frame: a link that asks for a new window, decided as the page's own.
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+            switch WebFlow.xSignIn.decide(url, isMainFrame: isMainFrame, environment: environment) {
+            case .allow:
+                decisionHandler(.allow)
+            case .block:
+                decisionHandler(.cancel)
+            case .leave(let other):
+                // Another site than Loore's and X's sign-in pages: the browser.
+                decisionHandler(.cancel)
+                UIApplication.shared.open(other)
+            case .finish(let landing):
+                decisionHandler(.cancel)
+                finish(on: landing, webView: webView)
+            }
+        }
+
+        private func finish(on url: URL, webView: WKWebView) {
             guard !finished else { return }
             finished = true
             if let code = WebLoginRouting.loginErrorCode(url) {
@@ -126,8 +143,10 @@ enum WebLoginRouting {
     /// every login, success or failure, ends with a redirect to `FRONTEND_URL…`.
     static func isFrontendLanding(_ url: URL, environment: AppEnvironment) -> Bool {
         let frontend = environment.frontendOrigin
-        guard url.scheme == frontend.scheme, url.host == frontend.host,
-              (url.port ?? defaultPort(url.scheme)) == (frontend.port ?? defaultPort(frontend.scheme)) else {
+        let scheme = url.scheme?.lowercased()
+        guard let host = url.host?.lowercased(), scheme == frontend.scheme?.lowercased(),
+              host == frontend.host?.lowercased(),
+              (url.port ?? defaultPort(scheme)) == (frontend.port ?? defaultPort(frontend.scheme?.lowercased())) else {
             return false
         }
         let path = url.path

@@ -21,28 +21,26 @@ struct SafariView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }
 
-/// A web page that needs the signed-in session (Admin; later Connect X and the
-/// X bookmarks connect): a `WKWebView` whose cookie store is seeded with the
-/// app's cookies before loading (design doc §6).
+/// A web page that needs the signed-in session (Admin, Connect X and the X
+/// bookmarks connect): a `WKWebView` whose in-memory cookie store is seeded
+/// with the app's cookies, as cookies of the backend's host only
+/// (`WebFlow.webViewCookies`), before loading (design doc §6). Every
+/// navigation is decided by `flow` (`WebFlow.decide`): the page stays on
+/// Loore's own hosts and the sites its flow goes through; any other site is
+/// handed to `onLeave`, which opens it in the browser.
 struct AuthenticatedWebView: UIViewRepresentable {
     let url: URL
     let cookies: [HTTPCookie]
-    /// Decide on each navigation (e.g. detect the final `?x_login=` URL). Return
-    /// `.cancel` to stop it. Default: allow everything.
-    var decide: ((URL) -> WKNavigationActionPolicy)?
-    /// When set, the page stays on these hosts: a web link to any other host is
-    /// not loaded here but handed to `onLeave` (`leaves`). Frames inside a page
-    /// are not affected.
-    var stayOnHosts: Set<String>?
-    /// Other sites a flow the page itself starts goes through and comes back
-    /// from (`SessionWebFlowHosts`): the page stays in the view there too, over
-    /// https only.
-    var flowHosts: Set<String> = []
-    var onLeave: (URL) -> Void = { _ in }
+    let flow: WebFlow
+    let environment: AppEnvironment
+    /// A flow ended on this frontend page (called once).
+    var onFinish: (URL) -> Void = { _ in }
+    /// Another site: not loaded here. Default: opened in the browser.
+    var onLeave: ((URL) -> Void)?
     @Binding var isLoading: Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(decide: decide, stayOnHosts: stayOnHosts, flowHosts: flowHosts, onLeave: onLeave,
+        Coordinator(flow: flow, environment: environment, onFinish: onFinish, onLeave: onLeave,
                     isLoading: $isLoading)
     }
 
@@ -69,7 +67,7 @@ struct AuthenticatedWebView: UIViewRepresentable {
         webView.backgroundColor = LooreColor.bgDeepUI
         let store = configuration.websiteDataStore.httpCookieStore
         let group = DispatchGroup()
-        for cookie in cookies {
+        for cookie in WebFlow.webViewCookies(cookies, host: environment.host) {
             group.enter()
             store.setCookie(cookie) { group.leave() }
         }
@@ -83,36 +81,44 @@ struct AuthenticatedWebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
     final class Coordinator: NSObject, WKNavigationDelegate {
-        let decide: ((URL) -> WKNavigationActionPolicy)?
-        let stayOnHosts: Set<String>?
-        let flowHosts: Set<String>
-        let onLeave: (URL) -> Void
+        let flow: WebFlow
+        let environment: AppEnvironment
+        let onFinish: (URL) -> Void
+        let onLeave: ((URL) -> Void)?
         @Binding var isLoading: Bool
+        private var finished = false
 
-        init(decide: ((URL) -> WKNavigationActionPolicy)?, stayOnHosts: Set<String>?, flowHosts: Set<String>,
-             onLeave: @escaping (URL) -> Void, isLoading: Binding<Bool>) {
-            self.decide = decide
-            self.stayOnHosts = stayOnHosts
-            self.flowHosts = flowHosts
+        init(flow: WebFlow, environment: AppEnvironment, onFinish: @escaping (URL) -> Void,
+             onLeave: ((URL) -> Void)?, isLoading: Binding<Bool>) {
+            self.flow = flow
+            self.environment = environment
+            self.onFinish = onFinish
             self.onLeave = onLeave
             _isLoading = isLoading
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            // No target frame: a link that asks for a new window.
-            if let url = navigationAction.request.url, let stayOnHosts,
-               AuthenticatedWebView.leaves(url, inFrame: navigationAction.targetFrame?.isMainFrame == false,
-                                           hosts: stayOnHosts, flowHosts: flowHosts) {
+            guard let url = navigationAction.request.url else {
                 decisionHandler(.cancel)
-                onLeave(url)
                 return
             }
-            guard let url = navigationAction.request.url, let decide else {
+            // No target frame: a link that asks for a new window, decided as the page's own.
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+            switch flow.decide(url, isMainFrame: isMainFrame, environment: environment) {
+            case .allow:
                 decisionHandler(.allow)
-                return
+            case .block:
+                decisionHandler(.cancel)
+            case .leave(let other):
+                decisionHandler(.cancel)
+                if let onLeave { onLeave(other) } else { UIApplication.shared.open(other) }
+            case .finish(let landing):
+                decisionHandler(.cancel)
+                guard !finished else { return }
+                finished = true
+                onFinish(landing)
             }
-            decisionHandler(decide(url))
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -152,14 +158,27 @@ enum SessionWebFlowHosts {
     static let xAuthorizeContinued = "x.com"
 
     static let all: Set<String> = [stripeCheckout, stripeBillingPortal, xAuthorize, xAuthorizeContinued]
+
+    /// Sign in with X and Connect X: flask-dance's authorisation page
+    /// (`https://api.twitter.com/oauth/authorize`, `make_twitter_blueprint`,
+    /// backend/oauth.py).
+    static let xOAuth1Authorize = "api.twitter.com"
+    /// The same page on X's own domain, where api.twitter.com may send it.
+    static let xOAuth1AuthorizeContinued = "api.x.com"
+
+    /// The sites the X flows (Sign in with X, Connect X, the X bookmarks
+    /// connect) go through besides Loore: X's OAuth 1 page for the first two,
+    /// `X_AUTHORIZE_URL` for the bookmarks, and x.com, where X signs the person
+    /// in and continues. Exact hosts over https; no subdomain is needed.
+    static let xOAuth: Set<String> = [xOAuth1Authorize, xOAuth1AuthorizeContinued, xAuthorize, xAuthorizeContinued]
 }
 
 /// The sheet that hosts a `WebPresentation`.
 struct WebPresentationView: View {
     let presentation: WebPresentation
     let cookies: [HTTPCookie]
-    /// The signed-in page stays on Loore's own hosts; other sites open in the browser.
-    let sessionHosts: Set<String>
+    /// The signed-in page stays on its hosts (`WebFlow.sessionPage`); other sites open in the browser.
+    let environment: AppEnvironment
     @Environment(\.dismiss) private var dismiss
     @State private var isLoading = true
 
@@ -170,11 +189,8 @@ struct WebPresentationView: View {
                 .ignoresSafeArea()
         case .authenticated:
             NavigationStack {
-                AuthenticatedWebView(url: presentation.url, cookies: cookies,
-                                     stayOnHosts: sessionHosts,
-                                     flowHosts: SessionWebFlowHosts.all,
-                                     onLeave: { UIApplication.shared.open($0) },
-                                     isLoading: $isLoading)
+                AuthenticatedWebView(url: presentation.url, cookies: cookies, flow: .sessionPage,
+                                     environment: environment, isLoading: $isLoading)
                     .ignoresSafeArea(edges: .bottom)
                     .navigationTitle(presentation.title ?? "")
                     .navigationBarTitleDisplayMode(.inline)
