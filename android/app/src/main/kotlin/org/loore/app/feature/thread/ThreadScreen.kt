@@ -242,6 +242,22 @@ private fun Header(model: ThreadModel, node: NodeDetail, craftMode: Boolean, aut
             "Thread", style = LooreType.serif(28.8f), color = c.textPrimary,
             modifier = Modifier.weight(1f).semantics { heading() },
         )
+        // Voice Mode shows on every owned thread that is not public: where AI
+        // usage is None the Voice screen says why it is closed (the iPhone's rule).
+        if (model.isOwner && !model.isPublicThread) {
+            val starting by model.voiceLoading.collectAsState()
+            LooreButton(
+                if (starting) "Starting…" else "Voice Mode",
+                model::startVoice,
+                kind = ButtonKind.OUTLINE,
+                enabled = !starting,
+                style = LooreType.sans(13f),
+                modifier = Modifier
+                    .padding(end = 8.dp)
+                    .semantics { contentDescription = "Voice Mode. Continue this conversation by voice" }
+                    .testTag("thread.voiceMode"),
+            )
+        }
         if (craftMode && model.isOwner && node.aiUsage != AIUsage.OFF) {
             val locked = model.isSharedThread
             Column(horizontalAlignment = Alignment.End, modifier = Modifier.alpha(if (locked) 0.5f else 1f)) {

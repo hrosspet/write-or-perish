@@ -17,6 +17,7 @@ import kotlinx.serialization.json.contentOrNull
 import org.loore.core.json.instant
 import org.loore.core.json.int
 import org.loore.core.json.obj
+import org.loore.core.json.string
 import org.loore.core.model.isSpendCap
 import org.loore.core.markdown.MarkdownEdits
 import org.loore.core.model.AIUsage
@@ -629,6 +630,54 @@ class ThreadModel(
             return
         }
         LLMRequestError.toastMessage(error)?.let { app.toasts.show(it, 8.0) }
+    }
+
+    private val _voiceLoading = MutableStateFlow(false)
+
+    /** "Voice Mode" was pressed and the server has not answered yet ("Starting…"). */
+    val voiceLoading: StateFlow<Boolean> = _voiceLoading.asStateFlow()
+
+    /**
+     * Voice Mode (the iPhone's `startVoice`): continue this conversation by
+     * voice. The server answers with the node Voice continues from, and with
+     * the reply being written when one is under way.
+     */
+    fun startVoice() {
+        if (_voiceLoading.value) return
+        _voiceLoading.value = true
+        _state.update { it.copy(pageError = null) }
+        scope.launch {
+            try {
+                // No model: Voice continues on the thread's model (#784); the LLM
+                // Response picker's choice is for LLM Response.
+                val (mode, parentId, llmId) = app.api.post(ApiPath.voiceFromNode(nodeId), JsonObject(emptyMap())) { o ->
+                    Triple(o.string("mode"), o.int("parent_id"), o.int("llm_node_id"))
+                }
+                // A thread started from the Glean card keeps its Glean button on the
+                // Voice screen too (#435). A gleaning answers "ready": nothing plays.
+                val glean = gleanThread && gleanEnabled
+                _voiceLoading.value = false
+                app.open(AppRoute.Voice(parentId, if (mode == "processing") llmId else null, glean))
+            } catch (e: CancellationException) {
+                _voiceLoading.value = false
+                throw e
+            } catch (e: ApiError) {
+                _voiceLoading.value = false
+                if (e.isSpendCap) return@launch
+                if (org.loore.core.voice.VoiceAIBlock.from(e, org.loore.core.voice.VoiceAIBlock.Scope.THREAD) != null) {
+                    // AI usage is `none` in this thread: the Voice screen says why
+                    // and where to change it.
+                    app.open(AppRoute.Voice(parentId = nodeId))
+                    return@launch
+                }
+                if (e.status == 410) {
+                    // Deleted after the page opened (#480): a toast, as for LLM Response.
+                    app.toasts.show(e.userMessage("This node has been deleted."), 8.0)
+                    return@launch
+                }
+                _state.update { it.copy(pageError = e.userMessage("Error starting voice session.")) }
+            }
+        }
     }
 
     /** LLM Response: the reply is watched on its own page (#367). */
