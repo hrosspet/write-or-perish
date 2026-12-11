@@ -254,30 +254,28 @@ function ReferencesPage({ onSearchClick }) {
     />
   );
 
+  // One frame for every state: the header and the dialog keep their
+  // places, so a dialog opened while the list loads (a shared link) stays
+  // as it is, with what was typed, when the list arrives.
+  const frame = (body) => (
+    <div style={pageStyle}>
+      {header}
+      {body}
+      {dialog}
+    </div>
+  );
+
   if (loading) {
-    return (
-      <div style={pageStyle}>
-        {header}
-        <div style={{ color: 'var(--text-muted)' }}>Loading references...</div>
-        {dialog}
-      </div>
-    );
+    return frame(<div style={{ color: 'var(--text-muted)' }}>Loading references...</div>);
   }
   if (error) {
-    return (
-      <div style={pageStyle}>
-        {header}
-        <div style={{ color: 'var(--accent)' }}>{error}</div>
-        {dialog}
-      </div>
-    );
+    return frame(<div style={{ color: 'var(--accent)' }}>{error}</div>);
   }
 
   const open = sourcesOpen === null ? sourcesWanted : sourcesOpen;
 
-  return (
-    <div style={pageStyle}>
-      {header}
+  return frame(
+    <>
       {/* What a reference is, and where the person's own writing goes
           (Peter, 2026-12-10). On a touch device without a keyboard the
           search icon is named instead of a shortcut. */}
@@ -362,8 +360,7 @@ function ReferencesPage({ onSearchClick }) {
         onClose={() => setDeleteTarget(null)}
         onConfirm={handleConfirmDelete}
       />
-      {dialog}
-    </div>
+    </>,
   );
 }
 

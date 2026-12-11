@@ -36,7 +36,7 @@ jest.mock('../components/ExternalImport', () => ({
 }));
 
 import React from 'react';
-import { render, screen, within, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, within, fireEvent, waitFor, act } from '@testing-library/react';
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import api from '../api';
 import ReferencesPage from './ReferencesPage';
@@ -295,6 +295,22 @@ describe('Save a reference from the plus', () => {
     expect(screen.getByText('Loading references...')).toBeInTheDocument();
     fireEvent.click(plus());
     expect(dialog()).toBeInTheDocument();
+  });
+
+  test('a dialog opened while the list loads keeps what was typed when the list arrives', async () => {
+    let arrive;
+    api.get.mockImplementation((path) => (path === '/external/items'
+      ? new Promise((resolve) => { arrive = () => resolve({ data: { items: [old], has_more: false } }); })
+      : Promise.resolve({ data: { connected: false } })));
+    render(<MemoryRouter initialEntries={['/references']}><ReferencesPage /></MemoryRouter>);
+    fireEvent.click(plus());
+    fireEvent.change(field(), { target: { value: LINK } });
+    const before = field();
+    await act(async () => { arrive(); });
+    expect(await screen.findByText('An older page')).toBeInTheDocument();
+    expect(field()).toBe(before);
+    expect(field()).toHaveValue(LINK);
+    expect(field()).toHaveFocus();
   });
 
   test('the plus opens the dialog with the cursor in the link field; Escape closes it', async () => {
