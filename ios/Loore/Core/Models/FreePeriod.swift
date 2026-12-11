@@ -13,7 +13,8 @@ struct FreePeriodState: Decodable, Equatable, Sendable {
     var days: Int
     var startedAt: Date?
     var endsAt: Date?
-    /// Running, with a few days left (the web's notice; unused here).
+    /// Running, with a few days left (the server's ENDING_NOTICE_DAYS, 3):
+    /// the notice that the free days end (`FreePeriodNotice`, web's own).
     var endingSoon: Bool
 
     enum CodingKeys: String, CodingKey {
@@ -124,6 +125,23 @@ enum FreePeriodText {
         "Your \(days) free days have not started. Your letter and your first reflection are open; the rest of "
             + "Loore opens when you start them."
     }
+
+    // MARK: The end (web `FreePeriodNotice`, `SubscribePage`)
+
+    /// The notice from three days before the end (web `endingNoticeText`).
+    static func endingNotice(endsAt: Date?, timeZone: TimeZone = .current) -> String {
+        guard let endsAt else { return "Your free period ends soon." }
+        return "Your free period ends on \(dayMonth(endsAt, timeZone: timeZone))."
+    }
+
+    /// The notice's link to Account's Subscription row (web `NOTICE_LINK`).
+    static let noticeLink = "Subscription"
+
+    /// The screen of an account not let in after its free days (web
+    /// `ENDED_TITLE`, `ENDED_LINE`): neither names a price or a place to buy.
+    static let endedTitle = "Your free days have ended"
+    static let endedLine = "Loore opens again as soon as a subscription starts. What you wrote is kept, and you "
+        + "can download it below."
 
     /// After the end (web `freePeriodEndedText` up to its comma): the web goes
     /// on ", so the first payment is due at checkout", which names where to buy;

@@ -4,8 +4,8 @@ import SwiftUI
 /// pasted confirmation link), X, plan, the settings that save on change,
 /// Voice (M3), "Delete my account" (#269), the app version and, in Debug
 /// builds, the hidden environment switcher (long-press the version line).
-/// `anchor` is the web hash (`email`, `x`, `model`, `glean`, `references`, `tweets`,
-/// `craft`, `delete-account`).
+/// `anchor` is the web hash (`email`, `x`, `subscription`, `model`, `glean`, `references`,
+/// `tweets`, `craft`, `delete-account`).
 struct AccountView: View {
     var anchor: String?
 
@@ -133,6 +133,7 @@ private struct AccountForm: View {
                         .modifier(AccountFieldStyle(plain: true))
                         .accessibilityIdentifier("account.subscription")
                 }
+                .id("subscription") // the free period notice's link (web `/account#subscription`)
             } else {
                 AccountRow(label: "Plan") {
                     Text(user.plan.rawString.isEmpty ? "Free" : user.plan.rawString.capitalized)

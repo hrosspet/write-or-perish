@@ -158,4 +158,69 @@ final class FreePeriodTests: StubbedAppTestCase {
         XCTAssertEqual(FreePeriodText.endText(days: 14, from: now, timeZone: utc), "Ends 24 December")
         XCTAssertEqual(FreePeriodText.endText(days: 30, from: now, timeZone: utc), "Ends 9 January")
     }
+
+    // MARK: The end (the Beta walk of 2026-12-12: the app never said it)
+
+    static let endingSoon = #"""
+    {"state": "running", "days": 14, "started_at": "2026-12-10T10:00:00Z",
+     "ends_at": "2026-12-24T10:00:00Z", "ending_soon": true, "price": {"cents": 3000, "currency": "usd"}}
+    """#
+
+    /// The web's FreePeriodNotice: from three days before the end, on every
+    /// page but a conversation, until dismissed for that end date.
+    func testTheNoticeShowsInTheLastDaysOfThePeriod() throws {
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let user = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.endingSoon))
+        let fp = try XCTUnwrap(user.freePeriod)
+        XCTAssertTrue(fp.endingSoon)
+        func text(_ fp: FreePeriodState?, dismissed: String? = nil, top: AppRoute? = nil) -> String? {
+            FreePeriodNotice.text(fp, dismissedFor: dismissed, route: top, timeZone: utc)
+        }
+        XCTAssertEqual(text(fp), "Your free period ends on 24 December.")
+        XCTAssertEqual(text(fp, top: .log), "Your free period ends on 24 December.")
+        XCTAssertEqual(text(fp, top: .account(anchor: nil)), "Your free period ends on 24 December.")
+        XCTAssertEqual(text(fp, top: .textMode(glean: false)), "Your free period ends on 24 December.",
+                       "the web's /textmode is not a conversation page")
+        XCTAssertNil(text(fp, top: .thread(id: 4, awaitLLM: nil)), "never over a thread")
+        XCTAssertNil(text(fp, top: .voice(parentId: nil, resumeLLMId: nil)), "never over Voice")
+        // Dismissed for this end date; a later end shows again.
+        let token = try XCTUnwrap(FreePeriodNotice.dismissToken(fp))
+        XCTAssertNil(text(fp, dismissed: token))
+        var later = fp
+        later.endsAt = fp.endsAt?.addingTimeInterval(86_400)
+        XCTAssertNotNil(text(later, dismissed: token))
+        // Only while it runs with a few days left.
+        var early = fp
+        early.endingSoon = false
+        XCTAssertNil(text(early))
+        XCTAssertNil(text(FreePeriodState(state: "ended", days: 14, endsAt: fp.endsAt, endingSoon: true)))
+        XCTAssertNil(text(FreePeriodState(state: "not_started", days: 14)))
+        XCTAssertNil(text(nil))
+        XCTAssertEqual(text(FreePeriodState(state: "running", days: 14, endingSoon: true)), "Your free period ends soon.")
+        XCTAssertEqual(FreePeriodText.noticeLink, "Subscription")
+        XCTAssertEqual(DefaultsKey.freePeriodNoticeDismissed, "loore:free-period-notice-dismissed")
+    }
+
+    /// After the end, the not-let-in screen says the free days have ended (the
+    /// web's subscribe page), and still offers nothing to buy.
+    func testAfterTheEndTheScreenSaysTheFreeDaysHaveEnded() throws {
+        let ended = try decode(CurrentUser.self, Self.userJSON(freePeriod: #"""
+        {"state": "ended", "days": 14, "started_at": "2026-12-10T10:00:00Z", "ends_at": "2026-12-24T10:00:00Z",
+         "ending_soon": false, "price": {"cents": 3000, "currency": "usd"}}
+        """#))
+        XCTAssertTrue(RootView.showsNoSubscription(user: ended, recordingInProgress: false))
+        let texts = NoSubscriptionView.texts(user: ended)
+        XCTAssertEqual(texts.title, "Your free days have ended")
+        XCTAssertEqual(texts.line, "Loore opens again as soon as a subscription starts. What you wrote is kept, and "
+                       + "you can download it below.")
+        let never = try decode(CurrentUser.self, Self.userJSON(freePeriod: nil))
+        XCTAssertEqual(NoSubscriptionView.texts(user: never).title, "Your account has no active subscription yet.")
+        XCTAssertNil(NoSubscriptionView.texts(user: never).line)
+        for text in [texts.title, texts.line ?? "", FreePeriodText.endingNotice(endsAt: nil), FreePeriodText.noticeLink] {
+            let lower = text.lowercased()
+            for word in ["$", "30", "usd", "price", "http", "loore.org", "stripe", "checkout", "buy", "web"] {
+                XCTAssertFalse(lower.contains(word), "\(text) mentions \(word)")
+            }
+        }
+    }
 }
