@@ -12,6 +12,12 @@ struct ImportDataSection: View {
     @Environment(AppState.self) private var app
     @State private var model: ImportModel?
 
+    init(compact: Bool = false, model: ImportModel? = nil) {
+        self.compact = compact
+        // A test can draw a given model (a confirm dialog on show).
+        _model = State(initialValue: model)
+    }
+
     var body: some View {
         Group {
             if let model {
@@ -21,6 +27,17 @@ struct ImportDataSection: View {
             }
         }
         .onAppear { if model == nil { model = ImportModel(app: app) } }
+    }
+}
+
+extension ImportKind {
+    /// What the system file picker offers (web `accept`): the Markdown, Word
+    /// or PDF importer takes a .zip, a .docx, a .doc (refused with a sentence
+    /// before uploading, as the web) and a .pdf; the others a .zip.
+    var pickerTypes: [UTType] {
+        guard self == .markdown else { return [.zip] }
+        return [.zip, .pdf] + ["org.openxmlformats.wordprocessingml.document", "com.microsoft.word.doc"]
+            .compactMap { UTType($0) }
     }
 }
 
@@ -75,7 +92,8 @@ private struct ImportOptions: View {
                 }
             }
         }
-        .fileImporter(isPresented: $model.showingPicker, allowedContentTypes: [.zip]) { outcome in
+        .fileImporter(isPresented: $model.showingPicker,
+                      allowedContentTypes: (model.picking ?? .claude).pickerTypes) { outcome in
             guard let pick = model.pickerFinished(outcome) else { return }
             Task { await model.picked(pick.url, kind: pick.kind) }
         }
@@ -120,6 +138,7 @@ private struct ImportDialogTitle: View {
 private struct ConfirmImportDialog: View {
     @Bindable var model: ImportModel
     let analysis: ImportAnalysis
+    @Environment(AppState.self) private var app
 
     var body: some View {
         LooreDialogCard {
@@ -218,8 +237,18 @@ private struct ConfirmImportDialog: View {
         VStack(alignment: .leading, spacing: 6) {
             switch analysis.kind {
             case .markdown:
-                line(Text("Found ") + bold(analysis.totalFiles) + Text(" .md file(s) (\(jsLocaleNumber(analysis.totalSize)) bytes)"))
+                line(Text("Found ") + bold(analysis.totalFiles)
+                     + Text(" document\(analysis.totalFiles == 1 ? "" : "s") (\(jsLocaleNumber(analysis.totalSize)) bytes)"))
                 line(Text("Estimated tokens: ") + bold(analysis.totalTokens))
+                if !analysis.errorLines.isEmpty {
+                    line(Text("These files could not be imported and are left out:"))
+                    ForEach(analysis.errorLines, id: \.self) { line(Text("•  \($0)")) }
+                }
+                if analysis.pdfFile != nil {
+                    line(Text("\(analysis.pdfPages) page\(analysis.pdfPages == 1 ? "" : "s")"
+                              + (analysis.pdfChapters > 0 ? ", \(analysis.pdfChapters) chapters from its bookmarks" : "")))
+                    pdfOwnWriting
+                }
             case .claude, .chatgpt:
                 line(Text("Found ") + bold(analysis.totalConversations) + Text(" conversation(s) with ")
                      + bold(analysis.totalMessages) + Text(" messages"))
@@ -239,6 +268,28 @@ private struct ConfirmImportDialog: View {
         }
         .accessibilityElement(children: .contain)
             .accessibilityIdentifier("import.summary")
+    }
+
+    /// Said where the person confirms (web): the PDF goes in as their own
+    /// writing; one by someone else is saved on References, which the link
+    /// opens after closing this dialog (nothing is imported).
+    private var pdfOwnWriting: some View {
+        (Text(ImportModel.pdfOwnWritingLead)
+         + Text("[References](loore-app://references)").foregroundColor(LooreColor.accent)
+         + Text(ImportModel.pdfOwnWritingTail))
+            .font(LooreFont.sans(14.4, .light))
+            .foregroundStyle(LooreColor.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(\.openURL, OpenURLAction { _ in
+                model.cancel()
+                Task { @MainActor in
+                    // Let the dialog's cover go before the page opens.
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    app.open(.references(anchor: nil))
+                }
+                return .handled
+            })
+            .accessibilityIdentifier("import.pdfOwnWriting")
     }
 
     private func bold(_ n: Int) -> Text {
