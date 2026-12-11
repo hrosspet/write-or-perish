@@ -11,8 +11,11 @@ jest.mock('../hooks/useSSE', () => ({
 jest.mock('../hooks/useAsyncTaskPolling', () => ({
   useAsyncTaskPolling: () => ({ status: null, data: null, error: null }),
 }));
+// The signed-in user; a test may set the account's Default AI usage.
+const mockDefaultUser = { voice_mode_enabled: true };
+let mockUser = mockDefaultUser;
 jest.mock('../contexts/UserContext', () => ({
-  useUser: () => ({ user: { voice_mode_enabled: true } }),
+  useUser: () => ({ user: mockUser }),
 }));
 const mockAddToast = jest.fn();
 jest.mock('../contexts/ToastContext', () => ({
@@ -34,20 +37,30 @@ jest.mock('../contexts/AudioContext', () => ({
 }));
 // Plain functions: CRA's resetMocks would clear jest.fn implementations.
 let mockResolveChapters;
+// Stored speech the /audio route answers with (null: none), and every
+// POST made.
+let mockStoredTtsUrl = null;
+const mockPosts = [];
 jest.mock('../api', () => ({
   get: (url) => {
     if (url.endsWith('/tts-chapters')) {
       // The chapters request is still in flight while the chunks arrive.
       return new Promise((resolve) => { mockResolveChapters = resolve; });
     }
+    if (url.endsWith('/audio') && mockStoredTtsUrl) {
+      return Promise.resolve({ status: 200, data: { tts_url: mockStoredTtsUrl } });
+    }
     return Promise.resolve({ status: 404, data: {} });
   },
-  post: () => Promise.resolve({ status: 202, data: {} }),
+  post: (url) => {
+    mockPosts.push(url);
+    return Promise.resolve({ status: 202, data: {} });
+  },
 }));
 
 import React from 'react';
 import { render, fireEvent, act } from '@testing-library/react';
-import SpeakerIcon from './SpeakerIcon';
+import SpeakerIcon, { REFERENCE_SPEECH_REFUSED_TEXT } from './SpeakerIcon';
 import { playErrorSound } from '../utils/errorSound';
 
 const chunk = (i) => ({
@@ -106,6 +119,61 @@ test('the icon is on for a profile version AI may read', () => {
   const { getByRole } = render(
     <SpeakerIcon profileId={9} content="text" aiUsage="chat" />);
   expect(getByRole('button')).not.toBeDisabled();
+});
+
+// A saved reference has no AI usage of its own: the account's Default AI
+// usage decides (the server refuses new speech as well). Speech already
+// stored plays: playing a file sends nothing to a model.
+describe('a saved reference follows the account', () => {
+  afterEach(() => {
+    mockUser = mockDefaultUser;
+    mockStoredTtsUrl = null;
+    mockPosts.length = 0;
+    mockAudio.loadAudio.mockClear();
+    mockAddToast.mockClear();
+  });
+
+  test('None and nothing stored: the icon is off and nothing is sent', async () => {
+    mockUser = { voice_mode_enabled: true, default_ai_usage: 'none' };
+    const { getByRole } = render(<SpeakerIcon itemId={3} content="text" />);
+    expect(getByRole('button')).toBeDisabled();
+    expect(getByRole('button')).toHaveAttribute('title', 'TTS disabled — No AI access');
+    await act(async () => { fireEvent.click(getByRole('button')); });
+    expect(mockPosts).toEqual([]);
+  });
+
+  test.each(['chat', 'train'])('%s: the icon is on and new speech is asked for', async (account) => {
+    mockUser = { voice_mode_enabled: true, default_ai_usage: account };
+    const { getByRole } = render(<SpeakerIcon itemId={3} content="text" />);
+    expect(getByRole('button')).not.toBeDisabled();
+    await act(async () => { fireEvent.click(getByRole('button')); });
+    expect(mockPosts).toEqual(['/external/items/3/tts']);
+  });
+
+  test('a user object without the setting leaves it to the server', () => {
+    const { getByRole } = render(<SpeakerIcon itemId={3} content="text" />);
+    expect(getByRole('button')).not.toBeDisabled();
+  });
+
+  test('None with stored speech: it plays, and no new speech is asked for', async () => {
+    mockUser = { voice_mode_enabled: true, default_ai_usage: 'none' };
+    mockStoredTtsUrl = 'https://loore.test/media/i/tts.mp3';
+    const { getByRole } = render(<SpeakerIcon itemId={3} content="# Page" hasTts />);
+    expect(getByRole('button')).not.toBeDisabled();
+    await act(async () => { fireEvent.click(getByRole('button')); });
+    await act(async () => { mockResolveChapters({ status: 200, data: { chapters: [] } }); });
+    expect(mockAudio.loadAudio).toHaveBeenCalledWith(
+      expect.objectContaining({ url: mockStoredTtsUrl, id: 3, type: 'item' }));
+    expect(mockPosts).toEqual([]);
+  });
+
+  test('None, and the stored speech is gone: the refusal is said, nothing is sent', async () => {
+    mockUser = { voice_mode_enabled: true, default_ai_usage: 'none' };
+    const { getByRole } = render(<SpeakerIcon itemId={3} content="text" hasTts />);
+    await act(async () => { fireEvent.click(getByRole('button')); });
+    expect(mockPosts).toEqual([]);
+    expect(mockAddToast).toHaveBeenCalledWith(REFERENCE_SPEECH_REFUSED_TEXT, 6000);
+  });
 });
 
 // The server's `error` event: generation failed (every attempt at a chunk
