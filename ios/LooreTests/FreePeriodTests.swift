@@ -159,6 +159,80 @@ final class FreePeriodTests: StubbedAppTestCase {
         XCTAssertEqual(FreePeriodText.endText(days: 30, from: now, timeZone: utc), "Ends 9 January")
     }
 
+    // MARK: The plain screen (the Beta walk of 2026-12-12)
+
+    /// The server's answers before the start: the user carries the letter's
+    /// path (`paths.letter`, the account's own live invitation only);
+    /// `GET /api/free-period` says whether the reflection reached its limit.
+    static let notStartedWithLetter = #"""
+    {"state": "not_started", "days": 14, "started_at": null, "ends_at": null, "ending_soon": false,
+     "price": null, "paths": {"letter": "/invitation/PDMiVFbeSD_nfX7W1DdL8LZRtmlm9-75", "reflection": "/node/13"}}
+    """#
+
+    static func freePeriodAnswer(limitReached: Bool) -> String {
+        #"""
+        {"free_period": \#(notStartedWithLetter),
+         "reflection": {"letter_path": "/invitation/PDMiVFbeSD_nfX7W1DdL8LZRtmlm9-75",
+           "open": {"text": "/node/13", "voice": "/voice?resume=13&parent=13"}, "root_id": 1, "started": true,
+           "usage": {"turns": 5, "turn_limit": 5, "turns_left": 0, "audio_minutes": 0.0,
+                     "audio_minute_limit": 120, "limit_reached": \#(limitReached)}}}
+        """#
+    }
+
+    /// It said "Your first reflection continues at the link in your letter."
+    /// with no link: "Open your letter" opens the person's own letter.
+    func testTheScreenOpensThePersonsOwnLetter() throws {
+        let user = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.notStartedWithLetter))
+        XCTAssertEqual(user.freePeriod?.letterPath, "/invitation/PDMiVFbeSD_nfX7W1DdL8LZRtmlm9-75")
+        app.useForTesting(api: app.api, user: user)
+        let screen = FreePeriodScreenModel(app: app)
+        XCTAssertEqual(screen.letterURL, app.environment.frontendURL(path: "/invitation/PDMiVFbeSD_nfX7W1DdL8LZRtmlm9-75"))
+        XCTAssertEqual(FreePeriodScreenModel.letterURL(path: "/invitation/abc", environment: .production)?.absoluteString,
+                       "https://loore.org/invitation/abc")
+        XCTAssertEqual(FreePeriodText.openLetterLabel, "Open your letter")
+        // Only a letter's path on Loore's own site opens.
+        for odd in [nil, "", "/invitation/", "/node/13", "https://example.com/invitation/abc", "//example.com/invitation/a",
+                    "/invitation//example.com", "/invitation/a\\b"] {
+            XCTAssertNil(FreePeriodScreenModel.letterURL(path: odd, environment: .production), odd ?? "nil")
+        }
+        // Without paths (an older server): no button until the server's answer gives one.
+        let without = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.notStarted))
+        app.useForTesting(api: app.api, user: without)
+        XCTAssertNil(FreePeriodScreenModel(app: app).letterURL)
+    }
+
+    /// After the reflection reached its limit it still said "continues": the
+    /// server's `limit_reached` gives the web's words for a complete reflection.
+    func testTheScreenSaysWhenTheReflectionIsComplete() async throws {
+        let user = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.notStarted))
+        app.useForTesting(api: app.api, user: user)
+        StubURLProtocol.install { _ in .json(200, Self.freePeriodAnswer(limitReached: false)) }
+        let screen = FreePeriodScreenModel(app: app)
+        XCTAssertEqual(screen.title, "Your first reflection continues at the link in your letter.")
+        await screen.load()
+        XCTAssertEqual(calls, ["GET /api/free-period"])
+        XCTAssertFalse(screen.reflectionComplete)
+        XCTAssertEqual(screen.title, "Your first reflection continues at the link in your letter.")
+        XCTAssertEqual(screen.letterURL, app.environment.frontendURL(path: "/invitation/PDMiVFbeSD_nfX7W1DdL8LZRtmlm9-75"),
+                       "the server's answer gives the letter when the user did not")
+
+        StubURLProtocol.install { _ in .json(200, Self.freePeriodAnswer(limitReached: true)) }
+        await screen.load()
+        XCTAssertTrue(screen.reflectionComplete)
+        XCTAssertEqual(screen.title, "Your first reflection is complete for now.")
+        XCTAssertEqual(screen.body, "The rest of it, and of Loore, opens when you start your free period: 14 days of "
+                       + "everything, with no card.")
+        XCTAssertEqual(screen.note, "\"Not now\" keeps you here. Loore asks again the next time you open the app.")
+        for text in [screen.title, screen.body, screen.note] {
+            XCTAssertFalse(text.contains("continues"), text)
+        }
+
+        // A failed read keeps what was shown.
+        StubURLProtocol.install { _ in .json(500, #"{"error": "boom"}"#) }
+        await screen.load()
+        XCTAssertTrue(screen.reflectionComplete)
+    }
+
     // MARK: The end (the Beta walk of 2026-12-12: the app never said it)
 
     static let endingSoon = #"""

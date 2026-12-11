@@ -17,20 +17,30 @@ struct FreePeriodState: Decodable, Equatable, Sendable {
     /// the notice that the free days end (`FreePeriodNotice`, web's own).
     var endingSoon: Bool
 
+    /// Before the start: the person's own letter (`/invitation/<code>`, the
+    /// server's `paths.letter`, sent only for the account's own live
+    /// invitation); nil otherwise.
+    var letterPath: String?
+
     enum CodingKeys: String, CodingKey {
-        case state, days
+        case state, days, paths
         case startedAt = "started_at"
         case endsAt = "ends_at"
         case endingSoon = "ending_soon"
     }
 
+    private struct Paths: Decodable, Sendable {
+        var letter: String?
+    }
+
     init(state: String, days: Int = 14, startedAt: Date? = nil, endsAt: Date? = nil,
-         endingSoon: Bool = false) {
+         endingSoon: Bool = false, letterPath: String? = nil) {
         self.state = state
         self.days = days
         self.startedAt = startedAt
         self.endsAt = endsAt
         self.endingSoon = endingSoon
+        self.letterPath = letterPath
     }
 
     init(from decoder: Decoder) throws {
@@ -40,11 +50,58 @@ struct FreePeriodState: Decodable, Equatable, Sendable {
         startedAt = c.tolerant(.startedAt)
         endsAt = c.tolerant(.endsAt)
         endingSoon = c.tolerant(.endingSoon, default: false)
+        letterPath = (c.tolerant(.paths) as Paths?)?.letter
     }
 
     /// Offered and not started: until the person starts it, the server opens
     /// only their letter and their first reflection, which live on the web.
     var notStarted: Bool { state == "not_started" }
+}
+
+/// `GET /api/free-period` → `{free_period, reflection}`: of the first
+/// reflection, the letter's path and whether its limit before the start is
+/// reached (`reflection.usage.limit_reached`, what the web's reply form reads).
+/// Ids, states and counts; nothing anyone wrote.
+struct FreePeriodInfo: Decodable, Sendable {
+    var freePeriod: FreePeriodState?
+    var letterPath: String?
+    var reflectionComplete: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case freePeriod = "free_period"
+        case reflection
+    }
+
+    private struct Reflection: Decodable, Sendable {
+        var letterPath: String?
+        var usage: Usage?
+        enum CodingKeys: String, CodingKey {
+            case letterPath = "letter_path"
+            case usage
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            letterPath = c.tolerant(.letterPath)
+            usage = c.tolerant(.usage)
+        }
+    }
+
+    private struct Usage: Decodable, Sendable {
+        var limitReached: Bool
+        enum CodingKeys: String, CodingKey { case limitReached = "limit_reached" }
+        init(from decoder: Decoder) throws {
+            limitReached = (try? decoder.container(keyedBy: CodingKeys.self))?
+                .tolerant(.limitReached, default: false) ?? false
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        freePeriod = c.tolerant(.freePeriod)
+        let reflection: Reflection? = c.tolerant(.reflection)
+        letterPath = reflection?.letterPath
+        reflectionComplete = reflection?.usage?.limitReached ?? false
+    }
 }
 
 /// `POST /api/free-period/start` → `{free_period, started}`.
@@ -87,6 +144,18 @@ enum FreePeriodText {
     static func screenBody(days: Int) -> String {
         "The rest of Loore opens when you start your free period: \(days) days of everything, with no card."
     }
+
+    /// The screen's way to the letter (on the web; the app opens it in Safari).
+    static let openLetterLabel = "Open your letter"
+
+    /// Once the server says the first reflection reached its limit: the web's
+    /// words for it (`LIMIT_LINE`), the second sentence with the screen's days.
+    static let screenMessageComplete = "Your first reflection is complete for now."
+    static func screenBodyComplete(days: Int) -> String {
+        "The rest of it, and of Loore, opens when you start your free period: \(days) days of everything, "
+            + "with no card."
+    }
+    static let notNowNoteComplete = "\"Not now\" keeps you here. Loore asks again the next time you open the app."
 
     static let startFailed = "Couldn't start your free period. Please try again."
 
@@ -155,6 +224,7 @@ enum FreePeriodText {
     static func all(days: Int) -> [String] {
         [title(days: days), introLead + introStrong(days: days), afterwards, startLabel(days: days),
          notNowLabel, today, notNowNote, screenMessage, screenBody(days: days), startFailed,
-         endText(days: days)]
+         endText(days: days), openLetterLabel, screenMessageComplete, screenBodyComplete(days: days),
+         notNowNoteComplete]
     }
 }
