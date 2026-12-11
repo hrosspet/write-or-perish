@@ -93,6 +93,8 @@ export const OWN_TWEETS_SOURCE = "community_archive";
 const OWN_TWEETS_LOST_MESSAGE =
   "Lost track of the fetch. Please try again.";
 const OWN_TWEETS_FETCH_FAILED = "Could not fetch your tweets. Please try again.";
+// HEURISTIC: the iPhone's stall limit for background imports (10 minutes).
+const OWN_TWEETS_STALL_MS = 10 * 60 * 1000;
 
 // "Found N tweets of @handle in the Community Archive …": how many of them
 // are not entries yet, for the replies choice the dialog shows.
@@ -627,10 +629,22 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
       fetching: false, read: 0, message: message || OWN_TWEETS_FETCH_FAILED,
     });
     let failedPolls = 0;
+    // A fetch whose status shows no change for OWN_TWEETS_STALL_MS stops
+    // being followed (the iPhone's limit for every background import), so
+    // the file imports it holds back come free again.
+    let lastSeen = null;
+    let lastChange = Date.now();
     const poll = (taskId) => {
       api.get(`/import/status/${taskId}`)
         .then(({ data }) => {
           failedPolls = 0;
+          const seen = `${data.status}|${data.done}`;
+          if (seen !== lastSeen) {
+            lastSeen = seen;
+            lastChange = Date.now();
+          } else if (Date.now() - lastChange >= OWN_TWEETS_STALL_MS) {
+            return fail(OWN_TWEETS_LOST_MESSAGE);
+          }
           if (data.status === "completed") {
             setOwnTweets({ fetching: false, read: 0, message: null });
             setTwitterImportData({ ...(data.result || {}), source: OWN_TWEETS_SOURCE });

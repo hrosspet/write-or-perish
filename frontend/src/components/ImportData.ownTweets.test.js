@@ -185,6 +185,19 @@ test('a fetch that fails says why in the card, and nothing opens', async () => {
   expect(within(card()).getByRole('button', { name: 'Fetch my tweets' })).toBeEnabled();
 });
 
+test('a fetch that never moves stops being followed after 10 minutes', async () => {
+  mockPost.mockResolvedValueOnce({ data: { task_id: 't-1' } });
+  mockGet.mockResolvedValue({ data: { status: 'queued', done: 0, total: null } });
+  renderImport();
+  fireEvent.click(within(card()).getByRole('button', { name: 'Fetch my tweets' }));
+  for (let i = 0; i < 405; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await act(async () => { jest.advanceTimersByTime(1500); });
+  }
+  expect(within(card()).getByRole('alert')).toHaveTextContent('Lost track of the fetch. Please try again.');
+  expect(screen.getByLabelText('Import Tweets')).toBeEnabled();
+});
+
 test('a refused fetch shows the server\'s sentence', async () => {
   mockPost.mockRejectedValueOnce({ response: { status: 429, data: {
     error: 'You fetched from the Community Archive many times today. Please try again tomorrow.',
