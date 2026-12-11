@@ -93,6 +93,9 @@ function sentence(text) {
   return /[.!?]$/.test(t) ? t : `${t}.`;
 }
 
+/** The toast for a refusal that arrives after the field was closed. */
+export const linkNotSavedMessage = (reason) => `Could not save the link. ${reason}`;
+
 /**
  * "Paste a link" in the References page's Save a reference dialog
  * (SaveReferenceModal; at the top of the page until 2026-12-11): the
@@ -112,6 +115,12 @@ function SaveLinkField({ initialUrl = '', onSaved, onAlreadySaved, autoFocus = f
   const [xConnected, setXConnected] = useState(false);
   const inputRef = useRef(null);
   const { addToast } = useToast();
+  // False once the field is gone (its dialog closed while a save ran).
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => { shown.current = false; };
+  }, []);
 
   useEffect(() => {
     if (initialUrl) setUrl(initialUrl);
@@ -151,7 +160,11 @@ function SaveLinkField({ initialUrl = '', onSaved, onAlreadySaved, autoFocus = f
       })
       .catch((err) => {
         const data = err.response && err.response.data;
-        setRefusal(sentence((data && data.error) || UNREACHABLE_MESSAGE));
+        const reason = sentence((data && data.error) || UNREACHABLE_MESSAGE);
+        // Under the field, or, when the field was closed meanwhile, as a
+        // toast: a refusal must not pass for a save that worked.
+        if (shown.current) setRefusal(reason);
+        else addToast(linkNotSavedMessage(reason), 6000);
       })
       .finally(() => setSaving(false));
   }, [canSave, url, addToast, onSaved, onAlreadySaved]);

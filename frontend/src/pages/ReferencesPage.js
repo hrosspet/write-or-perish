@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import api from '../api';
 import Bubble from '../components/Bubble';
@@ -40,6 +40,12 @@ export function addRequest(location) {
   if ((location.hash || '').slice(1) === PDF_ANCHOR) return { link: '', focus: 'pdf' };
   return null;
 }
+
+// Each opening of the dialog has its own number, so a save that answers
+// after its dialog was closed (or closed and opened again) closes and
+// moves nothing.
+let openings = 0;
+const opening = (request) => request && { ...request, id: ++openings };
 
 const introStyle = {
   color: 'var(--text-muted)',
@@ -99,21 +105,31 @@ function ReferencesPage({ onSearchClick }) {
   // share target) opens it with the field filled, and the person presses
   // Save; #pdf opens it on the PDF part. The parameters and the anchor
   // then leave the address, so a reload does not open it again.
-  const [adding, setAdding] = useState(() => addRequest(location));
+  const [adding, setAdding] = useState(() => opening(addRequest(location)));
+  const openId = useRef(null);
+  openId.current = adding ? adding.id : null;
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const shared = SHARE_PARAMS.some((name) => params.has(name));
     const pdf = (location.hash || '').slice(1) === PDF_ANCHOR;
     if (!shared && !pdf) return;
     const request = addRequest(location);
-    if (request) setAdding(request);
+    if (request) setAdding(opening(request));
     SHARE_PARAMS.forEach((name) => params.delete(name));
     const rest = params.toString();
     const hash = pdf ? '' : location.hash;
     navigate(`${location.pathname}${rest ? `?${rest}` : ''}${hash}`, { replace: true });
   }, [location, navigate]);
-  const openAdding = useCallback(() => setAdding({ link: '', focus: 'link' }), []);
+  const openAdding = useCallback(() => setAdding(opening({ link: '', focus: 'link' })), []);
   const closeAdding = useCallback(() => setAdding(null), []);
+  // A save's answer closes its own dialog only: true when that dialog is
+  // the one open.
+  const closeIfOpen = useCallback((id) => {
+    if (openId.current !== id) return false;
+    openId.current = null;
+    setAdding(null);
+    return true;
+  }, []);
 
   const handleSaved = useCallback((item) => {
     if (!item) return;
@@ -238,19 +254,28 @@ function ReferencesPage({ onSearchClick }) {
   );
   const pageStyle = { padding: '3rem 2rem 4rem', maxWidth: '720px', margin: '0 auto' };
 
-  // A save that answers closes the dialog: a new link's card is then on
+  // A save that answers closes its dialog: a new link's card is then on
   // top of the list, a new PDF's comes with the newest page, and one saved
   // before is scrolled to or opened (handleAlreadySaved), with the toast
-  // saying so. A refusal stays in the dialog.
+  // saying so. A refusal stays in the dialog. An answer that arrives after
+  // its dialog was closed still puts a new card on the list and the toast
+  // on screen, but closes no dialog opened since and opens no page; a
+  // late refusal is a toast (SaveLinkField, PdfReferenceUpload).
+  const dialogId = adding && adding.id;
   const dialog = adding && (
     <SaveReferenceModal
       initialUrl={adding.link}
       focus={adding.focus}
       onClose={closeAdding}
-      onLinkSaved={(item) => { setAdding(null); handleSaved(item); }}
-      onLinkAlreadySaved={(item, data) => { setAdding(null); handleAlreadySaved(item, data); }}
-      onPdfSaved={() => { setAdding(null); refreshNewest(); }}
-      onPdfAlreadySaved={(id) => { setAdding(null); handleAlreadySaved(null, { id }); }}
+      onLinkSaved={(item) => { closeIfOpen(dialogId); handleSaved(item); }}
+      onLinkAlreadySaved={(item, data) => {
+        if (closeIfOpen(dialogId)) handleAlreadySaved(item, data);
+        else if (item) setItems((prev) => prev.map((i) => (i.id === item.id ? item : i)));
+      }}
+      onPdfSaved={() => { closeIfOpen(dialogId); refreshNewest(); }}
+      onPdfAlreadySaved={(id) => {
+        if (closeIfOpen(dialogId)) handleAlreadySaved(null, { id });
+      }}
     />
   );
 

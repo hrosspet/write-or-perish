@@ -16,6 +16,13 @@ export const TRUNCATED_SAVED_MESSAGE =
   'Saved. The PDF was longer than a reference holds, so only its beginning was saved.';
 const SAVE_FAILED_MESSAGE = 'Could not save the PDF. Please try again.';
 
+/** The toast for a refusal that arrives after the part was closed. */
+export function pdfNotSavedMessage(reason) {
+  if (reason === SAVE_FAILED_MESSAGE) return reason;
+  const t = (reason || '').trim();
+  return `Could not save the PDF. ${/[.!?]$/.test(t) ? t : `${t}.`}`;
+}
+
 const lineStyle = {
   fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.8rem',
   color: 'var(--text-secondary)', margin: '10px 0 0 0', lineHeight: 1.6,
@@ -65,6 +72,12 @@ function PdfReferenceUpload({ onSaved, onAlreadySaved, autoFocus = false }) {
   const inputRef = useRef(null);
   const chooseRef = useRef(null);
   const saveRef = useRef(null);
+  // False once the part is gone (its dialog closed while a save ran).
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => { shown.current = false; };
+  }, []);
 
   useEffect(() => {
     if (autoFocus && chooseRef.current) chooseRef.current.focus();
@@ -144,8 +157,12 @@ function PdfReferenceUpload({ onSaved, onAlreadySaved, autoFocus = false }) {
         if (onAlreadySaved) onAlreadySaved(data.reference_id);
       }
     } catch (err) {
-      setError((err.response && err.response.data && err.response.data.error)
-        || SAVE_FAILED_MESSAGE);
+      const reason = (err.response && err.response.data && err.response.data.error)
+        || SAVE_FAILED_MESSAGE;
+      // Here, or, when the part was closed meanwhile, as a toast: a
+      // refusal must not pass for a save that worked.
+      if (shown.current) setError(reason);
+      else addToast(pdfNotSavedMessage(reason), 6000);
     }
     setStage(null);
   };

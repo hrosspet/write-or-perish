@@ -441,6 +441,64 @@ describe('Save a reference from the plus', () => {
     await waitFor(() => expect(seenLocation.search).toBe(''));
   });
 
+  // The review of PR 885: the dialog can be closed while a save runs.
+  describe('an answer that arrives after the dialog was closed', () => {
+    let answer;
+    const hold = () => {
+      api.post.mockImplementation(() => new Promise((resolve, reject) => {
+        answer = { resolve, reject };
+      }));
+    };
+
+    test('a refusal is a toast', async () => {
+      show();
+      await screen.findByText('An older page');
+      hold();
+      fireEvent.click(plus());
+      saveLink();
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(dialog()).toBeNull();
+      await act(async () => {
+        answer.reject({ response: { status: 429, data: { error: 'You saved 60 links this hour' } } });
+      });
+      expect(mockToast).toHaveBeenCalledWith(
+        'Could not save the link. You saved 60 links this hour.', 6000);
+    });
+
+    test('a saved link puts its card on top and leaves a dialog opened since as it is', async () => {
+      show();
+      await screen.findByText('An older page');
+      hold();
+      fireEvent.click(plus());
+      saveLink();
+      fireEvent.keyDown(window, { key: 'Escape' });
+      fireEvent.click(plus());
+      fireEvent.change(field(), { target: { value: 'https://example.com/second' } });
+      await act(async () => {
+        answer.resolve({ data: { created: true, id: 9, text_missing: false, item: fresh } });
+      });
+      expect(dialog()).toBeInTheDocument();
+      expect(field()).toHaveValue('https://example.com/second');
+      expect(screen.getAllByTestId('card')[0]).toHaveTextContent('The new essay');
+      expect(mockToast).toHaveBeenCalledWith('Saved', 3000);
+    });
+
+    test('"already saved" for a link not in the list shows its toast and opens no page', async () => {
+      show();
+      await screen.findByText('An older page');
+      hold();
+      fireEvent.click(plus());
+      saveLink();
+      fireEvent.keyDown(window, { key: 'Escape' });
+      await act(async () => {
+        answer.resolve({ data: { created: false, id: 77, item: { ...old, id: 77 } } });
+      });
+      expect(mockToast).toHaveBeenCalledWith('Already in your references', 3000);
+      expect(screen.queryByText('Reference page')).toBeNull();
+      expect(screen.getByText('An older page')).toBeInTheDocument();
+    });
+  });
+
   describe('a PDF someone else wrote, in the same dialog', () => {
     const pdfEntry = {
       name: 'Paper.pdf', filename_without_ext: 'Paper', content: 'Text.',
@@ -507,6 +565,50 @@ describe('Save a reference from the plus', () => {
       expect(dialog()).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Choose a PDF' })).toBeInTheDocument();
       expect(api.post).toHaveBeenCalledTimes(1);
+    });
+
+    // Closed while "Save as a reference" runs (the review of PR 885).
+    function holdConfirm() {
+      let confirm;
+      api.post.mockImplementation((url) => (url === '/import/analyze'
+        ? Promise.resolve({ data: { files: [pdfEntry], total_files: 1, errors: [] } })
+        : new Promise((resolve, reject) => { confirm = { resolve, reject }; })));
+      return () => confirm;
+    }
+
+    test('closed while saving: a refusal is a toast', async () => {
+      const confirm = holdConfirm();
+      show();
+      await screen.findByText('An older page');
+      fireEvent.click(plus());
+      choose();
+      fireEvent.click(await screen.findByRole('button', { name: 'Save as a reference' }));
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(dialog()).toBeNull();
+      await act(async () => {
+        confirm().reject({ response: { status: 400, data: { error: 'This PDF is too large' } } });
+      });
+      expect(mockToast).toHaveBeenCalledWith('Could not save the PDF. This PDF is too large.', 6000);
+    });
+
+    test('closed while saving, then opened again: the saved PDF comes into the list, the new dialog stays', async () => {
+      const confirm = holdConfirm();
+      show();
+      await screen.findByText('An older page');
+      fireEvent.click(plus());
+      choose();
+      fireEvent.click(await screen.findByRole('button', { name: 'Save as a reference' }));
+      fireEvent.keyDown(window, { key: 'Escape' });
+      fireEvent.click(plus());
+      fireEvent.change(field(), { target: { value: 'https://example.com/second' } });
+      listOf([paper, old]);
+      await act(async () => {
+        confirm().resolve({ data: { saved_as: 'reference', reference_id: 12, created: 1, truncated: false } });
+      });
+      await waitFor(() => expect(screen.getAllByTestId('card')).toHaveLength(2));
+      expect(screen.getAllByTestId('card')[0]).toHaveTextContent('A Study of Things');
+      expect(dialog()).toBeInTheDocument();
+      expect(field()).toHaveValue('https://example.com/second');
     });
 
     // The anchor of the PDF card until 2026-12-11; the Import page links
