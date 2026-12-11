@@ -129,14 +129,27 @@ struct TextModeView: View {
     }
 }
 
-/// "Write New Entry" (craft, More menu; web `NodeFormModal` with `allowAgenticPrompt`).
+/// "Write New Entry" (web `NodeFormModal` with `allowAgenticPrompt`): the Log's
+/// "+" for everyone, and Welcome's first-entry prompt. It was a craft item of
+/// More until 2026-12-11 (Peter: "the same looking plus icon, which would do
+/// what the Write new entry in the kebab menu does now").
+/// With `craftMode` the form is the one More opened; without it (Peter: "a
+/// simplified view without the privacy, ai usage, agentic reply, and
+/// auto-generate … The choices should be prefilled as they are prefilled now")
+/// those four controls are hidden and the entry is sent with the values they
+/// would show: the same `NodeFormModel` fills them in either way.
 struct WriteNewEntrySheet: View {
+    var craftMode = true
     @Environment(AppState.self) private var app
     @Environment(\.dismiss) private var dismiss
 
+    /// The form's settings: only `hidePowerFeatures` differs between the two.
+    static func config(craftMode: Bool) -> NodeFormConfig {
+        NodeFormConfig(parentId: nil, hidePowerFeatures: !craftMode, allowAgenticPrompt: true)
+    }
+
     var body: some View {
-        NodeFormSheet(title: "Write New Entry",
-                      config: NodeFormConfig(parentId: nil, allowAgenticPrompt: true)) { result in
+        NodeFormSheet(title: "Write New Entry", config: Self.config(craftMode: craftMode)) { result in
             dismiss()
             guard let id = result.id else { return }
             app.signals.post(.nodeCreated(id))

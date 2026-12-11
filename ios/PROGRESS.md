@@ -185,7 +185,7 @@ ios/scripts/                    check_terms_text.py, local_backend.sh
 - A container with `.accessibilityIdentifier` needs `.accessibilityElement(children: .contain)` first, or
   SwiftUI copies the identifier onto every child and UI tests cannot find the buttons inside.
 - Test identifiers: `thread.focal`, `thread.focalKebab`, `thread.llmResponse`, `nodeForm.text.<new|inline|edit>`,
-  `nodeForm.send.<…>`, `search.field`, `more.writeNew`, `home.reflect` / `home.glean` (the cards), `home.reflect.mode` (a card's switch), `voice.glean`,
+  `nodeForm.send.<…>`, `search.field`, `log.writeNew` / `references.add` (the "+"), `home.reflect` / `home.glean` (the cards), `home.reflect.mode` (a card's switch), `voice.glean`,
   `thread.glean`, `tab.reflect` (the Home tab), `more.*`.
 - Per-device preferences use the web's localStorage names (`DefaultsKey`).
 - No content in logs (ids, statuses, byte counts only).
@@ -392,8 +392,9 @@ reached by routes that never push (admin, waitlist, web pages).
   sanitiser and validation, description required, unsaved-changes guard, `viewed` ping, Intentions view, history).
 - **Version history**: list → detail sheet; line diff with word refinement, folded unchanged runs, Changes/Full
   text (heavy rewrites open in Full), "Initial version", revert; prompts' file default as v0.
-- **Save a link** (A.162, 2026-12-09): a "Paste a link" field with the system Paste control and Save at the top of
-  References (also when empty), the web's toasts and refusal line, the X bookmarks note when X is connected; a
+- **Save a link** (A.162, 2026-12-09): a "Paste a link" field with the system Paste control and Save, the web's
+  toasts and refusal line, the X bookmarks note when X is connected; at the top of References (also when empty)
+  until 2026-12-11, since then in the sheet of References' "+" (see "The "+" on the Log and References"); a
   reference saved without text says "Loore could not read this page." with "Paste the text" (opens the Edit sheet).
 - **References**: list (cards with reference footer and tags, page paging, Open source, Delete), detail (title
   with speaker, tweet embed via widgets.js, YouTube nocookie embed, stored text toggle, footer and tags,
@@ -559,7 +560,8 @@ doc §6. **parity** = same behaviour (a web view where §6 says so); **deviation
 | Terms modal | `TermsView` over everything | parity | text checked by `check_terms_text.py` |
 | Updates modal | `UpdatesSheet` | deviation | bottom sheet; poll "Draft with AI" not exercised (billed) |
 | Search modal | `SearchView` sheet | deviation | from the Log and References magnifiers (⌘K there); no app-wide ⌘K |
-| NodeFormModal (Write New Entry, Edit, Reply, Edit Reference) | sheets | deviation | swipe down closes; the draft keeps the text |
+| NodeFormModal (Write New Entry, Edit, Reply, Edit Reference) | sheets | deviation | swipe down closes; the draft keeps the text; Write New Entry from the Log's "+" (2026-12-11) |
+| References "+" modal (2026-12-11) | `SaveReferenceSheet` | deviation | the link only: no "A PDF by someone else" on the iPhone |
 | Craft mode dialog | `CraftModeDialog` | deviation | copy says "in More" |
 | New token dialog | `NewTokenDialog` | deviation | "Tap" for "Click" |
 | Delete, Rename, Regenerate audio, Apply to replies, Public reply, Split content, Unsaved changes, Not public yet (2026-11-12) dialogs | `.looreDialog` cards | parity | one presenter per dialog chain |
@@ -586,12 +588,14 @@ doc §6. **parity** = same behaviour (a web view where §6 says so); **deviation
 | ⋮ | More tab | deviation | design §5 |
 | References, Import data, Admin, Account, My public page | More rows | parity | References first, as on the web since 2026-12-09 |
 | Light mode, Craft mode (+ dialog, toast, glow) | More rows | parity | |
-| Write new entry, Export data, Prompts (craft) | More rows | parity | export via the share sheet |
+| Write new entry | the Log's "+" (everyone; craft form or simplified) | parity | left the ⋮ menu on both (Peter, 2026-12-11) |
+| Export data, Prompts (craft) | More rows | parity | export via the share sheet |
 | About: Why Loore, Vision, How To | More rows | parity | |
 | Logout | More row | deviation | asks for confirmation |
 
 Totals (a range of routes counts as one row): routes 15 parity · 11 deviation · 1 gap; global UI 12 parity ·
-7 deviation; NavBar/⋮ 6 parity · 3 deviation. Overall **33 parity, 21 deviation, 1 gap** (55 rows).
+8 deviation; NavBar/⋮ 7 parity · 3 deviation. Overall **34 parity, 22 deviation, 1 gap** (57 rows; the
+References "+" modal and the split of the craft row added 2026-12-11).
 
 ---
 
@@ -1511,3 +1515,92 @@ of PR #881; the Android app needs the same widening). No server change.
 - A web sign-in is taken only with the remember cookie every sign-in sets; the sheet reads its store for up to
   three seconds until that cookie is there. A sign-in that ends without one says "Sign in with X did not
   finish. Please try again."
+
+## The "+" on the Log and References (Peter, 2026-12-11)
+
+Peter, about the web References page: "I can see the input link for adding new references. I don't like the
+visual. There should be a plus instead, which would pop up a modal with the input field and save button that is now
+at the top of the page. When Log is opened instead of references, there should be the same looking plus icon, which
+would do what the Write new entry in the kebab menu does now. It should also not be in the kebab menu anymore." Who
+sees the Log's "+": "everyone, but what opens should depend on whether craft mode is on, or not. If yes, it's the
+same as now. If not, a simplified view without the privacy, ai usage, agentic reply, and auto-generate should be
+shown. The choices should be prefilled as they are prefilled now." Platforms: "all three - web, iphone, android".
+No server change.
+
+- **Where the "+" is.** In the page title's row, right of the search icon (search, then "+"), on both screens, as on
+  the web and Android: the Log hides the navigation bar and both pages already keep their search there.
+  `PageHeaderIconButton` (Buttons.swift) draws both icons: a light SF Symbol (`magnifyingglass` muted, `plus` in
+  `LooreColor.accent`, as the web draws it) that grows with Dynamic Type (the search icon was a fixed 18 pt), in a tap
+  area of at least 44 pt.
+- **References.** The "Paste a link" field left the page. The "+" (VoiceOver "Save a reference") opens the "Save a
+  reference" sheet (`SaveReferenceSheet`, SaveLink.swift; medium and large detents): the same field, Paste and Save,
+  the refusal under the field, the X bookmarks note. The field does not take the keyboard by itself: a focused field
+  pulls a medium sheet up to full height, and Paste needs no keyboard. A save (new,
+  already saved, text filled in, still without text) closes the sheet; its toast shows on References after the sheet
+  has gone (toasts are drawn under a sheet), so "Already in your references" is seen. A new card goes on top and is
+  scrolled into view only when something above pushed it out of sight (the open sources section); a card saved
+  before is centred, or its page opens when the loaded pages do not hold it, as before. A refusal keeps the sheet
+  open with the link and its sentence. A sheet swiped away (or closed with ×) before Loore answered shows the
+  answer's toast and list step when it comes. A link typed and not saved is still there when the sheet opens again. The
+  sheet keeps its ways of adding one under the other: the web's modal also offers "A PDF by someone else" under the
+  link; the iPhone has no PDF upload (ReferenceSources.swift), so the link is the only one for now.
+- At accessibility text sizes the sheet puts Paste and Save under the field (`AdaptiveStack`); side by side they
+  squeezed the field to a few letters (seen at accessibility size 3; the field on the page did the same before).
+- **An empty References screen** says, under the intro: "Nothing saved yet. Tap + at the top to save a link, or add
+  from other sources below." ("Add from other sources" opens by itself when the list is empty, as before.)
+- **No link arrives pre-filled on the iPhone**: the share sheet (A.171) saves without opening the app and no route
+  carries a link. The web's share target (Android's installed web app, A.162) fills its field.
+- **Log.** The same "+" (VoiceOver "Write new entry"), for everyone, opens Write New Entry (`WriteNewEntrySheet`).
+  Craft mode on: the form More opened. Off: the same form with `hidePowerFeatures`, which hides Privacy, AI usage,
+  Agentic Reply and Auto-generate; the entry goes out with the values they would show, set by the same
+  `NodeFormModel.init`: the last privacy and AI usage of a new entry on this device, else the account's defaults;
+  Agentic Reply and Auto-generate as last set, else on. So a public or circles entry still gets no automatic reply,
+  and an account whose Default AI usage is None saves a plain entry with no reply. The paperclip (upload audio or
+  video) stays in both: Peter named four controls.
+- **Hidden controls only read** (the web review's three findings, 2026-12-11). (1) The simplified form stores no
+  choice when it opens or sends (the stored values change only through the selectors and toggles), so a later
+  change of Account's defaults reaches the next entry. (2) With AI usage None, Record and Upload are off; their
+  VoiceOver hint (`audioDisabledReason`) in a form with hidden selectors now names Account's Default AI usage when
+  the form took it from there, else craft mode (a None remembered from the craft form, a reply's thread); it named
+  the hidden selector before, in Text mode and replies too. (3) A stored privacy a new entry cannot be sent with
+  falls back to the account's default (Private when that cannot be sent either), in every new-entry form; so does an
+  unknown stored AI usage. That includes "circles": `/textmode/start` (an agentic entry, Text mode) takes only
+  private, anonymous and public (backend textmode.py); `/nodes/` and `save-as-node` take circles. The first version
+  of this PR said every route took it (its test's stub took any body); the second review found it.
+- **"This entry will be public."** (Peter, 2026-12-11, "yes pls" to one line "This entry will be public" when it is
+  not Private): a new top-level entry in a form with hidden selectors that will be sent public says so in one
+  secondary line just above Send (`NodeFormModel.hiddenPrivacyNotice`, `nodeForm.privacyNotice`): the Log's
+  simplified Write New Entry and Text mode without craft mode, which is the same form for a new entry. No line when
+  Private, none in the craft form (its selector shows the level), none for replies; nothing about AI usage. Only
+  Private and Public can be sent from these forms (`newEntryPrivacy`), so there is no other sentence.
+- **Circles is shown and not selectable** in the privacy selector (`PrivacySelectorView.unselectablePrivacy`,
+  `SelectField(unselectable:)`), as on the web (PR 885) and Account: a remembered Circles otherwise left the
+  simplified form, which has no selector, refused by `/textmode/start` with no way out there. An entry already at
+  Circles still shows it as its level.
+- **A refusal after the sheet was closed** (swiped away or × while Loore was answering) shows as a toast on
+  References: "Could not save the link. " and the server's sentence, 6 s (web `linkNotSavedMessage`).
+- **The References header at the largest text sizes**: when the title row is wider than the page (accessibility
+  sizes 4–5 on a 375 pt phone), search and "+" go under the title, at the right (`ViewThatFits`); the row pushed the
+  whole page past its left margin before. At ordinary sizes nothing changes.
+- **More.** "Write new entry" left the craft items (Export data and Prompts stay). Welcome's first-entry prompt still
+  opens the craft form, as before (`WriteNewEntrySheet`'s default).
+- `SheetTitleBar` (ThreadSheets.swift): `NodeFormSheet`'s serif title and ×, shared with the new sheet.
+- Test identifiers: `log.writeNew`, `references.add`, `references.empty`; `more.writeNew` is gone
+  (`M2ScreensUITests.testCraftModeForms` opens Write New Entry from the Log, craft on and off).
+- Tests: `PlusButtonTests.swift`. `SaveReferenceSheetTests` (the sheet opens with an unsaved link kept; a save
+  closes it, the outcome is handed over once, the new card goes on top; "already saved" closes it and is scrolled to
+  or opened; a refusal and "could not be reached" keep it open; a sheet swiped away before Loore answered still
+  shows what the save came to, once, a refusal included; nothing to save sends nothing; each outcome's list
+  step; the empty screen's words). `WriteNewEntryPlusTests` (the craft form is the one More opened; craft off hides
+  the four controls and changes nothing else; the Log follows the account's craft mode; the hidden values equal the
+  craft form's prefilled ones on a fresh device, with remembered choices and for Default AI usage None; opening the
+  simplified form stores nothing; both forms send the same requests for an agentic entry, an entry with a reply asked
+  after it, a remembered Public and Default AI usage None; account defaults Public/Chat, a send, then Private/None:
+  the next entry goes out private with None and nothing was stored; the AI-usage-None reason per form; a remembered
+  Circles or unknown value falls back to the account default, or Private, and is sent, against a stub that refuses
+  what each real route refuses; Circles is not selectable). `PlusButtonRenderingTests` draws the Log and References,
+  each sheet, the empty References screen and both pages at accessibility sizes 3 to 5, light and dark, at the
+  simulator's screen size, into `TEST_RUNNER_LOORE_SNAPSHOT_DIR`; it skips without it (the size-5 headers were
+  checked on an iPhone SE, 375 pt).
+- Seen in those renders (each sheet presented with SwiftUI's `.sheet` over its page; a sheet presented through UIKit
+  in a test window drew no system Paste control); not run against a backend and not on a phone.

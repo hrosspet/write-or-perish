@@ -375,6 +375,9 @@ xcodebuild -project Loore.xcodeproj -scheme Loore \
 python3 ios/scripts/check_terms_text.py                          # Terms text == TermsText.js
 ```
 
+With `TEST_RUNNER_LOORE_SNAPSHOT_DIR=<folder>` some tests draw their screens there (light and dark) for a
+look; `PlusButtonRenderingTests` (the Log's and References' "+") skips without it.
+
 CI (`.github/workflows/ios.yml`) runs both on pull requests that touch `ios/**`.
 
 ### UI tests (local backend)
