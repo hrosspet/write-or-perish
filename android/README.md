@@ -262,6 +262,10 @@ the emulator"). The list for the first device run (the iPhone's list in
 - A reference card in a reply (owner): ⊕/⊖, Mark as read, Twitter ↗ marks
   it read, the card opens the reference page; on a gleaning's pick the
   verdict pair opening into two and the bookmark.
+- Import Markdown, Word (.docx) or PDF: a PDF and a .docx with pictures
+  from Downloads and from Drive (the dialog's pages and chapters, Confirm,
+  the entries in the Log); a .doc (the sentence, nothing sent); the PDF
+  sentence's "References" (the dialog closes, Save a reference opens).
 - Import: pick an archive from the Files app and from Google Drive; a large
   one (over 100 MB) uploads without the app running out of memory; the
   per-batch privacy and AI usage choices. Analyze uploads the picked archive

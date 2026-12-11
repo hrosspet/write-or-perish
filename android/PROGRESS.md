@@ -1216,6 +1216,51 @@ Android app and the web).
   dark. Not tried: a real share from Chrome or the X app on a phone, and
   the sign-in screen between a share and the sheet (unit tested).
 
+## Import: Markdown, Word (.docx) or PDF (2026-12-11)
+
+Mirrors the web and the iPhone (#889); Peter's rule, the phone apps
+mirror the web. No server change.
+
+- **What it takes.** The fourth button is the web's "Import Markdown,
+  Word (.docx) or PDF"; its picker offers a zip, a .docx, a .doc and a
+  PDF (`ImportKind.pickerTypes`; the other importers keep zips). A .doc
+  is refused before anything is read or sent, in the server's own
+  sentence: "Old Word (.doc) files can't be imported. Open it in Word or
+  Google Docs, save it as .docx, and upload that."
+- **Upload.** One file as it is, under its own name and type, as
+  `zip_file` to `POST /api/import/analyze`: the copy in the cache (a copy
+  that fails says the web's "Loore couldn't read this file from your
+  phone. …"), a .docx without its `word/media/` pictures, which the
+  server never reads (`ImportFiles.docxWithoutMedia`; no pictures, or not
+  readable as a zip: the original, as the web's `stripDocxMedia`), the
+  200 MB check. A failed upload says the web's `describeAnalyzeError`
+  words for a PDF or a document, the server's sentence first.
+- **Confirm Import.** "Found N document(s) (N bytes)", the estimated
+  tokens, the files the server left out ("These files could not be
+  imported and are left out:", one line per message: "a.pdf, c.pdf:
+  …"), for a PDF its pages and chapters and the web's "Loore imports this
+  PDF as your own writing. If someone else wrote it, save it on
+  References instead." Its "References" closes the dialog, importing
+  nothing, and opens References with Save a reference (`/references#pdf`,
+  the sheet whose PDF part saves it as a reference). Import type, date
+  ordering, AI usage from the account's default, privacy always Private,
+  as before. The confirm sends `whose_writing: "mine"` for a PDF, also on
+  the deleted-content question's retry.
+- **Tests:** `ImportDocumentsTest` (core, 11: the button and the picker,
+  a .doc refused unread, a PDF uploaded alone and confirmed as theirs,
+  the 409 retry still "mine", a zip of Markdown without `whose_writing`,
+  a .docx without its picture, a .docx without pictures or not a zip, an
+  unreadable file, the upload errors, left-out files one line per
+  message, the PDF sentence, References importing nothing), against a
+  stub that refuses no `zip_file`, a .doc and a PDF without
+  `whose_writing`; `ImportScreensTest` (the PDF's confirm dialog).
+- **On the emulator (2026-12-11),** against the read-only stand-in (the
+  analyze answered with a canned PDF, nothing confirmed): the new button,
+  the system picker offering the .doc and the PDF in Downloads, the .doc
+  refused with the sentence and nothing sent, the PDF's dialog with its
+  pages, chapters and sentence (dark and light), and its "References"
+  closing the dialog and opening Save a reference.
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |
@@ -1337,10 +1382,9 @@ model kept for the sign-in session (`SessionModels.keep`, `rememberKept`,
   (`submitReadReply`, with its recorded case); a news gleaning's article
   cards ("What Loore read", "Discussion ↗"); Selection's "•\t" copy format
   and the link's long-press menu (Open Link / Copy Link); the waiting page's
-  "Get notified" email form; Word (.docx) and PDF files in the Markdown
-  importer (the web's button says "Import Markdown, Word (.docx) or PDF";
-  Android's picker offers zips); the web's header that names the Log and
-  References side by side (#855; on Android References is under More).
+  "Get notified" email form; the web's header that names the Log and
+  References side by side (#855; on Android References is under More, as
+  on the iPhone).
 - **Open questions from the dictation port:**
   - The root screen does not pass a recording in progress (Voice's or
     `dictationInProgress`) to `Gates.rootScreen`, so a gate (the waiting
