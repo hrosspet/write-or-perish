@@ -79,7 +79,7 @@ ios/project.yml                 XcodeGen spec (packages: swift-markdown 0.7.3, Z
 ios/Config/Signing.xcconfig     team id / bundle id (+ git-ignored Signing.local.xcconfig)
 ios/Loore/App/                  LooreApp, AppState, RootView (gating), MainTabView (tabs, RouteDestination),
                                 Router, AppRoute (web path → route), AppEnvironment, LaunchOptions
-ios/Loore/Core/Networking/      APIClient (+APIRequest, MultipartFormData), APIError, APIPaths, SSE, Poller
+ios/Loore/Core/Networking/      APIClient (+APIRequest, MultipartFormData), AppCookieJar, APIError, APIPaths, SSE, Poller
 ios/Loore/Core/Auth/            AuthService, CookieVault, KeychainStore, MagicLink, WebLoginView (X)
 ios/Loore/Core/Models/          LooreDate, JSONValue, OpenEnum (+enums), User, Nodes, Replies, Drafts,
                                 Updates, StreamEvents, DecodingHelpers, Workspace, References, ShareCommons,
@@ -129,7 +129,8 @@ ios/Loore/Features/Account/     AccountView, AccountModel (Debug environment swi
 ios/Loore/Features/Import/      ImportView (+ExternalImportSection, NewTokenDialog), ImportDataSection,
                                 ImportModel, ImportFiles (ZIPFoundation streaming, multipart files)
 ios/Loore/Features/{Share,Commons}/  ShareView, CommonsView (+CommonsModel)
-ios/Loore/Features/Web/         SafariView, AuthenticatedWebView, CookieWebFlowSheet (Connect X, X bookmarks)
+ios/Loore/Features/Web/         SafariView, AuthenticatedWebView, CookieWebFlowSheet (Connect X, X bookmarks),
+                                WebFlow (where each web view may go; the cookies it gets)
 ios/LooreTests/                 unit tests + Fixtures/ (captured from user 5, trimmed, email scrubbed)
 ios/LooreUITests/               flows against the local backend (not in CI)
 ios/scripts/                    check_terms_text.py, local_backend.sh
@@ -1431,3 +1432,44 @@ from its share target (A.162); the Chrome clipper is the desktop's. A new target
   end to end, the app's side: asking, keeping, renewing, ending, forgetting, a sign-out or another account while
   Loore answers) and `ShareSafariPageTests.swift` (Safari's page, its fallbacks, a page that lies about its address,
   `SafariPage.js` in JavaScriptCore on a page that replaced the built-ins first).
+
+## Web views on Loore's and X's addresses; no sign-in cookie after sign-out (2026-12-11, A.181)
+
+Found while porting the app to Android: the Android app's `WebFlow.kt` and `AuthService.kt` (branch
+`feat/android-m1`) have these rules, and the iPhone now has the same. No server change.
+
+- Every navigation of Sign in with X (`WebLoginView`), Connect X and the X bookmarks connect (`CookieWebFlowSheet`)
+  and the signed-in page (Admin, `WebPresentationView`) is decided by `WebFlow.decide`
+  (`Loore/Features/Web/WebFlow.swift`): load it, block it, finish the flow on it, or leave (open it in the browser).
+  An X flow ends on its first frontend page (`WebLoginRouting.isFrontendLanding`, now with the host compared
+  case-insensitively) and otherwise stays on the environment's backend and frontend hosts (`sessionHosts`) and X's
+  sign-in hosts, `SessionWebFlowHosts.xOAuth`: `api.twitter.com` (flask-dance's OAuth 1 page for Sign in with X and
+  Connect X, `make_twitter_blueprint`), `api.x.com` (the same page on X's domain), `twitter.com` (the bookmarks'
+  `X_AUTHORIZE_URL`) and `x.com` (where X signs the person in and continues). Exact hosts, https only; no wildcard is
+  needed. The signed-in page stays on `sessionHosts` and `SessionWebFlowHosts.all` (Stripe's checkout and billing
+  pages, twitter.com, x.com), as before. A frame inside the page is left alone; about:, data: and blob: load; any other
+  scheme (an app's own, mailto:, file:) is not loaded. Consequence, as on Android: X's own links to other sites
+  (help.x.com, a Google or Apple sign-in on X's page) open in the browser, outside the flow.
+- Those web views get the app's cookies as cookies of the backend's host only, without an expiry
+  (`WebFlow.webViewCookies`): a cookie the server set for a whole domain is narrowed to the host, so the session
+  cookie never goes to another host. Sign in with X starts with none of the app's cookies, as before.
+- The app's jar is `AppCookieJar` (`Loore/Core/Networking/AppCookieJar.swift`): an `HTTPCookieStorage` subclass
+  around the in-memory ephemeral jar, set as the session's `httpCookieStorage`. URLSession stores an answer's cookies
+  through its `storeCookies(_:for:)` (a test checks it against a server on 127.0.0.1 in the simulator). From a
+  sign-out (`clearLocalSession`) until the next sign-in begins, `AuthService.acceptsSignIn` is false: the jar refuses
+  `session` and `remember_token` for the backend on every way in, and `captureCookies` writes nothing to the Keychain.
+  So an answer to a request made before the sign-out cannot sign the next launch in.
+- A sign-in attempt (a pasted link, the invite choice, Sign in with X) begins with `beginSignIn`: a pasted link and
+  Sign in with X start from an empty jar; the attempt's cookies reach the Keychain only when it succeeds. A refused
+  link, a failed or cancelled invite choice remove the sign-in cookies they collected and go back to refusing them;
+  a failure undoes only its own attempt. The held sign-in of an invite choice stays in the jar for the choice and is
+  not written to the Keychain until the person continues. The share sheet's token flow runs while signed in and is
+  unchanged.
+- Tests: `WebFlowTests.swift` (`WebFlowTests`: the flows' start addresses, a flow through the backend and X to its
+  landing, the hosts that stay and 14 that leave, locally, frames and schemes, the signed-in page;
+  `WebLoginRoutingTests`; `WebViewCookiesTests`: the seeded cookies and that they are sent to the backend's host
+  only) and `SignInCookieTests.swift` (`SignInCookieTests`: a late answer after sign-out, then the next sign-in
+  stored; an empty jar at a sign-in; a refused link; the invite choice kept, cancelled, failed and continued; a stored
+  record left alone by a failed attempt; Sign in with X after a sign-out and without a sign-in cookie; sign-out;
+  `AppCookieJarTests`: each way into the jar, the client's session using it, and URLSession's own handling of a
+  real answer from `LoopbackHTTPServer` on 127.0.0.1). Not on a phone; reaches phones with the next TestFlight build.
