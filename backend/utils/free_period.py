@@ -1213,6 +1213,7 @@ PRIVATE_TEXT = ("Before your free period starts, entries in your first "
                 "reflection are private.")
 ENTRY_TOO_LONG_TEXT = ("Before your free period starts, an entry in your "
                        "first reflection can be up to 100,000 characters.")
+CONTENT_NOT_TEXT = "The entry's content must be text."
 ONE_RECORDING_TEXT = ("Finish the recording under way first: before the "
                       "free period starts, the first reflection takes one "
                       "recording at a time.")
@@ -1221,6 +1222,20 @@ ONE_RECORDING_TEXT = ("Finish the recording under way first: before the "
 def _body(req):
     data = req.get_json(silent=True)
     return data if isinstance(data, dict) else {}
+
+
+def _saved_text(user, session_id, body):
+    """The text a save of a recording as an entry would keep: the
+    client's ("content"), else the text stored on the session's row
+    (routes/drafts.save_as_node, ``data.get("content",
+    draft.get_content())``)."""
+    content = body.get("content")
+    if isinstance(content, str):
+        return content
+    from backend.models import Draft
+    draft = Draft.query.filter_by(session_id=session_id,
+                                  user_id=user.id).first()
+    return (draft.get_content() or "") if draft is not None else ""
 
 
 def _session_parent(user, session_id):
@@ -1423,13 +1438,17 @@ def _classify(user, method, path, req):
             return verdict(named in (None, "")
                            or _same_id(named, session_parent))
         if action == "save-as-node":
-            # A recording saved as an entry may carry text of the client's
-            # ("content", an edited transcript): the same size and length
-            # cap as any write. Without it, the recording's own transcript
-            # (bounded by the recorded time).
+            # A recording saved as an entry: its text is the client's
+            # ("content", an edited transcript) or the text stored on its
+            # row, which the form's autosave can write too (POST
+            # /api/drafts reaches a completed session's row). Either is
+            # measured: the same size limit and length cap as any write.
+            if "content" in body and not isinstance(body["content"], str):
+                return "content_not_text", None
             kind = _new_entry(True, body, "save")
             if kind[0] == "save":
-                kind = _sized(kind, body)
+                text = _saved_text(user, m.group(1), body)
+                kind = _sized(kind, {"content": text})
                 if kind[0] == "save":
                     return "save", session_parent
             return kind
@@ -1526,10 +1545,13 @@ def refuse_before_start(user, req):
     if kind == "too_long":
         return _jsonify({"error": ENTRY_TOO_LONG_TEXT,
                          "code": "first_reflection_entry_too_long"}), 400
+    if kind == "content_not_text":
+        return _jsonify({"error": CONTENT_NOT_TEXT,
+                         "code": "first_reflection_content_not_text"}), 400
     if kind == "save":
-        content = _body(req).get("content")
-        if isinstance(content, str) and not _conversation_room(
-                user, node_id, content):
+        m = _DRAFT_SESSION.match(path)
+        content = _saved_text(user, m.group(1) if m else "", _body(req))
+        if not _conversation_room(user, node_id, content):
             record = refl.record
             if getattr(record, "reflection_limit_at", True) is None:
                 record.reflection_limit_at = _now()

@@ -751,6 +751,44 @@ def test_every_path_that_adds_to_the_thread_keeps_to_the_cap(app_on):
                  json={})["error"] == "free_period_not_started"
 
 
+def test_a_recording_saved_without_text_is_measured_by_its_stored_text(
+        app_on):
+    """A finished recording's row can be written by the form's autosave
+    (POST /api/drafts reaches a completed session's row), so a save of
+    the recording as an entry without text of its own is measured by the
+    text stored on the row: the same size limit and length cap as any
+    write. A content that is present but not text is refused."""
+    from backend.models import Draft
+    user, qid = _opened(app_on)
+    draft = Draft(user_id=user.id, session_id="s" * 16, parent_id=qid,
+                  streaming_status="completed")
+    draft.set_content("The transcript.")
+    _db.session.add(draft)
+    _db.session.commit()
+    save = f"/api/drafts/streaming/{draft.session_id}/save-as-node"
+    assert _gate(app_on, user, "POST", save, json={}) is None
+    # The path exists: the autosave writes the completed session's row.
+    r = _client(app_on, user).post("/api/drafts/", json={
+        "parent_id": qid, "content": "word " * 600})
+    assert r.status_code in (200, 201), r.get_json()
+    _db.session.expire_all()
+    stored = _db.session.get(Draft, draft.id).get_content()
+    assert stored.startswith("word word")
+    app_on.config["FIRST_REFLECTION_CONVERSATION_TOKENS"] = 400
+    got = _gate(app_on, user, "POST", save, json={})
+    assert got["reason"] == "first_reflection_limit"
+    app_on.config["FIRST_REFLECTION_CONVERSATION_TOKENS"] = 60_000
+    assert _gate(app_on, user, "POST", save, json={}) is None
+    row = _db.session.get(Draft, draft.id)
+    row.set_content("a" * 100_001)
+    _db.session.commit()
+    assert _gate(app_on, user, "POST", save, json={})["code"] == \
+        "first_reflection_entry_too_long"
+    for odd in (None, 5, ["text"]):
+        got = _gate(app_on, user, "POST", save, json={"content": odd})
+        assert got["code"] == "first_reflection_content_not_text", odd
+
+
 def test_no_reply_once_the_conversation_is_over_the_cap(app_on):
     """The second check, where the reply is asked for (and again when its
     task runs): content that reached the thread by any path, over the
