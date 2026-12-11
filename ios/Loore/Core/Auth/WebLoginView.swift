@@ -90,25 +90,18 @@ struct WebLoginView: UIViewRepresentable {
                     onPageStart: onPageStart, onFinish: onFinish)
     }
 
-    /// One in-memory store for every attempt of this run of the app, emptied
-    /// before each attempt: nothing of X's login lingers on the device, and
-    /// nothing of one attempt reaches the next. A second store made in the
-    /// same run left X's own login page unable to finish (it came back to
-    /// its login page), so the store is made once.
-    static let store = WKWebsiteDataStore.nonPersistent()
-
-    /// Empties the sheets' store, at a sign-out.
-    static func emptyStore() async {
-        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+    func makeUIView(context: Context) -> WKWebView {
+        Self.makeWebView(loading: Self.startURL(for: environment), delegate: context.coordinator)
     }
 
-    func makeUIView(context: Context) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = Self.store
-        let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.navigationDelegate = context.coordinator
-        let start = URLRequest(url: Self.startURL(for: environment))
-        Self.store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {
+    /// The sheet's web view, on the web sheets' one store of the run
+    /// (`WebSheetStore`), which is emptied before `url` loads: an attempt
+    /// starts with nothing of an earlier one and none of the app's cookies.
+    static func makeWebView(loading url: URL, delegate: WKNavigationDelegate? = nil) -> WKWebView {
+        let webView = WKWebView(frame: .zero, configuration: WebSheetStore.configuration())
+        webView.navigationDelegate = delegate
+        let start = URLRequest(url: url)
+        WebSheetStore.prepare(cookies: []) {
             webView.load(start)
         }
         return webView

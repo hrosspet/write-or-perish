@@ -1491,8 +1491,23 @@ of PR #881; the Android app needs the same widening). No server change.
   sheet and no notice shows. The notice is for a step of the sign-in itself that left, and it goes when the
   sign-in goes on.
 - The sheet's web views share one in-memory store for the run of the app, emptied before each attempt
-  (`WebLoginView.store`). With a new store per attempt, X's own login did not finish on the second attempt of a
-  run: X showed its login page again and never came back to Loore.
+  (first `WebLoginView.store`, now `WebSheetStore.shared`). With a new store per attempt, X's own login did not
+  finish on the second attempt of a run: X showed its login page again and never came back to Loore.
+- Connect X (Account) and the X bookmarks connect (References) failed the same way (Peter, 2026-12-11:
+  "disconnect X -> connect X fails the same way. Pls fix"). They and the signed-in pages (Admin, "Open on the
+  web", whose web pages can start Connect X) now use the same store as Sign in with X (`WebSheetStore`,
+  `Loore/Features/Web/WebSheetStore.swift`): emptied before each sheet's first page, then given the app's
+  cookies (`WebFlow.webViewCookies`, as before), so a second Connect X shows X's login again and can take
+  another X account. A sign-out empties it, as before. One store for all of them, not one per kind of sheet: a
+  store of its own for Connect X would be a second store in the run after a Sign in with X, which is what
+  failed; and one is enough because only one of these sheets shows at a time (Sign in with X only while signed
+  out, the others only while signed in, each as a sheet over the whole screen). The YouTube player on a
+  reference page keeps its own store: it carries no sign-in and does not go to X.
+- Tests: `WebSheetStoreTests` (5): every web sheet's web view is on the one store; Sign in with X starts from an
+  empty store; a signed-in sheet starts from an empty store with the app's sign-in only; Connect X again uses
+  the same store without the first X login; a sign-out empties it. Real WebKit, the web views load about:blank.
+- Still for the phone: Account: Disconnect X, Connect X, twice in one run; References: connect X bookmarks
+  twice (README device checks).
 - A web sign-in is taken only with the remember cookie every sign-in sets; the sheet reads its store for up to
   three seconds until that cookie is there. A sign-in that ends without one says "Sign in with X did not
   finish. Please try again."

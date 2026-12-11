@@ -371,7 +371,7 @@ Release build they are compiled out.
 ```sh
 cd ios && xcodegen
 xcodebuild -project Loore.xcodeproj -scheme Loore \
-  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,274 unit tests (2026-12-11)
+  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,283 unit tests (2026-12-11)
 python3 ios/scripts/check_terms_text.py                          # Terms text == TermsText.js
 ```
 
@@ -529,6 +529,12 @@ xcrun devicectl device copy from --device <device id> \
       goes on in the sheet, with no notice.
 - [ ] Sign in with X, Logout, Sign in with X again without closing the app: X asks
       for the login again and the second sign-in finishes.
+- [ ] Account: Disconnect X, Connect X, twice in one run (without closing the app):
+      each time X asks for the login again, the sheet closes and Account says
+      "Connected as @…". With another X account the second time: connected as that one.
+- [ ] References: connect X bookmarks twice in one run (Account → Disconnect X and
+      stop bookmark sync in between): each time X asks again, and the card shows the
+      connection.
 - [ ] Logout, quit and reopen at once: the sign-in screen.
 - [ ] Emoji in entries, replies and the Updates sheet render.
 - [ ] VoiceOver: walk Home, Voice, a thread (open a Log card, reply, kebab), Log,

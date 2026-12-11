@@ -90,7 +90,8 @@ enum WebFlow: Equatable {
     /// The app's cookies for a web view's store, as cookies of the backend's
     /// host only: the web view sends them to that host and no other (a cookie
     /// the server set for a whole domain is narrowed to the host). No expiry:
-    /// the store is in memory and goes with the web view.
+    /// the store is in memory, emptied before each sheet and at a sign-out
+    /// (`WebSheetStore`).
     static func webViewCookies(_ cookies: [HTTPCookie], host: String) -> [HTTPCookie] {
         guard !host.isEmpty else { return [] }
         return cookies.compactMap { cookie in

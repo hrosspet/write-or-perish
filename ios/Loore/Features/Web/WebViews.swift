@@ -22,9 +22,10 @@ struct SafariView: UIViewControllerRepresentable {
 }
 
 /// A web page that needs the signed-in session (Admin, Connect X and the X
-/// bookmarks connect): a `WKWebView` whose in-memory cookie store is seeded
-/// with the app's cookies, as cookies of the backend's host only
-/// (`WebFlow.webViewCookies`), before loading (design doc §6). Every
+/// bookmarks connect): a `WKWebView` on the web sheets' in-memory store
+/// (`WebSheetStore`), which is emptied and then given the app's cookies, as
+/// cookies of the backend's host only (`WebFlow.webViewCookies`), before
+/// loading (design doc §6). Every
 /// navigation is decided by `flow` (`WebFlow.decide`): the page stays on
 /// Loore's own hosts and the sites its flow goes through; any other site is
 /// handed to `onLeave`, which opens it in the browser.
@@ -58,21 +59,21 @@ struct AuthenticatedWebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.navigationDelegate = context.coordinator
+        makeWebView(delegate: context.coordinator)
+    }
+
+    /// The sheet's web view, on the web sheets' one store of the run
+    /// (`WebSheetStore`): the store is emptied, then given the app's cookies
+    /// (`WebFlow.webViewCookies`), then `url` loads. So an attempt carries
+    /// the sign-in and nothing of an earlier attempt (X's login).
+    func makeWebView(delegate: WKNavigationDelegate? = nil) -> WKWebView {
+        let webView = WKWebView(frame: .zero, configuration: WebSheetStore.configuration())
+        webView.navigationDelegate = delegate
         webView.allowsBackForwardNavigationGestures = true
         webView.isOpaque = false
         webView.backgroundColor = LooreColor.bgDeepUI
-        let store = configuration.websiteDataStore.httpCookieStore
-        let group = DispatchGroup()
-        for cookie in WebFlow.webViewCookies(cookies, host: environment.host) {
-            group.enter()
-            store.setCookie(cookie) { group.leave() }
-        }
         let request = URLRequest(url: url)
-        group.notify(queue: .main) {
+        WebSheetStore.prepare(cookies: WebFlow.webViewCookies(cookies, host: environment.host)) {
             webView.load(request)
         }
         return webView
