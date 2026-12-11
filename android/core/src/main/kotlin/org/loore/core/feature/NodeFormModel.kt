@@ -204,19 +204,26 @@ class NodeFormModel(
     var openedAIUsage: AIUsage? = config.edit?.initialAIUsage
         private set
 
+    /** The AI usage is the account's default (not an edited entry's, a parent's or a remembered choice). */
+    private var aiUsageIsAccountDefault = false
+
     init {
         val user = app.user.value
         val remembers = !config.isEdit && config.parentId == null
         fun remembered(key: String): String? = if (remembers) prefs.string(key) else null
-        val privacy = config.edit?.initialPrivacy
-            ?: remembered(PrefKey.LAST_PRIVACY_LEVEL)?.let(::PrivacyLevel)
-            ?: user?.defaultPrivacyLevel ?: PrivacyLevel.PRIVATE
+        // A stored value a new entry cannot be sent with is no choice: the account default stands in
+        // (Private when that cannot be sent either), so a form without the selectors (craft mode off)
+        // never sends a value the server refuses and the person cannot change there. That is a
+        // Circles picked before the selector stopped offering it (`/api/textmode/start` refuses it),
+        // or a value the app does not know.
+        val rememberedPrivacy = remembered(PrefKey.LAST_PRIVACY_LEVEL)?.let(::PrivacyLevel)?.takeIf { it in NEW_ENTRY_PRIVACY }
+        val rememberedAIUsage = remembered(PrefKey.LAST_AI_USAGE)?.let(::AIUsage)?.takeIf { it in KNOWN_AI_USAGE }
+        val accountPrivacy = user?.defaultPrivacyLevel ?: PrivacyLevel.PRIVATE
+        val defaultPrivacy = if (!remembers || accountPrivacy in NEW_ENTRY_PRIVACY) accountPrivacy else PrivacyLevel.PRIVATE
+        val privacy = config.edit?.initialPrivacy ?: rememberedPrivacy ?: defaultPrivacy
         val aiUsage = config.edit?.initialAIUsage
-            ?: if (config.aiUsageFromGlobalDefault) {
-                user?.defaultAIUsage ?: AIUsage.OFF
-            } else {
-                remembered(PrefKey.LAST_AI_USAGE)?.let(::AIUsage) ?: user?.defaultAIUsage ?: AIUsage.OFF
-            }
+            ?: rememberedAIUsage?.takeUnless { config.aiUsageFromGlobalDefault }
+            ?: (user?.defaultAIUsage ?: AIUsage.OFF).also { aiUsageIsAccountDefault = true }
         fun persisted(key: String): Boolean = config.allowAgenticPrompt && (prefs.bool(key) ?: true)
         _state = MutableStateFlow(
             State(
@@ -270,35 +277,41 @@ class NodeFormModel(
         get() = _state.value.streamingSessionId
         set(value) = _state.update { it.copy(streamingSessionId = value) }
 
-    /** Fresh top-level entries remember the last privacy / AI usage (#63). */
-    private val remembersChoices: Boolean get() = !config.isEdit && config.parentId == null
+    /**
+     * Fresh top-level entries remember the last privacy / AI usage (#63), but
+     * only a form that shows the controls stores them: without them (craft
+     * mode off) the person chose nothing, and a stored copy of the account's
+     * defaults would outlive a later change of them in Account (review of the
+     * Log's plus, 2026-12-11). Choices made in the full form are still read.
+     */
+    private val storesChoices: Boolean get() = !config.isEdit && config.parentId == null && !config.hidePowerFeatures
 
     var privacy: PrivacyLevel
         get() = _state.value.privacy
         set(value) {
             _state.update { it.copy(privacy = value) }
-            if (remembersChoices) prefs.setString(PrefKey.LAST_PRIVACY_LEVEL, value.raw)
+            if (storesChoices) prefs.setString(PrefKey.LAST_PRIVACY_LEVEL, value.raw)
         }
 
     var aiUsage: AIUsage
         get() = _state.value.aiUsage
         set(value) {
             _state.update { it.copy(aiUsage = value) }
-            if (remembersChoices && !config.aiUsageFromGlobalDefault) prefs.setString(PrefKey.LAST_AI_USAGE, value.raw)
+            if (storesChoices && !config.aiUsageFromGlobalDefault) prefs.setString(PrefKey.LAST_AI_USAGE, value.raw)
         }
 
     var useAgenticPrompt: Boolean
         get() = _state.value.useAgenticPrompt
         set(value) {
             _state.update { it.copy(useAgenticPrompt = value) }
-            if (config.allowAgenticPrompt) prefs.setBool(PrefKey.AGENTIC_REPLY, value)
+            if (config.allowAgenticPrompt && !config.hidePowerFeatures) prefs.setBool(PrefKey.AGENTIC_REPLY, value)
         }
 
     var useAutoGenerate: Boolean
         get() = _state.value.useAutoGenerate
         set(value) {
             _state.update { it.copy(useAutoGenerate = value) }
-            if (config.allowAgenticPrompt) prefs.setBool(PrefKey.AUTO_GENERATE, value)
+            if (config.allowAgenticPrompt && !config.hidePowerFeatures) prefs.setBool(PrefKey.AUTO_GENERATE, value)
         }
 
     private val isOnline: Boolean get() = app.online.value
@@ -326,7 +339,10 @@ class NodeFormModel(
                     _state.update { it.copy(parentOwned = ownerId != null && ownerId == me) }
                     parentPrivacyChanged(parent.privacyLevel)
                     // A None picked before this answer arrived stays None.
-                    if (!aiUsageChosen) aiUsage = parent.replyAIUsage ?: parent.aiUsage
+                    if (!aiUsageChosen) {
+                        aiUsage = parent.replyAIUsage ?: parent.aiUsage
+                        aiUsageIsAccountDefault = false
+                    }
                 }
             }
             draftLoad.await()
@@ -396,6 +412,7 @@ class NodeFormModel(
     /** The person picked an AI usage in the selector. */
     fun chooseAIUsage(usage: AIUsage) {
         aiUsageChosen = true
+        aiUsageIsAccountDefault = false
         aiUsage = usage
     }
 
@@ -427,13 +444,33 @@ class NodeFormModel(
 
     val canSubmit: Boolean get() = JsText.trim(content).isNotEmpty() && !loading && isOnline && !isRecording
 
-    /** Why Record is unavailable (the web's tooltip, #62). */
+    /**
+     * Why Record is unavailable (the web's tooltip, #62). Without the AI usage
+     * control (craft mode off) it names a place the person can reach: Account's
+     * Default AI usage when the None is the account's default, else craft mode.
+     */
     val audioDisabledReason: String?
         get() = when {
-            aiUsage == AIUsage.OFF -> "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access."
+            aiUsage == AIUsage.OFF -> when {
+                !config.hidePowerFeatures -> AI_OFF_REASON
+                aiUsageIsAccountDefault -> AI_OFF_REASON_ACCOUNT
+                else -> AI_OFF_REASON_CRAFT
+            }
             !isOnline -> "You're offline — reconnect to record or upload audio."
             isRecording -> "Finish the current recording first."
             else -> null
+        }
+
+    /**
+     * Without the privacy control (craft mode off), a new entry that will not
+     * be private says so near Send (Peter, 2026-12-11). Only Public can be
+     * sent from there: a remembered Circles falls back (see `init`).
+     */
+    val hiddenPrivacyNotice: String?
+        get() = if (config.hidePowerFeatures && !config.isEdit && config.parentId == null && effectivePrivacy == PrivacyLevel.PUBLIC) {
+            PUBLIC_ENTRY_NOTICE
+        } else {
+            null
         }
 
     val sendLabel: String get() = if (loading) "Sending..." else "Send"
@@ -863,6 +900,24 @@ class NodeFormModel(
     }
 
     companion object {
+        /**
+         * The privacy levels every route a new top-level entry may go to takes:
+         * `/api/textmode/start` takes private, anonymous and public, `POST /api/nodes/`
+         * private, circles and public.
+         */
+        val NEW_ENTRY_PRIVACY: Set<PrivacyLevel> = setOf(PrivacyLevel.PRIVATE, PrivacyLevel.PUBLIC)
+        val KNOWN_AI_USAGE: Set<AIUsage> = setOf(AIUsage.OFF, AIUsage.CHAT, AIUsage.TRAIN)
+
+        /** The line near Send of a form without the privacy control when the entry will be public. */
+        const val PUBLIC_ENTRY_NOTICE = "This entry will be public."
+
+        const val AI_OFF_REASON = "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access."
+        const val AI_OFF_REASON_ACCOUNT =
+            "Set Default AI usage to Chat or Train in Account to record or upload audio — transcription needs AI access."
+        const val AI_OFF_REASON_CRAFT =
+            "This entry's AI usage is None. Turn on craft mode in More to choose Chat or Train and record or upload " +
+                "audio — transcription needs AI access."
+
         /** What the form says when its Save was refused for a newer version (#799). */
         const val NEWER_ENTRY_EDIT_MESSAGE =
             "There's a newer version of this entry, so your edit wasn't saved. Your text is still here: copy it, " +

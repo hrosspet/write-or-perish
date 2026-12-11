@@ -278,7 +278,7 @@ class AccountModel(private val app: AppState) {
         EXTERNAL_REFERENCES("external_content_enabled", "External references",
             "Let Loore also search your saved external references (imported tweets, bookmarks and clipped web pages) " +
                 "during conversations, and quote what it finds. Your own archive is always searchable; this switch " +
-                "only adds references. Import bookmarks or set up the Chrome clipper on the Import page. Experimental."),
+                "only adds references. Import bookmarks or set up the Chrome clipper on the Import page."),
         PUBLIC_SHARING("public_sharing_enabled", "Public sharing",
             "The public side of Loore: publish shares to your public page and the Commons, and respond in " +
                 "public threads. Experimental. Off takes your public pieces and replies off the open web and the " +

@@ -705,16 +705,23 @@ class TextModeTest : StubbedAppTest() {
     private fun submission(privacy: PrivacyLevel = PrivacyLevel.PRIVATE, ai: AIUsage = AIUsage.CHAT) =
         NodeFormSubmission("hi", null, privacy, ai)
 
+    /** The stub refuses what `/api/textmode/start` refuses: it takes private, anonymous and public, not circles. */
     @Test
     fun aSharedEntryAsksForNoReply() = test {
-        backend.stub { json(202, """{"conversation_id":1,"user_node_id":2}""") }
+        backend.stub { r ->
+            val level = r.json?.get("privacy_level")?.jsonPrimitive?.content
+            if (level != null && level !in setOf("private", "anonymous", "public")) {
+                json(400, """{"error":"Invalid privacy_level: $level"}""")
+            } else {
+                json(202, """{"conversation_id":1,"user_node_id":2}""")
+            }
+        }
         prefs.setBool(PrefKey.AUTO_GENERATE, true)
         suspend fun send(privacy: PrivacyLevel): Boolean? {
             TextMode.submit(submission(privacy), app)
             return body("POST /api/textmode/start")?.flag("auto_generate")
         }
         assertEquals(false, send(PrivacyLevel.PUBLIC))
-        assertEquals(false, send(PrivacyLevel.CIRCLES))
         assertEquals(true, send(PrivacyLevel.PRIVATE))
         assertEquals(true, prefs.bool(PrefKey.AUTO_GENERATE))
     }

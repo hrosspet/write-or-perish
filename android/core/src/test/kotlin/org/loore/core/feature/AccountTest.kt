@@ -85,6 +85,14 @@ class AccountSettingsTest : StubbedAppTest() {
         assertEquals(false, model.isOn(AccountModel.Switch.PUBLIC_SHARING))
     }
 
+    /** Peter, 2026-12-11: "It's no longer experimental, I've been using it for months". */
+    @Test
+    fun externalReferencesNoLongerSaysExperimental() {
+        val helper = AccountModel.Switch.EXTERNAL_REFERENCES.helper!!
+        assertTrue(helper.endsWith("Import bookmarks or set up the Chrome clipper on the Import page."))
+        assertTrue("Experimental" !in helper)
+    }
+
     @Test
     fun theTweetSeedAnswerIsSentAsChosen() = test {
         app.useForTesting(USER.copy(twitterLogin = true, twitterHandle = "seo"))

@@ -200,6 +200,13 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
                     Text("Draft saved ${DraftAutosaver.timeAgo(drafts.lastSaved!!)}", style = LooreType.sans(12.5f), color = c.textMuted)
             }
         }
+        // Craft mode off: a new entry that will be public says so (Peter, 2026-12-11).
+        model.hiddenPrivacyNotice?.let { notice ->
+            Text(
+                notice, style = LooreType.sans(13.6f), color = c.textSecondary,
+                modifier = Modifier.padding(top = 8.dp).testTag("nodeForm.privacyNotice"),
+            )
+        }
         val dictation = model.dictation
         if (dictation != null) DictationNotices(dictation, online)
         // Send keeps its words; when the row does not fit (a recording's extra buttons), it wraps.
@@ -312,6 +319,7 @@ fun PrivacySelector(
                 onSelect = onPrivacy,
                 enabled = enabled,
                 tag = "privacy.select",
+                unselectable = PrivacyOptions.unselectablePrivacy,
             )
             Text(PrivacyOptions.privacyDescription(privacy), style = LooreType.sans(12.5f), color = c.textMuted)
         }
@@ -340,6 +348,13 @@ object PrivacyOptions {
         AIUsage.CHAT to "💬 Chat · AI can use for responses",
         AIUsage.TRAIN to "🧠 Train · AI can use for training",
     )
+    /**
+     * Listed, not selectable, as on the web and the iPhone (and Account): a new
+     * entry cannot be sent as Circles (`/api/textmode/start` refuses it), and a
+     * form without this control would be stuck on a remembered Circles. An entry
+     * already at Circles still shows it as its level.
+     */
+    val unselectablePrivacy: Set<PrivacyLevel> = setOf(PrivacyLevel.CIRCLES)
     const val TRAIN_REFUSED_MESSAGE = "Posts fetched from X can't be used for training, under X's rules for developers."
 
     /** All three, or None and Chat for an entry fetched through the X API (#689). */
@@ -361,7 +376,15 @@ object PrivacyOptions {
 }
 
 @Composable
-private fun <T> Select(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit, enabled: Boolean, tag: String) {
+private fun <T> Select(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    enabled: Boolean,
+    tag: String,
+    /** Listed but greyed out (web: `<option disabled>`). */
+    unselectable: Set<T> = emptySet(),
+) {
     val c = Loore.colors
     var open by remember { mutableStateOf(false) }
     val label = options.firstOrNull { it.first == selected }?.second ?: selected.toString()
@@ -386,6 +409,7 @@ private fun <T> Select(options: List<Pair<T, String>>, selected: T, onSelect: (T
                         open = false
                         onSelect(value)
                     },
+                    enabled = value !in unselectable,
                 )
             }
         }

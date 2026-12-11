@@ -3,6 +3,9 @@ package org.loore.app
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -24,6 +27,7 @@ import org.loore.core.auth.CookieVault
 import org.loore.core.auth.InMemorySecureStore
 import org.loore.core.model.AIUsage
 import org.loore.core.model.CurrentUser
+import org.loore.core.model.PrivacyLevel
 import org.loore.core.net.ApiClient
 import org.loore.core.state.AppEnvironment
 import org.loore.core.state.AppState
@@ -41,12 +45,17 @@ class LogPlusTest {
     @get:Rule
     val compose = createComposeRule()
 
-    private fun app(craftMode: Boolean): AppState {
+    private fun app(craftMode: Boolean, privacy: PrivacyLevel = PrivacyLevel.PRIVATE): AppState {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         // Pointed at a closed port: nothing here reaches a server.
         val api = ApiClient(AppEnvironment.PRODUCTION, originOverride = "http://127.0.0.1:9")
         return AppState(api, AuthService(api, CookieVault(InMemorySecureStore(), AppEnvironment.PRODUCTION)), InMemoryPrefs(), scope).apply {
-            useForTesting(CurrentUser(id = 5, approved = true, termsUpToDate = true, craftMode = craftMode, defaultAIUsage = AIUsage.CHAT))
+            useForTesting(
+                CurrentUser(
+                    id = 5, approved = true, termsUpToDate = true, craftMode = craftMode,
+                    defaultAIUsage = AIUsage.CHAT, defaultPrivacyLevel = privacy,
+                ),
+            )
         }
     }
 
@@ -115,6 +124,41 @@ class LogPlusTest {
         compose.onNodeWithTag("more.craftMode").assert(state("Off"))
         compose.onNodeWithTag("more.export").assertDoesNotExist()
         compose.onNodeWithTag("more.prompts").assertDoesNotExist()
+    }
+
+    /** Peter, 2026-12-11: without craft mode, a public entry says so near Send; a private one says nothing. */
+    @Test
+    fun withoutCraftModeAPublicEntrySaysSoAboveSend() {
+        val app = app(craftMode = false, privacy = PrivacyLevel.PUBLIC)
+        val models = SessionModels(app)
+        showLog(app, models)
+        compose.onNodeWithTag("log.write").performClick()
+        compose.onNodeWithTag("nodeForm.privacyNotice").assertTextEquals("This entry will be public.")
+        models.close()
+    }
+
+    @Test
+    fun withoutCraftModeAPrivateEntrySaysNothing() {
+        val app = app(craftMode = false)
+        val models = SessionModels(app)
+        showLog(app, models)
+        compose.onNodeWithTag("log.write").performClick()
+        compose.onNodeWithTag("nodeForm.send.new").assertExists()
+        compose.onNodeWithTag("nodeForm.privacyNotice").assertDoesNotExist()
+        models.close()
+    }
+
+    /** As on the web and the iPhone: Circles is listed but cannot be picked (a new entry cannot be sent as Circles). */
+    @Test
+    fun withCraftModeCirclesIsListedButNotSelectable() {
+        val app = app(craftMode = true)
+        val models = SessionModels(app)
+        showLog(app, models)
+        compose.onNodeWithTag("log.write").performClick()
+        compose.onNodeWithTag("privacy.select").performClick()
+        compose.onNodeWithText("Circles", substring = true).assertIsNotEnabled()
+        compose.onNodeWithText("Public · Anyone can see this", substring = true).assertIsEnabled()
+        models.close()
     }
 
     private fun state(text: String) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, text)
