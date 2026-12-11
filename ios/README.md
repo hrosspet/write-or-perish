@@ -371,7 +371,7 @@ Release build they are compiled out.
 ```sh
 cd ios && xcodegen
 xcodebuild -project Loore.xcodeproj -scheme Loore \
-  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,269 unit tests (2026-12-11)
+  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,274 unit tests (2026-12-11)
 python3 ios/scripts/check_terms_text.py                          # Terms text == TermsText.js
 ```
 
@@ -522,9 +522,11 @@ xcrun devicectl device copy from --device <device id> \
 
 **Everything else**
 - [ ] Sign in by pasting a link from Mail; quit and reopen: still signed in.
-- [ ] Sign in with X (needs a real X account): X's login page and its authorisation
-      stay in the sheet; a help link on X's page opens in Safari. Connect X (Account)
-      and the X bookmarks connect (References) the same.
+- [ ] Sign in with X (needs a real X account, with 2-step verification): X's login
+      page, its checks and its authorisation stay in the sheet, and the spinner stops;
+      Safari never opens. Connect X (Account) and the X bookmarks connect (References)
+      the same. A link on X's page to another site opens in Safari, and the sheet says
+      "This step opened in Safari. …".
 - [ ] Logout, quit and reopen at once: the sign-in screen.
 - [ ] Emoji in entries, replies and the Updates sheet render.
 - [ ] VoiceOver: walk Home, Voice, a thread (open a Log card, reply, kebab), Log,

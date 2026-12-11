@@ -1436,20 +1436,27 @@ from its share target (A.162); the Chrome clipper is the desktop's. A new target
 ## Web views on Loore's and X's addresses; no sign-in cookie after sign-out (2026-12-11, A.181)
 
 Found while porting the app to Android: the Android app's `WebFlow.kt` and `AuthService.kt` (branch
-`feat/android-m1`) have these rules, and the iPhone now has the same. No server change.
+`feat/android-m1`) have these rules, and the iPhone now has them, with X's hosts counted as X's sites (the review
+of PR #881; the Android app needs the same widening). No server change.
 
 - Every navigation of Sign in with X (`WebLoginView`), Connect X and the X bookmarks connect (`CookieWebFlowSheet`)
   and the signed-in page (Admin, `WebPresentationView`) is decided by `WebFlow.decide`
   (`Loore/Features/Web/WebFlow.swift`): load it, block it, finish the flow on it, or leave (open it in the browser).
   An X flow ends on its first frontend page (`WebLoginRouting.isFrontendLanding`, now with the host compared
   case-insensitively) and otherwise stays on the environment's backend and frontend hosts (`sessionHosts`) and X's
-  sign-in hosts, `SessionWebFlowHosts.xOAuth`: `api.twitter.com` (flask-dance's OAuth 1 page for Sign in with X and
-  Connect X, `make_twitter_blueprint`), `api.x.com` (the same page on X's domain), `twitter.com` (the bookmarks'
-  `X_AUTHORIZE_URL`) and `x.com` (where X signs the person in and continues). Exact hosts, https only; no wildcard is
-  needed. The signed-in page stays on `sessionHosts` and `SessionWebFlowHosts.all` (Stripe's checkout and billing
-  pages, twitter.com, x.com), as before. A frame inside the page is left alone; about:, data: and blob: load; any other
-  scheme (an app's own, mailto:, file:) is not loaded. Consequence, as on Android: X's own links to other sites
-  (help.x.com, a Google or Apple sign-in on X's page) open in the browser, outside the flow.
+  sites over https (`SessionWebFlowHosts.isX`): `x.com`, `twitter.com` and any subdomain of either, the test X's own
+  web client uses for its hosts. The flows go through `api.twitter.com` (flask-dance's OAuth 1 page for Sign in with
+  X and Connect X, `make_twitter_blueprint`), `api.x.com` (where X moves that page), `twitter.com` (the bookmarks'
+  `X_AUTHORIZE_URL`) and `x.com` (where X signs the person in, with its 2-step and other checks, and continues); the
+  subdomain rule keeps any further step of X's in the sheet. `t.co` is not one of X's sites here. The signed-in page
+  stays on `sessionHosts` and the exact `SessionWebFlowHosts.all` (Stripe's checkout and billing pages, twitter.com,
+  x.com), as before. A frame inside the page is left alone; about:, data: and blob: load; any other scheme (an app's
+  own, mailto:, file:) is not loaded.
+- When a step of Sign in with X leaves those sites, it opens in Safari and the sheet says "This step opened in
+  Safari. Come back and try again, or sign in by email link." (`WebLoginSheet.leftForSafariNotice`); the spinner
+  stops (`didFailProvisionalNavigation`). X's "Sign in with Apple / Google" is a popup window
+  (`window.open`), which the sheet does not show: an X account that signs in only that way cannot use Sign in with X
+  in the app and signs in with the email link. Hosting X's popup would be separate work.
 - Those web views get the app's cookies as cookies of the backend's host only, without an expiry
   (`WebFlow.webViewCookies`): a cookie the server set for a whole domain is narrowed to the host, so the session
   cookie never goes to another host. Sign in with X starts with none of the app's cookies, as before.
@@ -1466,10 +1473,14 @@ Found while porting the app to Android: the Android app's `WebFlow.kt` and `Auth
   not written to the Keychain until the person continues. The share sheet's token flow runs while signed in and is
   unchanged.
 - Tests: `WebFlowTests.swift` (`WebFlowTests`: the flows' start addresses, a flow through the backend and X to its
-  landing, the hosts that stay and 14 that leave, locally, frames and schemes, the signed-in page;
+  landing, 11 addresses that stay and 16 that leave, X's sites, locally, frames and schemes, the signed-in page;
   `WebLoginRoutingTests`; `WebViewCookiesTests`: the seeded cookies and that they are sent to the backend's host
-  only) and `SignInCookieTests.swift` (`SignInCookieTests`: a late answer after sign-out, then the next sign-in
-  stored; an empty jar at a sign-in; a refused link; the invite choice kept, cancelled, failed and continued; a stored
-  record left alone by a failed attempt; Sign in with X after a sign-out and without a sign-in cookie; sign-out;
-  `AppCookieJarTests`: each way into the jar, the client's session using it, and URLSession's own handling of a
-  real answer from `LoopbackHTTPServer` on 127.0.0.1). Not on a phone; reaches phones with the next TestFlight build.
+  only; `WebLoginCoordinatorTests`: the sheet's web view on a step that leaves, X's pages, an app's scheme, a page
+  that never started, back from X without a sign-in) and `SignInCookieTests.swift` (`SignInCookieTests`: a late
+  answer after sign-out, then the next sign-in stored; an empty jar at a sign-in; a refused link; the invite choice
+  kept, cancelled, failed and continued; a stored record left alone by a failed attempt; Sign in with X after a
+  sign-out and without a sign-in cookie; sign-out; `AppCookieJarTests`: each way into the jar, the client's session
+  using it, and URLSession's own handling of real answers from `LoopbackHTTPServer` on 127.0.0.1: storing through the
+  jar, and sending the jar's cookies, which the server echoes).
+- Before a TestFlight build carries this: one real Sign in with X on a phone (Debug build, `-LooreEnvironment
+  staging`, an X account with a password and 2-step verification), as listed in PR #881.
