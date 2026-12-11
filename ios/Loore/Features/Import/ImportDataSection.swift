@@ -8,14 +8,24 @@ import UniformTypeIdentifiers
 struct ImportDataSection: View {
     /// In the Welcome sheet: same options, no page chrome.
     var compact = false
+    /// Closes the sheet that holds the importer (Welcome's), before a link in
+    /// it opens another page; nil on the Import page.
+    var close: (() -> Void)?
 
     @Environment(AppState.self) private var app
     @State private var model: ImportModel?
 
+    init(compact: Bool = false, model: ImportModel? = nil, close: (() -> Void)? = nil) {
+        self.compact = compact
+        self.close = close
+        // A test can draw a given model (a confirm dialog on show).
+        _model = State(initialValue: model)
+    }
+
     var body: some View {
         Group {
             if let model {
-                ImportOptions(model: model)
+                ImportOptions(model: model, close: close)
             } else {
                 Color.clear.frame(height: 1)
             }
@@ -24,8 +34,20 @@ struct ImportDataSection: View {
     }
 }
 
+extension ImportKind {
+    /// What the system file picker offers (web `accept`): the Markdown, Word
+    /// or PDF importer takes a .zip, a .docx, a .doc (refused with a sentence
+    /// before uploading, as the web) and a .pdf; the others a .zip.
+    var pickerTypes: [UTType] {
+        guard self == .markdown else { return [.zip] }
+        return [.zip, .pdf] + ["org.openxmlformats.wordprocessingml.document", "com.microsoft.word.doc"]
+            .compactMap { UTType($0) }
+    }
+}
+
 private struct ImportOptions: View {
     @Bindable var model: ImportModel
+    var close: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9.6) {
@@ -75,7 +97,8 @@ private struct ImportOptions: View {
                 }
             }
         }
-        .fileImporter(isPresented: $model.showingPicker, allowedContentTypes: [.zip]) { outcome in
+        .fileImporter(isPresented: $model.showingPicker,
+                      allowedContentTypes: (model.picking ?? .claude).pickerTypes) { outcome in
             guard let pick = model.pickerFinished(outcome) else { return }
             Task { await model.picked(pick.url, kind: pick.kind) }
         }
@@ -96,7 +119,7 @@ private struct ImportOptions: View {
                     Task { await model.resolveDeleted(choice) }
                 }
             } else if let analysis = model.analysis {
-                ConfirmImportDialog(model: model, analysis: analysis)
+                ConfirmImportDialog(model: model, analysis: analysis, close: close)
             }
         }
     }
@@ -120,6 +143,8 @@ private struct ImportDialogTitle: View {
 private struct ConfirmImportDialog: View {
     @Bindable var model: ImportModel
     let analysis: ImportAnalysis
+    var close: (() -> Void)?
+    @Environment(AppState.self) private var app
 
     var body: some View {
         LooreDialogCard {
@@ -218,8 +243,18 @@ private struct ConfirmImportDialog: View {
         VStack(alignment: .leading, spacing: 6) {
             switch analysis.kind {
             case .markdown:
-                line(Text("Found ") + bold(analysis.totalFiles) + Text(" .md file(s) (\(jsLocaleNumber(analysis.totalSize)) bytes)"))
+                line(Text("Found ") + bold(analysis.totalFiles)
+                     + Text(" document\(analysis.totalFiles == 1 ? "" : "s") (\(jsLocaleNumber(analysis.totalSize)) bytes)"))
                 line(Text("Estimated tokens: ") + bold(analysis.totalTokens))
+                if !analysis.errorLines.isEmpty {
+                    line(Text("These files could not be imported and are left out:"))
+                    ForEach(analysis.errorLines, id: \.self) { line(Text("•  \($0)")) }
+                }
+                if analysis.pdfFile != nil {
+                    line(Text("\(analysis.pdfPages) page\(analysis.pdfPages == 1 ? "" : "s")"
+                              + (analysis.pdfChapters > 0 ? ", \(analysis.pdfChapters) chapters from its bookmarks" : "")))
+                    pdfOwnWriting
+                }
             case .claude, .chatgpt:
                 line(Text("Found ") + bold(analysis.totalConversations) + Text(" conversation(s) with ")
                      + bold(analysis.totalMessages) + Text(" messages"))
@@ -239,6 +274,24 @@ private struct ConfirmImportDialog: View {
         }
         .accessibilityElement(children: .contain)
             .accessibilityIdentifier("import.summary")
+    }
+
+    /// Said where the person confirms (web): the PDF goes in as their own
+    /// writing; one by someone else is saved on References, which the link
+    /// opens after closing this dialog (nothing is imported).
+    private var pdfOwnWriting: some View {
+        (Text(ImportModel.pdfOwnWritingLead)
+         + Text("[References](loore-app://references)").foregroundColor(LooreColor.accent)
+         + Text(ImportModel.pdfOwnWritingTail))
+            .font(LooreFont.sans(14.4, .light))
+            .foregroundStyle(LooreColor.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(\.openURL, OpenURLAction { _ in
+                let app = app
+                model.leaveForReferences(close: close) { app.open(.references(anchor: nil)) }
+                return .handled
+            })
+            .accessibilityIdentifier("import.pdfOwnWriting")
     }
 
     private func bold(_ n: Int) -> Text {
