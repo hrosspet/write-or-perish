@@ -29,7 +29,8 @@ from backend.tests.test_retrieval_loop import (  # noqa: F401 (fixture)
     _ScriptedProvider, _resp, _build_chain, _fresh, _mk_user,
 )
 from backend.tests.test_raw_window_duplication import (  # noqa: F401 (fixtures)
-    NOW, alice, frozen_export_time, _node, _session, _new_session, _window,
+    NOW, alice, fake_redis, frozen_export_time, _node, _session,
+    _new_session, _window,
 )
 from backend.tests.test_recent_raw_reference_titles import (
     CLIP_LINE, _chain_with_window, _clip, _earlier_session_quoting, _item,
@@ -443,3 +444,81 @@ def test_an_entry_quoting_an_ai_reply_in_an_export(
                                           set(), filter_ai_usage=False)
     assert (CLIP_BODY in build_user_export_content(
         alice, filter_ai_usage=True)) is goes
+
+
+# ── the user's documents ─────────────────────────────────────────────────
+
+@pytest.mark.parametrize("account, goes", [("none", False), ("chat", True)])
+def test_a_document_holding_a_marker(
+        app, alice, frozen_export_time, fake_redis, account, goes):  # noqa: F811
+    """A memory that quotes a reference, next to an earlier AI reply that
+    quotes one: in an account set to None, neither text is in any request
+    over two turns, and the pre-warm render is the reply's, byte for
+    byte. In an account set to Chat the memory's reference goes as
+    before."""
+    from backend.tests.test_retrieval_loop import _mk_artifact
+    from backend.tests.test_training_key_own_rows import _next_turn
+    clip, _reply = _ai_reply_quoting(alice, account)
+    memory_clip = _item(alice, "web_clip", "THE MEMORY'S PAGE BODY",
+                        title="Kept", url="https://example.com/kept")
+    _mk_artifact(alice.id, "memory",
+                 "ALICE MEMORY: see {quote_ext:%d}" % memory_clip.id)
+    _db.session.commit()
+    system, entry, reply = _new_session(alice)
+
+    _ScriptedProvider.reset([_resp("First.")])
+    generate_llm_response(_FakeSelf(), entry.id, reply.id, "gpt-5",
+                          alice.id, source_mode="textmode")
+    first = _ScriptedProvider.calls[-1]["messages"][0]["text"]
+    sent = [_everything_sent()]
+    follow, nxt = _next_turn(alice, reply.id)
+    _ScriptedProvider.reset([_resp("Second.")])
+    generate_llm_response(_FakeSelf(), follow.id, nxt.id, "gpt-5",
+                          alice.id, source_mode="textmode")
+    sent.append(_everything_sent())
+
+    assert "ALICE MEMORY: see" in first
+    for request in sent:
+        assert ("THE MEMORY'S PAGE BODY" in request) is goes
+        assert CLIP_BODY not in request   # a window line with tools
+    if not goes:
+        assert "{quote_ext:%d}" % memory_clip.id in first
+        fake_redis.store.clear()
+        assert _llm_task_mod.render_system_message(system, alice.id) == first
+
+
+# ── the note on the person's marks ───────────────────────────────────────
+
+@pytest.mark.parametrize("account, persons_quote, noted", [
+    ("none", False, False),
+    ("none", True, True),
+    ("chat", False, True),
+    ("train", False, True),
+])
+def test_the_marks_note_names_only_the_persons_quotes(
+        app, alice, account, persons_quote, noted):  # noqa: F811
+    """The person marked a reference an AI reply in this thread quoted.
+    In an account set to None the note on their marks names it only
+    when the person quoted it too."""
+    from datetime import datetime
+    alice.default_ai_usage = account
+    clip = _clip(alice)
+    clip.read_at = datetime(2026, 12, 1)
+    marker = "{quote_ext:%d}" % clip.id
+    _system, last = _session(alice, "textmode", NOW - timedelta(hours=1), [
+        ("ENTRY ONE" + (" " + marker if persons_quote else ""), 3, False),
+        ("I quote " + marker, 3, True),
+        ("ENTRY TWO", 3, False),
+    ])
+    reply = _node(alice, last, "[pending]", NOW, llm=True)
+    reply.llm_task_status = "pending"
+    _db.session.commit()
+
+    _ScriptedProvider.reset([_resp("An answer.")])
+    generate_llm_response(_FakeSelf(), last.id, reply.id, "gpt-5",
+                          alice.id, source_mode="textmode")
+
+    note = "The user's marks on references you quoted in this thread"
+    sent = _everything_sent()
+    assert (note in sent) is noted
+    assert ("reference %d (" % clip.id in sent) is noted

@@ -39,7 +39,7 @@ from backend.utils.tokens import (
 from backend.utils.quotes import (
     resolve_quotes, has_quotes,
     resolve_ext_quotes, has_ext_quotes, find_ext_quote_ids,
-    quotes_inside, reference_markers_kept, release_quotes,
+    quotes_inside, reference_markers_kept, hold_ext_quotes, release_quotes,
     reference_id_from_name, reference_name,
     REFERENCE_LINE, REFERENCE_LINE_NAMED, ReferenceLines,
 )
@@ -4173,6 +4173,32 @@ def _own_system_values(text, system_node, user_id, usage):
     return values
 
 
+# The user's documents a message is filled with: in an account set to None
+# their {quote_ext:ID} markers stay as written (_hold_document_markers).
+_DOCUMENT_PLACEHOLDERS = (
+    USER_PROFILE_PLACEHOLDER, USER_TODO_PLACEHOLDER, USER_RECENT_PLACEHOLDER,
+    USER_AI_PREFERENCES_PLACEHOLDER,
+) + _ARTIFACT_PLACEHOLDERS
+
+
+def _hold_document_markers(values, user_id):
+    """*values* with the {quote_ext:ID} markers in the user's documents
+    (profile, todo list, recent summary, AI preferences, memory,
+    scratchpad, intentions, artifacts index) held, in an account whose
+    Default AI usage is None: a saved reference has no AI usage of its
+    own, and a document is not an entry the person quoted it in, so no
+    later quote pass names or gives it; the caller's release puts the
+    markers back as written. Every other account: *values* unchanged.
+    render_system_message and the generation loop both call this, so the
+    pre-warm and the reply send the same bytes."""
+    if reference_markers_kept(user_id) is None:
+        return values
+    return {key: (hold_ext_quotes(value)
+                  if key in _DOCUMENT_PLACEHOLDERS and isinstance(value, str)
+                  else value)
+            for key, value in values.items()}
+
+
 def _guidance_values(user_id):
     """The flag-conditional guidance placeholders, each resolved when
     it occurs. render_system_message and the generation loop both fill
@@ -4209,7 +4235,8 @@ def render_system_message(system_node, user_id, usage=None):
         system_node.updated_at or system_node.created_at, user_tz)
     text = f"{time_prefix} author {author}: {system_node.get_content()}"
     if node_is_users(system_node, user_id):
-        values = _own_system_values(text, system_node, user_id, usage)
+        values = _hold_document_markers(
+            _own_system_values(text, system_node, user_id, usage), user_id)
     else:
         text = blank_personal_placeholders(text)
         values = {}
@@ -5854,6 +5881,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # order — collected here where the content is already
                 # decrypted (no second KMS pass), noted after the loop.
                 quoted_ext_ids = []
+                # The references the person quoted in their own messages
+                # of this thread.
+                persons_ext_ids = set()
                 # How the note names a read reply's picks (author and
                 # text, no number; ca_feed.pick_label), by item id.
                 pick_labels = {}
@@ -6088,6 +6118,12 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 USER_ARTIFACTS_INDEX_PLACEHOLDER: (
                                     user_artifacts_index or "(none)"),
                             })
+                            # As render_system_message (the same bytes).
+                            values = _hold_document_markers(values, user_id)
+                            # References the person quoted in their own
+                            # entries of this thread (_reference_marks_note).
+                            persons_ext_ids.update(
+                                find_ext_quote_ids(node_content))
                         # {share_guidance} / {external_content_guidance}:
                         # flag-conditional, as in render_system_message.
                         values.update(guidance_values)
@@ -6250,8 +6286,17 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # close the prompt in their own user turn; a chat turn may
                 # be (a Text-mode conversation under the read reply,
                 # #323), and then they ride with the agentic notes.
+                marked_ids = quoted_ext_ids
+                if reference_markers_kept(user_id) is not None:
+                    # An account set to None: the note names a reference
+                    # (its author, the person's marks) only where the
+                    # person quoted it themselves, in a message of this
+                    # thread or an entry the window names.
+                    marked_ids = [
+                        i for i in quoted_ext_ids
+                        if i in persons_ext_ids or i in window_references]
                 reference_marks = _reference_marks_note(
-                    quoted_ext_ids, user_id, labels=pick_labels,
+                    marked_ids, user_id, labels=pick_labels,
                     intro_verdicts=_intro_verdicts(rendered_read_ids,
                                                    user_id))
                 ca_note = None
