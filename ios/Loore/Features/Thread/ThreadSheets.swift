@@ -101,21 +101,7 @@ struct NodeFormSheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(title)
-                        .font(LooreFont.serif(22.4, .light, relativeTo: .title2))
-                        .foregroundStyle(LooreColor.textPrimary)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    Button(action: onClose) {
-                        Text("×").font(LooreFont.sans(24, .light)).foregroundStyle(LooreColor.textMuted)
-                            .frame(width: 36, height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Close")
-                    .keyboardShortcut(.cancelAction)
-                }
+                SheetTitleBar(title: title, onClose: onClose)
                 NodeFormView(config: sheetConfig, onSuccess: onSuccess)
             }
             .padding(LooreSpacing.lg)
@@ -123,6 +109,30 @@ struct NodeFormSheet: View {
         .scrollDismissesKeyboard(.interactively)
         .background(LooreColor.bgCard.ignoresSafeArea())
         .presentationDragIndicator(.visible)
+    }
+}
+
+/// The title row of the app's form sheets (web modal header): serif title, ×.
+struct SheetTitleBar: View {
+    let title: String
+    let onClose: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+                .font(LooreFont.serif(22.4, .light, relativeTo: .title2))
+                .foregroundStyle(LooreColor.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button(action: onClose) {
+                Text("×").font(LooreFont.sans(24, .light)).foregroundStyle(LooreColor.textMuted)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close")
+            .keyboardShortcut(.cancelAction)
+        }
     }
 }
 

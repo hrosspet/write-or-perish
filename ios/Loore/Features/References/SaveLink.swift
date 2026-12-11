@@ -1,8 +1,10 @@
 import SwiftUI
 
-// Save a link (web `SaveLinkField.js`): a field at the top of References.
-// The server opens the page, takes its title, author, date and readable
-// text, and keeps it as a reference (`POST /api/external/save-link`).
+// Save a link (web `SaveLinkField.js`): the field in the sheet the "+" of
+// References opens (Peter, 2026-12-11: "There should be a plus instead, which
+// would pop up a modal with the input field and save button that is now at the
+// top of the page"). The server opens the page, takes its title, author, date
+// and readable text, and keeps it as a reference (`POST /api/external/save-link`).
 
 /// The words of Save a link; the web says the same.
 enum SaveLinkCopy {
@@ -15,6 +17,10 @@ enum SaveLinkCopy {
     static let unreachable = "Loore could not be reached. Try again."
     static let xBookmarksNote = "For tweets, bookmarking on X also works: bookmarks come in every night."
     static let pasteTheText = "Paste the text"
+
+    /// A refusal that arrived after the sheet was closed, as a toast on
+    /// References (web `linkNotSavedMessage`).
+    static func notSaved(_ reason: String) -> String { "Could not save the link. \(reason)" }
 
     static func savedWithoutText(tweet: Bool) -> String {
         "Saved the link. Loore could not read this \(tweet ? "tweet" : "page"); open it to paste the text."
@@ -73,7 +79,8 @@ enum SaveLinkOutcome: Equatable {
     /// Nothing saved; the words stay under the field.
     case refused(String)
 
-    /// The toast it shows (a refusal shows none) and for how long.
+    /// The toast it shows (a refusal shows none) and for how long. It shows once
+    /// the sheet has closed: a toast drawn under the sheet would not be seen.
     var toast: (text: String, seconds: Double)? {
         switch self {
         case .saved: return (SaveLinkCopy.saved, 3)
@@ -95,9 +102,44 @@ enum SaveLinkOutcome: Equatable {
             return nil
         }
     }
+
+    /// What the list does once the sheet has closed. A new reference goes on
+    /// top of `items` and is brought into view (the sources section may be open
+    /// above it); a reference saved before takes the answer's copy and is
+    /// scrolled to when listed, else opened. A refusal changes nothing.
+    func apply(to items: inout [ExternalItem]) -> SaveLinkFollowUp {
+        switch self {
+        case .saved(let item), .savedWithoutText(let item, _):
+            guard let item else { return .reload }
+            items.removeAll { $0.id == item.id }
+            items.insert(item, at: 0)
+            return .reveal(item.id)
+        case .alreadySaved, .textFilledIn, .stillWithoutText:
+            guard let before = savedBefore, let id = before.id else { return .none }
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return .open(id) }
+            if let item = before.item { items[index] = item }
+            return .scrollTo(id)
+        case .refused:
+            return .none
+        }
+    }
 }
 
-/// The field's state: the link, whether a save is under way, and a refusal.
+/// The References list's step after a save (`SaveLinkOutcome.apply(to:)`).
+enum SaveLinkFollowUp: Equatable {
+    case none
+    /// The answer had no item: fetch the first page again.
+    case reload
+    /// A new card on top: scrolled only as far as it takes to show it.
+    case reveal(Int)
+    /// A listed card saved before: centred, as before the sheet.
+    case scrollTo(Int)
+    /// Saved before and not in the loaded pages: its page opens.
+    case open(Int)
+}
+
+/// The field's state: the link, whether a save is under way, a refusal, and
+/// the sheet that holds the field.
 @MainActor
 @Observable
 final class SaveLinkModel {
@@ -108,8 +150,48 @@ final class SaveLinkModel {
     /// Why the last link was not saved (not a link, a private address, a
     /// limit); shown until the link changes.
     private(set) var refusal: String?
+    /// The References "+" sheet is wanted (the `.sheet` binding).
+    var sheetOpen = false
+    /// The sheet is on screen: from the "+" until it has finished closing.
+    private(set) var sheetShown = false
+    /// What the sheet's save came to, for the list once the sheet has closed.
+    private(set) var pendingOutcome: SaveLinkOutcome?
 
     init(link: String = "") { self.link = link }
+
+    /// The "+": the sheet with the field. A link typed earlier and not saved is
+    /// still in it, and so is a refusal of it.
+    func openSheet() {
+        pendingOutcome = nil
+        sheetOpen = true
+        sheetShown = true
+    }
+
+    /// Save in the sheet: a saved link (new or saved before) closes the sheet
+    /// and waits in `pendingOutcome` until it has closed; a refusal keeps the
+    /// sheet open with its sentence under the field. Returns the outcome only
+    /// when the sheet had already been swiped away before Loore answered: the
+    /// screen shows it at once, a refusal too ("Could not save the link. …").
+    @discardableResult
+    func saveFromSheet(api: APIClient) async -> SaveLinkOutcome? {
+        guard let outcome = await save(api: api) else { return nil }
+        if case .refused = outcome { return sheetShown ? nil : outcome }
+        pendingOutcome = outcome
+        sheetOpen = false
+        return sheetShown ? nil : takeOutcome()
+    }
+
+    /// The sheet has finished closing (`.sheet`'s `onDismiss`): the outcome to
+    /// show, once; nil when it closed without a save, or before Loore answered.
+    func sheetDismissed() -> SaveLinkOutcome? {
+        sheetShown = false
+        return takeOutcome()
+    }
+
+    private func takeOutcome() -> SaveLinkOutcome? {
+        defer { pendingOutcome = nil }
+        return pendingOutcome
+    }
 
     var canSave: Bool { !saving && !link.jsTrimmed.isEmpty }
 
@@ -182,7 +264,9 @@ struct SaveLinkField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+            // At accessibility text sizes Paste and Save go under the field,
+            // which would otherwise be squeezed to a few letters.
+            AdaptiveStack(spacing: 8, verticalSpacing: 8) {
                 TextField("", text: $model.link, prompt: loorePrompt(SaveLinkCopy.placeholder))
                     .textFieldStyle(LooreTextFieldStyle())
                     .textInputAutocapitalization(.never)
@@ -194,21 +278,23 @@ struct SaveLinkField: View {
                     .opacity(model.saving ? 0.6 : 1)
                     .accessibilityLabel(SaveLinkCopy.placeholder)
                     .accessibilityIdentifier("saveLink.field")
-                // The system paste control: it reads the clipboard only when
-                // tapped, so iOS asks no permission (`UIPasteboard` read on
-                // appear would).
-                PasteButton(payloadType: String.self) { strings in
-                    Task { @MainActor in model.paste(strings) }
+                HStack(spacing: 8) {
+                    // The system paste control: it reads the clipboard only when
+                    // tapped, so iOS asks no permission (`UIPasteboard` read on
+                    // appear would).
+                    PasteButton(payloadType: String.self) { strings in
+                        Task { @MainActor in model.paste(strings) }
+                    }
+                    .labelStyle(.titleOnly)
+                    .buttonBorderShape(.roundedRectangle(radius: LooreRadius.small))
+                    .tint(LooreColor.accent)
+                    .disabled(model.saving)
+                    .accessibilityIdentifier("saveLink.paste")
+                    Button(model.saving ? "Saving…" : "Save", action: onSave)
+                        .buttonStyle(SaveLinkButtonStyle(dimmed: !model.canSave && !model.saving))
+                        .disabled(!model.canSave)
+                        .accessibilityIdentifier("saveLink.save")
                 }
-                .labelStyle(.titleOnly)
-                .buttonBorderShape(.roundedRectangle(radius: LooreRadius.small))
-                .tint(LooreColor.accent)
-                .disabled(model.saving)
-                .accessibilityIdentifier("saveLink.paste")
-                Button(model.saving ? "Saving…" : "Save", action: onSave)
-                    .buttonStyle(SaveLinkButtonStyle(dimmed: !model.canSave && !model.saving))
-                    .disabled(!model.canSave)
-                    .accessibilityIdentifier("saveLink.save")
             }
             if let refusal = model.refusal {
                 Text(refusal)
@@ -224,6 +310,35 @@ struct SaveLinkField: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+}
+
+/// The sheet of the References "+" (web: the modal of the same "+"): "Save a
+/// reference", the link field with Paste and Save, the refusal under it, the X
+/// bookmarks note. The ways of adding a reference stand one under the other:
+/// the web also offers "A PDF by someone else" below the link (Peter,
+/// 2026-12-11); the iPhone has no PDF upload, so the link is the only one yet.
+struct SaveReferenceSheet: View {
+    @Bindable var model: SaveLinkModel
+    var xConnected: Bool
+    let onSave: () -> Void
+
+    static let title = "Save a reference"
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                SheetTitleBar(title: Self.title) { model.sheetOpen = false }
+                VStack(alignment: .leading, spacing: 28) {
+                    SaveLinkField(model: model, xConnected: xConnected, onSave: onSave)
+                }
+            }
+            .padding(LooreSpacing.lg)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(LooreColor.bgCard.ignoresSafeArea())
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 
