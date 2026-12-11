@@ -197,6 +197,18 @@ class ChunkQueueTest {
         assertEquals(listOf("a"), queue.entries.map { it.url })
     }
 
+    /** Found on the emulator: the reply's chunks come as paths, which the player called malformed. */
+    @Test
+    fun serverPathsAreMadeAbsoluteAndCompareAsSuch() {
+        val q = ChunkQueue(engine) { if (it.startsWith("/")) "http://10.0.2.2:5010$it" else it }
+        q.load(listOf("/api/nodes/5/tts-chunk/0"), listOf(2.0), "Voice", ChunkQueue.Source.Voice)
+        assertEquals(listOf("http://10.0.2.2:5010/api/nodes/5/tts-chunk/0"), engine.urls)
+        assertFalse("the same chunk as a path is not added twice", q.append("/api/nodes/5/tts-chunk/0", 2.0))
+        assertTrue(q.append("https://cdn.example/a.mp3", 1.0))
+        q.dropTrailing("https://cdn.example/a.mp3")
+        assertEquals(1, q.entries.size)
+    }
+
     @Test
     fun theFirstPlayingCallbackRunsOnce() {
         var first = 0

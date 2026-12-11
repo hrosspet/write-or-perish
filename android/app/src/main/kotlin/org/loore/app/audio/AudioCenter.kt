@@ -57,7 +57,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     val engine = ExoQueueEngine(this.context, container.api.http)
-    val player = ChunkQueue(engine)
+    val player = ChunkQueue(engine) { url -> if (url.startsWith("/")) container.api.origin.trimEnd('/') + url else url }
     val sounds = Sounds { ThinkingCueLevel.from(container.prefs.string(THINKING_CUE_KEY)) }
     private val routing = AudioRouting(this.context)
     val backend = LiveVoiceBackend(api = { container.api }, deviceKey = { container.uploads.deviceKey })
