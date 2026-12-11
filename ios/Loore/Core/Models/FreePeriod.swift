@@ -21,16 +21,21 @@ struct FreePeriodState: Decodable, Equatable, Sendable {
     /// For an uninvited person: the question their first reflection opens
     /// with, the server's words (one place for every client).
     var question: FirstQuestion?
+    /// An uninvited account set to No AI with no first reflection: no model
+    /// may hold one, so the dialog comes with a sentence saying why.
+    var aiOff: Bool
 
     enum CodingKeys: String, CodingKey {
         case state, days, source, question
+        case aiOff = "ai_off"
         case startedAt = "started_at"
         case endsAt = "ends_at"
         case endingSoon = "ending_soon"
     }
 
     init(state: String, days: Int = 14, startedAt: Date? = nil, endsAt: Date? = nil,
-         endingSoon: Bool = false, source: String? = nil, question: FirstQuestion? = nil) {
+         endingSoon: Bool = false, source: String? = nil, question: FirstQuestion? = nil,
+         aiOff: Bool = false) {
         self.state = state
         self.days = days
         self.startedAt = startedAt
@@ -38,6 +43,7 @@ struct FreePeriodState: Decodable, Equatable, Sendable {
         self.endingSoon = endingSoon
         self.source = source
         self.question = question
+        self.aiOff = aiOff
     }
 
     init(from decoder: Decoder) throws {
@@ -49,6 +55,7 @@ struct FreePeriodState: Decodable, Equatable, Sendable {
         endingSoon = c.tolerant(.endingSoon, default: false)
         source = c.tolerant(.source)
         question = c.tolerant(.question)
+        aiOff = c.tolerant(.aiOff, default: false)
     }
 
     /// Offered and not started: until the person starts it, the server opens
@@ -141,7 +148,18 @@ enum FreePeriodText {
     }
     static let listenLabel = "Listen to the question"
 
-    static func introLead(uninvited: Bool) -> String { uninvited ? introLeadUninvited : introLead }
+    // An account set to No AI without a first reflection.
+    static let introLeadAiOff = "Your account is set to No AI, so there is no first reflection: Loore holds "
+        + "none without AI. The rest of Loore opens when you start your free period: "
+    static let screenMessageAiOff = "Your account is set to No AI, so there is no first reflection."
+    static func screenBodyAiOff(days: Int) -> String {
+        "The rest of Loore opens when you start your free period: \(days) days of everything, with no card."
+    }
+
+    static func introLead(uninvited: Bool, aiOff: Bool = false) -> String {
+        if aiOff { return introLeadAiOff }
+        return uninvited ? introLeadUninvited : introLead
+    }
     static func notNowNote(uninvited: Bool) -> String { uninvited ? notNowNoteUninvited : notNowNote }
 
     /// "Ends 24 December": the person's local today plus the days, day and
@@ -163,6 +181,7 @@ enum FreePeriodText {
          notNowLabel, today, notNowNote, screenMessage, screenBody(days: days), startFailed,
          endText(days: days),
          introLeadUninvited + introStrong(days: days), notNowNoteUninvited, screenMessageUninvited,
-         questionEyebrow, screenBodyUninvited(days: days), listenLabel]
+         questionEyebrow, screenBodyUninvited(days: days), listenLabel,
+         introLeadAiOff + introStrong(days: days), screenMessageAiOff, screenBodyAiOff(days: days)]
     }
 }

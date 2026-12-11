@@ -198,6 +198,25 @@ final class FreePeriodTests: StubbedAppTestCase {
                        WelcomeView.welcomeQuestion)
     }
 
+    func testAnAccountSetToNoAIGetsTheDialogWithItsReason() throws {
+        let json = #"""
+        {"state": "not_started", "days": 14, "source": "signup", "ai_off": true,
+         "question": {"text": "\#(Self.question)", "audio": null, "node_id": null},
+         "paths": {"letter": null, "start": null, "reflection": null}}
+        """#
+        let user = try decode(CurrentUser.self, Self.userJSON(freePeriod: json))
+        let period = try XCTUnwrap(user.freePeriod)
+        XCTAssertTrue(period.aiOff)
+        XCTAssertTrue(RootView.showsFreePeriodStart(user: user))
+        XCTAssertEqual(FreePeriodView.screenMessage(uninvited: true, question: period.question, aiOff: true),
+                       FreePeriodText.screenMessageAiOff)
+        XCTAssertEqual(FreePeriodText.introLead(uninvited: true, aiOff: true), FreePeriodText.introLeadAiOff)
+        XCTAssertTrue(FreePeriodText.introLeadAiOff.contains("No AI"))
+        // Absent from older servers: false.
+        let older = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.uninvited()))
+        XCTAssertFalse(older.freePeriod?.aiOff ?? true)
+    }
+
     func testAnUninvitedPersonsWordsNameNoLetter() {
         for text in [FreePeriodText.introLead(uninvited: true), FreePeriodText.notNowNote(uninvited: true),
                      FreePeriodText.screenMessageUninvited, FreePeriodText.screenBodyUninvited(days: 14)] {
