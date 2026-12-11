@@ -38,6 +38,19 @@ const REMEMBERED_AI_USAGE = ["none", "chat", "train"];
 // the AI usage control (no craft mode): the place the person can change it.
 export const AUDIO_NEEDS_AI_ACCOUNT =
   "Set Default AI usage on the Account page to Chat or Train to record or upload audio — transcription needs AI access.";
+// Above Send when the privacy control is hidden and the new entry will be
+// public (Peter, 2026-12-11: "yes pls"). A new entry starts Private or
+// Public only, so this is the one sentence; Private gets none.
+export const ENTRY_WILL_BE_PUBLIC = "This entry will be public.";
+const privacyLineStyle = {
+  fontFamily: "var(--sans)",
+  fontWeight: 300,
+  fontSize: "0.85rem",
+  lineHeight: 1.5,
+  color: "var(--text-secondary)",
+  margin: "8px 0 0",
+};
+
 export const AUDIO_NEEDS_AI_CRAFT =
   "AI usage None was chosen with craft mode on. Turn craft mode on to change it and record or upload audio — transcription needs AI access.";
 
@@ -128,7 +141,12 @@ const NodeForm = forwardRef(
     const [privacyLevel, setPrivacyLevel] = useState(
       initialPrivacyLevel
       || (!editMode && parentId && parentPrivacyLevel)
-      || readRemembered('loore_last_privacy_level', user?.default_privacy_level, REMEMBERED_PRIVACY)
+      || readRemembered('loore_last_privacy_level',
+        // An account default the Account page cannot set (Circles, only
+        // through the API) is not used either: a new entry starts Private
+        // or Public, nothing else.
+        REMEMBERED_PRIVACY.includes(user?.default_privacy_level) ? user.default_privacy_level : null,
+        REMEMBERED_PRIVACY)
       || "private"
     );
     // Fresh agentic sessions (Voice/Text) take ai_usage from the user's
@@ -1320,6 +1338,15 @@ const NodeForm = forwardRef(
               Remove
             </button>
           </div>
+        )}
+
+        {/* Without the privacy control (no craft mode), a new entry that
+            will be public says so above Send (Peter, 2026-12-11). Read
+            from the form's state, so it follows any change while open. */}
+        {hidePowerFeatures && !editMode && !parentId && privacyLevel === "public" && (
+          <p data-testid="entry-privacy-line" style={privacyLineStyle}>
+            {ENTRY_WILL_BE_PUBLIC}
+          </p>
         )}
 
         {!hideSubmit && (
