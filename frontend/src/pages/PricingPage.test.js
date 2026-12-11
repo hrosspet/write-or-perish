@@ -32,6 +32,8 @@ const ANSWER = {
     { level: 'supporter', amount_cents: 9900 }],
   free_days: 14,
   contact_email: 'info@loore.org',
+  letters: true,
+  uninvited_without_card: false,
 };
 const ok = (data) => () => Promise.resolve({ data });
 const failed = (status) => () => Promise.reject(
@@ -76,7 +78,7 @@ test('signed out: the levels, their amounts from the server, the free days', asy
   expect(screen.getByRole('link', { name: 'info@loore.org' }))
     .toHaveAttribute('href', 'mailto:info@loore.org');
   const free = screen.getByRole('region', { name: 'Free days' });
-  expect(free).toHaveTextContent('The first 14 days are free, once per account.');
+  expect(free).toHaveTextContent('The first 14 days are free, once per account; with a card, also once per card.');
   expect(free).toHaveTextContent(
     'If you were invited with a letter, your free days need no card and start when you choose. '
     + 'Before they end, Loore tells you and offers a subscription. Nothing is charged unless you choose it then.');
@@ -107,7 +109,7 @@ test('other settings on the server, other amounts on the page', async () => {
   expect(screen.getByRole('region', { name: 'Supporter' }))
     .toHaveTextContent(`${eur(80, 0)} a month`);
   expect(container).not.toHaveTextContent(usd(30));
-  expect(container).toHaveTextContent('The first 10 days are free, once per account.');
+  expect(container).toHaveTextContent('The first 10 days are free, once per account; with a card, also once per card.');
   expect(container).toHaveTextContent('Write to prices@example.org for a code.');
 });
 
@@ -157,7 +159,7 @@ test('signed in without free days of their own: the general words', async () => 
   mockAnswer = ok(ANSWER);
   page();
   const free = await screen.findByRole('region', { name: 'Free days' });
-  expect(free).toHaveTextContent('The first 14 days are free, once per account.');
+  expect(free).toHaveTextContent('The first 14 days are free, once per account; with a card, also once per card.');
 });
 
 test('while the user is still loading, nothing shows', async () => {
@@ -167,4 +169,26 @@ test('while the user is still loading, nothing shows', async () => {
   await act(async () => {});
   expect(mockGets).toEqual(['/pricing']);
   expect(screen.queryByRole('heading', { name: 'Pricing' })).toBeNull();
+});
+
+test('letters off on this server: no sentence about letters, only the card trial', async () => {
+  mockAnswer = ok({ ...ANSWER, letters: false });
+  page();
+  const free = await screen.findByRole('region', { name: 'Free days' });
+  expect(free).toHaveTextContent('The first 14 days are free, once per account; with a card, also once per card.');
+  expect(free).toHaveTextContent(
+    'They start with a subscription: your card is charged when they end, unless you cancel before.');
+  expect(free).not.toHaveTextContent(/letter/i);
+  expect(free).not.toHaveTextContent('no card');
+});
+
+test('new accounts without a letter need no card either (the uninvited sign-up\'s switch)', async () => {
+  mockAnswer = ok({ ...ANSWER, uninvited_without_card: true });
+  page();
+  const free = await screen.findByRole('region', { name: 'Free days' });
+  expect(free).toHaveTextContent(
+    "A new account's free days need no card and start when you choose. "
+    + 'Before they end, Loore tells you and offers a subscription. Nothing is charged unless you choose it then.');
+  expect(free).not.toHaveTextContent(/letter/i);
+  expect(free).not.toHaveTextContent('your card is charged');
 });

@@ -27,6 +27,9 @@ EXPECTED = {
                {"level": "supporter", "amount_cents": 9900}],
     "free_days": 14,
     "contact_email": "info@loore.org",
+    # The fixture has COHORT_V1 on: letters exist on this server.
+    "letters": True,
+    "uninvited_without_card": False,
 }
 
 
@@ -80,7 +83,30 @@ def test_the_numbers_follow_the_settings(app):
                    {"level": "supporter", "amount_cents": 8000}],
         "free_days": 10,
         "contact_email": "prices@example.org",
+        "letters": True,
+        "uninvited_without_card": False,
     }
+
+
+def test_the_kinds_of_free_days_follow_the_switches(app, monkeypatch):
+    # Letters off on this server: the page says nothing about them.
+    app.config["COHORT_V1"] = False
+    body = _signed_out(app).get("/api/pricing").get_json()
+    assert body["letters"] is False
+    assert body["uninvited_without_card"] is False
+    # The uninvited sign-up's free period (#883) sets its hook.
+    app.config["COHORT_V1"] = True
+    monkeypatch.setattr(
+        "backend.utils.free_period.uninvited_free_days_without_card",
+        lambda config=None: True)
+    body = _signed_out(app).get("/api/pricing").get_json()
+    assert body["letters"] is True
+    assert body["uninvited_without_card"] is True
+
+
+def test_no_source_offers_uninvited_free_days_yet(app):
+    from backend.utils.free_period import uninvited_free_days_without_card
+    assert uninvited_free_days_without_card(app.config) is False
 
 
 def test_the_discounted_price_is_not_in_it(app):

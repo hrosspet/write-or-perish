@@ -2,7 +2,9 @@
 // "only the public pricing page is needed and the link on the dialog").
 // The numbers come from the server's settings through GET /api/pricing
 // (backend/routes/pricing.py), the same answer for everyone: { currency,
-// levels: [{level, amount_cents}], free_days, contact_email }. The route
+// levels: [{level, amount_cents}], free_days, contact_email, letters,
+// uninvited_without_card }; the last two say which kinds of free days this
+// server gives, so the page says only what is true here. The route
 // answers 404 while payments are off, and the page then goes where an
 // unknown address goes. Neither phone app has this page or a link to it.
 import api from '../api';
@@ -26,6 +28,11 @@ export function readPricing(data) {
     freeDays: Number(data.free_days) > 0 ? Number(data.free_days) : 0,
     contact: typeof data.contact_email === 'string' && data.contact_email
       ? data.contact_email : null,
+    // Letters (COHORT_V1): an invited person's free days need no card.
+    letters: data.letters === true,
+    // A new account without a letter needs no card either (the uninvited
+    // sign-up's free period; false until it is built and switched on).
+    uninvitedWithoutCard: data.uninvited_without_card === true,
   };
 }
 
@@ -51,20 +58,49 @@ export function ownFreeDaysText(days) {
   return `Your ${days} free days need no card.`;
 }
 
+// True for every kind of free days: one free run per account, and a card
+// that started a trial on another account starts none here
+// (stripe_billing.settle_subscription).
 export function freeDaysText(days) {
-  return `The first ${days} days are free, once per account.`;
+  return `The first ${days} days are free, once per account; with a card, `
+    + 'also once per card.';
 }
 
+// With letters on this server.
 export const LETTER_FREE_DAYS_TEXT = 'If you were invited with a letter, '
   + 'your free days need no card and start when you choose.';
+
+// With the uninvited sign-up's free period on: a new account, invited or
+// not. Older accounts keep the card trial, so it says "a new account".
+export const NEW_ACCOUNT_FREE_DAYS_TEXT = "A new account's free days need "
+  + 'no card and start when you choose.';
 
 // The free period's promise, as the dialog and the Account page put it.
 export const BEFORE_THEY_END_TEXT = 'Before they end, Loore tells you and '
   + 'offers a subscription. Nothing is charged unless you choose it then.';
 
+// The card trial: after the letters' sentence, or alone without letters.
 export const CARD_FREE_DAYS_TEXT = 'Without a letter, the free days start '
   + 'with a subscription: your card is charged when they end, unless you '
   + 'cancel before.';
+export const CARD_ONLY_FREE_DAYS_TEXT = 'They start with a subscription: '
+  + 'your card is charged when they end, unless you cancel before.';
+
+// The free days' sentences for someone without free days of their own,
+// from what this server gives: [[sentence, ...], ...], one list a
+// paragraph.
+export function freeDaysParagraphs(pricing) {
+  const out = [[freeDaysText(pricing.freeDays)]];
+  if (pricing.uninvitedWithoutCard) {
+    out.push([NEW_ACCOUNT_FREE_DAYS_TEXT, BEFORE_THEY_END_TEXT]);
+  } else if (pricing.letters) {
+    out.push([LETTER_FREE_DAYS_TEXT, BEFORE_THEY_END_TEXT]);
+    out.push([CARD_FREE_DAYS_TEXT]);
+  } else {
+    out.push([CARD_ONLY_FREE_DAYS_TEXT]);
+  }
+  return out;
+}
 
 export const PAYING_TEXT = 'A subscription is paid monthly and renews '
   + 'until you cancel it.';

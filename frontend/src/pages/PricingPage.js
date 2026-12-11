@@ -6,10 +6,9 @@ import {
   LOWER_PRICE_BEFORE, formatPrice,
 } from '../utils/subscription';
 import {
-  BEFORE_THEY_END_TEXT, CARD_FREE_DAYS_TEXT, FREE_DAYS_HEADING,
-  LETTER_FREE_DAYS_TEXT, LOAD_FAILED, PAGE_TITLE, PAYING_HEADING,
-  PAYING_TEXT, PRICE_AFTER, STRIPE_PAGE_TEXT, fetchPricing, freeDaysText,
-  ownFreeDays, ownFreeDaysText, readPricing,
+  BEFORE_THEY_END_TEXT, FREE_DAYS_HEADING, LOAD_FAILED, PAGE_TITLE,
+  PAYING_HEADING, PAYING_TEXT, PRICE_AFTER, STRIPE_PAGE_TEXT, fetchPricing,
+  freeDaysParagraphs, ownFreeDays, ownFreeDaysText, readPricing,
 } from '../utils/pricing';
 
 // /pricing: the prices as a public page (Peter, 2026-12-11: "only the
@@ -115,11 +114,9 @@ function Prices({ pricing, ownDays }) {
           {ownDays ? (
             <p style={textStyle}>{`${ownFreeDaysText(ownDays)} ${BEFORE_THEY_END_TEXT}`}</p>
           ) : (
-            <>
-              <p style={textStyle}>{freeDaysText(pricing.freeDays)}</p>
-              <p style={textStyle}>{`${LETTER_FREE_DAYS_TEXT} ${BEFORE_THEY_END_TEXT}`}</p>
-              <p style={textStyle}>{CARD_FREE_DAYS_TEXT}</p>
-            </>
+            freeDaysParagraphs(pricing).map((sentences) => (
+              <p key={sentences[0]} style={textStyle}>{sentences.join(' ')}</p>
+            ))
           )}
         </section>
       ) : null}

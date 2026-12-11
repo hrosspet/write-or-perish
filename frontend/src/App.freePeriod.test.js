@@ -266,6 +266,8 @@ const PRICES = {
   levels: [{ level: 'standard', amount_cents: 3000 }, { level: 'supporter', amount_cents: 9900 }],
   free_days: 14,
   contact_email: 'info@loore.org',
+  letters: true,
+  uninvited_without_card: false,
 };
 
 test('before the start the public prices open in their own page, without the dialog', async () => {
