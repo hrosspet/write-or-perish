@@ -10,22 +10,36 @@ recent raw window names, because one of the user's entries open to AI
 quotes it, opens as before. A read delivered on a later turn asks the
 account again.
 
+In such an account a saved reference is named or given to a model only
+where the person quoted it in an entry of their own: a {quote_ext:N} in
+an AI reply stays as written in the recent raw window and in
+{user_export}, with and without tools. Accounts that allow AI, and the
+user's own data download, are unchanged.
+
 Runs the real task body through the test_retrieval_loop harness; nothing
 reaches a real model.
 """
 import json
+from datetime import timedelta
 
 import pytest
 
 from backend.tests.test_retrieval_loop import (  # noqa: F401 (fixture)
     app, _llm_task_mod, generate_llm_response, _FakeSelf,
-    _ScriptedProvider, _resp, _build_chain, _fresh,
+    _ScriptedProvider, _resp, _build_chain, _fresh, _mk_user,
+)
+from backend.tests.test_raw_window_duplication import (  # noqa: F401 (fixtures)
+    NOW, alice, frozen_export_time, _node, _session, _new_session, _window,
 )
 from backend.tests.test_recent_raw_reference_titles import (
-    _chain_with_window, _item, _read_then_reply,
+    CLIP_LINE, _chain_with_window, _clip, _earlier_session_quoting, _item,
+    _line, _read_then_reply,
 )
 from backend.extensions import db as _db
+from backend.routes.export_data import build_user_export_content
 from backend.utils.quotes import reference_name
+
+CLIP_BODY = "THE CLIPPED PAGE BODY"
 
 REFERENCE_TEXT = "THE SAVED PAGE BODY about attention"
 
@@ -40,7 +54,7 @@ def _reply_opening_a_reference(account):
     """An account with one entry set to Chat (the thread's) and one saved
     reference that no entry quotes, External references on; the model
     opens the reference by its name, then answers."""
-    alice, _system, user_node, llm_node = _build_chain("textmode")
+    alice, _system, user_node, llm_node = _build_chain("textmode")  # noqa: F811
     alice.default_ai_usage = account
     assert alice.external_content_enabled is True
     item = _item(alice, "web_clip", REFERENCE_TEXT, title="A saved page",
@@ -92,7 +106,7 @@ def test_a_reference_an_entry_quotes_opens_as_before(app, toggle):  # noqa: F811
     """The window names a reference one of the user's Chat entries quotes:
     that opens as it did, also in an account set to None. A reference no
     entry quotes does not."""
-    alice, user_node, llm_node, clip, unquoted = _chain_with_window(toggle)
+    alice, user_node, llm_node, clip, unquoted = _chain_with_window(toggle)  # noqa: F811
     alice.default_ai_usage = "none"
     _db.session.commit()
 
@@ -109,7 +123,7 @@ def test_a_reference_an_entry_quotes_opens_as_before(app, toggle):  # noqa: F811
 def test_reads_in_any_order_open_nothing_for_an_account_set_to_none(app):  # noqa: F811,E501
     """Two reads of the same name in one call and a third in the next
     round: none opens, and the text is in no request."""
-    alice, _system, user_node, llm_node = _build_chain("textmode")
+    alice, _system, user_node, llm_node = _build_chain("textmode")  # noqa: F811
     alice.default_ai_usage = "none"
     item = _item(alice, "web_clip", REFERENCE_TEXT)
     _db.session.commit()
@@ -141,7 +155,7 @@ def test_a_name_an_earlier_read_put_in_the_map_asks_the_account(app):  # noqa: F
     turn's map. After a switch to None, a second read of that name in the
     same turn opens nothing, and the first read's later delivery gives
     no text."""
-    alice, system, user_node, llm_node = _build_chain("textmode")
+    alice, system, user_node, llm_node = _build_chain("textmode")  # noqa: F811
     item = _item(alice, "web_clip", REFERENCE_TEXT)
     _db.session.commit()
     labels = {}
@@ -167,7 +181,7 @@ def test_a_name_an_earlier_read_put_in_the_map_asks_the_account(app):  # noqa: F
 
 
 def _read_by_label(account):
-    alice, system, user_node, llm_node = _build_chain("textmode")
+    alice, system, user_node, llm_node = _build_chain("textmode")  # noqa: F811
     alice.default_ai_usage = account
     item = _item(alice, "web_clip", REFERENCE_TEXT)
     _db.session.commit()
@@ -191,7 +205,7 @@ def test_a_search_label_follows_the_account_too(app, account, opens):  # noqa: F
 # ── a read delivered on a later turn ─────────────────────────────────────
 
 def _account_with_reference(account):
-    alice, _system, _user_node, _llm_node = _build_chain("textmode")
+    alice, _system, _user_node, _llm_node = _build_chain("textmode")  # noqa: F811
     alice.default_ai_usage = account
     item = _item(alice, "web_clip", REFERENCE_TEXT)
     _db.session.commit()
@@ -204,7 +218,7 @@ def test_a_later_delivery_asks_the_account_again(app, account, delivered):  # no
     """A read or a search made while the account allowed AI, delivered
     on the next turn (_scan_proposal_statuses) after a switch to None,
     gives no reference text."""
-    alice, item = _account_with_reference(account)
+    alice, item = _account_with_reference(account)  # noqa: F811
     read = {"name": "read_full", "status": "success", "kind": "external",
             "ref_id": item.id, "ref": reference_name(item.id),
             "user_id": alice.id}
@@ -218,10 +232,136 @@ def test_a_later_delivery_asks_the_account_again(app, account, delivered):  # no
 
 
 def test_a_later_delivery_of_a_reference_an_entry_quotes(app):  # noqa: F811
-    alice, item = _account_with_reference("none")
+    alice, item = _account_with_reference("none")  # noqa: F811
     read = {"name": "read_full", "status": "success", "kind": "external",
             "ref_id": item.id, "ref": reference_name(item.id),
             "user_id": alice.id, "named_by_window": True}
 
     assert REFERENCE_TEXT in _llm_task_mod._retrieval_injection_text(
         read, alice.id)
+
+
+# ── a name answered before any lookup ────────────────────────────────────
+
+@pytest.mark.parametrize("switch", [True, False])
+def test_an_account_set_to_none_answers_every_name_alike(app, switch):  # noqa: F811,E501
+    """One's own reference, someone else's and an id that does not
+    exist: the same answer."""
+    alice, system, user_node, llm_node = _build_chain("textmode")  # noqa: F811
+    alice.default_ai_usage = "none"
+    alice.external_content_enabled = switch
+    own = _item(alice, "web_clip", REFERENCE_TEXT)
+    bob = _mk_user("bob", approved=True)
+    theirs = _item(bob, "web_clip", "BOB'S PAGE")
+    _db.session.commit()
+
+    answers = []
+    for item_id in (own.id, theirs.id, theirs.id + 1000):
+        read = _llm_task_mod._execute_tool_calls(
+            [{"id": "t", "name": "read_full",
+              "input": {"ref": reference_name(item_id)}}],
+            llm_node, [system, user_node, llm_node], alice.id,
+            quote_labels={}, window_references=frozenset())[0]
+        read.pop("input")
+        answers.append(read)
+
+    assert answers[0] == answers[1] == answers[2]
+    assert answers[0]["error"] == (
+        _llm_task_mod.READ_REFERENCE_ACCOUNT_NONE_ERROR)
+
+
+# ── named or given only from the person's own entries ────────────────────
+
+# (account, the marker is in an AI reply, the reference goes with it)
+WHERE_QUOTED = [
+    ("none", True, False),
+    # The person's own entry: unchanged, a question for Peter.
+    ("none", False, True),
+    ("chat", True, True),
+    ("chat", False, True),
+]
+
+
+def _quoted_earlier(alice, account, in_reply):  # noqa: F811
+    """A clip quoted in an earlier session, in the person's entry or in
+    the AI's reply; External references on."""
+    alice.default_ai_usage = account
+    alice.external_content_enabled = True
+    clip = _clip(alice)
+    _earlier_session_quoting(alice, clip, llm=in_reply)
+    return clip
+
+
+@pytest.mark.parametrize("account, in_reply, goes", WHERE_QUOTED)
+def test_with_tools_the_window_names_only_the_persons_quotes(
+        app, alice, account, in_reply, goes):  # noqa: F811
+    clip = _quoted_earlier(alice, account, in_reply)
+    _system, entry, reply = _new_session(alice)
+    _ScriptedProvider.reset([
+        _resp("Opening it.",
+              tool_calls=[{"id": "t1", "name": "read_full",
+                           "input": {"ref": reference_name(clip.id)}}]),
+        _resp("Here is my answer."),
+    ])
+    generate_llm_response(_FakeSelf(), entry.id, reply.id, "gpt-5",
+                          alice.id, source_mode="textmode")
+
+    assert _ScriptedProvider.calls[0]["tools"]
+    window = _window(_ScriptedProvider.calls[0]["messages"][0]["text"])
+    assert (_line(clip, *CLIP_LINE) in window) is goes
+    assert (CLIP_BODY in _everything_sent()) is goes
+    read = [e for e in json.loads(_fresh(reply.id).tool_calls_meta)
+            if e.get("name") == "read_full"][0]
+    assert (read["status"] == "success") is goes
+    if not goes:
+        assert "{quote_ext:%d}" % clip.id in window
+        assert read["error"] == (
+            _llm_task_mod.READ_REFERENCE_ACCOUNT_NONE_ERROR)
+
+
+@pytest.mark.parametrize("account, in_reply, goes", WHERE_QUOTED)
+def test_without_tools_the_window_gives_only_the_persons_quotes(
+        app, alice, frozen_export_time, account, in_reply, goes):  # noqa: F811
+    clip = _quoted_earlier(alice, account, in_reply)
+    _system, entry = _session(alice, "reflect", NOW - timedelta(hours=1),
+                              [("today", 3, False)])
+    reply = _node(alice, entry, "[pending]", NOW, llm=True)
+    reply.llm_task_status = "pending"
+    _db.session.commit()
+
+    _ScriptedProvider.reset([_resp("An answer.")])
+    generate_llm_response(_FakeSelf(), entry.id, reply.id, "gpt-5",
+                          alice.id)
+
+    assert not _ScriptedProvider.calls[-1]["tools"]
+    assert (CLIP_BODY in _everything_sent()) is goes
+    if not goes:
+        window = _window(_ScriptedProvider.calls[-1]["messages"][0]["text"])
+        assert "{quote_ext:%d}" % clip.id in window
+
+
+@pytest.mark.parametrize("account, in_reply, goes", WHERE_QUOTED)
+def test_user_export_gives_only_the_persons_quotes(
+        app, alice, account, in_reply, goes):  # noqa: F811
+    clip = _quoted_earlier(alice, account, in_reply)
+    _system, entry, reply = _new_session(alice)
+    entry.set_content("today's entry {user_export?max_export_tokens=5000}")
+    _db.session.commit()
+
+    _ScriptedProvider.reset([_resp("An answer.")])
+    generate_llm_response(_FakeSelf(), entry.id, reply.id, "gpt-5",
+                          alice.id, source_mode="textmode")
+
+    archive = next(m["text"] for m in _ScriptedProvider.calls[-1]["messages"]
+                   if "today's entry" in m["text"])
+    assert (CLIP_BODY in archive) is goes
+    assert (CLIP_BODY in _everything_sent()) is goes
+    if not goes:
+        assert "{quote_ext:%d}" % clip.id in archive
+
+
+def test_the_data_download_keeps_every_reference(app, alice):  # noqa: F811
+    _quoted_earlier(alice, "none", True)
+
+    assert CLIP_BODY in build_user_export_content(
+        alice, filter_ai_usage=False)

@@ -3139,19 +3139,29 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                 # but not there.
                 in_window = (named_id is not None
                              and named_id in (window_references or ()))
+                # Any other name, in an account whose Default AI usage is
+                # None, is answered before the reference is looked up:
+                # the same answer whatever the id.
+                closed_name = (named_id is not None and not in_window
+                               and not account_allows_ai(
+                                   User.query.get(user_id)))
                 if named_id is not None:
-                    key = reference_name(named_id).upper()
-                    item = db.session.get(ExternalItem, named_id)
-                    if (item is not None and item.user_id == user_id
-                            and ((quote_labels and key in quote_labels)
-                                 or _external_references_for_user(
-                                     user_id))):
-                        target = ("external", item.id)
+                    if not closed_name:
+                        key = reference_name(named_id).upper()
+                        item = db.session.get(ExternalItem, named_id)
+                        if (item is not None and item.user_id == user_id
+                                and ((quote_labels and key in quote_labels)
+                                     or _external_references_for_user(
+                                         user_id))):
+                            target = ("external", item.id)
                 elif quote_labels and ref.upper() in quote_labels:
                     target = quote_labels[ref.upper()]
                 elif ref.isdigit():
                     target = ("node", int(ref))
-                if target is None:
+                if closed_name:
+                    result["status"] = "error"
+                    result["error"] = READ_REFERENCE_ACCOUNT_NONE_ERROR
+                elif target is None:
                     result["status"] = "error"
                     result["error"] = (
                         f"Unknown reference {ref!r} — pass a label from "
@@ -3166,13 +3176,12 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                     result["error"] = (
                         "Saved external references are not enabled for "
                         "this user.")
-                elif (target[0] == "external" and not in_window
+                elif (target[0] == "external" and named_id is None
                         and not account_allows_ai(User.query.get(user_id))):
                     # A saved reference has no AI usage of its own: the
                     # account's Default AI usage decides, as it does for
-                    # semantic_search: a label from a search, a name
-                    # opened by the "External references" switch, and a
-                    # name a read earlier this turn put in the map.
+                    # semantic_search, for a label from a search as for
+                    # a name (closed_name above).
                     result["status"] = "error"
                     result["error"] = READ_REFERENCE_ACCOUNT_NONE_ERROR
                 else:

@@ -57,7 +57,11 @@ CACHE_TTL_SECONDS = 24 * 3600
 # input only when it quotes someone else's public pre-filled post; one
 # cached before #689 replays its verdict (the call still goes out on the
 # chat key) but not the mark, for the rest of its 24 h TTL.
-_KEY_PREFIX = "wop:sysprompt:v5:"
+# v6: in an account whose Default AI usage is None, the recent raw window
+# names or gives a saved reference only where the person quoted it in an
+# entry of their own (export_data._reference_markers_kept); a v5 render
+# would keep the lines of an AI reply's quotes for the rest of its TTL.
+_KEY_PREFIX = "wop:sysprompt:v6:"
 
 # *unlicensed* is why the render's own rows keep a payload off the
 # training key (``ContextUsage.reason``), or None when they are all

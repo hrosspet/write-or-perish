@@ -9,14 +9,15 @@ from backend.models import (
 from backend.extensions import db
 from backend.utils.tokens import approximate_token_count
 from backend.utils.privacy import (
-    AI_ALLOWED, AIUsage, accessible_nodes_filter, can_user_access_node,
-    withheld_prefill_clauses,
+    AI_ALLOWED, AIUsage, accessible_nodes_filter, account_allows_ai,
+    can_user_access_node, withheld_prefill_clauses,
 )
 from backend.utils.quotes import (
     resolve_quotes, has_quotes, ExportQuoteResolver,
     resolve_quotes_for_export, resolve_ext_quotes, has_ext_quotes,
     ai_blocked_artifact, AI_BLOCKED_ARTIFACT_TEXT,
-    quotes_inside, hold_quotes, release_quotes, reference_title_lines,
+    quotes_inside, hold_ext_quotes, hold_quotes, release_quotes,
+    reference_title_lines,
 )
 from backend.utils.timefmt import iso_utc
 from backend.utils.privacy import effective_ai_usage
@@ -582,6 +583,20 @@ def _add_artifact_free_entry(resolver, node):
     )
 
 
+def _reference_markers_kept(node, user_id, filter_ai_usage):
+    """Whether the {quote_ext:ID} markers in *node* stay as written, with
+    no saved reference named or given for them, in an export that goes
+    to a model (*filter_ai_usage*). A saved reference has no AI usage of
+    its own: in an account whose Default AI usage is None, it is named
+    or given only where the person quoted it in an entry of their own,
+    so the markers in an AI reply stay as written. Every other export
+    (the user's own download included) is unchanged."""
+    if not filter_ai_usage or node.node_type != "llm":
+        return False
+    from backend.models import User
+    return not account_allows_ai(db.session.get(User, user_id))
+
+
 def _format_node_text(node, label, user_id, embedded_quotes,
                       ai_blocked_ids, licence=None, filter_ai_usage=False,
                       artifact_refs=True, quote_reference=None,
@@ -664,7 +679,11 @@ def _format_node_text(node, label, user_id, embedded_quotes,
     # they're small and never nest, so no dedup machinery is needed.
     # Only in the user's own text: they resolve against the user.
     if user_id and only is None and has_ext_quotes(content):
-        if reference_titles:
+        if _reference_markers_kept(node, user_id, filter_ai_usage):
+            # Held, so no later quote pass over the filled text gives
+            # them either; released as written with the rest.
+            content = hold_ext_quotes(content)
+        elif reference_titles:
             # A line without a title carries no words of the reference,
             # only its author and source, so only a title reports
             # (Training licence; as a quote by author and time, #626).
