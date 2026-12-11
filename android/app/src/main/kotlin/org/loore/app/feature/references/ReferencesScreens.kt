@@ -111,8 +111,9 @@ fun ReferencesScreen(app: AppState, anchor: String? = null) {
     val cards = remember { mutableMapOf<String, androidx.compose.ui.layout.LayoutCoordinates>() }
     var section by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
     var anchorShown by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(open, anchor) {
-        if (!open || anchorShown || !wantsSources) return@LaunchedEffect
+    // Not while the first page loads: the section and its cards are not in the list yet.
+    LaunchedEffect(open, anchor, state.loading) {
+        if (state.loading || !open || anchorShown || !wantsSources) return@LaunchedEffect
         kotlinx.coroutines.delay(500)
         val sectionIndex = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "sources" }?.index ?: 2
         val box = section
