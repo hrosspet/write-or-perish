@@ -331,14 +331,13 @@ def _check_new_accounts(config, now, since, above, send_email=None):
     if send_email is None:
         from backend.utils.email import send_new_accounts_email
         send_email = send_new_accounts_email
-    trial = float(config.get("SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD") or 0)
-    own = config.get("SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD")
+    from backend.utils.spend import signup_limit_usd
     try:
         send_email(
             to_email=config.get("SPEND_ALERT_EMAIL") or "signup@loore.org",
             accounts=count, alert_above=above, hold_from=hold_from(config),
             free_days=int(config.get("SUBSCRIPTION_TRIAL_DAYS") or 14),
-            limit_usd=trial if own is None else float(own),
+            limit_usd=signup_limit_usd(config),
             trials=outside_trials_started_since(since))
     except Exception:
         logger.exception("Failed to send the new-accounts email")

@@ -78,15 +78,19 @@ def audio_key(text=None):
 
 
 def audio_dir():
-    root = pathlib.Path(
-        os.environ.get("AUDIO_STORAGE_PATH", "data/audio")).resolve()
-    return root / "shared" / "first-reflection"
+    """Under the folder every stored audio file of the server is in
+    (utils/audio_storage.AUDIO_STORAGE_ROOT: AUDIO_STORAGE_PATH made
+    absolute once, when the app starts), so a command run with the app's
+    environment and working directory looks where the server looks."""
+    from backend.utils import audio_storage
+    return pathlib.Path(audio_storage.AUDIO_STORAGE_ROOT) / "shared" / \
+        "first-reflection"
 
 
 def question_audio_path():
-    """``<AUDIO_STORAGE_PATH>/shared/first-reflection/question-<key>.mp3``:
-    where the file is looked for (it is placed there by hand, see the
-    PR)."""
+    """``<AUDIO_STORAGE_ROOT>/shared/first-reflection/question-<key>.mp3``,
+    an absolute path: where the file is looked for (it is placed there by
+    hand, see the PR)."""
     return audio_dir() / f"question-{audio_key()}.mp3"
 
 
@@ -264,16 +268,29 @@ def open_paths(record, root, tip):
     return _open_paths(tip, root)
 
 
+def no_reflection(user):
+    """An account set to No AI whose first reflection was never made: no
+    model may hold it, so there is none to open; the clients show the
+    dialog directly, with a sentence saying why (``ai_off``)."""
+    from backend.utils.privacy import account_allows_ai
+    if account_allows_ai(user):
+        return False
+    return root_of(record_of(user.id), user.id) is None
+
+
 def paths(user):
     """Where the web takes a person whose free period has not started:
     the first reflection's page, and the thread at its tip once it was
-    made. Ids only."""
+    made; no page for an account set to No AI without a thread
+    (no_reflection). Ids only."""
     record = record_of(user.id)
     out = {"letter": None, "start": START_PATH, "reflection": None}
     root = root_of(record, user.id)
     if root is not None:
         tip = tip_of(root, user.id)
         out["reflection"] = f"/node/{(tip.id if tip else root.id)}"
+    elif no_reflection(user):
+        out["start"] = None
     return out
 
 

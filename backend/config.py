@@ -610,12 +610,29 @@ class Config:
     # Dark, default off, and only with COHORT_V1 and PAYMENTS_ENABLED on.
     UNINVITED_FREE_PERIOD = os.environ.get(
         "UNINVITED_FREE_PERIOD", "false").lower() in ("1", "true", "yes")
+    # The moment the switch goes on (ISO date-time, UTC unless it names a
+    # zone, e.g. 2026-12-20T09:00:00Z): only accounts that arrive (are let
+    # in, or approved by hand) at or after it are offered the period; the
+    # others keep the subscribe page. Empty with the switch on: nobody is
+    # offered it, and the app logs a warning at start. Set it together
+    # with UNINVITED_FREE_PERIOD.
+    UNINVITED_FREE_PERIOD_SINCE = (
+        os.environ.get("UNINVITED_FREE_PERIOD_SINCE") or "").strip()
     # HEURISTIC: the model-cost ceiling of their period, counted from its
-    # start. Unset: SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD, the same for
-    # everyone (a lower one for uninvited people is not decided).
-    SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD = (
-        float_from_env("SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD", None)
-        if os.environ.get("SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD") else None)
+    # start. Unset, 0 or negative: SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD, the
+    # same for everyone (never "no ceiling"; a lower one for uninvited
+    # people is not decided).
+    SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD = float_from_env(
+        "SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD", 0.0)
+    # HEURISTICS: their first reflection before the start, per reply: the
+    # prompt at most this many tokens (a write that would take the thread
+    # over it is refused as a turn after the limit is) and the reply at
+    # most this many. Unset or not above 0: 60,000 and 4,000
+    # (utils/free_period.signup_caps).
+    SIGNUP_REFLECTION_PROMPT_TOKENS = int(
+        float_from_env("SIGNUP_REFLECTION_PROMPT_TOKENS", 60_000))
+    SIGNUP_REFLECTION_REPLY_TOKENS = int(
+        float_from_env("SIGNUP_REFLECTION_REPLY_TOKENS", 4_000))
     # Where the letter page's preview cards and their pictures live on the
     # server: previews.json and picture files, never in git (they hold
     # other people's names, posts and pictures), served per letter

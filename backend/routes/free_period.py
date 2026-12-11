@@ -95,6 +95,11 @@ def start_free_period():
     if not request.is_json:
         return jsonify({"error": "JSON body required"}), 400
     user = current_user._get_current_object()
+    if (user.free_period_source == fp.SOURCE_SIGNUP
+            and not fp.terms_accepted(user)):
+        # The uninvited sign-up's period starts only on the current terms.
+        return jsonify({"error": fp.TERMS_MESSAGE,
+                        "code": fp.TERMS_CODE}), 403
     if fp.used_elsewhere(user):
         # One free run per account (fp.free_run_used).
         return jsonify({"error": USED_MESSAGE,
@@ -123,8 +128,9 @@ def open_signup_reflection():
     prompt node and Loore's first message, which is the question Loore
     prepares for everyone (utils/signup_reflection). Before the free
     period starts only (409 ``free_period_none`` otherwise; the thread
-    then opens as any other). 403 ``ai_usage_none`` for an account set to
-    No AI: no model may hold this conversation. A JSON body."""
+    then opens as any other). 403 ``terms_not_accepted`` before the
+    current terms are accepted; 403 ``ai_usage_none`` for an account set
+    to No AI: no model may hold this conversation. A JSON body."""
     from backend.utils import signup_reflection as sr
     from backend.utils.privacy import account_allows_ai
     if not request.is_json:
@@ -134,6 +140,9 @@ def open_signup_reflection():
             user):
         return jsonify({"error": NONE_MESSAGE,
                         "code": "free_period_none"}), 409
+    if not fp.terms_accepted(user):
+        return jsonify({"error": fp.TERMS_MESSAGE,
+                        "code": fp.TERMS_CODE}), 403
     data = request.get_json(silent=True) or {}
     mode = data.get("mode") or "text"
     if mode not in ("text", "voice"):

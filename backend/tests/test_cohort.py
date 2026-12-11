@@ -3511,19 +3511,31 @@ def test_a_late_question_never_lowers_the_count(app):
 
 
 def test_a_long_entry_in_parts_is_one_turn(app):
-    """An entry over the node cap is saved as a chain of parts
-    (utils/node_split): one turn, and its reply goes under its last part
-    as for any turn."""
+    """Before the start, one write in the first reflection is at most the
+    node cap (100,000 characters, what the apps send in one entry): a
+    longer one is refused, not saved as a chain of parts. A chain of parts
+    there (utils/node_split) still counts as one turn, and its reply goes
+    under its last part as for any turn."""
+    from datetime import datetime as _dt
     from backend.utils import free_period as fp
-    from backend.utils.node_split import NODE_CHAR_CAP
+    from backend.utils.node_split import NODE_CHAR_CAP, PART_STEP
     _root, asked = _reflection_at_question(app)
     r = _client(app, "mara").post("/api/nodes/", json={
         "content": "word " * (NODE_CHAR_CAP // 5 * 2 + 10),
         "privacy_level": "private", "ai_usage": "chat", "parent_id": asked})
-    assert r.status_code == 201, r.get_json()
-    parts = Node.query.filter(Node.node_type == "user",
-                              Node.id > asked).count()
-    assert parts >= 3
+    assert r.status_code == 400, r.get_json()
+    assert r.get_json()["code"] == "first_reflection_entry_too_long"
+    mara = _user("mara")
+    start, parent = _dt.utcnow(), asked
+    for i in range(3):
+        part = Node(user_id=mara.id, human_owner_id=mara.id,
+                    parent_id=parent, node_type="user",
+                    privacy_level="private", ai_usage="chat",
+                    created_at=start + i * PART_STEP)
+        part.set_content("word " * 100)
+        _db.session.add(part)
+        _db.session.commit()
+        parent = part.id
     usage = fp.reflection_usage(_user("mara"))
     assert usage.turns == 1
     tip = max(n.id for n in Node.query.filter(

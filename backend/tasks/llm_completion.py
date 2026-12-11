@@ -1370,6 +1370,22 @@ TOOLLESS_MODE_NOTES = {
 }
 
 
+def _first_reflection_caps(owner_id, parent_node_id):
+    """utils/free_period.reflection_caps for the reply's owner: (prompt
+    tokens, reply tokens) in an uninvited person's first reflection
+    before the start, else (None, None). A failure to read them caps the
+    reply at the smaller values rather than lifting them."""
+    try:
+        from backend.utils.free_period import reflection_caps
+        return reflection_caps(owner_id, parent_node_id)
+    except Exception:  # noqa: BLE001 - fail toward the smaller reply
+        logger.exception("First reflection caps failed for user %s",
+                         owner_id)
+        db.session.rollback()
+        from backend.utils.free_period import signup_caps
+        return signup_caps()
+
+
 def _first_reflection_note(owner_id, parent_node_id):
     """utils/free_period.reflection_note, never in the way of a reply: a
     failure is logged and the reply goes on without the note."""
@@ -5130,6 +5146,13 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # like an agentic one, and told the mode (TOOLLESS_MODE_NOTES).
             toolless_session = (not is_agentic
                                 and chain_has_toolless_prompt(node_chain))
+            # The first reflection of an uninvited person before the free
+            # period starts: a smaller prompt and a shorter reply
+            # (utils/free_period.reflection_caps); (None, None) otherwise.
+            reflection_prompt_cap, reflection_reply_cap = (
+                _first_reflection_caps(llm_node.human_owner_id or user_id,
+                                       parent_node_id)
+                if toolless_session else (None, None))
             # A reply others can read, in someone else's thread: no tool,
             # no earlier tool result delivered again, no proposal (#483).
             in_others_thread = _reply_in_others_thread(
@@ -6390,6 +6413,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # the limit finishes. A batch already submitted is
                 # collected, never refused.
                 thread_limit = prompt_limit(flask_app.config)
+                if reflection_prompt_cap:
+                    thread_limit = (min(thread_limit, reflection_prompt_cap)
+                                    if thread_limit else reflection_prompt_cap)
                 size = assembled_prompt_size(
                     list(reversed(node_chain)), user_id, model_id, messages,
                     msg_start, nodes_end, tools=agentic_tools,
@@ -6610,6 +6636,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 cache_comparison_response_id=baseline_id,
                                 listener=listener,
                                 user_id=user_id,
+                                max_tokens=reflection_reply_cap,
                             )),
                         stream=feed_schema is None)
                     if needs_ca:

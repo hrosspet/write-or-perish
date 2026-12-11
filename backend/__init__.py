@@ -549,6 +549,12 @@ def create_app():
     _payments_off = check_payments_config(app.config)
     if _payments_off:
         app.logger.error(_payments_off)
+    # The uninvited sign-up's free period on without the moment it went on:
+    # nobody is offered it (utils/free_period.signup_since).
+    from backend.utils.free_period import signup_config_warning
+    _signup_unset = signup_config_warning(app.config)
+    if _signup_unset:
+        app.logger.warning(_signup_unset)
 
     # Behind nginx: the client address and scheme come from the
     # X-Forwarded-For and X-Forwarded-Proto nginx sets. The host is the Host

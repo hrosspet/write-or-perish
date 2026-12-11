@@ -27,16 +27,24 @@ from backend.tests.test_free_period_gate import (  # noqa: F401
 QUESTION_START = "What brought you here, at this point in your life?"
 
 
+SWITCHED_ON = "2026-01-01T00:00:00Z"
+TERMS = "2.0"   # routes/terms.CURRENT_TERMS_VERSION
+
+
 @pytest.fixture
 def app_on(real_app):  # noqa: F811
     real_app.config["UNINVITED_FREE_PERIOD"] = True
+    real_app.config["UNINVITED_FREE_PERIOD_SINCE"] = SWITCHED_ON
     return real_app
 
 
 def _sam(**kw):
     """An account that signed up by itself and was let in by the gate
-    while payments are on: no subscription, no invitation."""
-    fields = dict(username="sam", approved=True, accepted_terms_version="x",
+    while payments are on, after the switch went on, the current terms
+    accepted: no subscription, no invitation."""
+    fields = dict(username="sam", approved=True,
+                  accepted_terms_version=TERMS,
+                  accepted_terms_at=datetime.utcnow(),
                   plan="free", let_in_at=datetime.utcnow(),
                   email="sam@example.com")
     fields.update(kw)
@@ -230,16 +238,49 @@ def test_new_entries_in_it_stay_private(app_on):
     assert body["code"] == "first_reflection_private"
 
 
-def test_no_ai_means_no_reflection(app_on):
+def test_no_ai_means_no_reflection_and_the_dialog_directly(app_on):
+    """An account set to No AI: no first reflection (no model may hold
+    it), so no page whose cards both refuse: the payload sends no page
+    and says why (``ai_off``), and the clients show the dialog."""
     sam = _sam(default_ai_usage="none")
+    fp = _me(app_on, sam)["free_period"]
+    assert fp["state"] == "not_started"
+    assert fp["ai_off"] is True
+    assert fp["paths"] == {"letter": None, "start": None, "reflection": None}
     r = _client(app_on, sam).post("/api/free-period/reflection",
                                   json={"mode": "text"})
     assert r.status_code == 403
     assert r.get_json()["code"] == "ai_usage_none"
     assert Node.query.count() == 0
+    # Start works without a reflection.
+    r = _client(app_on, sam).post("/api/free-period/start", json={})
+    assert r.get_json()["free_period"]["state"] == "running"
+    # With AI allowed, no ai_off and the page.
+    other = _sam(username="ai", email="ai@x.com")
+    fp = _me(app_on, other)["free_period"]
+    assert fp["ai_off"] is False and fp["paths"]["start"] == "/first-reflection"
 
 
-def test_repeated_failed_replies_stop_before_the_start(app_on):
+def _failed_reply(user, parent_id, cost=None):
+    """A reply of Loore's that failed; with *cost*, after a billed call
+    (its conversation cost row, "node:<id>")."""
+    failed = Node(user_id=user.id, human_owner_id=user.id,
+                  parent_id=parent_id, node_type="llm",
+                  llm_task_status="failed", privacy_level="private",
+                  ai_usage="chat")
+    failed.set_content("")
+    _db.session.add(failed)
+    _db.session.flush()
+    if cost is not None:
+        _db.session.add(APICostLog(
+            user_id=user.id, model_id="claude-opus-5.5",
+            request_type="conversation", request_ref=f"node:{failed.id}",
+            cost_microdollars=cost, input_tokens=1000, output_tokens=4000))
+    _db.session.commit()
+    return failed
+
+
+def test_repeated_billed_failures_stop_before_the_start(app_on):
     from backend.utils import free_period
     sam = _sam()
     qid = _client(app_on, sam).post(
@@ -247,15 +288,15 @@ def test_repeated_failed_replies_stop_before_the_start(app_on):
         "question_node_id"]
     user = _db.session.get(User, sam.id)
     write = _write(user, qid)
+    # Failures that cost nothing (an outage, a 429, a spend-limit refusal)
+    # never count, however many.
+    for _ in range(free_period.MAX_FAILED_REPLIES + 2):
+        _failed_reply(user, write.id)
+        _failed_reply(user, write.id, cost=0)
+    assert free_period.reply_allowed(user, write.id)
     for i in range(free_period.MAX_FAILED_REPLIES):
         assert free_period.reply_allowed(user, write.id), i
-        failed = Node(user_id=user.id, human_owner_id=user.id,
-                      parent_id=write.id, node_type="llm",
-                      llm_task_status="failed", privacy_level="private",
-                      ai_usage="chat")
-        failed.set_content("")
-        _db.session.add(failed)
-        _db.session.commit()
+        _failed_reply(user, write.id, cost=120_000)
     assert not free_period.reply_allowed(user, write.id)
 
 
@@ -281,9 +322,13 @@ def test_start_runs_fourteen_days_with_no_card_trial_after(app_on):
     assert spend.trial_ceiling_start(user) == user.free_period_started_at
     from backend.utils.cohort import free_access_user_ids
     assert user.id in free_access_user_ids()
-    # Its own setting, when set.
+    # Its own setting, when set above 0; 0, negative or unreadable mean the
+    # trial's, never no ceiling.
     app_on.config["SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD"] = 12.0
     assert spend.trial_limit_usd(user, app_on.config) == 12.0
+    for unset in (0, 0.0, -5, None, "x"):
+        app_on.config["SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD"] = unset
+        assert spend.trial_limit_usd(user, app_on.config) == 30.0, unset
     from backend.utils.cohort import free_cap_message
     assert "info@loore.org" in free_cap_message(user)
 
@@ -339,19 +384,97 @@ def test_who_is_not_offered_it(app_on):
         cohort_id=cohort.id, code="d" * 32, x_handle="closed",
         user_id=closed.id, claimed_at=datetime.utcnow(),
         closed_at=datetime.utcnow()))
+    # Letters written for these X accounts, not opened yet.
+    by_id = _sam(username="byid", email="i@x.com", twitter_id="9001",
+                 twitter_handle="ByIdHandle")
+    by_handle = _sam(username="byh", email="h@x.com", twitter_id="9002",
+                     twitter_handle="Letterless")
+    _db.session.add(CohortInvitation(
+        cohort_id=cohort.id, code="e" * 32, x_handle="somebody",
+        x_id="9001"))
+    _db.session.add(CohortInvitation(
+        cohort_id=cohort.id, code="f" * 32, x_handle="letterless"))
     _db.session.commit()
     cases = {
         "an invitation of its own, closed": closed,
+        "a letter open for its X id": by_id,
+        "a letter open for its handle": by_handle,
         "an admin": _sam(username="adm", email="a@x.com", is_admin=True),
         "a trial used": _sam(username="tri", email="t@x.com",
                              subscription_trial_used=True),
         "the alpha plan": _sam(username="alp", email="p@x.com", plan="alpha"),
         "not approved": _sam(username="wai", email="n@x.com", approved=False),
         "held as spam": _sam(username="spa", email="s@x.com", spam=True),
+        "prepared in advance": _sam(username="pre", email="r@x.com",
+                                    prefilled_handle="pre",
+                                    prefilled_at=datetime.utcnow()),
+        "older terms": _sam(username="old", email="o@x.com",
+                            accepted_terms_version="1.0"),
+        "let in before the switch": _sam(
+            username="early", email="e@x.com",
+            let_in_at=datetime(2025, 12, 31, 23, 0),
+            approved_at=datetime(2025, 12, 31, 23, 0)),
     }
     for why, user in cases.items():
         assert free_period.offer_to_uninvited(user) is False, why
         assert _db.session.get(User, user.id).free_period_source is None, why
+    # A declined letter for another X account changes nothing.
+    other = _sam(username="other", email="x@x.com", twitter_id="9003",
+                 twitter_handle="other")
+    _db.session.add(CohortInvitation(
+        cohort_id=cohort.id, code="g" * 32, x_handle="other", x_id="9003",
+        declined_at=datetime.utcnow()))
+    _db.session.commit()
+    assert free_period.offer_to_uninvited(other) is True
+
+
+def test_the_offer_is_for_accounts_that_arrive_after_the_switch(app_on):
+    """UNINVITED_FREE_PERIOD_SINCE: accounts let in (or approved by hand)
+    at or after it are offered the period; the others keep the subscribe
+    page. Unset with the switch on, nobody is, and the app says so once
+    at start."""
+    from backend.utils import free_period
+    app_on.config["UNINVITED_FREE_PERIOD_SINCE"] = ""
+    unset = _sam(username="unset", email="u@x.com")
+    assert free_period.offer_to_uninvited(unset) is False
+    assert "UNINVITED_FREE_PERIOD_SINCE" in free_period.signup_config_warning(
+        app_on.config)
+    app_on.config["UNINVITED_FREE_PERIOD_SINCE"] = "not a date"
+    assert free_period.offer_to_uninvited(unset) is False
+    app_on.config["UNINVITED_FREE_PERIOD_SINCE"] = SWITCHED_ON
+    assert free_period.signup_config_warning(app_on.config) is None
+    assert free_period.offer_to_uninvited(unset) is True
+    # Activated by hand after the switch (no let_in_at): offered.
+    by_hand = _sam(username="hand", email="hd@x.com", let_in_at=None,
+                   approved_at=datetime.utcnow())
+    assert free_period.offer_to_uninvited(by_hand) is True
+    # The moment's forms.
+    assert free_period.parse_since("2026-12-20") == datetime(2026, 12, 20)
+    assert free_period.parse_since("2026-12-20T10:00:00+01:00") == \
+        datetime(2026, 12, 20, 9, 0)
+    assert free_period.parse_since("2026-12-20T09:00:00Z") == \
+        datetime(2026, 12, 20, 9, 0)
+    assert free_period.parse_since(None) is None
+    # Off: no warning whatever the moment.
+    app_on.config["UNINVITED_FREE_PERIOD"] = False
+    app_on.config["UNINVITED_FREE_PERIOD_SINCE"] = ""
+    assert free_period.signup_config_warning(app_on.config) is None
+
+
+def test_the_reflection_and_start_need_the_current_terms(app_on):
+    sam = _sam()
+    _me(app_on, sam)
+    user = _db.session.get(User, sam.id)
+    assert user.free_period_source == "signup"
+    user.accepted_terms_version = "1.0"
+    _db.session.commit()
+    c = _client(app_on, user)
+    for path in ("/api/free-period/reflection", "/api/free-period/start"):
+        r = c.post(path, json={"mode": "text"})
+        assert r.status_code == 403, path
+        assert r.get_json()["code"] == "terms_not_accepted", path
+    assert SignupReflection.query.count() == 0
+    assert _db.session.get(User, sam.id).free_period_started_at is None
 
 
 def test_the_waiting_list_holds_a_new_account_before_any_offer(app_on):
@@ -395,8 +518,13 @@ def test_an_invitation_accepted_before_the_start_takes_its_place(app_on):
 
 def test_the_question_has_no_audio_until_the_file_is_there(
         app_on, tmp_path, monkeypatch):
+    from backend.utils import audio_storage
     from backend.utils import signup_reflection as sr
-    monkeypatch.setenv("AUDIO_STORAGE_PATH", str(tmp_path))
+    # Where the server keeps stored audio (an absolute path, resolved once
+    # at start), not the working directory of the request.
+    monkeypatch.setattr(audio_storage, "AUDIO_STORAGE_ROOT", tmp_path)
+    assert sr.question_audio_path().is_absolute()
+    assert str(sr.question_audio_path()).startswith(str(tmp_path))
     sam = _sam()
     c = _client(app_on, sam)
     qid = c.post("/api/free-period/reflection", json={"mode": "text"}).get_json()[
@@ -469,3 +597,124 @@ def test_the_purge_takes_the_record(app_on):
                               json={"mode": "text"})
     assert SignupReflection.query.count() == 1
     assert forget_for_purge(sam.id) == 1
+
+
+# ── The cap before the start ────────────────────────────────────────────
+
+def _opened(app):
+    sam = _sam()
+    qid = _client(app, sam).post(
+        "/api/free-period/reflection", json={"mode": "text"}).get_json()[
+        "question_node_id"]
+    return _db.session.get(User, sam.id), qid
+
+
+def test_a_reply_before_the_start_has_the_smaller_prompt_and_reply(app_on):
+    """The uninvited first reflection before the start: a reply's prompt
+    at most SIGNUP_REFLECTION_PROMPT_TOKENS and its output at most
+    SIGNUP_REFLECTION_REPLY_TOKENS (60,000 and 4,000 by default); every
+    other thread, and the same thread after the start, the usual limit."""
+    from backend.utils import free_period
+    from backend.utils.thread_size import reply_prompt_limit
+    user, qid = _opened(app_on)
+    question = _db.session.get(Node, qid)
+    assert free_period.reflection_caps(user.id, qid) == (60_000, 4_000)
+    assert reply_prompt_limit(question, user.id) == 60_000
+    app_on.config["SIGNUP_REFLECTION_PROMPT_TOKENS"] = 5_000
+    app_on.config["SIGNUP_REFLECTION_REPLY_TOKENS"] = 0   # unset: default
+    assert free_period.reflection_caps(user.id, qid) == (5_000, 4_000)
+    # Elsewhere, and after the start: the usual limit, no cap.
+    elsewhere = Node(user_id=user.id, human_owner_id=user.id,
+                     node_type="user", privacy_level="private")
+    elsewhere.set_content("a thread of its own")
+    _db.session.add(elsewhere)
+    _db.session.commit()
+    assert free_period.reflection_caps(user.id, elsewhere.id) == (None, None)
+    assert reply_prompt_limit(elsewhere, user.id) == 250_000
+    _client(app_on, user).post("/api/free-period/start", json={})
+    user = _db.session.get(User, user.id)
+    assert free_period.reflection_caps(user.id, qid) == (None, None)
+    assert reply_prompt_limit(question, user.id) == 250_000
+
+
+def test_a_write_that_would_take_the_thread_over_the_cap_is_refused(app_on):
+    user, qid = _opened(app_on)
+    app_on.config["SIGNUP_REFLECTION_PROMPT_TOKENS"] = 400
+    small = _gate(app_on, user, "POST", "/api/nodes/",
+                  json={"parent_id": qid, "content": "A short answer."})
+    assert small is None
+    body = _gate(app_on, user, "POST", "/api/nodes/",
+                 json={"parent_id": qid, "content": "word " * 600})
+    assert body["error"] == "free_period_not_started"
+    assert body["reason"] == "first_reflection_limit"
+    assert SignupReflection.query.filter_by(
+        user_id=user.id).one().reflection_limit_at is not None
+    # A thread already at the cap: no recording starts either.
+    big = _write(user, qid, "x" * 4000)
+    big.token_count = 1000
+    _db.session.commit()
+    body = _gate(app_on, user, "POST", "/api/drafts/streaming/init",
+                 json={"parent_id": big.id})
+    assert body["reason"] == "first_reflection_limit"
+
+
+def test_an_entry_longer_than_the_apps_send_is_refused_before_the_start(
+        app_on):
+    """Before the start, one write in the uninvited first reflection is at
+    most 100,000 characters (no long entry saved in parts there)."""
+    user, qid = _opened(app_on)
+    long_text = "a" * 100_001
+    for path, body in (("/api/nodes/", {"parent_id": qid,
+                                        "content": long_text}),
+                       ("/api/voice/", {"parent_id": qid,
+                                        "content": long_text}),
+                       ("/api/drafts/", {"parent_id": qid,
+                                         "content": long_text})):
+        got = _gate(app_on, user, "POST", path, json=body)
+        assert got["code"] == "first_reflection_entry_too_long", path
+    assert _gate(app_on, user, "POST", "/api/nodes/",
+                 json={"parent_id": qid, "content": "a" * 100_000}) is None
+
+
+def test_an_invited_reflection_has_the_same_entry_size(real_app):  # noqa: F811
+    """Any source: an invited person's first reflection before the start
+    takes the same 100,000 characters per write."""
+    from backend.tests.test_free_period_gate import _held
+    mara, _root, opening = _held()
+    got = _gate(real_app, mara, "POST", "/api/nodes/",
+                json={"parent_id": opening.id, "content": "a" * 100_001})
+    assert got["code"] == "first_reflection_entry_too_long"
+    assert _gate(real_app, mara, "POST", "/api/nodes/",
+                 json={"parent_id": opening.id, "content": "an answer"}) \
+        is None
+
+
+def test_recorded_time_counts_from_the_earlier_start(app_on):
+    """An invitation that takes over an uninvited period not started:
+    the minutes recorded since the earlier of the two starts count."""
+    from backend.utils import free_period
+    user, qid = _opened(app_on)
+    record = SignupReflection.query.filter_by(user_id=user.id).one()
+    record.created_at = datetime(2026, 12, 1, 10, 0)
+    founder = User(username="founder", approved=True, is_admin=True)
+    _db.session.add(founder)
+    _db.session.flush()
+    cohort = Cohort(name="December", owner_user_id=founder.id, free_days=14)
+    _db.session.add(cohort)
+    _db.session.flush()
+    inv = CohortInvitation(cohort_id=cohort.id, code="h" * 32,
+                           x_handle="sam", user_id=user.id,
+                           claimed_at=datetime(2026, 12, 5, 10, 0))
+    _db.session.add(inv)
+    _db.session.commit()
+    refl = free_period.FirstReflection(qid, "q", inv)
+    assert free_period._recorded_since(user, refl) == datetime(
+        2026, 12, 1, 10, 0)
+    record.created_at = datetime(2026, 12, 9, 10, 0)
+    _db.session.commit()
+    assert free_period._recorded_since(user, refl) == datetime(
+        2026, 12, 5, 10, 0)
+    # The uninvited record alone: its own start.
+    own = free_period.FirstReflection(qid, "q", record)
+    assert free_period._recorded_since(user, own) == datetime(
+        2026, 12, 9, 10, 0)

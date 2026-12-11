@@ -117,6 +117,46 @@ def test_the_first_reflections_limit_is_the_turns_last_note(
     assert asked == [(alice.id, user_node.id)]
 
 
+def test_an_uninvited_reflection_reply_is_capped(app, monkeypatch):
+    """Before an uninvited person starts their free period, a reply in
+    their first reflection asks for at most the reply cap
+    (free_period.reflection_caps); any other reply asks for the model's
+    default (None)."""
+    from backend.utils import free_period
+    asked = []
+
+    def caps(owner_id, parent_id):
+        asked.append((owner_id, parent_id))
+        return 60_000, 4_000
+    monkeypatch.setattr(free_period, "reflection_caps", caps)
+    alice, _system, user_node, llm_node = _reflection_chain(
+        source_mode="textmode")
+    call = _reply(alice, user_node, llm_node, "textmode")
+    assert call["max_tokens"] == 4_000
+    assert asked == [(alice.id, user_node.id)]
+
+
+def test_a_reflection_reply_without_caps_asks_for_the_default(
+        app, monkeypatch):
+    from backend.utils import free_period
+    monkeypatch.setattr(free_period, "reflection_caps",
+                        lambda *a: (None, None))
+    alice, _system, user_node, llm_node = _reflection_chain(
+        source_mode="textmode")
+    assert _reply(alice, user_node, llm_node, "textmode")["max_tokens"] is None
+
+
+def test_a_thread_with_tools_is_never_asked_for_the_caps(app, monkeypatch):
+    from backend.utils import free_period
+    asked = []
+    monkeypatch.setattr(free_period, "reflection_caps",
+                        lambda *a: asked.append(a) or (60_000, 4_000))
+    alice, _system, user_node, llm_node = _build_chain("voice")
+    call = _reply(alice, user_node, llm_node, "voice")
+    assert asked == []
+    assert call["max_tokens"] is None
+
+
 def test_a_thread_with_tools_is_never_asked_for_the_limit(app, monkeypatch):
     from backend.utils import free_period
     asked = []

@@ -237,6 +237,19 @@ def under_trial_ceiling(user):
             and getattr(user, "subscription_trial_start", None) is not None)
 
 
+def signup_limit_usd(config):
+    """The uninvited sign-up's free period's ceiling:
+    SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD when it is above 0; unset, 0, a
+    negative or an unreadable value mean the trial's
+    (SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD), never no ceiling."""
+    trial = float(config.get("SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD") or 0)
+    try:
+        own = float(config.get("SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD") or 0)
+    except (TypeError, ValueError):
+        own = 0
+    return own if own > 0 else trial
+
+
 def trial_limit_usd(user, config):
     if not under_trial_ceiling(user):
         return 0
@@ -250,8 +263,7 @@ def trial_limit_usd(user, config):
         # a lower one for uninvited people is not decided).
         trial = float(config.get("SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD") or 0)
         if getattr(user, "free_period_source", None) == "signup":
-            own = config.get("SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD")
-            return trial if own is None else float(own)
+            return signup_limit_usd(config)
         return trial
     if getattr(user, "plan_set_by_hand", True):
         return 0
