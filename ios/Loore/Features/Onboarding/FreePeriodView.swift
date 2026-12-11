@@ -9,6 +9,10 @@ import SwiftUI
 /// every account can always do (sign out, download its data, delete itself).
 /// The app names no price, whatever the server's `price` says (the App Store
 /// rule `NoSubscriptionView` keeps): the design's variant without the price.
+/// A person who signed up uninvited (Peter, 2026-12-11) has no letter: the
+/// screen shows the question their first reflection opens with (the server's
+/// words, with its one audio file when it is there) and the words without a
+/// letter.
 struct FreePeriodView: View {
     @Environment(AppState.self) private var app
     @State private var dialogShown = true
@@ -19,7 +23,13 @@ struct FreePeriodView: View {
     @State private var exportFile: ExportFile?
     @State private var signOutQuestion = false
 
+    @State private var playingQuestion = false
+
     private var days: Int { app.user?.freePeriod?.days ?? 14 }
+    /// Signed up uninvited (Peter, 2026-12-11): no letter; the screen shows the
+    /// question their first reflection opens with, the server's words.
+    private var uninvited: Bool { app.user?.freePeriod?.uninvited == true }
+    private var question: FirstQuestion? { app.user?.freePeriod?.question }
 
     var body: some View {
         NavigationStack {
@@ -28,7 +38,14 @@ struct FreePeriodView: View {
                     LooreLogo(size: 40)
                         .opacity(0.6)
                         .padding(.bottom, 32)
-                    Text(FreePeriodText.screenMessage)
+                    if uninvited {
+                        Text(FreePeriodText.questionEyebrow.uppercased())
+                            .font(LooreFont.sans(11.5, .regular))
+                            .tracking(2)
+                            .foregroundStyle(LooreColor.accent)
+                            .padding(.bottom, 14)
+                    }
+                    Text(Self.screenMessage(uninvited: uninvited, question: question))
                         .font(LooreFont.serif(28, .light, relativeTo: .title))
                         .foregroundStyle(LooreColor.textPrimary)
                         .multilineTextAlignment(.center)
@@ -36,7 +53,15 @@ struct FreePeriodView: View {
                         .padding(.bottom, 16)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("freePeriod.screenMessage")
-                    Text(FreePeriodText.screenBody(days: days))
+                    if uninvited, question?.hasAudio == true {
+                        // The one file made for everyone; never a speech request.
+                        Button(playingQuestion ? "Stop" : FreePeriodText.listenLabel) { toggleQuestion() }
+                            .buttonStyle(.looreLink)
+                            .padding(.bottom, 20)
+                            .accessibilityIdentifier("freePeriod.listen")
+                    }
+                    Text(uninvited ? FreePeriodText.screenBodyUninvited(days: days)
+                                   : FreePeriodText.screenBody(days: days))
                         .font(LooreFont.body)
                         .foregroundStyle(LooreColor.textSecondary)
                         .multilineTextAlignment(.center)
@@ -77,12 +102,13 @@ struct FreePeriodView: View {
         .signOutQuestion($signOutQuestion)
         // A tap beside the card is "Not now": the dialog closes, this screen stays.
         .looreDialog(isPresented: $dialogShown) {
-            FreePeriodDialog(days: days, starting: starting, error: startError,
+            FreePeriodDialog(days: days, starting: starting, error: startError, uninvited: uninvited,
                              onStart: start, onNotNow: { dialogShown = false })
         }
         .onAppear {
             if deleteModel == nil { deleteModel = DeleteAccountModel(app: app) }
         }
+        .onDisappear { app.audio.stopFirstQuestion() }
         .sheet(item: $exportFile) { file in
             ShareSheet(items: [file.url]) {
                 try? FileManager.default.removeItem(at: file.url)
@@ -107,6 +133,28 @@ struct FreePeriodView: View {
         }
     }
 
+    /// The screen's heading: the letter's sentence for an invited person; the
+    /// question for an uninvited one (a fixed sentence when an older server
+    /// sends none).
+    static func screenMessage(uninvited: Bool, question: FirstQuestion?) -> String {
+        guard uninvited else { return FreePeriodText.screenMessage }
+        let text = (question?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? FreePeriodText.screenMessageUninvited : text
+    }
+
+    private func toggleQuestion() {
+        if playingQuestion {
+            app.audio.stopFirstQuestion()
+            playingQuestion = false
+            return
+        }
+        playingQuestion = true
+        Task {
+            _ = await app.audio.playFirstQuestion()
+            playingQuestion = false
+        }
+    }
+
     private func download() {
         guard !exporting else { return }
         exporting = true
@@ -128,12 +176,14 @@ struct FreePeriodDialog: View {
     let days: Int
     var starting = false
     var error: String?
+    /// An uninvited person: the words without a letter.
+    var uninvited = false
     let onStart: () -> Void
     let onNotNow: () -> Void
 
     var body: some View {
         LooreDialogCard(title: FreePeriodText.title(days: days)) {
-            DialogBodyText(attributed: AttributedString(FreePeriodText.introLead)
+            DialogBodyText(attributed: AttributedString(FreePeriodText.introLead(uninvited: uninvited))
                            + DialogBodyText.strong(FreePeriodText.introStrong(days: days)))
             VStack(spacing: 6) {
                 HStack(spacing: 5) {
@@ -171,7 +221,7 @@ struct FreePeriodDialog: View {
                     .foregroundStyle(LooreColor.error)
                     .accessibilityIdentifier("freePeriod.error")
             }
-            Text(FreePeriodText.notNowNote)
+            Text(FreePeriodText.notNowNote(uninvited: uninvited))
                 .font(LooreFont.meta)
                 .foregroundStyle(LooreColor.textMuted)
                 .fixedSize(horizontal: false, vertical: true)

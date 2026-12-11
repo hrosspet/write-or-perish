@@ -149,6 +149,64 @@ final class FreePeriodTests: StubbedAppTestCase {
         }
     }
 
+    // MARK: An uninvited person (Peter, 2026-12-11)
+
+    static let question = "What brought you here, at this point in your life? Take a moment to look back "
+        + "at the choices you made, and at the lucky and unlucky events without which you would not be here now."
+    static func uninvited(audio: String = "null") -> String {
+        #"""
+        {"state": "not_started", "days": 14, "started_at": null, "ends_at": null, "ending_soon": false,
+         "price": {"cents": 3000, "currency": "usd"}, "source": "signup",
+         "question": {"text": "\#(question)", "audio": \#(audio), "node_id": null},
+         "paths": {"letter": null, "start": "/first-reflection", "reflection": null}}
+        """#
+    }
+
+    func testAnUninvitedPersonsPeriodCarriesTheQuestion() throws {
+        let user = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.uninvited()))
+        let period = try XCTUnwrap(user.freePeriod)
+        XCTAssertTrue(period.uninvited)
+        XCTAssertTrue(user.freePeriodNotStarted)
+        XCTAssertEqual(period.question?.text, Self.question)
+        XCTAssertEqual(period.question?.hasAudio, false)
+        XCTAssertTrue(RootView.showsFreePeriodStart(user: user))
+        let withAudio = try decode(CurrentUser.self, Self.userJSON(
+            freePeriod: Self.uninvited(audio: #""/api/free-period/question.mp3?v=abc""#)))
+        XCTAssertEqual(withAudio.freePeriod?.question?.hasAudio, true)
+        // An invited person's period has no source from older servers, and no question.
+        let invited = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.notStarted))
+        XCTAssertFalse(invited.freePeriod?.uninvited ?? true)
+        XCTAssertNil(invited.freePeriod?.question)
+        // An odd question never fails the user.
+        let odd = try decode(CurrentUser.self, Self.userJSON(
+            freePeriod: #"{"state": "not_started", "days": 14, "source": "signup", "question": 7}"#))
+        XCTAssertTrue(odd.freePeriod?.uninvited ?? false)
+        XCTAssertNil(odd.freePeriod?.question)
+    }
+
+    func testTheScreenAndTheWelcomeCardAskTheQuestion() throws {
+        let user = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.uninvited()))
+        XCTAssertEqual(FreePeriodView.screenMessage(uninvited: true, question: user.freePeriod?.question),
+                       Self.question)
+        XCTAssertEqual(FreePeriodView.screenMessage(uninvited: true, question: nil),
+                       FreePeriodText.screenMessageUninvited)
+        XCTAssertEqual(FreePeriodView.screenMessage(uninvited: false, question: nil),
+                       FreePeriodText.screenMessage)
+        XCTAssertEqual(WelcomeView.firstEntryPrompt(user.freePeriod), Self.question)
+        XCTAssertEqual(WelcomeView.firstEntryPrompt(nil), WelcomeView.welcomeQuestion)
+        XCTAssertEqual(WelcomeView.firstEntryPrompt(FreePeriodState(state: "running", source: "cohort")),
+                       WelcomeView.welcomeQuestion)
+    }
+
+    func testAnUninvitedPersonsWordsNameNoLetter() {
+        for text in [FreePeriodText.introLead(uninvited: true), FreePeriodText.notNowNote(uninvited: true),
+                     FreePeriodText.screenMessageUninvited, FreePeriodText.screenBodyUninvited(days: 14)] {
+            XCTAssertFalse(text.lowercased().contains("letter"), text)
+        }
+        XCTAssertEqual(FreePeriodText.introLead(uninvited: false), FreePeriodText.introLead)
+        XCTAssertEqual(FreePeriodText.notNowNote(uninvited: false), FreePeriodText.notNowNote)
+    }
+
     func testTheEndDateIsTheLocalDayPlusTheDays() throws {
         let prague = try XCTUnwrap(TimeZone(identifier: "Europe/Prague"))
         // 23:30 UTC on 10 December is already the 11th in Prague.

@@ -15,21 +15,29 @@ struct FreePeriodState: Decodable, Equatable, Sendable {
     var endsAt: Date?
     /// Running, with a few days left (the web's notice; unused here).
     var endingSoon: Bool
+    /// Who offered it: "cohort" (a letter accepted) or "signup" (an account
+    /// that signed up uninvited, Peter 2026-12-11). Nil from older servers.
+    var source: String?
+    /// For an uninvited person: the question their first reflection opens
+    /// with, the server's words (one place for every client).
+    var question: FirstQuestion?
 
     enum CodingKeys: String, CodingKey {
-        case state, days
+        case state, days, source, question
         case startedAt = "started_at"
         case endsAt = "ends_at"
         case endingSoon = "ending_soon"
     }
 
     init(state: String, days: Int = 14, startedAt: Date? = nil, endsAt: Date? = nil,
-         endingSoon: Bool = false) {
+         endingSoon: Bool = false, source: String? = nil, question: FirstQuestion? = nil) {
         self.state = state
         self.days = days
         self.startedAt = startedAt
         self.endsAt = endsAt
         self.endingSoon = endingSoon
+        self.source = source
+        self.question = question
     }
 
     init(from decoder: Decoder) throws {
@@ -39,11 +47,40 @@ struct FreePeriodState: Decodable, Equatable, Sendable {
         startedAt = c.tolerant(.startedAt)
         endsAt = c.tolerant(.endsAt)
         endingSoon = c.tolerant(.endingSoon, default: false)
+        source = c.tolerant(.source)
+        question = c.tolerant(.question)
     }
 
     /// Offered and not started: until the person starts it, the server opens
     /// only their letter and their first reflection, which live on the web.
     var notStarted: Bool { state == "not_started" }
+
+    /// Offered to an account that signed up uninvited: no letter.
+    var uninvited: Bool { source == "signup" }
+}
+
+/// `free_period.question`: the question an uninvited person's first
+/// reflection opens with, and whether its one audio file (made once for
+/// everyone) is there.
+struct FirstQuestion: Decodable, Equatable, Sendable {
+    var text: String
+    /// The audio's address, or nil while the file is not there (text only).
+    var audio: String?
+
+    enum CodingKeys: String, CodingKey { case text, audio }
+
+    init(text: String, audio: String? = nil) {
+        self.text = text
+        self.audio = audio
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = c.tolerant(.text, default: "")
+        audio = c.tolerant(.audio)
+    }
+
+    var hasAudio: Bool { !(audio ?? "").isEmpty }
 }
 
 /// `POST /api/free-period/start` → `{free_period, started}`.
@@ -89,6 +126,24 @@ enum FreePeriodText {
 
     static let startFailed = "Couldn't start your free period. Please try again."
 
+    // An uninvited person (Peter, 2026-12-11): no letter. The screen's
+    // heading is the server's question; these are its other words.
+    static let introLeadUninvited = "Your first reflection is yours either way. The rest of Loore "
+        + "opens when you start your free period: "
+    static let notNowNoteUninvited = "\"Not now\" keeps you here. Loore asks again the next time "
+        + "you open the app."
+    /// The heading when an older server sends no question.
+    static let screenMessageUninvited = "Your first reflection opens with a question."
+    static let questionEyebrow = "Your first reflection"
+    static func screenBodyUninvited(days: Int) -> String {
+        "You answer it in Loore in a browser, signed in to this account. The rest of Loore opens "
+            + "when you start your free period: \(days) days of everything, with no card."
+    }
+    static let listenLabel = "Listen to the question"
+
+    static func introLead(uninvited: Bool) -> String { uninvited ? introLeadUninvited : introLead }
+    static func notNowNote(uninvited: Bool) -> String { uninvited ? notNowNoteUninvited : notNowNote }
+
     /// "Ends 24 December": the person's local today plus the days, day and
     /// month as the design writes them.
     static func endText(days: Int, from now: Date = Date(), timeZone: TimeZone = .current) -> String {
@@ -106,6 +161,8 @@ enum FreePeriodText {
     static func all(days: Int) -> [String] {
         [title(days: days), introLead + introStrong(days: days), afterwards, startLabel(days: days),
          notNowLabel, today, notNowNote, screenMessage, screenBody(days: days), startFailed,
-         endText(days: days)]
+         endText(days: days),
+         introLeadUninvited + introStrong(days: days), notNowNoteUninvited, screenMessageUninvited,
+         questionEyebrow, screenBodyUninvited(days: days), listenLabel]
     }
 }

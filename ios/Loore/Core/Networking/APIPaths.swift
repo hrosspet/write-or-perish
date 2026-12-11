@@ -29,6 +29,9 @@ enum APIPath {
     static let termsAccept = "/api/terms/accept"
     /// First letters (#849): the dialog's Start of the free period.
     static let freePeriodStart = "/api/free-period/start"
+    /// An uninvited person's first question as audio: one file made once for
+    /// everyone (404 while it is not there).
+    static let freePeriodQuestionAudio = "/api/free-period/question.mp3"
     static let health = "/api/health"
 
     // MARK: Account deletion and restore (#269)
