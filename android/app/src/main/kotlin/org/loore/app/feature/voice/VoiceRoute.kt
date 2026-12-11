@@ -42,10 +42,15 @@ fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionMo
             override suspend fun ensureMicrophone(): Boolean {
                 // A debug build reading a file needs no microphone (the iPhone's debug file source).
                 if (audio.debugAudioFile != null) return true
-                if (granted(context, Manifest.permission.RECORD_AUDIO)) return true
-                val answer = CompletableDeferred<Boolean>().also { pending[0] = it }
-                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                return answer.await()
+                return org.loore.core.audio.MicrophoneAccess.ensure(
+                    granted = granted(context, Manifest.permission.RECORD_AUDIO),
+                    request = {
+                        val answer = CompletableDeferred<Boolean>().also { pending[0] = it }
+                        micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        answer.await()
+                    },
+                    toast = { text, seconds -> container.app.toasts.show(text, seconds) },
+                )
             }
 
             override suspend fun requestNotificationPermission() {
