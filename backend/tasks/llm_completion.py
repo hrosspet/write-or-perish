@@ -999,6 +999,15 @@ SEARCH_TOOL_ACCOUNT_NONE_ERROR = (
     "Search is off for this user: their Default AI usage is set to None, "
     "so nothing is sent to the search model. Nothing was searched.")
 
+# read_full on a saved reference for a user whose account's Default AI
+# usage is None. A saved reference has no AI usage of its own, so the
+# account's setting decides for it (privacy.account_allows_ai), as for
+# search and for reading it aloud. A reference the window names, because
+# one of the user's entries open to AI quotes it, opens as before.
+READ_REFERENCE_ACCOUNT_NONE_ERROR = (
+    "Saved references are off for this user: their Default AI usage is "
+    "set to None, so no saved reference is opened. Nothing was read.")
+
 # semantic_search for a user who keeps their writing with a provider
 # other than the embedding model's (profile_providers.kept_from_embeddings):
 # the search words would go to that model, so nothing is searched.
@@ -1520,8 +1529,9 @@ def _retrieval_injection_text(tr, user_id, with_labels=False, licence=None):
     """Build the context-injection string for a successful retrieval tool
     result (read_artifact / semantic_search / read_full), re-resolving the
     content fresh from the source row — content is never stored in
-    tool_calls_meta. Re-checks ai_usage so a mid-session opt-out is honored.
-    Returns None if nothing is (still) available.
+    tool_calls_meta. Re-checks ai_usage so a mid-session opt-out is honored,
+    and for a saved reference, which has none of its own, the account's
+    Default AI usage. Returns None if nothing is (still) available.
 
     Everything resolves as *user_id*, the user the reply is for: an
     artifact, a todo list or a saved reference only when it is theirs, an
@@ -1574,6 +1584,12 @@ def _retrieval_injection_text(tr, user_id, with_labels=False, licence=None):
         if ref_id is None:
             return None
         if kind == "external":
+            # The account's setting decides for a saved reference, also
+            # when the read is delivered on a later turn after a switch
+            # to None. One the window named opens as the read did.
+            if (not tr.get("named_by_window")
+                    and not account_allows_ai(User.query.get(user_id))):
+                return None
             q_text, resolved = resolve_ext_quotes(
                 "{quote_ext:%d}" % ref_id, user_id, for_llm=True)
             if licence is not None:
@@ -1637,8 +1653,13 @@ def _retrieval_injection_text(tr, user_id, with_labels=False, licence=None):
         # surfacing history and the user's own read mark as visible
         # metadata — the model weighs repetition itself; there is no
         # hardcoded cooldown. The read mark is set only by the user
-        # (see ExternalItem.read_at), never by surfacing.
-        for m in (tr.get("ext_matches") or []):
+        # (see ExternalItem.read_at), never by surfacing. The account's
+        # setting decides for them, as when the search ran: a search
+        # delivered on a later turn after a switch to None gives none.
+        ext_matches = tr.get("ext_matches") or []
+        if ext_matches and not account_allows_ai(User.query.get(user_id)):
+            ext_matches = []
+        for m in ext_matches:
             item = ExternalItem.query.get(m.get("item_id"))
             if item is None or item.user_id != user_id:
                 continue
@@ -3101,23 +3122,26 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                 # A saved reference by the name the recent raw window
                 # gives it ("reference 12", quotes.reference_title_lines),
                 # only one of the user's own. With the "External
-                # references" toggle on, any of them; with it off, only
-                # the ones this call's window names (in the turn's map,
-                # seeded from the window): the user's setting keeps the
-                # rest out, and any other id reads as a missing one. A
+                # references" toggle on, any of them while the account's
+                # Default AI usage allows AI; with it off, only the ones
+                # this call's window names (in the turn's map, seeded
+                # from the window): the user's setting keeps the rest
+                # out, and any other id reads as a missing one. A
                 # reference opened by name joins the map, so the reply
                 # can quote it as {quote:reference N}.
                 named_id = reference_id_from_name(ref)
+                # Whether the map already names it: the window does (an
+                # entry of the user's open to AI quotes it), or a read
+                # earlier this turn opened it.
+                in_map = False
                 if named_id is not None:
                     key = reference_name(named_id).upper()
                     item = db.session.get(ExternalItem, named_id)
+                    in_map = bool(quote_labels and key in quote_labels)
                     if (item is not None and item.user_id == user_id
-                            and ((quote_labels and key in quote_labels)
-                                 or _external_references_for_user(
-                                     user_id))):
+                            and (in_map or _external_references_for_user(
+                                user_id))):
                         target = ("external", item.id)
-                        if quote_labels is not None:
-                            quote_labels[key] = target
                 elif quote_labels and ref.upper() in quote_labels:
                     target = quote_labels[ref.upper()]
                 elif ref.isdigit():
@@ -3137,10 +3161,25 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                     result["error"] = (
                         "Saved external references are not enabled for "
                         "this user.")
+                elif (target[0] == "external" and not in_map
+                        and not account_allows_ai(User.query.get(user_id))):
+                    # A saved reference has no AI usage of its own: the
+                    # account's Default AI usage decides, as it does for
+                    # semantic_search (a label from a search, or a name
+                    # opened by the "External references" switch).
+                    result["status"] = "error"
+                    result["error"] = READ_REFERENCE_ACCOUNT_NONE_ERROR
                 else:
+                    if named_id is not None and quote_labels is not None:
+                        quote_labels[key] = target
                     result["status"] = "success"
                     result["kind"], result["ref_id"] = target
                     result["ref"] = ref
+                    if target[0] == "external" and in_map:
+                        # Opened by a name the map gave, not by the
+                        # switch: a later delivery does not ask the
+                        # account again (_retrieval_injection_text).
+                        result["named_by_window"] = True
                     # Who asked, for the record. Injection re-resolves the
                     # content with permission checks as the user of the
                     # reply that delivers it (_retrieval_injection_text).

@@ -1,0 +1,167 @@
+"""Opening a saved reference in a reply follows the account's AI usage.
+
+A saved reference has no AI usage of its own, so the account's Default AI
+usage decides for it (privacy.account_allows_ai), as it does for search
+and for reading a reference aloud. A reply on an entry set to Chat can
+run in an account set to None; there the read_full tool opens no saved
+reference by the "External references" switch or by a search label, and
+tells the model why, so the reply goes on without it. A reference the
+recent raw window names, because one of the user's entries open to AI
+quotes it, opens as before. A read delivered on a later turn asks the
+account again.
+
+Runs the real task body through the test_retrieval_loop harness; nothing
+reaches a real model.
+"""
+import json
+
+import pytest
+
+from backend.tests.test_retrieval_loop import (  # noqa: F401 (fixture)
+    app, _llm_task_mod, generate_llm_response, _FakeSelf,
+    _ScriptedProvider, _resp, _build_chain, _fresh,
+)
+from backend.tests.test_recent_raw_reference_titles import (
+    _chain_with_window, _item, _read_then_reply,
+)
+from backend.extensions import db as _db
+from backend.utils.quotes import reference_name
+
+REFERENCE_TEXT = "THE SAVED PAGE BODY about attention"
+
+
+def _everything_sent():
+    """Every request the reply made, as sent: messages and tools."""
+    return json.dumps([{"messages": c["raw"], "tools": c["tools"]}
+                       for c in _ScriptedProvider.calls])
+
+
+def _reply_opening_a_reference(account):
+    """An account with one entry set to Chat (the thread's) and one saved
+    reference that no entry quotes, External references on; the model
+    opens the reference by its name, then answers."""
+    alice, _system, user_node, llm_node = _build_chain("textmode")
+    alice.default_ai_usage = account
+    assert alice.external_content_enabled is True
+    item = _item(alice, "web_clip", REFERENCE_TEXT, title="A saved page",
+                 url="https://example.com/page")
+    _db.session.commit()
+
+    _ScriptedProvider.reset([
+        _resp("Opening that page.",
+              tool_calls=[{"id": "t1", "name": "read_full",
+                           "input": {"ref": reference_name(item.id)}}]),
+        _resp("Here is my answer."),
+    ])
+    generate_llm_response(_FakeSelf(), user_node.id, llm_node.id, "gpt-5",
+                          alice.id, source_mode="textmode")
+    meta = json.loads(_fresh(llm_node.id).tool_calls_meta)
+    reads = [e for e in meta if e.get("name") == "read_full"]
+    assert len(reads) == 1
+    round2 = "\n".join(
+        m["text"] for m in _ScriptedProvider.calls[-1]["messages"])
+    return reads[0], round2
+
+
+def test_an_account_set_to_none_opens_no_reference_by_name(app):  # noqa: F811
+    """Fails before this change: the switch alone opened the reference
+    and its text went out in the second request."""
+    read, round2 = _reply_opening_a_reference("none")
+
+    assert read["status"] == "error"
+    assert read["error"] == _llm_task_mod.READ_REFERENCE_ACCOUNT_NONE_ERROR
+    assert "ref_id" not in read and "url" not in read
+    # The model is told why, and the reply goes on.
+    assert len(_ScriptedProvider.calls) == 2
+    assert _llm_task_mod.READ_REFERENCE_ACCOUNT_NONE_ERROR in round2
+    assert REFERENCE_TEXT not in _everything_sent()
+
+
+@pytest.mark.parametrize("account", ["chat", "train"])
+def test_an_account_open_to_ai_opens_it_as_before(app, account):  # noqa: F811
+    read, round2 = _reply_opening_a_reference(account)
+
+    assert read["status"] == "success"
+    assert read["kind"] == "external"
+    assert "named_by_window" not in read
+    assert REFERENCE_TEXT in round2
+
+
+@pytest.mark.parametrize("toggle", [False, True])
+def test_a_reference_an_entry_quotes_opens_as_before(app, toggle):  # noqa: F811
+    """The window names a reference one of the user's Chat entries quotes:
+    that opens as it did, also in an account set to None. A reference no
+    entry quotes does not."""
+    alice, user_node, llm_node, clip, unquoted = _chain_with_window(toggle)
+    alice.default_ai_usage = "none"
+    _db.session.commit()
+
+    _final, round2 = _read_then_reply(
+        alice, user_node, llm_node, reference_name(clip.id), "Read it.")
+
+    assert "THE CLIPPED PAGE BODY" in round2
+    read = [e for e in json.loads(_fresh(llm_node.id).tool_calls_meta)
+            if e.get("name") == "read_full"][0]
+    assert read["named_by_window"] is True
+    assert "AN UNQUOTED PAGE BODY" not in _everything_sent()
+
+
+def _read_by_label(account):
+    alice, system, user_node, llm_node = _build_chain("textmode")
+    alice.default_ai_usage = account
+    item = _item(alice, "web_clip", REFERENCE_TEXT)
+    _db.session.commit()
+    return _llm_task_mod._execute_tool_calls(
+        [{"id": "t1", "name": "read_full", "input": {"ref": "A"}}],
+        llm_node, [system, user_node, llm_node], alice.id,
+        quote_labels={"A": ("external", item.id)})[0]
+
+
+@pytest.mark.parametrize("account, opens", [("none", False), ("chat", True)])
+def test_a_search_label_follows_the_account_too(app, account, opens):  # noqa: F811
+    """A label from a search made before the account was set to None."""
+    read = _read_by_label(account)
+
+    assert (read["status"] == "success") is opens
+    if not opens:
+        assert read["error"] == (
+            _llm_task_mod.READ_REFERENCE_ACCOUNT_NONE_ERROR)
+
+
+# ── a read delivered on a later turn ─────────────────────────────────────
+
+def _account_with_reference(account):
+    alice, _system, _user_node, _llm_node = _build_chain("textmode")
+    alice.default_ai_usage = account
+    item = _item(alice, "web_clip", REFERENCE_TEXT)
+    _db.session.commit()
+    return alice, item
+
+
+@pytest.mark.parametrize("account, delivered", [
+    ("none", False), ("chat", True), ("train", True)])
+def test_a_later_delivery_asks_the_account_again(app, account, delivered):  # noqa: F811,E501
+    """A read or a search made while the account allowed AI, delivered
+    on the next turn (_scan_proposal_statuses) after a switch to None,
+    gives no reference text."""
+    alice, item = _account_with_reference(account)
+    read = {"name": "read_full", "status": "success", "kind": "external",
+            "ref_id": item.id, "ref": reference_name(item.id),
+            "user_id": alice.id}
+    search = {"name": "semantic_search", "status": "success",
+              "query": "attention", "matches": [],
+              "ext_matches": [{"item_id": item.id, "score": 0.9}]}
+
+    for tr in (read, search):
+        text = _llm_task_mod._retrieval_injection_text(tr, alice.id)
+        assert (text is not None and REFERENCE_TEXT in text) is delivered
+
+
+def test_a_later_delivery_of_a_reference_an_entry_quotes(app):  # noqa: F811
+    alice, item = _account_with_reference("none")
+    read = {"name": "read_full", "status": "success", "kind": "external",
+            "ref_id": item.id, "ref": reference_name(item.id),
+            "user_id": alice.id, "named_by_window": True}
+
+    assert REFERENCE_TEXT in _llm_task_mod._retrieval_injection_text(
+        read, alice.id)
