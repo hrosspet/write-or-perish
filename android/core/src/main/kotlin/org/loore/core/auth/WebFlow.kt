@@ -156,9 +156,10 @@ object WebLoginRouting {
      * The app's cookies as `Set-Cookie` values for the web view's store,
      * set for the backend URL. Without a `Domain` they are host-only: the
      * web view sends them to the backend's host and no other (a cookie the
-     * server set for a domain is narrowed to the backend's host). No expiry:
-     * the web view keeps them in memory only, and the flow removes them when
-     * it ends.
+     * server set for a domain is narrowed to the backend's host). No expiry
+     * (session cookies); the web view may still write them to its store on
+     * disk, so the flow removes them when it ends, and a launch after a flow
+     * the process ended removes them then.
      */
     fun cookieStrings(cookies: List<Cookie>): List<String> = cookies.map { c ->
         buildString {

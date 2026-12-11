@@ -118,6 +118,28 @@ class WebFlowShellTest {
         assertEquals(1, landings.size)
     }
 
+    /** Review 4, finding 6: an open flow leaves a marker; a launch that finds it empties the store. */
+    @Test
+    fun aFlowCutByTheProcessEndingIsClearedAtTheNextLaunch() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val marker = java.io.File(context.noBackupFilesDir, "web-flow-open")
+        val (session, _) = start(WebFlow.xConnect(prod), appSignIn)
+        assertTrue("the flow is open", marker.exists())
+        assertTrue(cookies.getCookie("https://loore.org").orEmpty().contains("session=app-session"))
+        // The process ends here (no close): the next launch finds the marker.
+        org.loore.app.feature.web.WebViewData.clearIfFlowWasCut(context)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull(cookies.getCookie("https://loore.org"))
+        assertFalse(marker.exists())
+        // Without a marker a launch leaves the store alone.
+        cookies.setCookie("https://loore.org", "other=1")
+        org.loore.app.feature.web.WebViewData.clearIfFlowWasCut(context)
+        assertTrue(cookies.getCookie("https://loore.org").orEmpty().contains("other=1"))
+        session.close()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse("a flow's end removes the marker with the store", marker.exists())
+    }
+
     @Test
     fun connectXCarriesTheAppsSignInAndEndsOnTheAccountPage() {
         val (session, view) = start(WebFlow.xConnect(prod), appSignIn)

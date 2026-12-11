@@ -109,6 +109,8 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         app.stacksBeforeProcessEnded = RouterSnapshot.decode(savedStacks)
         // Android does not say when another app has read a shared file: they go at the next launch.
         scope.launch(Dispatchers.IO) { ShareFiles.clear(File(appContext.cacheDir, ShareFiles.DIR)) }
+        // A web flow the process ended left the web view's store as it was (with the sign-in it carried).
+        org.loore.app.feature.web.WebViewData.clearIfFlowWasCut(appContext)
         // A dictation's copy for "Save audio" left by a process that ended.
         scope.launch(Dispatchers.IO) { org.loore.app.audio.dictationCopies(appContext).deleteRecursively() }
         // An import's copies left by a process that ended mid-import.
@@ -172,6 +174,6 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         // So do an import's copies (the session's scope, which ends now, stops the import itself).
         org.loore.core.feature.ImportFiles.clear(File(appContext.cacheDir, org.loore.core.feature.ImportFiles.DIR))
         // The removal is written to disk once it is done (flush in its callback, not before it).
-        runCatching { org.loore.app.feature.web.WebViewData.clearAll() }
+        runCatching { org.loore.app.feature.web.WebViewData.clearAll(appContext) }
     }
 }

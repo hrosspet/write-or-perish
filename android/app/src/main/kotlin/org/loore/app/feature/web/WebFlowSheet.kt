@@ -74,9 +74,37 @@ import org.loore.core.state.AppState
  * the whole process and are kept on disk, so a flow starts from an empty
  * store, gets the app's sign-in only when it needs it, and leaves nothing
  * behind. Sign-out empties them too.
+ *
+ * The web view may write even cookies without an expiry to its store on
+ * disk (review 4, finding 6): a flow leaves a marker while it is open
+ * ([flowOpened]), removed once its store is emptied, and a launch that finds
+ * the marker (the process ended mid-flow) empties the store first
+ * ([clearIfFlowWasCut]). Without the marker the launch does not touch the
+ * web view.
  */
 object WebViewData {
-    /** Removes every cookie, then sets [cookieStrings] for [url] (in memory: they carry no expiry), then runs [then]. */
+    private const val MARKER = "web-flow-open"
+
+    private fun marker(context: Context) = java.io.File(context.noBackupFilesDir, MARKER)
+
+    /** A flow opens: the marker says so until its store is emptied. */
+    fun flowOpened(context: Context) {
+        runCatching { marker(context).writeText("") }
+    }
+
+    /** At launch: a flow the process ended left the store as it was; empty it now. */
+    fun clearIfFlowWasCut(context: Context) {
+        val m = marker(context)
+        if (!m.exists()) return
+        runCatching { clearAll(onDone = { m.delete() }) }
+    }
+
+    /** At sign-out and when a flow ends: the store and the marker go. */
+    fun clearAll(context: Context, cookies: CookieManager = CookieManager.getInstance()) {
+        clearAll(cookies) { marker(context).delete() }
+    }
+
+    /** Removes every cookie, then sets [cookieStrings] for [url] (session cookies, no expiry), then runs [then]. */
     fun prepare(cookies: CookieManager, url: String, cookieStrings: List<String>, then: () -> Unit) {
         cookies.removeAllCookies {
             if (cookieStrings.isEmpty()) {
@@ -93,9 +121,12 @@ object WebViewData {
         }
     }
 
-    /** Every cookie (the removal written to disk once done) and all web storage. */
-    fun clearAll(cookies: CookieManager = CookieManager.getInstance()) {
-        cookies.removeAllCookies { cookies.flush() }
+    /** Every cookie (the removal written to disk once done, then [onDone]) and all web storage. */
+    fun clearAll(cookies: CookieManager = CookieManager.getInstance(), onDone: () -> Unit = {}) {
+        cookies.removeAllCookies {
+            cookies.flush()
+            onDone()
+        }
         WebStorage.getInstance().deleteAllData()
     }
 }
@@ -164,6 +195,9 @@ class WebFlowSession(
     var webView: WebView? = null
         private set
 
+    /** Set once the flow wrote its marker: its end removes it with the store. */
+    private var markerContext: Context? = null
+
     private val main = Handler(Looper.getMainLooper())
 
     /** The web view for [activity], made and started on the first call. */
@@ -199,6 +233,8 @@ class WebFlowSession(
         view.webChromeClient = SilentDialogs()
         webView = view
         val seed = if (flow.carriesSignIn) WebLoginRouting.cookieStrings(appCookies()) else emptyList()
+        WebViewData.flowOpened(context.applicationContext)
+        markerContext = context.applicationContext
         WebViewData.prepare(cookies(), environment.backendOrigin, seed) {
             if (!ended) webView?.loadUrl(flow.startUrl)
         }
@@ -273,7 +309,8 @@ class WebFlowSession(
         webView = null
         view?.stopLoading()
         // No web view on the phone: nothing was stored, and CookieManager would throw.
-        runCatching { WebViewData.clearAll(cookies()) }
+        val opened = markerContext
+        runCatching { if (opened != null) WebViewData.clearAll(opened, cookies()) else WebViewData.clearAll(cookies()) }
         if (view != null) {
             view.clearHistory()
             view.clearCache(true)
