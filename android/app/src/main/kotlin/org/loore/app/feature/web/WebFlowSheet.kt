@@ -63,6 +63,7 @@ import org.loore.app.designsystem.LooreButton
 import org.loore.app.designsystem.LooreType
 import org.loore.app.navigation.openOutside
 import org.loore.app.state.LocalSessionModels
+import org.loore.core.auth.SessionWebView
 import org.loore.core.auth.WebFlow
 import org.loore.core.auth.WebLoginRouting
 import org.loore.core.nav.WebPresentation
@@ -104,8 +105,18 @@ object WebViewData {
         clearAll(cookies) { marker(context).delete() }
     }
 
-    /** Removes every cookie, then sets [cookieStrings] for [url] (session cookies, no expiry), then runs [then]. */
+    /**
+     * Every attempt starts from an empty store: web storage is deleted, then
+     * every cookie is removed, then [cookieStrings] are set for [url]
+     * (session cookies, no expiry), and only then [then] runs (the first
+     * load). The flow's new web view also starts with an empty cache. One
+     * store for the whole process, emptied before each attempt (the iPhone
+     * found that a new store per attempt left X's login unable to finish on
+     * the second attempt of a run).
+     */
     fun prepare(cookies: CookieManager, url: String, cookieStrings: List<String>, then: () -> Unit) {
+        // Queued before the cookies' removal, whose answer starts the first load.
+        WebStorage.getInstance().deleteAllData()
         cookies.removeAllCookies {
             if (cookieStrings.isEmpty()) {
                 then()
@@ -137,7 +148,7 @@ object WebViewData {
  * actions that ask first do nothing in the app), and leaving a page that
  * asks `beforeunload` goes ahead.
  */
-class SilentDialogs : WebChromeClient() {
+open class SilentDialogs : WebChromeClient() {
     override fun onJsAlert(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
         result.cancel()
         return true
@@ -179,13 +190,18 @@ class WebFlowSession(
     /** The phone has no usable web view (it is being updated, or missing). */
     val unavailable = MutableStateFlow(false)
 
-    /** A step of an X flow opened in the browser: the sheet says so ([WebFlow.leftMessage]). */
+    /**
+     * A step of an X flow itself opened in the browser (a main-frame
+     * navigation the rule sends out): the sheet says so
+     * ([WebFlow.leftMessage]) until the next page starts loading in the
+     * sheet. A link the person tapped that asks for a new window never sets it.
+     */
     val leftToBrowser = MutableStateFlow(false)
 
     /** Called on the main thread with the frontend landing and, for Sign in with X, the backend's cookie header. */
     var onLanding: (url: String, cookieHeader: String?) -> Unit = { _, _ -> }
 
-    /** A signed-in page's link to another site. */
+    /** A page's link to another site, or a link that asks for a new window: opened in the browser. */
     var onLeave: (url: String) -> Unit = {}
 
     /** The web view's page process ended (memory, a crash): the flow closes as Cancel would. */
@@ -200,6 +216,12 @@ class WebFlowSession(
 
     /** Set once the flow wrote its marker: its end removes it with the store. */
     private var markerContext: Context? = null
+
+    /** Web views made only to read a new window's address ([Chrome.onCreateWindow]); destroyed at the end. */
+    private val probes = mutableListOf<WebView>()
+
+    /** Sign in with X reached its landing and reads the store for the sign-in cookie. */
+    private var finishing = false
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -229,11 +251,14 @@ class WebFlowSession(
             allowContentAccess = false
             setGeolocationEnabled(false)
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            setSupportMultipleWindows(false)
+            // A link that asks for a new window (X's help and terms links) reaches
+            // onCreateWindow, which opens it in the browser; the page stays.
+            setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = false
         }
+        view.clearCache(true)
         view.webViewClient = Client()
-        view.webChromeClient = SilentDialogs()
+        view.webChromeClient = Chrome()
         webView = view
         val seed = if (flow.carriesSignIn) WebLoginRouting.cookieStrings(appCookies()) else emptyList()
         WebViewData.flowOpened(context.applicationContext)
@@ -259,6 +284,7 @@ class WebFlowSession(
                 WebFlow.Navigation.Allow -> false
                 WebFlow.Navigation.Block -> true
                 is WebFlow.Navigation.Leave -> {
+                    // A step of the flow itself left (main frame): the sheet says so.
                     if (flow.leftMessage != null) leftToBrowser.value = true
                     onLeave(next.url)
                     true
@@ -272,6 +298,8 @@ class WebFlowSession(
 
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
             loading.value = true
+            // The flow goes on in the sheet: the notice is over.
+            leftToBrowser.value = false
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
@@ -293,13 +321,79 @@ class WebFlowSession(
     }
 
     /**
-     * The flow reached its frontend page: Sign in with X reads the backend's
-     * cookies first (the redirect's `Set-Cookie` is in the store by now), then
-     * everything is removed.
+     * A link that asks for a new window (`target=_blank`, `window.open`, X's
+     * help and terms links): its address is read through a web view made for
+     * that alone, and it opens in the browser, whatever its site; the page
+     * and the flow stay in the sheet, and nothing is said. A window a script
+     * opens without a tap is refused.
+     */
+    private inner class Chrome : SilentDialogs() {
+        override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean {
+            if (ended || !isUserGesture) return false
+            val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+            val probe = try {
+                WebView(view.context)
+            } catch (_: RuntimeException) {
+                return false
+            }
+            probes += probe
+            probe.settings.javaScriptEnabled = false
+            var taken = false
+            fun take(url: String?) {
+                // window.open() first shows about:blank, then its address.
+                if (taken || url == null || url.startsWith("about:")) return
+                taken = true
+                main.post {
+                    probe.stopLoading()
+                    probes.remove(probe)
+                    probe.destroy()
+                }
+                val scheme = SessionWebView.scheme(url)
+                if (!ended && (scheme == "http" || scheme == "https")) onLeave(url)
+            }
+            probe.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
+                    take(request.url.toString())
+                    return true
+                }
+
+                override fun onPageStarted(v: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                    take(url)
+                }
+            }
+            transport.webView = probe
+            resultMsg.sendToTarget()
+            return true
+        }
+    }
+
+    /**
+     * The flow reached its frontend page. Sign in with X reads the backend's
+     * cookies first: the answer that sends the browser here also sets the
+     * sign-in cookies, which the store may show a moment later, so it is read
+     * until `remember_token` is there (up to 3 s, every 150 ms; the restore
+     * landing, which comes without it, up to 3 reads). Then everything is
+     * removed and the landing handed over.
      */
     private fun finish(url: String) {
+        if (ended || finishing) return
+        if (flow.kind != WebFlow.Kind.X_SIGN_IN) {
+            close()
+            onLanding(url, null)
+            return
+        }
+        finishing = true
+        val reads = if (org.loore.core.model.AccountDeletion.isRestoreLanding(url)) WebLoginRouting.RESTORE_READS else WebLoginRouting.SIGN_IN_READS
+        readSignIn(url, reads)
+    }
+
+    private fun readSignIn(url: String, readsLeft: Int) {
         if (ended) return
-        val header = if (flow.kind == WebFlow.Kind.X_SIGN_IN) cookies().getCookie(environment.backendOrigin) else null
+        val header = runCatching { cookies().getCookie(environment.backendOrigin) }.getOrNull()
+        if (!WebLoginRouting.holdsSignIn(header) && readsLeft > 1) {
+            main.postDelayed({ readSignIn(url, readsLeft - 1) }, WebLoginRouting.READ_INTERVAL_MS)
+            return
+        }
         close()
         onLanding(url, header)
     }
@@ -312,6 +406,8 @@ class WebFlowSession(
         val view = webView
         webView = null
         view?.stopLoading()
+        probes.toList().forEach { runCatching { it.stopLoading(); it.destroy() } }
+        probes.clear()
         // No web view on the phone: nothing was stored, and CookieManager would throw.
         val opened = markerContext
         runCatching { if (opened != null) WebViewData.clearAll(opened, cookies()) else WebViewData.clearAll(cookies()) }

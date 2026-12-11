@@ -118,6 +118,70 @@ class WebFlowShellTest {
         assertEquals(1, landings.size)
     }
 
+    /**
+     * Found on an iPhone (PR 881): the store may show the sign-in cookies a
+     * moment after the landing; it is read until `remember_token` is there.
+     */
+    @Test
+    fun theLandingWaitsForTheRememberCookieForUpToThreeSeconds() {
+        val (_, view) = start(WebFlow.xSignIn(prod))
+        cookies.setCookie("https://loore.org", "session=s1")
+        assertTrue(view.navigate("https://loore.org/profile"))
+        assertTrue("not handed over without the remember cookie", landings.isEmpty())
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(600))
+        assertTrue(landings.isEmpty())
+        cookies.setCookie("https://loore.org", "remember_token=5|r")
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(200))
+        val (_, header) = landings.single()
+        assertTrue(header.orEmpty().contains("remember_token=5|r"))
+    }
+
+    @Test
+    fun withoutTheRememberCookieTheLandingIsHandedOverAfterThreeSeconds() {
+        val (_, view) = start(WebFlow.xSignIn(prod))
+        cookies.setCookie("https://loore.org", "session=s1")
+        assertTrue(view.navigate("https://loore.org/"))
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(2_700))
+        assertTrue("still reading", landings.isEmpty())
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(400))
+        // Handed over without it: the sign-in model then says it did not finish.
+        assertFalse(landings.single().second.orEmpty().contains("remember_token"))
+    }
+
+    /** Found on an iPhone (PR 881): a link that asks for a new window opens in the browser; the page stays; nothing is said. */
+    @Test
+    fun aLinkThatAsksForANewWindowOpensInTheBrowserAndThePageStays() {
+        val (session, view) = start(WebFlow.xSignIn(prod))
+        val shown = shadowOf(view).lastLoadedUrl
+        val chrome = view.webChromeClient!!
+        val handler = android.os.Handler(Looper.getMainLooper())
+        val message = android.os.Message.obtain(handler).apply { obj = view.WebViewTransport() }
+        assertTrue(chrome.onCreateWindow(view, false, true, message))
+        val probe = (message.obj as WebView.WebViewTransport).webView!!
+        val probeClient = shadowOf(probe).webViewClient
+        probeClient.onPageStarted(probe, "about:blank", null)
+        assertTrue("about:blank is not the address", left.isEmpty())
+        assertTrue(probeClient.shouldOverrideUrlLoading(probe, request("https://help.x.com/en/rules-and-policies", mainFrame = true)))
+        assertEquals(listOf("https://help.x.com/en/rules-and-policies"), left)
+        assertFalse("no notice for a tapped link", session.leftToBrowser.value)
+        assertEquals("the sign-in page stays", shown, shadowOf(view).lastLoadedUrl)
+        assertFalse(session.ended)
+        // A window a script opens without a tap is refused.
+        val untapped = android.os.Message.obtain(handler).apply { obj = view.WebViewTransport() }
+        assertFalse(chrome.onCreateWindow(view, false, false, untapped))
+        session.close()
+    }
+
+    @Test
+    fun theNoticeShowsForAStepOfTheFlowAndGoesWhenTheNextPageStarts() {
+        val (session, view) = start(WebFlow.xSignIn(prod))
+        assertTrue(view.navigate("https://appleid.apple.com/auth/authorize"))
+        assertTrue(session.leftToBrowser.value)
+        shadowOf(view).webViewClient.onPageStarted(view, "https://x.com/i/flow/login", null)
+        assertFalse("the flow goes on in the sheet", session.leftToBrowser.value)
+        session.close()
+    }
+
     /** A step of an X flow that leaves for the browser: the sheet says so; an X page stays. */
     @Test
     fun aStepThatOpensInTheBrowserIsSaidInTheSheet() {
