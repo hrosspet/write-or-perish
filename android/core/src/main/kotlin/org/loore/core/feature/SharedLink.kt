@@ -18,17 +18,28 @@ object SharedLink {
      */
     const val NO_LINK = "There is no web link in what you shared. Loore saves pages and links."
 
+    /** How much of the text and of the subject is read: apps put the link first, or after a title or a sentence. */
+    const val READ_LENGTH = 8_000
+
     private val WHOLE_LINK = Regex("^https?://\\S+$", RegexOption.IGNORE_CASE)
     private val LINK_IN_TEXT = Regex("https?://[^\\s<>\"']+", RegexOption.IGNORE_CASE)
-    private val TRAILING = Regex("[.,;:!?)\\]}'\"]+$")
 
-    /** The first http(s) link in [text], else in [subject]; null when neither has one. */
+    /** What ends a sentence around a link rather than the link: dropped from its end. */
+    private const val TRAILING = ".,;:!?)]}'\""
+
+    /** The first http(s) link in the first [READ_LENGTH] characters of [text], else of [subject]; null when neither has one. */
     fun from(text: String?, subject: String?): String? {
         for (raw in listOf(text, subject)) {
-            val value = JsText.trim(raw ?: continue)
+            val value = JsText.trim((raw ?: continue).take(READ_LENGTH))
             if (WHOLE_LINK.matches(value)) return value
-            LINK_IN_TEXT.find(value)?.let { return it.value.replace(TRAILING, "") }
+            LINK_IN_TEXT.find(value)?.let { return withoutTrailing(it.value) }
         }
         return null
+    }
+
+    private fun withoutTrailing(link: String): String {
+        var end = link.length
+        while (end > 0 && link[end - 1] in TRAILING) end--
+        return link.substring(0, end)
     }
 }

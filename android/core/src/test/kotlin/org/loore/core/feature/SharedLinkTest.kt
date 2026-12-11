@@ -2,6 +2,7 @@ package org.loore.core.feature
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.loore.core.StubbedAppTest
 import org.loore.core.model.CurrentUser
@@ -27,6 +28,28 @@ class SharedLinkTest : StubbedAppTest() {
         assertNull(SharedLink.from("just words", "a title"))
         assertNull(SharedLink.from(null, null))
         assertNull(SharedLink.from("example.com/a", null))
+    }
+
+    /**
+     * A whole article shared as text: the link is looked for in the first
+     * 8,000 characters of the text and of the subject, and the answer comes
+     * at once.
+     */
+    @Test
+    fun aLongSharedTextIsReadOnlyAsFarAsItsFirst8000Characters() {
+        val article = "word ".repeat(100_000)
+        val dots = "See https://example.com/a" + ".".repeat(500_000 - 25)
+        val started = System.nanoTime()
+        assertNull(SharedLink.from(article, null))
+        assertEquals("https://example.com/a", SharedLink.from(dots, null))
+        assertEquals("https://example.com/s", SharedLink.from(article, "https://example.com/s " + article))
+        val seconds = (System.nanoTime() - started) / 1e9
+        assertTrue("took $seconds s", seconds < 1.0)
+        assertEquals(500_000, article.length)
+        assertEquals(500_000, dots.length)
+        // A link after the first 8,000 characters is not looked for.
+        assertEquals("https://example.com/b", SharedLink.from("word ".repeat(1_590) + "https://example.com/b", null))
+        assertNull(SharedLink.from("word ".repeat(1_600) + "https://example.com/c", null))
     }
 
     @Test
