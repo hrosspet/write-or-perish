@@ -9,10 +9,10 @@ import SwiftUI
 /// every account can always do (sign out, download its data, delete itself).
 /// The app names no price, whatever the server's `price` says (the App Store
 /// rule `NoSubscriptionView` keeps): the design's variant without the price.
-/// A person who signed up uninvited (Peter, 2026-12-11) has no letter: the
-/// screen shows the question their first reflection opens with (the server's
-/// words, with its one audio file when it is there) and the words without a
-/// letter.
+/// A person who signed up uninvited (Peter, 2026-12-11) has no letter and no
+/// first reflection before the start: the same dialog right after sign-up, in
+/// words without them; once they start, Home as for anyone (the question's
+/// page is the web's; the welcome card asks it too, WelcomeView).
 struct FreePeriodView: View {
     @Environment(AppState.self) private var app
     @State private var dialogShown = true
@@ -23,15 +23,9 @@ struct FreePeriodView: View {
     @State private var exportFile: ExportFile?
     @State private var signOutQuestion = false
 
-    @State private var playingQuestion = false
-
     private var days: Int { app.user?.freePeriod?.days ?? 14 }
-    /// Signed up uninvited (Peter, 2026-12-11): no letter; the screen shows the
-    /// question their first reflection opens with, the server's words.
+    /// Signed up uninvited: the words without a letter.
     private var uninvited: Bool { app.user?.freePeriod?.uninvited == true }
-    private var question: FirstQuestion? { app.user?.freePeriod?.question }
-    /// Set to No AI with no first reflection: the dialog says why there is none.
-    private var aiOff: Bool { app.user?.freePeriod?.aiOff == true }
 
     var body: some View {
         NavigationStack {
@@ -40,14 +34,7 @@ struct FreePeriodView: View {
                     LooreLogo(size: 40)
                         .opacity(0.6)
                         .padding(.bottom, 32)
-                    if uninvited, !aiOff {
-                        Text(FreePeriodText.questionEyebrow.uppercased())
-                            .font(LooreFont.sans(11.5, .regular))
-                            .tracking(2)
-                            .foregroundStyle(LooreColor.accent)
-                            .padding(.bottom, 14)
-                    }
-                    Text(Self.screenMessage(uninvited: uninvited, question: question, aiOff: aiOff))
+                    Text(FreePeriodText.screenMessage(uninvited: uninvited))
                         .font(LooreFont.serif(28, .light, relativeTo: .title))
                         .foregroundStyle(LooreColor.textPrimary)
                         .multilineTextAlignment(.center)
@@ -55,16 +42,7 @@ struct FreePeriodView: View {
                         .padding(.bottom, 16)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("freePeriod.screenMessage")
-                    if uninvited, !aiOff, question?.hasAudio == true {
-                        // The one file made for everyone; never a speech request.
-                        Button(playingQuestion ? "Stop" : FreePeriodText.listenLabel) { toggleQuestion() }
-                            .buttonStyle(.looreLink)
-                            .padding(.bottom, 20)
-                            .accessibilityIdentifier("freePeriod.listen")
-                    }
-                    Text(aiOff ? FreePeriodText.screenBodyAiOff(days: days)
-                         : uninvited ? FreePeriodText.screenBodyUninvited(days: days)
-                         : FreePeriodText.screenBody(days: days))
+                    Text(FreePeriodText.screenBody(days: days, uninvited: uninvited))
                         .font(LooreFont.body)
                         .foregroundStyle(LooreColor.textSecondary)
                         .multilineTextAlignment(.center)
@@ -106,12 +84,11 @@ struct FreePeriodView: View {
         // A tap beside the card is "Not now": the dialog closes, this screen stays.
         .looreDialog(isPresented: $dialogShown) {
             FreePeriodDialog(days: days, starting: starting, error: startError, uninvited: uninvited,
-                             aiOff: aiOff, onStart: start, onNotNow: { dialogShown = false })
+                             onStart: start, onNotNow: { dialogShown = false })
         }
         .onAppear {
             if deleteModel == nil { deleteModel = DeleteAccountModel(app: app) }
         }
-        .onDisappear { app.audio.stopFirstQuestion() }
         .sheet(item: $exportFile) { file in
             ShareSheet(items: [file.url]) {
                 try? FileManager.default.removeItem(at: file.url)
@@ -133,29 +110,6 @@ struct FreePeriodView: View {
             } catch {
                 startError = FreePeriodText.startFailed
             }
-        }
-    }
-
-    /// The screen's heading: the letter's sentence for an invited person; the
-    /// question for an uninvited one (a fixed sentence when an older server
-    /// sends none).
-    static func screenMessage(uninvited: Bool, question: FirstQuestion?, aiOff: Bool = false) -> String {
-        guard uninvited else { return FreePeriodText.screenMessage }
-        if aiOff { return FreePeriodText.screenMessageAiOff }
-        let text = (question?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? FreePeriodText.screenMessageUninvited : text
-    }
-
-    private func toggleQuestion() {
-        if playingQuestion {
-            app.audio.stopFirstQuestion()
-            playingQuestion = false
-            return
-        }
-        playingQuestion = true
-        Task {
-            _ = await app.audio.playFirstQuestion()
-            playingQuestion = false
         }
     }
 
@@ -182,15 +136,12 @@ struct FreePeriodDialog: View {
     var error: String?
     /// An uninvited person: the words without a letter.
     var uninvited = false
-    /// Set to No AI with no first reflection: the words say why there is none.
-    var aiOff = false
     let onStart: () -> Void
     let onNotNow: () -> Void
 
     var body: some View {
         LooreDialogCard(title: FreePeriodText.title(days: days)) {
-            DialogBodyText(attributed: AttributedString(FreePeriodText.introLead(uninvited: uninvited,
-                                                                                 aiOff: aiOff))
+            DialogBodyText(attributed: AttributedString(FreePeriodText.introLead(uninvited: uninvited))
                            + DialogBodyText.strong(FreePeriodText.introStrong(days: days)))
             VStack(spacing: 6) {
                 HStack(spacing: 5) {

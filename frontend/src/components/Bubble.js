@@ -39,8 +39,6 @@ const tombstoneStyle = {
 const PROMPT_LABELS = {
   read: 'Glean',
   read_thread: 'Glean',
-  // The first reflection, invited or not: the key's "cohort" is internal.
-  cohort_first_reflection: 'First reflection',
 };
 export const stripQuoteMarkers = (text) => (text || '')
   .replace(/[ \t]*\{quote(?:_ext)?:\d+\}[ \t]*/g, ' ')

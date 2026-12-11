@@ -54,15 +54,16 @@ test('before the start: the first reflection, Account and the basics only', () =
   expect(screen.getByRole('link', { name: 'Loore' })).toHaveAttribute('href', '/node/12');
 });
 
-test('an uninvited person before the first reflection is opened: its page', () => {
+test('an uninvited person before the start: no letter, no first reflection', () => {
   mockUser = user({
     state: 'not_started', days: 14, source: 'signup',
-    paths: { letter: null, start: '/first-reflection', reflection: null },
+    paths: { letter: null, start: null, reflection: null },
   });
   renderBar();
-  expect(screen.getByRole('link', { name: 'First reflection' }))
-    .toHaveAttribute('href', '/first-reflection');
+  expect(screen.queryByRole('link', { name: 'First reflection' })).toBeNull();
   expect(screen.queryByRole('link', { name: 'Log' })).toBeNull();
+  fireEvent.click(screen.getByRole('button'));
+  expect(screen.getByRole('link', { name: 'Account' })).toHaveAttribute('href', '/account');
 });
 
 test('once the period runs, the usual bar', () => {

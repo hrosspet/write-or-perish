@@ -4101,40 +4101,26 @@ class CohortInvitation(db.Model):
 
 
 class SignupReflection(db.Model):
-    """The first reflection of a person who signed up uninvited (Peter,
-    2026-12-11; utils/signup_reflection.py): a thread of their own that
-    opens with the question Loore prepares for everyone, made at their
-    first press, with no model call. What the first reflection's limit
-    keeps (utils/free_period), as CohortInvitation keeps it for an invited
-    person. Ids and times only, no foreign keys to nodes (an id that no
-    longer resolves reads as none); nothing anyone wrote."""
+    """The first question of a person who signed up uninvited (Peter,
+    2026-12-11; utils/signup_reflection.py): after they start their free
+    period, a thread of their own that opens with the question Loore
+    prepares for everyone, made when they answer it, with no model call;
+    or their dismissal of it. Ids and times only, no foreign keys to nodes
+    (an id that no longer resolves reads as none); nothing anyone wrote."""
     __tablename__ = "signup_reflection"
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
                         nullable=False, unique=True, index=True)
     # The thread's prompt node, and Loore's first message under it, which
-    # is the prepared question (so the person's turns count from their
-    # first write).
+    # is the prepared question.
     reflection_node_id = db.Column(db.Integer, nullable=True)
     reflection_question_node_id = db.Column(db.Integer, nullable=True,
                                             index=True)
-    # When the thread was made: the person's recorded time counts from
-    # here (free_period.recorded_seconds).
     created_at = db.Column(db.DateTime, nullable=False,
                            default=datetime.utcnow)
-    # When the limit was first reached, the first message compared with
-    # the question (always the question here), and the nodes whose speech
-    # failed and was asked for again before the start.
-    reflection_limit_at = db.Column(db.DateTime, nullable=True)
-    reflection_opening_checked_id = db.Column(db.Integer, nullable=True)
-    reflection_speech_retried = db.Column(db.JSON, nullable=True)
-
-    @property
-    def claimed_at(self):
-        """Where the recorded time counts from (the name the limit reads
-        on an invitation)."""
-        return self.created_at
+    # The person chose not to answer it now: the page is not shown again.
+    dismissed_at = db.Column(db.DateTime, nullable=True)
 
 
 class FirstMessageDraft(db.Model):

@@ -103,7 +103,7 @@ QUESTION_NO_AUDIO = "This question has no audio yet."
 
 
 def _is_signup_question(node):
-    """The question an uninvited person's first reflection opened with
+    """The question an uninvited person's answer thread opens with
     (utils/signup_reflection.is_question_node): its speech is one file
     for everyone. No query unless *node* is a completed reply of Loore's
     under a parent."""
@@ -2155,7 +2155,7 @@ def get_audio_urls(node_id):
     original_url = node.audio_original_url if _media_file_exists(node.audio_original_url) else None
     tts_url = node.audio_tts_url if _media_file_exists(node.audio_tts_url) else None
     if tts_url is None and _is_signup_question(node):
-        # The question an uninvited person's first reflection opened with:
+        # The question an uninvited person's answer thread opens with:
         # its speech is the one file made for everyone, when it is there.
         from backend.utils.signup_reflection import question_audio_url
         tts_url = question_audio_url()
@@ -2524,7 +2524,7 @@ def generate_tts(node_id):
     if node.audio_tts_url:
         return jsonify({"message": "TTS already available", "tts_url": node.audio_tts_url}), 200
 
-    # The question an uninvited person's first reflection opened with: its
+    # The question an uninvited person's answer thread opens with: its
     # speech is one file made once for everyone, never a speech request.
     if _is_signup_question(node):
         from backend.utils.signup_reflection import question_audio_url

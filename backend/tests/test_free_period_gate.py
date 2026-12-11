@@ -50,10 +50,6 @@ from backend.tests.test_payments_gate import (  # noqa: E402
 EXPECTED_OPEN = NO_SUBSCRIPTION_OPEN | {
     ("GET", "/api/free-period"),
     ("POST", "/api/free-period/start"),
-    # An uninvited person's first reflection opens with its own, and its
-    # question's audio (one file for everyone; utils/signup_reflection).
-    ("POST", "/api/free-period/reflection"),
-    ("GET", "/api/free-period/question.mp3"),
     ("GET", "/api/drafts/interrupted"),
     ("GET", "/api/voice/timing/clock"),
     ("POST", "/api/voice/timing"),

@@ -412,9 +412,7 @@ _OPEN_EXACT = {("POST", "/api/cohort/claim"), ("GET", "/api/cohort/me"),
                # The free period's own routes (#849): they answer for
                # themselves (a period ended, or none to start).
                ("GET", "/api/free-period"),
-               ("POST", "/api/free-period/start"),
-               ("POST", "/api/free-period/reflection"),
-               ("GET", "/api/free-period/question.mp3")}
+               ("POST", "/api/free-period/start")}
 _PUBLIC_PREFIXES = ("/api/invitation/",)
 
 
@@ -1041,7 +1039,7 @@ ACCOUNT_COLUMNS = {
     # of the intentions artifact (user_artifact above).
     "intentions_run.user_id": RECORD,
     "referral.friend_id": RECORD,
-    # An uninvited person's first reflection (utils/signup_reflection):
+    # An uninvited person's first question (utils/signup_reflection):
     # ids and times; its thread is the node columns above.
     "signup_reflection.user_id": RECORD,
     "user_notification.user_id": RECORD,

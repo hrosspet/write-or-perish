@@ -36,26 +36,32 @@ export function freePeriodEnded(user) {
 }
 
 // A person who signed up uninvited (Peter, 2026-12-11; the server's
-// backend/utils/signup_reflection.py): no letter; their first reflection
-// opens on its own page with the question Loore prepares for everyone,
-// which the server sends (`question: {text, audio}`).
+// backend/utils/signup_reflection.py): no letter and no first reflection
+// before the start ("the decision to start free period right after they
+// sign up"); once the period runs, the question Loore prepares for
+// everyone, which the server sends (`question: {text, audio, pending}`).
 export function isUninvited(fp) {
   return !!(fp && fp.source === 'signup');
 }
 
-// An uninvited person whose account is set to No AI and has no first
-// reflection: no model may hold one, so the dialog comes directly and
-// says why (`ai_off`).
-export function isAiOff(fp) {
-  return !!(fp && fp.ai_off);
+// The question's page.
+export const QUESTION_PATH = '/first-reflection';
+
+// The uninvited person's question is still to be shown: their period
+// runs, they have neither answered it nor skipped it, and the account
+// allows AI (the server's `question.pending`).
+export function questionPending(fp) {
+  return !!(isUninvited(fp) && fp.state === 'running'
+    && fp.question && fp.question.pending);
 }
 
-// The first reflection's page of an uninvited person, while it has not
-// been opened (no thread yet): every page outside goes there, before any
-// dialog ("the prepared first question, then the same dialog").
-export function firstQuestionFirst(fp) {
-  const paths = (fp && fp.paths) || {};
-  return !!(fp && fp.state === 'not_started' && paths.start && !paths.reflection);
+// While the question is pending, every page but its own and the
+// account's and about pages (OPEN_PAGES) shows the question first, until
+// it is answered or skipped.
+export function questionFirst(fp, pathname) {
+  if (!questionPending(fp) || !pathname) return false;
+  if (pathname === QUESTION_PATH) return false;
+  return !OPEN_PAGES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 
 // Pages a person before the start opens without the dialog: the account's
@@ -69,8 +75,6 @@ const OPEN_PAGES = [
   '/account-restore', '/prepared-account', '/switch-account',
   '/beta-thank-you', '/alpha-thank-you', '/confirm-email',
   '/vision', '/why-loore', '/how-to', '/landing', '/login',
-  // An uninvited person's first reflection's page.
-  '/first-reflection',
 ];
 
 export function opensBeforeStart(pathname, search = '') {
@@ -118,8 +122,6 @@ export function notNowPath(fp, lastOpen, cohort) {
   const paths = (fp && fp.paths) || {};
   if (paths.reflection) return paths.reflection;
   if (paths.letter) return paths.letter;
-  // An uninvited person has no letter: the first reflection's page.
-  if (paths.start) return paths.start;
   if (cohort && cohort.code) return `/invitation/${cohort.code}`;
   return '/account';
 }
@@ -131,17 +133,12 @@ export function dialogTitle(days) {
 
 export const DIALOG_INTRO = 'Your letter and your first reflection are yours '
   + 'either way. The rest of Loore opens when you start your free period: ';
-// An uninvited person has no letter.
-export const DIALOG_INTRO_UNINVITED = 'Your first reflection is yours either '
-  + 'way. The rest of Loore opens when you start your free period: ';
-
-// An account set to No AI without a first reflection.
-export const DIALOG_INTRO_AI_OFF = 'Your account is set to No AI, so there is '
-  + 'no first reflection: Loore holds none without AI. The rest of Loore opens '
+// An uninvited person has no letter and no first reflection before the
+// start.
+export const DIALOG_INTRO_UNINVITED = 'Your account is ready. Loore opens '
   + 'when you start your free period: ';
 
 export function dialogIntro(fp) {
-  if (isAiOff(fp)) return DIALOG_INTRO_AI_OFF;
   return isUninvited(fp) ? DIALOG_INTRO_UNINVITED : DIALOG_INTRO;
 }
 
@@ -173,7 +170,8 @@ export const NOT_NOW_NOTE = '"Not now" takes you back to your first '
   + 'reflection. Loore asks again the next time you open another part.';
 // Before the reflection was opened from the letter, "Not now" leads to the
 // letter (#849, the brief), so the note says so.
-// No first reflection (an account set to No AI): "Not now" leads to Account.
+// No letter and no first reflection (an uninvited person): "Not now" leads
+// to Account.
 export const NOT_NOW_NOTE_ACCOUNT = '"Not now" takes you to your account. '
   + 'Loore asks again the next time you open another part.';
 export const NOT_NOW_NOTE_LETTER = '"Not now" takes you back to your letter. '
@@ -204,27 +202,29 @@ export const ENDED_LINE = 'Loore opens again as soon as a subscription '
 // the dialog.
 export function notStartedAccountText(fp) {
   const days = (fp && fp.days) || 14;
-  if (isAiOff(fp)) {
+  if (isUninvited(fp)) {
     return `Your ${days} free days have not started. Loore opens when you `
       + 'start them.';
-  }
-  if (isUninvited(fp)) {
-    return `Your ${days} free days have not started. Your first reflection `
-      + 'is open; the rest of Loore opens when you start them.';
   }
   return `Your ${days} free days have not started. Your letter and your `
     + 'first reflection are open; the rest of Loore opens when you start '
     + 'them.';
 }
 
-// The first reflection's page of an uninvited person (FirstReflectionPage).
+// The question's page of an uninvited person, once their period runs
+// (FirstReflectionPage).
 export const FIRST_REFLECTION_EYEBROW = 'Your first reflection';
 export const LISTEN_LABEL = 'Listen to the question';
-export const FIRST_REFLECTION_NOTE = 'It is private: nobody but you reads it.';
+export const FIRST_REFLECTION_NOTE = 'It is private unless you share it.';
+export const SKIP_LABEL = 'Not now';
 export const OPEN_FAILED = "Couldn't open your first reflection. Please try again.";
 
 export function openFirstReflection(mode) {
   return api.post('/free-period/reflection', { mode });
+}
+
+export function skipFirstQuestion() {
+  return api.post('/free-period/question/dismiss', {});
 }
 
 // After the first reflection's limit (D4): where the reply or the record

@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import api from '../api';
 import {
-  FREE_PERIOD_EVENT, START_FAILED, firstQuestionFirst, freePeriodNotStarted,
-  freePeriodOf, notNowPath, opensBeforeStart, startFreePeriod,
+  FREE_PERIOD_EVENT, QUESTION_PATH, START_FAILED, freePeriodNotStarted,
+  freePeriodOf, notNowPath, opensBeforeStart, questionFirst, questionPending,
+  startFreePeriod,
 } from '../utils/freePeriod';
 
 // The free period that starts per person (first letters, #849): App's one
@@ -19,6 +20,12 @@ import {
 // * "Not now" goes back to where they last were in the first reflection
 //   (D3), else its thread, else the letter; "Start" starts the period, reads
 //   the user again and shows the page they were going to.
+//
+// A person who signed up uninvited (Peter, 2026-12-11) has no letter and no
+// first reflection before the start: the dialog comes on every page but
+// Account's and the about pages, and "Not now" leads to Account. Once they
+// start, the question Loore prepares for everyone comes first
+// (QUESTION_PATH), on every page but those, until they answer or skip it.
 //
 // *blocked*: another step comes first (the terms).
 const IN_REFLECTION = /^\/(node\/\d+|voice)/;
@@ -75,12 +82,10 @@ export default function useFreePeriodGate(user, setUser, blocked = false) {
   }, [here, refusedAt]);
 
   const fp = freePeriodOf(user);
-  // An uninvited person whose first reflection has not been opened: a page
-  // outside goes to the first reflection's page, not to the dialog (Peter,
-  // 2026-12-11: "the prepared first question, then the same dialog").
-  const redirectTo = outside && firstQuestionFirst(fp) ? fp.paths.start : null;
-  const open = notStarted && !blocked && !redirectTo
-    && (outside || refusedAt === here);
+  const open = notStarted && !blocked && (outside || refusedAt === here);
+  // An uninvited person's question, once their period runs.
+  const redirectTo = !blocked && questionFirst(fp, location.pathname)
+    ? QUESTION_PATH : null;
 
   const onNotNow = useCallback(() => {
     if (busy) return;
@@ -117,15 +122,18 @@ export default function useFreePeriodGate(user, setUser, blocked = false) {
     }
     try {
       const res = await api.get('/dashboard', { params: { profile: 0 } });
-      if (res && res.data && res.data.user) setUser(res.data.user);
+      const fresh = res && res.data && res.data.user;
+      if (fresh) setUser(fresh);
       setRefusedAt(null);
       setRoutesKey((k) => k + 1);
+      // An uninvited person lands on the question.
+      if (fresh && questionPending(fresh.free_period)) navigate(QUESTION_PATH);
     } catch (e) {
       setError(START_FAILED);
     } finally {
       setBusy(false);
     }
-  }, [setUser]);
+  }, [setUser, navigate]);
 
   return {
     notStarted,
@@ -139,10 +147,7 @@ export default function useFreePeriodGate(user, setUser, blocked = false) {
       onNotNow,
       busy,
       error,
-      // An uninvited person's "Not now" always leads to their first
-      // reflection (its page, before the thread exists).
-      reflectionOpened: !!(fp && fp.paths
-        && (fp.paths.reflection || fp.paths.start)),
+      reflectionOpened: !!(fp && fp.paths && fp.paths.reflection),
     },
   };
 }

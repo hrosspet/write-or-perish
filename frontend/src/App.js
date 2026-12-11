@@ -332,8 +332,8 @@ function App() {
         <ProfileGenerationWatcher />
         <PendingDestination />
         {freePeriod.redirectTo ? (
-          // An uninvited person whose first reflection has not been opened:
-          // its page first, then the dialog (Peter, 2026-12-11).
+          // An uninvited person whose free period runs: the question first,
+          // until they answer or skip it (Peter, 2026-12-11).
           <Navigate to={freePeriod.redirectTo} replace />
         ) : freePeriod.hideRoutes ? (
           // Outside the letter and the first reflection before the free
@@ -371,8 +371,8 @@ function App() {
           {/* Connect X found the account prepared for this person (#714).
               Not ProtectedRoute: a waitlisted account answers it too. */}
           <Route path="/prepared-account" element={<PreparedAccountPage />} />
-          {/* An uninvited person's first reflection, before their free
-              period starts (Peter, 2026-12-11). */}
+          {/* An uninvited person's first question, once their free period
+              runs (Peter, 2026-12-11). */}
           <Route path="/first-reflection" element={<ProtectedRoute><FirstReflectionPage /></ProtectedRoute>} />
           {/* Welcome - protected (for newly approved users) */}
           <Route path="/welcome" element={<ProtectedRoute><WelcomePage /></ProtectedRoute>} />

@@ -2,6 +2,8 @@
 
 * GET  /api/free-period        → {free_period, reflection}
 * POST /api/free-period/start  → {free_period, started}
+* POST /api/free-period/reflection, /question/dismiss, GET /question.mp3:
+  an uninvited person's first question, once their period runs
 
 The session only (no API token reaches them), JSON. Both answer 404 while
 no source of a free period is on (COHORT_V1 off), as the experiment's
@@ -31,20 +33,11 @@ def _reflection_json(user):
     """Where "Not now" takes the person and how much of the first
     reflection's limit is left: its thread's paths (Text, Voice) once it
     was opened from the letter, the letter's path, and the usage while
-    the period has not started. For an uninvited person: the first
-    reflection's page instead of a letter, and its question."""
+    the period has not started. For an uninvited person: no letter and
+    no first reflection; the question, and its thread once answered."""
     if user.free_period_source == fp.SOURCE_SIGNUP:
         from backend.utils.signup_reflection import reflection_json
-        out = reflection_json(user)
-        if out["started"] and fp.before_start(user):
-            refl = fp.first_reflection(user)
-            usage = fp.reflection_usage(user, refl) if refl else None
-            if usage is not None:
-                fp.note_limit_reached(user, refl, usage)
-                out["usage"] = usage.as_json()
-        from backend.extensions import db
-        db.session.commit()
-        return out
+        return reflection_json(user)
     from backend.utils import cohort as ch
     inv = ch.invitation_for_user(user.id)
     if not ch.is_live(inv) or inv.user_id != user.id:
@@ -122,22 +115,23 @@ def start_free_period():
 @free_period_bp.route("/reflection", methods=["POST"])
 @login_required
 def open_signup_reflection():
-    """An uninvited person's press on the first reflection's page ("Answer
-    by voice" / "Answer in writing"): their thread, made now if there is
-    none, opened at its tip. Made with no model call and no speech: the
-    prompt node and Loore's first message, which is the question Loore
-    prepares for everyone (utils/signup_reflection). Before the free
-    period starts only (409 ``free_period_none`` otherwise; the thread
-    then opens as any other). 403 ``terms_not_accepted`` before the
-    current terms are accepted; 403 ``ai_usage_none`` for an account set
-    to No AI: no model may hold this conversation. A JSON body."""
+    """An uninvited person answers the question on its page ("Answer by
+    voice" / "Answer in text"), inside their free period: their thread, an
+    ordinary one of the mode's (utils/signup_reflection.open_reflection),
+    made now if there is none, opened at its tip. Made with no model call
+    and no speech. Before the start: 402 ``free_period_not_started`` (the
+    dialog). 409 ``free_period_none`` for anyone else or after the period.
+    403 ``terms_not_accepted`` before the current terms are accepted; 403
+    ``ai_usage_none`` for an account set to No AI. A JSON body."""
     from backend.utils import signup_reflection as sr
     from backend.utils.privacy import account_allows_ai
     if not request.is_json:
         return jsonify({"error": "JSON body required"}), 400
     user = current_user._get_current_object()
-    if user.free_period_source != fp.SOURCE_SIGNUP or not fp.before_start(
-            user):
+    if user.free_period_source == fp.SOURCE_SIGNUP and fp.before_start(user):
+        return fp.not_started_response()
+    if user.free_period_source != fp.SOURCE_SIGNUP or \
+            fp.state(user) != "running":
         return jsonify({"error": NONE_MESSAGE,
                         "code": "free_period_none"}), 409
     if not fp.terms_accepted(user):
@@ -149,7 +143,7 @@ def open_signup_reflection():
         return jsonify({"error": "mode must be text or voice"}), 400
     if not account_allows_ai(user):
         return jsonify({"error": sr.AI_OFF, "code": "ai_usage_none"}), 403
-    root, created = sr.open_reflection(user)
+    root, created = sr.open_reflection(user, mode)
     record = sr.record_of(user.id)
     tip = sr.tip_of(root, user.id)
     return jsonify({
@@ -162,12 +156,30 @@ def open_signup_reflection():
     }), 201 if created else 200
 
 
+@free_period_bp.route("/question/dismiss", methods=["POST"])
+@login_required
+def dismiss_question():
+    """An uninvited person skips the question on its page: it is not
+    shown again (Home asks it to a newcomer anyway). While their period
+    runs; 409 ``free_period_none`` otherwise. A JSON body."""
+    from backend.utils import signup_reflection as sr
+    if not request.is_json:
+        return jsonify({"error": "JSON body required"}), 400
+    user = current_user._get_current_object()
+    if user.free_period_source != fp.SOURCE_SIGNUP or \
+            fp.state(user) != "running":
+        return jsonify({"error": NONE_MESSAGE,
+                        "code": "free_period_none"}), 409
+    sr.dismiss(user)
+    return jsonify({"free_period": fp.payload(user)}), 200
+
+
 @free_period_bp.route("/question.mp3", methods=["GET"])
 @login_required
 def question_audio():
-    """The question an uninvited person's first reflection opens with, as
-    one audio file made once for everyone (utils/signup_reflection.
-    question_audio_path); 404 while it is not there (the question is then
+    """The question an uninvited person is asked first, as one audio file
+    made once for everyone (utils/signup_reflection.question_audio_path);
+    404 while it is not there (the question is then
     text only). Nobody's content: the same file for every account; never
     made here."""
     from flask import send_file

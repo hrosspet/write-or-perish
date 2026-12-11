@@ -55,8 +55,9 @@ logger = logging.getLogger(__name__)
 # A source offers an account its period (User.free_period_source) and says
 # whether the offer still holds: "cohort", an invitation of the first
 # letters accepted; "signup", an account that signed up uninvited (offered
-# at its first request once let in, offer_to_uninvited; its first
-# reflection and its "Not now" target are utils/signup_reflection's).
+# at its first request once let in, offer_to_uninvited; no first
+# reflection before the start: its question comes once the period runs,
+# utils/signup_reflection).
 SOURCE_COHORT = "cohort"
 SOURCE_SIGNUP = "signup"
 SOURCES = (SOURCE_COHORT, SOURCE_SIGNUP)
@@ -94,9 +95,11 @@ MAX_DAYS = 365
 # the period starts. A failure that cost nothing (an outage, a refusal
 # for an account reason, a 429) never counts.
 MAX_FAILED_REPLIES = 3
-# INTRODUCED HEURISTICS: the length cap of every first reflection before
-# the start, invited or not (Peter, 2026-12-11: "the length cap needs to be
-# there for both invited and not invited people"; config
+# INTRODUCED HEURISTICS: the length cap of a first reflection before the
+# start (Peter, 2026-12-11: "the length cap needs to be there for both
+# invited and not invited people"; since the same day an uninvited person
+# has no first reflection before the start, so it applies to invited
+# people's; config
 # FIRST_REFLECTION_CONVERSATION_TOKENS, FIRST_REFLECTION_REPLY_TOKENS,
 # FIRST_REFLECTION_THINKING_TOKENS):
 # - the conversation: the person's writing and Loore's replies in the
@@ -420,7 +423,9 @@ def offer_to_uninvited(user):
     invitation of the first letters bound to it in any state, or open for
     it (its letter's own rule applies, the founder's Close included), is
     offered SUBSCRIPTION_TRIAL_DAYS: where the subscribe page offered a
-    trial with a card, the first reflection and the dialog come instead.
+    trial with a card, the dialog that starts the period comes instead
+    (Peter, 2026-12-11: "right after they sign up"; the first question
+    comes once it runs, utils/signup_reflection).
     One conditional update (two requests at once offer it once). Nothing,
     and no query, while UNINVITED_FREE_PERIOD, COHORT_V1 or
     PAYMENTS_ENABLED is off. Commits. Returns True when offered now."""
@@ -494,10 +499,9 @@ def _bound_or_invited(user):
 def take_over_for_invitation(user, days):
     """An account offered the uninvited sign-up's period accepts an
     invitation before starting it: the letter's period takes its place
-    (source "cohort", the cohort's days), so the letter's first reflection
-    is the one that opens; turns already made in the other count toward
-    the same limit (it is counted per account). A period started stays as
-    it is (one per account). Does not commit. Returns True when it moved."""
+    (source "cohort", the cohort's days), so the letter and its first
+    reflection come before the start. A period started stays as it is
+    (one per account). Does not commit. Returns True when it moved."""
     if (getattr(user, "free_period_source", None) != SOURCE_SIGNUP
             or getattr(user, "free_period_started_at", None) is not None):
         return False
@@ -608,21 +612,16 @@ def payload(user, now=None):
         "source": user.free_period_source,
     }
     if user.free_period_source == SOURCE_SIGNUP:
-        # The question the first reflection opens with (and its audio,
-        # when the file is there), the one place the clients read it.
+        # The question shown once the period runs (its audio, when the
+        # file is there, and ``pending`` while it is still to be shown),
+        # the one place the clients read it.
         from backend.utils.signup_reflection import question_json
         out["question"] = question_json(user)
     if st == "not_started":
         # Where the web's "Not now" and navigation bar lead: the letter,
         # and the first reflection once it was opened; for an uninvited
-        # person, the first reflection's page ("start") instead of a
-        # letter.
+        # person, none of them: the dialog, and Account.
         out["paths"] = _paths(user)
-        if user.free_period_source == SOURCE_SIGNUP:
-            # Set to No AI with no first reflection: the dialog comes
-            # directly and says why there is no reflection.
-            from backend.utils.signup_reflection import no_reflection
-            out["ai_off"] = no_reflection(user)
     return out
 
 
@@ -632,8 +631,8 @@ def _paths(user):
         from backend.utils.cohort import reflection_paths
         return reflection_paths(user)
     if source == SOURCE_SIGNUP:
-        from backend.utils.signup_reflection import paths
-        return paths(user)
+        # Nothing before the start: no letter, no first reflection.
+        return {"letter": None, "start": None, "reflection": None}
     return None
 
 
@@ -670,16 +669,14 @@ class FirstReflection:
 
 def first_reflection(user):
     """*user*'s first reflection (the source's), or None: for a cohort,
-    the live invitation's reflection thread, once the person opened it;
-    for the uninvited sign-up, its thread once it was made
-    (utils/signup_reflection)."""
+    the live invitation's reflection thread, once the person opened it."""
     source = getattr(user, "free_period_source", None)
     if source == SOURCE_COHORT or source is None:
         from backend.utils import cohort as ch
         return ch.first_reflection_of(user)
-    if source == SOURCE_SIGNUP:
-        from backend.utils.signup_reflection import reflection_of
-        return reflection_of(user)
+    # The uninvited sign-up has none before the start (Peter, 2026-12-11:
+    # the decision to start comes right after sign-up); its question comes
+    # once the period runs (utils/signup_reflection).
     return None
 
 
@@ -896,21 +893,6 @@ def recorded_seconds(user, since, until=None, pending=True):
     return seconds
 
 
-def _recorded_since(user, refl):
-    """Where the recorded time counts from: the record's start (an
-    invitation's acceptance, an uninvited reflection's making), or the
-    earlier of the two when the account has both (an invitation that took
-    over an uninvited period not started: the minutes recorded in either
-    count)."""
-    starts = [getattr(refl.record, "claimed_at", None)]
-    from backend.models import SignupReflection
-    if not isinstance(refl.record, SignupReflection):
-        starts.append(db.session.query(SignupReflection.created_at).filter(
-            SignupReflection.user_id == user.id).scalar())
-    starts = [s for s in starts if s is not None]
-    return min(starts) if starts else None
-
-
 def reflection_usage(user, refl=None, rows=None, exclude_id=None,
                      before_id=None):
     """Usage of *user*'s first reflection, or None without one: the
@@ -933,7 +915,7 @@ def reflection_usage(user, refl=None, rows=None, exclude_id=None,
     root_ids = _reflection_roots(user, refl.root_id)
     if rows is None:
         rows = _thread_rows(root_ids)
-    since = _recorded_since(user, refl)
+    since = getattr(refl.record, "claimed_at", None)
     until = None
     if before_id is not None:
         by_id = {r.id: r for r in rows}
@@ -1160,11 +1142,8 @@ def in_first_reflection(user, node_id):
 
 _ALWAYS_PREFIXES = ("/api/cohort/", "/api/invitation/")
 _ALWAYS_EXACT = {
-    # The free period's own routes (an uninvited person's first reflection
-    # opens with its own, and its question's audio).
+    # The free period's own routes (they answer for themselves).
     ("GET", "/api/free-period"), ("POST", "/api/free-period/start"),
-    ("POST", "/api/free-period/reflection"),
-    ("GET", "/api/free-period/question.mp3"),
     # What the Voice page asks on opening (ids of the caller's own drafts
     # only), and its turn timing (ids of the caller's own nodes only).
     ("GET", "/api/drafts/interrupted"),

@@ -105,11 +105,8 @@ function NavBar({ onNewEntryClick }) {
   // only what is open: the first reflection, Account, the theme, the
   // about pages and signing out.
   const held = freePeriodNotStarted(user);
-  // An uninvited person's first reflection opens on its own page until
-  // its thread exists (paths.start).
-  const heldPaths = held ? (user.free_period.paths || {}) : {};
   const reflectionPath = held
-    ? (heldPaths.reflection || heldPaths.start || null) : null;
+    ? ((user.free_period.paths || {}).reflection || null) : null;
   const isAboutPage = aboutPaths.includes(currentPath);
   // The References list or one reference's page.
   const onReferences = currentPath === "/references" || currentPath.startsWith("/references/");
@@ -355,7 +352,6 @@ function NavBar({ onNewEntryClick }) {
             style={{
               ...linkStyle(reflectionPath),
               color: currentPath.startsWith("/node/") || currentPath === "/voice"
-                || currentPath === "/first-reflection"
                 ? "var(--accent)" : "var(--text-muted)",
             }}
           >

@@ -1,10 +1,10 @@
-// A person who signed up uninvited (Peter, 2026-12-11: "An uninvited
-// person gets the prepared first question, then the same dialog, then 14
-// days with no card"). Before their first reflection is opened, every page
-// outside brings them to its page, which shows the server's question; its
-// cards make the thread and open it. Once it is opened, a page outside
-// shows the same dialog as for an invited person, in words without a
-// letter, and "Not now" goes back to the first reflection.
+// A person who signed up uninvited (Peter, 2026-12-11: "uninvited users
+// should get the decision to start free period right after they sign up").
+// Before the start, every page outside Account's and the about pages shows
+// the same dialog as for an invited person, in words without a letter or a
+// first reflection, and "Not now" goes to Account. After "Start" they land
+// on the question Loore prepares for everyone; every page brings them back
+// to it until they answer it (an ordinary thread, opened) or skip it.
 let mockUser = null;
 const mockUserReaders = new Set();
 jest.mock('./contexts/UserContext', () => {
@@ -40,17 +40,18 @@ jest.mock('./hooks/useBothProvidersQuestion', () => ({
 }));
 jest.mock('./hooks/useNodePrefetch', () => () => ({ pending: null, openNode: () => {}, cancel: () => {} }));
 const mockCalls = [];
-let mockOpenAnswer = null;
+const mockAnswers = {};
 jest.mock('./api', () => ({
   __esModule: true,
   default: {
     get: (path) => {
       mockCalls.push(['GET', path]);
+      if (mockAnswers[`GET ${path}`]) return mockAnswers[`GET ${path}`]();
       return new Promise(() => {});
     },
     post: (path, body) => {
       mockCalls.push(['POST', path, body]);
-      if (path === '/free-period/reflection' && mockOpenAnswer) return mockOpenAnswer();
+      if (mockAnswers[`POST ${path}`]) return mockAnswers[`POST ${path}`]();
       return new Promise(() => {});
     },
   },
@@ -81,20 +82,29 @@ import { notLetIn } from './utils/subscription';
 const QUESTION = 'What brought you here, at this point in your life? Take a '
   + 'moment to look back at the choices you made, and at the lucky and '
   + 'unlucky events without which you would not be here now.';
-const NOT_OPENED = {
+const NOT_STARTED = {
   state: 'not_started', days: 14, started_at: null, ends_at: null,
   ending_soon: false, price: { cents: 3000, currency: 'usd' },
-  source: 'signup', question: { text: QUESTION, audio: null },
-  paths: { letter: null, start: '/first-reflection', reflection: null },
+  source: 'signup',
+  question: { text: QUESTION, audio: null, node_id: null, pending: false },
+  paths: { letter: null, start: null, reflection: null },
 };
-const OPENED = {
-  ...NOT_OPENED,
-  paths: { letter: null, start: '/first-reflection', reflection: '/node/12' },
+const RUNNING = {
+  ...NOT_STARTED, state: 'running', paths: undefined,
+  started_at: '2026-12-11T10:00:00Z', ends_at: '2026-12-25T10:00:00Z',
+  question: { ...NOT_STARTED.question, pending: true },
 };
-const sam = (fp = NOT_OPENED) => ({
+const ANSWERED = {
+  ...RUNNING, question: { ...RUNNING.question, pending: false, node_id: 12 },
+};
+const SKIPPED = { ...RUNNING, question: { ...RUNNING.question, pending: false } };
+const sam = (fp = NOT_STARTED) => ({
   id: 7, username: 'sam', approved: true, terms_up_to_date: true,
   voice_mode_enabled: true, has_own_entries: false,
-  payments_enabled: true, subscription: { state: 'none', ai_replies: false },
+  payments_enabled: true,
+  subscription: fp.state === 'running'
+    ? { state: 'set_by_hand', ai_replies: true }
+    : { state: 'none', ai_replies: false },
   cohort: null, free_period: fp,
 });
 
@@ -111,10 +121,14 @@ const renderAt = (path) => render(
 );
 const where = () => screen.getByTestId('where').textContent;
 const dialog = () => screen.queryByRole('dialog', { name: 'Start your 14 free days' });
+const opened = (fp) => () => Promise.resolve({ data: {
+  created: true, reflection_node_id: 11, question_node_id: 12,
+  open: { text: '/node/12', voice: '/voice?parent=12' }, free_period: fp,
+} });
 
 beforeEach(() => {
   mockCalls.length = 0;
-  mockOpenAnswer = null;
+  Object.keys(mockAnswers).forEach((k) => delete mockAnswers[k]);
   window.sessionStorage.clear();
   window.localStorage.clear();
 });
@@ -123,30 +137,68 @@ test('not sent to the subscribe page', () => {
   expect(notLetIn(sam())).toBe(false);
 });
 
-test('before the first reflection is opened, every page leads to its question, not to the dialog', () => {
-  for (const path of ['/', '/log', '/welcome']) {
+test('before the start, every page shows the dialog, with no letter and no first reflection', () => {
+  for (const path of ['/', '/log', '/welcome', '/first-reflection']) {
     mockUser = sam();
     const { unmount } = renderAt(path);
-    expect(where()).toBe('/first-reflection');
-    expect(dialog()).toBeNull();
-    expect(screen.getByTestId('first-question')).toHaveTextContent(QUESTION);
-    expect(screen.queryByTestId('first-question-listen')).toBeNull();
+    expect(where()).toBe(path);
+    expect(dialog()).toBeInTheDocument();
+    expect(dialog()).toHaveTextContent('Your account is ready. Loore opens when you start your free period');
+    expect(dialog()).not.toHaveTextContent('letter');
+    expect(dialog()).not.toHaveTextContent('first reflection');
+    expect(screen.queryByTestId('first-question')).toBeNull();
     unmount();
   }
 });
 
+test('Not now goes to Account, which names no letter', () => {
+  mockUser = sam();
+  renderAt('/log');
+  expect(dialog()).toHaveTextContent('"Not now" takes you to your account.');
+  fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+  expect(where()).toBe('/account');
+  expect(screen.getByText(/Your 14 free days have not started. Loore opens when you start them./))
+    .toBeInTheDocument();
+});
+
+test('after Start, the person lands on the question', async () => {
+  mockUser = sam();
+  mockAnswers['POST /free-period/start'] = () => Promise.resolve({ data: {
+    free_period: RUNNING, started: true } });
+  mockAnswers['GET /dashboard'] = () => Promise.resolve({ data: { user: sam(RUNNING) } });
+  renderAt('/log');
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: /Start/ }));
+  });
+  expect(mockCalls).toContainEqual(['POST', '/free-period/start', {}]);
+  expect(where()).toBe('/first-reflection');
+  expect(dialog()).toBeNull();
+  expect(screen.getByTestId('first-question')).toHaveTextContent(QUESTION);
+});
+
+test('while the question is pending, every page leads to it; Account stays open', () => {
+  for (const path of ['/', '/log', '/node/5']) {
+    mockUser = sam(RUNNING);
+    const { unmount } = renderAt(path);
+    expect(where()).toBe('/first-reflection');
+    expect(screen.getByTestId('first-question')).toHaveTextContent(QUESTION);
+    expect(screen.queryByTestId('first-question-listen')).toBeNull();
+    unmount();
+  }
+  mockUser = sam(RUNNING);
+  renderAt('/account');
+  expect(where()).toBe('/account');
+});
+
 test('the question has a Listen button when its audio file is there', () => {
-  mockUser = sam({ ...NOT_OPENED, question: { text: QUESTION, audio: '/api/free-period/question.mp3?v=k' } });
+  mockUser = sam({ ...RUNNING, question: { ...RUNNING.question, audio: '/api/free-period/question.mp3?v=k' } });
   renderAt('/first-reflection');
   expect(screen.getByTestId('first-question-listen')).toHaveTextContent('Listen to the question');
 });
 
 test('answering in text makes the thread and opens it', async () => {
-  mockUser = sam();
-  mockOpenAnswer = () => Promise.resolve({ data: {
-    created: true, reflection_node_id: 11, question_node_id: 12,
-    open: { text: '/node/12', voice: '/voice?parent=12' }, free_period: OPENED,
-  } });
+  mockUser = sam(RUNNING);
+  mockAnswers['POST /free-period/reflection'] = opened(ANSWERED);
   renderAt('/first-reflection');
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Answer in text' }));
@@ -154,15 +206,12 @@ test('answering in text makes the thread and opens it', async () => {
   expect(mockCalls).toContainEqual(['POST', '/free-period/reflection', { mode: 'text' }]);
   expect(where()).toBe('/node/12');
   expect(screen.getByText('thread-page')).toBeInTheDocument();
-  expect(mockUser.free_period.paths.reflection).toBe('/node/12');
+  expect(mockUser.free_period.question.pending).toBe(false);
 });
 
 test('answering by voice opens Voice at the record button under the question', async () => {
-  mockUser = sam();
-  mockOpenAnswer = () => Promise.resolve({ data: {
-    created: true, reflection_node_id: 11, question_node_id: 12,
-    open: { text: '/node/12', voice: '/voice?parent=12' }, free_period: OPENED,
-  } });
+  mockUser = sam(RUNNING);
+  mockAnswers['POST /free-period/reflection'] = opened(ANSWERED);
   renderAt('/first-reflection');
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Answer by voice' }));
@@ -171,10 +220,11 @@ test('answering by voice opens Voice at the record button under the question', a
 });
 
 test('a refusal says why and stays on the page', async () => {
-  mockUser = sam();
-  mockOpenAnswer = () => Promise.reject({ response: { status: 403, data: {
-    error: "Your account is set to No AI, so Loore can't hold this conversation.",
-    code: 'ai_usage_none' } } });
+  mockUser = sam(RUNNING);
+  mockAnswers['POST /free-period/reflection'] = () => Promise.reject({ response: {
+    status: 403, data: {
+      error: "Your account is set to No AI, so Loore can't hold this conversation.",
+      code: 'ai_usage_none' } } });
   renderAt('/first-reflection');
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Answer in text' }));
@@ -183,45 +233,28 @@ test('a refusal says why and stays on the page', async () => {
   expect(where()).toBe('/first-reflection');
 });
 
-test('once opened, a page outside shows the same dialog without a letter; Not now goes back', () => {
-  mockUser = sam(OPENED);
-  renderAt('/log');
-  expect(dialog()).toBeInTheDocument();
-  expect(dialog()).toHaveTextContent('Your first reflection is yours either way.');
-  expect(dialog()).not.toHaveTextContent('letter');
-  expect(dialog()).toHaveTextContent('"Not now" takes you back to your first reflection.');
-  fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
-  expect(where()).toBe('/node/12');
-});
-
-test('an account set to No AI goes straight to the dialog, which says why', () => {
-  mockUser = sam({
-    ...NOT_OPENED, ai_off: true,
-    paths: { letter: null, start: null, reflection: null },
-  });
-  renderAt('/log');
-  expect(where()).toBe('/log');
-  expect(dialog()).toBeInTheDocument();
-  expect(dialog()).toHaveTextContent('Your account is set to No AI, so there is no first reflection');
-  expect(dialog()).toHaveTextContent('"Not now" takes you to your account.');
-  fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
-  expect(where()).toBe('/account');
-  expect(screen.getByText(/Your 14 free days have not started. Loore opens when you start them./))
-    .toBeInTheDocument();
-});
-
-test('the Account page names no letter', () => {
-  mockUser = sam(OPENED);
-  renderAt('/account');
-  expect(screen.getByText(/Your 14 free days have not started. Your first reflection is open/))
-    .toBeInTheDocument();
-});
-
-test('once the period runs, the first reflection page leads home', () => {
-  mockUser = sam({ ...OPENED, state: 'running', paths: undefined,
-    started_at: '2026-12-11T10:00:00Z', ends_at: '2026-12-25T10:00:00Z' });
-  mockUser.subscription = { state: 'set_by_hand', ai_replies: true };
+test('Not now skips the question for good and goes home', async () => {
+  mockUser = sam(RUNNING);
+  mockAnswers['POST /free-period/question/dismiss'] = () => Promise.resolve({
+    data: { free_period: SKIPPED } });
   renderAt('/first-reflection');
+  await act(async () => {
+    fireEvent.click(screen.getByTestId('first-question-skip'));
+  });
+  expect(mockCalls).toContainEqual(['POST', '/free-period/question/dismiss', {}]);
   expect(where()).toBe('/');
   expect(screen.getByText('home-page')).toBeInTheDocument();
+});
+
+test('once answered or skipped, or with No AI, the question page leads home', () => {
+  for (const fp of [ANSWERED, SKIPPED]) {
+    mockUser = sam(fp);
+    const { unmount } = renderAt('/first-reflection');
+    expect(where()).toBe('/');
+    expect(screen.getByText('home-page')).toBeInTheDocument();
+    unmount();
+  }
+  mockUser = sam(SKIPPED);
+  renderAt('/log');
+  expect(where()).toBe('/log');
 });

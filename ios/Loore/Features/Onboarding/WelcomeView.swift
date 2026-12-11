@@ -11,8 +11,8 @@ struct WelcomeView: View {
     static let welcomeQuestion = "What brought you to Loore — and what are you hoping to find here?"
 
     /// The first-entry card's question: for a person who signed up uninvited
-    /// (Peter, 2026-12-11), the question their first reflection opens with,
-    /// the server's words; else the welcome question.
+    /// (Peter, 2026-12-11), the question Loore asks them first once their free
+    /// period runs, the server's words; else the welcome question.
     static func firstEntryPrompt(_ freePeriod: FreePeriodState?) -> String {
         guard let freePeriod, freePeriod.uninvited else { return welcomeQuestion }
         let text = (freePeriod.question?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

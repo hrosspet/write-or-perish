@@ -4,18 +4,24 @@ import { useUser } from '../contexts/UserContext';
 import { ModeCards } from '../components/cohort/sessions';
 import {
   FIRST_REFLECTION_EYEBROW, FIRST_REFLECTION_NOTE, LISTEN_LABEL, OPEN_FAILED,
-  freePeriodOf, isUninvited, openFirstReflection,
+  SKIP_LABEL, freePeriodOf, openFirstReflection, questionPending,
+  skipFirstQuestion,
 } from '../utils/freePeriod';
 
-// The first reflection of a person who signed up uninvited (Peter,
-// 2026-12-11: "An uninvited person gets the prepared first question, then
-// the same dialog, then 14 days with no card"). Before their free period
-// starts, every other page brings them here until they open it; the
-// question is the server's (`free_period.question`, one place for every
-// client), with its audio when the one file made for everyone is there.
-// "Answer by voice" / "Answer in text" make the thread (POST
-// /api/free-period/reflection: the prompt node and Loore's first message,
-// the question; no model call) and open it, Voice at the record button.
+// The question a person who signed up uninvited is asked first, once their
+// free period runs (Peter, 2026-12-11: "uninvited users should get the
+// decision to start free period right after they sign up. The cost of the
+// first reflection is not that high in expectation, but it should count
+// towards their free limit"). They land here after "Start", and every
+// page but Account's and the about pages brings them here until they
+// answer or skip it. The question is the server's (`free_period.question`,
+// one place for every client), with its audio when the one file made for
+// everyone is there. "Answer by voice" / "Answer in text" make an ordinary
+// thread of the mode's whose first message is the question (POST
+// /api/free-period/reflection; no model call) and open it, Voice at the
+// record button; its replies count toward the period's ceiling like any
+// other use. "Not now" skips it for good (Home still asks it while the
+// person has written nothing).
 
 const pageStyle = {
   maxWidth: 620, margin: '0 auto', padding: 'clamp(2.5rem, 9vh, 5.5rem) 1.5rem 3rem',
@@ -45,6 +51,13 @@ const listenStyle = {
 const errorStyle = {
   fontFamily: 'var(--sans)', fontSize: '0.9rem', color: 'var(--error)',
   marginTop: '1rem',
+};
+
+const skipStyle = {
+  background: 'transparent', border: 'none', padding: '6px 0',
+  color: 'var(--text-muted)', cursor: 'pointer',
+  fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.88rem',
+  letterSpacing: '0.03em', marginTop: '1.2rem',
 };
 
 const noteStyle = {
@@ -91,12 +104,21 @@ export default function FirstReflectionPage() {
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
   const fp = freePeriodOf(user);
-  if (!user || !isUninvited(fp) || fp.state !== 'not_started') {
-    return <Navigate to="/" replace />;
+  // Set once the person answered or skipped: the page is on its way out
+  // and leaves the move to its own navigate.
+  const leaving = useRef(false);
+  if (!user || !questionPending(fp)) {
+    return leaving.current ? null : <Navigate to="/" replace />;
   }
   const question = (fp.question && fp.question.text) || '';
   const audio = fp.question && fp.question.audio;
-  const begun = !!(fp.paths && fp.paths.reflection);
+
+  // The server's answer has the question no longer pending: the user is
+  // updated with the move, so the gate does not bring the person back.
+  const settle = (data) => {
+    leaving.current = true;
+    if (data && data.free_period) setUser({ ...user, free_period: data.free_period });
+  };
 
   const open = async (mode) => {
     if (busy) return;
@@ -105,7 +127,7 @@ export default function FirstReflectionPage() {
     try {
       const res = await openFirstReflection(mode);
       const data = (res && res.data) || {};
-      if (data.free_period) setUser({ ...user, free_period: data.free_period });
+      settle(data);
       const target = data.open && data.open[mode];
       navigate(target || `/node/${data.question_node_id}`);
     } catch (e) {
@@ -115,14 +137,34 @@ export default function FirstReflectionPage() {
     }
   };
 
+  const skip = async () => {
+    if (busy) return;
+    setBusy('skip');
+    setError(null);
+    try {
+      const res = await skipFirstQuestion();
+      settle((res && res.data) || {});
+      navigate('/');
+    } catch (e) {
+      setError(OPEN_FAILED);
+      setBusy(null);
+    }
+  };
+
   return (
     <div style={pageStyle}>
       <div style={eyebrowStyle}>{FIRST_REFLECTION_EYEBROW}</div>
       <h1 style={questionStyle} data-testid="first-question">{question}</h1>
       {audio && <ListenButton src={audio} />}
-      <ModeCards verb={begun ? 'Continue' : 'Answer'}
-        voice={!!user.voice_mode_enabled} busy={busy} onOpen={open} />
+      <ModeCards verb="Answer" voice={!!user.voice_mode_enabled} busy={busy}
+        onOpen={open} />
       <p style={noteStyle}>{FIRST_REFLECTION_NOTE}</p>
+      <div>
+        <button type="button" style={skipStyle} onClick={skip}
+          disabled={!!busy} data-testid="first-question-skip">
+          {SKIP_LABEL}
+        </button>
+      </div>
       {error && <p role="alert" style={errorStyle}>{error}</p>}
     </div>
   );

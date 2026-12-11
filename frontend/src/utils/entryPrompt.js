@@ -3,8 +3,9 @@
 // the server's `has_own_entries` says), it is the welcome page's question;
 // after that, the everyday one. A person who signed up uninvited while the
 // free period without a card is on (Peter, 2026-12-11) is asked the
-// question their first reflection opens with instead of the welcome
-// question: the server sends it (`free_period.question.text`, one place).
+// question Loore prepares for them instead of the welcome question (also
+// after skipping it on its own page): the server sends it
+// (`free_period.question.text`, one place).
 export const WELCOME_QUESTION =
   'What brought you to Loore — and what are you hoping to find here?';
 export const EVERYDAY_QUESTION = "What's on your mind?";
@@ -19,7 +20,7 @@ const uninvitedQuestion = (user) => {
 };
 
 // Voice opened under the node that holds an uninvited person's first
-// question (their first reflection, before they answered): that question,
+// question (the thread made when they chose to answer it): that question,
 // else null.
 export const questionAt = (user, nodeId) => {
   const fp = user?.free_period;

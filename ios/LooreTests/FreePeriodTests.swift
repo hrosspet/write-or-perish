@@ -153,26 +153,22 @@ final class FreePeriodTests: StubbedAppTestCase {
 
     static let question = "What brought you here, at this point in your life? Take a moment to look back "
         + "at the choices you made, and at the lucky and unlucky events without which you would not be here now."
-    static func uninvited(audio: String = "null") -> String {
+    static func uninvited(state: String = "not_started") -> String {
         #"""
-        {"state": "not_started", "days": 14, "started_at": null, "ends_at": null, "ending_soon": false,
+        {"state": "\#(state)", "days": 14, "started_at": null, "ends_at": null, "ending_soon": false,
          "price": {"cents": 3000, "currency": "usd"}, "source": "signup",
-         "question": {"text": "\#(question)", "audio": \#(audio), "node_id": null},
-         "paths": {"letter": null, "start": "/first-reflection", "reflection": null}}
+         "question": {"text": "\#(question)", "audio": null, "node_id": null, "pending": false},
+         "paths": {"letter": null, "start": null, "reflection": null}}
         """#
     }
 
-    func testAnUninvitedPersonsPeriodCarriesTheQuestion() throws {
+    func testAnUninvitedPersonGetsTheDialogRightAway() throws {
         let user = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.uninvited()))
         let period = try XCTUnwrap(user.freePeriod)
         XCTAssertTrue(period.uninvited)
         XCTAssertTrue(user.freePeriodNotStarted)
         XCTAssertEqual(period.question?.text, Self.question)
-        XCTAssertEqual(period.question?.hasAudio, false)
         XCTAssertTrue(RootView.showsFreePeriodStart(user: user))
-        let withAudio = try decode(CurrentUser.self, Self.userJSON(
-            freePeriod: Self.uninvited(audio: #""/api/free-period/question.mp3?v=abc""#)))
-        XCTAssertEqual(withAudio.freePeriod?.question?.hasAudio, true)
         // An invited person's period has no source from older servers, and no question.
         let invited = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.notStarted))
         XCTAssertFalse(invited.freePeriod?.uninvited ?? true)
@@ -184,46 +180,27 @@ final class FreePeriodTests: StubbedAppTestCase {
         XCTAssertNil(odd.freePeriod?.question)
     }
 
-    func testTheScreenAndTheWelcomeCardAskTheQuestion() throws {
-        let user = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.uninvited()))
-        XCTAssertEqual(FreePeriodView.screenMessage(uninvited: true, question: user.freePeriod?.question),
-                       Self.question)
-        XCTAssertEqual(FreePeriodView.screenMessage(uninvited: true, question: nil),
-                       FreePeriodText.screenMessageUninvited)
-        XCTAssertEqual(FreePeriodView.screenMessage(uninvited: false, question: nil),
-                       FreePeriodText.screenMessage)
+    func testOnceStartedTheAppOpensAndTheWelcomeCardAsksTheQuestion() throws {
+        let user = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.uninvited(state: "running")))
+        XCTAssertFalse(RootView.showsFreePeriodStart(user: user))
         XCTAssertEqual(WelcomeView.firstEntryPrompt(user.freePeriod), Self.question)
         XCTAssertEqual(WelcomeView.firstEntryPrompt(nil), WelcomeView.welcomeQuestion)
         XCTAssertEqual(WelcomeView.firstEntryPrompt(FreePeriodState(state: "running", source: "cohort")),
                        WelcomeView.welcomeQuestion)
     }
 
-    func testAnAccountSetToNoAIGetsTheDialogWithItsReason() throws {
-        let json = #"""
-        {"state": "not_started", "days": 14, "source": "signup", "ai_off": true,
-         "question": {"text": "\#(Self.question)", "audio": null, "node_id": null},
-         "paths": {"letter": null, "start": null, "reflection": null}}
-        """#
-        let user = try decode(CurrentUser.self, Self.userJSON(freePeriod: json))
-        let period = try XCTUnwrap(user.freePeriod)
-        XCTAssertTrue(period.aiOff)
-        XCTAssertTrue(RootView.showsFreePeriodStart(user: user))
-        XCTAssertEqual(FreePeriodView.screenMessage(uninvited: true, question: period.question, aiOff: true),
-                       FreePeriodText.screenMessageAiOff)
-        XCTAssertEqual(FreePeriodText.introLead(uninvited: true, aiOff: true), FreePeriodText.introLeadAiOff)
-        XCTAssertTrue(FreePeriodText.introLeadAiOff.contains("No AI"))
-        // Absent from older servers: false.
-        let older = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.uninvited()))
-        XCTAssertFalse(older.freePeriod?.aiOff ?? true)
-    }
-
-    func testAnUninvitedPersonsWordsNameNoLetter() {
+    func testAnUninvitedPersonsWordsNameNoLetterAndNoFirstReflection() {
         for text in [FreePeriodText.introLead(uninvited: true), FreePeriodText.notNowNote(uninvited: true),
-                     FreePeriodText.screenMessageUninvited, FreePeriodText.screenBodyUninvited(days: 14)] {
+                     FreePeriodText.screenMessage(uninvited: true),
+                     FreePeriodText.screenBody(days: 14, uninvited: true)] {
             XCTAssertFalse(text.lowercased().contains("letter"), text)
+            XCTAssertFalse(text.lowercased().contains("first reflection"), text)
+            XCTAssertFalse(text.lowercased().contains("browser"), text)
         }
         XCTAssertEqual(FreePeriodText.introLead(uninvited: false), FreePeriodText.introLead)
         XCTAssertEqual(FreePeriodText.notNowNote(uninvited: false), FreePeriodText.notNowNote)
+        XCTAssertEqual(FreePeriodText.screenMessage(uninvited: false), FreePeriodText.screenMessage)
+        XCTAssertEqual(FreePeriodText.screenBody(days: 14, uninvited: false), FreePeriodText.screenBody(days: 14))
     }
 
     func testTheEndDateIsTheLocalDayPlusTheDays() throws {
