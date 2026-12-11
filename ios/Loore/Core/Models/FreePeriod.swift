@@ -95,11 +95,42 @@ enum FreePeriodText {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         let end = calendar.date(byAdding: .day, value: days, to: now) ?? now
+        return "Ends \(dayMonth(end, timeZone: timeZone))"
+    }
+
+    /// "24 December" (the web's `dayMonth`, en-GB), in the person's own time.
+    static func dayMonth(_ date: Date, timeZone: TimeZone = .current) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_GB")
         formatter.timeZone = timeZone
         formatter.dateFormat = "d MMMM"
-        return "Ends \(formatter.string(from: end))"
+        return formatter.string(from: date)
+    }
+
+    // MARK: Account's Subscription row (web `utils/freePeriod.js`)
+
+    /// The free days run (web `freePeriodRunningText`, which has no price).
+    /// The web's "offers a subscription here" points at its Account page;
+    /// the app offers none and names no place to buy (`NoSubscriptionView`),
+    /// so the sentence ends the clause without "here".
+    static func accountRunning(endsAt: Date?, timeZone: TimeZone = .current) -> String {
+        let day = endsAt.map { dayMonth($0, timeZone: timeZone) } ?? "its last day"
+        return "Your free period runs until \(day). Before it ends, Loore tells you and offers a subscription. "
+            + "Nothing is charged unless you choose it then."
+    }
+
+    /// Before the start (web `notStartedAccountText`).
+    static func accountNotStarted(days: Int) -> String {
+        "Your \(days) free days have not started. Your letter and your first reflection are open; the rest of "
+            + "Loore opens when you start them."
+    }
+
+    /// After the end (web `freePeriodEndedText` up to its comma): the web goes
+    /// on ", so the first payment is due at checkout", which names where to buy;
+    /// the app says nothing about buying (Peter, 2026-11-12).
+    static func accountEnded(days: Int, endsAt: Date?, timeZone: TimeZone = .current) -> String {
+        let on = endsAt.map { " on \(dayMonth($0, timeZone: timeZone))" } ?? ""
+        return "Your \(days) free days ended\(on)."
     }
 
     /// Every sentence the dialog and its screen show, for the tests' word check.

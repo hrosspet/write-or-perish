@@ -129,7 +129,7 @@ private struct AccountForm: View {
                 // Payments on (#438): the state only. No price, no button and
                 // no link: nothing is sold in the app (Peter, 2026-11-12).
                 AccountRow(label: "Subscription") {
-                    Text(subscription.statusText(plan: user.plan.rawString))
+                    Text(subscription.statusText(plan: user.plan.rawString, freePeriod: user.freePeriod))
                         .modifier(AccountFieldStyle(plain: true))
                         .accessibilityIdentifier("account.subscription")
                 }
