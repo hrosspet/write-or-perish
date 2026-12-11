@@ -222,6 +222,34 @@ test('a call the server refuses opens the dialog where the person is; Not now go
   expect(where()).toBe('/node/12');
 });
 
+// The Beta walk of 2026-12-12: opened from the closed first reflection, the
+// note said "takes you back to your letter" (the user read before the
+// reflection was opened names no reflection), and Not now kept the person
+// on the reflection. The note says what Not now does from where it opened.
+test('opened by the closed first reflection, the note says Not now keeps you here, and it does', () => {
+  mockUser = held({ ...NOT_STARTED, paths: { letter: '/invitation/abc', reflection: null } });
+  renderAt('/node/12');
+  act(() => {
+    window.dispatchEvent(new CustomEvent(FREE_PERIOD_EVENT, {
+      detail: { reason: 'first_reflection_limit' },
+    }));
+  });
+  expect(dialog()).toHaveTextContent('"Not now" keeps you here.');
+  expect(dialog()).not.toHaveTextContent('takes you back');
+  fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+  expect(where()).toBe('/node/12');
+  expect(dialog()).toBeNull();
+});
+
+test('opened elsewhere after the reflection, the note names the reflection Not now goes back to', () => {
+  mockUser = held({ ...NOT_STARTED, paths: { letter: '/invitation/abc', reflection: null } });
+  renderAt('/node/12');
+  fireEvent.click(screen.getByRole('button', { name: 'go-log' }));
+  expect(dialog()).toHaveTextContent('"Not now" takes you back to your first reflection.');
+  fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+  expect(where()).toBe('/node/12');
+});
+
 test('Start starts the period, reads the user again and shows the page', async () => {
   mockUser = held();
   mockStartAnswer = () => Promise.resolve({ data: { started: true } });

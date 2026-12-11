@@ -139,6 +139,23 @@ export const NOT_NOW_NOTE = '"Not now" takes you back to your first '
 // letter (#849, the brief), so the note says so.
 export const NOT_NOW_NOTE_LETTER = '"Not now" takes you back to your letter. '
   + 'Loore asks again the next time you open another part.';
+// Opened by the first reflection's own page (its limit, the Beta walk of
+// 2026-12-12): "Not now" leaves the person where they are.
+export const NOT_NOW_NOTE_HERE = '"Not now" keeps you here. Loore asks '
+  + 'again the next time you open another part.';
+// Without a letter to go back to (an account with no letter's link).
+export const NOT_NOW_NOTE_ACCOUNT = '"Not now" takes you to your Account '
+  + 'page. Loore asks again the next time you open another part.';
+
+// The dialog's note for where "Not now" leads from where it was opened
+// (useFreePeriodGate): null, the person stays; the letter; a page of the
+// first reflection (its thread, Voice on it); else Account.
+export function notNowNote(target) {
+  if (!target) return NOT_NOW_NOTE_HERE;
+  if (target.startsWith('/invitation/')) return NOT_NOW_NOTE_LETTER;
+  if (/^\/(node\/\d+|voice)/.test(target)) return NOT_NOW_NOTE;
+  return NOT_NOW_NOTE_ACCOUNT;
+}
 export const START_FAILED = "Couldn't start your free period. Please try again.";
 
 // The Account page's subscription section and the subscribe page, for the
