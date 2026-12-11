@@ -271,23 +271,66 @@ final class AppCookieJarTests: XCTestCase {
         _ = try await session.data(from: url)
         XCTAssertEqual(Set((jar.cookies ?? []).map(\.name)), ["theme", "session", "remember_token"])
     }
+
+    /// URLSession, configured as the app's client is, sends the cookies the
+    /// jar holds, put in the way the Keychain restore puts them; refusing new
+    /// sign-in cookies takes nothing away from what it sends.
+    func testURLSessionSendsTheJarsCookies() async throws {
+        let server = try LoopbackHTTPServer(headerLines: [], echoesCookie: true)
+        let port = try await server.start()
+        defer { server.stop() }
+        let jar = AppCookieJar(host: "127.0.0.1")
+        let session = URLSession(configuration: APIClient.makeConfiguration(cookieStorage: jar))
+        defer { session.invalidateAndCancel() }
+        let restored = [
+            StoredCookie(name: "session", value: "s1", domain: "127.0.0.1").makeCookie(sessionOnly: true)!,
+            StoredCookie(name: "remember_token", value: "5|abc", domain: "127.0.0.1",
+                         expires: Date().addingTimeInterval(86_400)).makeCookie()!,
+        ]
+        restored.forEach(jar.setCookie)
+        let url = URL(string: "http://127.0.0.1:\(port)/api/dashboard/")!
+        let sent = { () async throws -> Set<String> in
+            let (data, _) = try await session.data(from: url)
+            return Set(String(decoding: data, as: UTF8.self).split(separator: ";")
+                .map { $0.trimmingCharacters(in: .whitespaces) })
+        }
+        let first = try await sent()
+        XCTAssertEqual(first, ["session=s1", "remember_token=5|abc"])
+        jar.refusesSignInCookies = true
+        let second = try await sent()
+        XCTAssertEqual(second, ["session=s1", "remember_token=5|abc"])
+    }
 }
 
 /// An HTTP server on 127.0.0.1 (a port the system picks) that gives every
-/// request the same answer, for URLSession's own cookie handling.
+/// request the same answer, for URLSession's own cookie handling. With
+/// `echoesCookie` the answer's body is the request's `Cookie` header.
 final class LoopbackHTTPServer {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "org.loore.tests.loopback")
-    private let answer: Data
+    private let answer: @Sendable (String) -> Data
 
-    init(headerLines: [String], body: String = "{}") throws {
+    init(headerLines: [String], body: String = "{}", echoesCookie: Bool = false) throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         listener = try NWListener(using: parameters)
-        var head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-        head += "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n"
-        for line in headerLines { head += line + "\r\n" }
-        answer = Data((head + "\r\n" + body).utf8)
+        answer = { requestHead in
+            let text = echoesCookie ? Self.cookieHeader(in: requestHead) : body
+            var head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+            head += "Content-Length: \(text.utf8.count)\r\nConnection: close\r\n"
+            for line in headerLines { head += line + "\r\n" }
+            return Data((head + "\r\n" + text).utf8)
+        }
+    }
+
+    /// The value of the `Cookie` header in a request's head ("" without one).
+    static func cookieHeader(in requestHead: String) -> String {
+        for line in requestHead.components(separatedBy: "\r\n") {
+            guard let colon = line.firstIndex(of: ":"),
+                  line[..<colon].trimmingCharacters(in: .whitespaces).lowercased() == "cookie" else { continue }
+            return line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        return ""
     }
 
     /// Starts listening; returns the port.
@@ -315,12 +358,13 @@ final class LoopbackHTTPServer {
         }
     }
 
-    private static func receive(_ connection: NWConnection, _ received: Data, answer: Data) {
+    private static func receive(_ connection: NWConnection, _ received: Data, answer: @escaping @Sendable (String) -> Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, isComplete, error in
             var received = received
             if let data { received.append(data) }
-            if received.range(of: Data("\r\n\r\n".utf8)) != nil {
-                connection.send(content: answer, completion: .contentProcessed { _ in connection.cancel() })
+            if let end = received.range(of: Data("\r\n\r\n".utf8)) {
+                let head = String(decoding: received[..<end.lowerBound], as: UTF8.self)
+                connection.send(content: answer(head), completion: .contentProcessed { _ in connection.cancel() })
             } else if isComplete || error != nil {
                 connection.cancel()
             } else {

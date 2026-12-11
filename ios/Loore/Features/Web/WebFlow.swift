@@ -50,19 +50,22 @@ enum WebFlow: Equatable {
     /// Whether the flow ends by itself on a frontend page.
     var endsOnLanding: Bool { self != .sessionPage }
 
-    /// The sites outside Loore the page stays in the view on, over https only.
-    var flowHosts: Set<String> {
-        self == .sessionPage ? SessionWebFlowHosts.all : SessionWebFlowHosts.xOAuth
+    /// Whether a page over https on `host`, outside the environment's own
+    /// hosts, stays in the view: for the X flows any of X's sites
+    /// (`SessionWebFlowHosts.isX`), for the signed-in page the exact hosts of
+    /// the flows it starts (`SessionWebFlowHosts.all`).
+    func staysOverHTTPS(on host: String) -> Bool {
+        let host = host.lowercased()
+        return self == .sessionPage ? SessionWebFlowHosts.all.contains(host) : SessionWebFlowHosts.isX(host)
     }
 
     /// What to do with a navigation to `url`. `isMainFrame` is false for a
     /// frame inside the page, which is left alone. A flow ends on its first
     /// frontend page (`WebLoginRouting.isFrontendLanding`) and otherwise stays
-    /// on the environment's hosts and X's OAuth hosts (`SessionWebFlowHosts.xOAuth`);
-    /// a signed-in page stays on the environment's hosts and the sites a flow it
-    /// starts goes through (`SessionWebFlowHosts.all`). Any other site opens in
-    /// the browser: the web view shows no address, so it never shows a page of
-    /// another site.
+    /// on the environment's hosts and X's sites; a signed-in page stays on the
+    /// environment's hosts and the sites a flow it starts goes through. Any
+    /// other site opens in the browser: the web view shows no address, so it
+    /// never shows a page of another site.
     func decide(_ url: URL, isMainFrame: Bool, environment: AppEnvironment) -> Navigation {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             // about:, data: and blob: belong to the page; any other scheme (an
@@ -71,10 +74,9 @@ enum WebFlow: Equatable {
         }
         guard isMainFrame else { return .allow }
         if endsOnLanding, WebLoginRouting.isFrontendLanding(url, environment: environment) { return .finish(url) }
-        if AuthenticatedWebView.leaves(url, inFrame: false, hosts: environment.sessionHosts, flowHosts: flowHosts) {
-            return .leave(url)
-        }
-        return .allow
+        guard let host = url.host?.lowercased() else { return .leave(url) }
+        if environment.sessionHosts.contains(host) { return .allow }
+        return scheme == "https" && staysOverHTTPS(on: host) ? .allow : .leave(url)
     }
 
     private static let pageSchemes: Set<String> = ["about", "data", "blob"]

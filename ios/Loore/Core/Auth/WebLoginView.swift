@@ -8,20 +8,40 @@ import WebKit
 /// is about to open the frontend after login, the navigation is cancelled and
 /// the `session` / `remember_token` cookies are handed to the app, with the
 /// page the login was sending the browser to. The pages stay on Loore's and
-/// X's own addresses (`WebFlow.xSignIn`); any other link opens in the browser.
+/// X's own addresses (`WebFlow.xSignIn`); any other link opens in the browser,
+/// and the sheet says so (`leftForSafariNotice`).
 struct WebLoginSheet: View {
     let environment: AppEnvironment
     let onFinish: (Result<WebLoginResult, AuthFailure>) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var isLoading = true
+    @State private var leftForSafari = false
+
+    /// Shown when a step of the sign-in opened in Safari, where it cannot finish.
+    static let leftForSafariNotice = "This step opened in Safari. Come back and try again, or sign in by email link."
 
     var body: some View {
         NavigationStack {
-            WebLoginView(environment: environment, isLoading: $isLoading) { result in
+            WebLoginView(environment: environment, isLoading: $isLoading, onLeave: { url in
+                leftForSafari = true
+                UIApplication.shared.open(url)
+            }, onFinish: { result in
                 onFinish(result)
                 dismiss()
-            }
+            })
             .ignoresSafeArea(edges: .bottom)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if leftForSafari {
+                    Text(Self.leftForSafariNotice)
+                        .font(LooreFont.sans(14, .regular))
+                        .foregroundStyle(LooreColor.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(LooreColor.bgSurface)
+                        .accessibilityIdentifier("xSignIn.leftForSafari")
+                }
+            }
             .navigationTitle(WebFlow.xSignIn.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -46,6 +66,8 @@ struct WebLoginResult {
 struct WebLoginView: UIViewRepresentable {
     let environment: AppEnvironment
     @Binding var isLoading: Bool
+    /// A step that leaves Loore's and X's addresses: not loaded here.
+    let onLeave: (URL) -> Void
     let onFinish: (Result<WebLoginResult, AuthFailure>) -> Void
 
     static func startURL(for environment: AppEnvironment) -> URL {
@@ -55,7 +77,7 @@ struct WebLoginView: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(environment: environment, isLoading: $isLoading, onFinish: onFinish)
+        Coordinator(environment: environment, isLoading: $isLoading, onLeave: onLeave, onFinish: onFinish)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -73,13 +95,15 @@ struct WebLoginView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         let environment: AppEnvironment
         @Binding var isLoading: Bool
+        let onLeave: (URL) -> Void
         let onFinish: (Result<WebLoginResult, AuthFailure>) -> Void
         private var finished = false
 
-        init(environment: AppEnvironment, isLoading: Binding<Bool>,
+        init(environment: AppEnvironment, isLoading: Binding<Bool>, onLeave: @escaping (URL) -> Void,
              onFinish: @escaping (Result<WebLoginResult, AuthFailure>) -> Void) {
             self.environment = environment
             _isLoading = isLoading
+            self.onLeave = onLeave
             self.onFinish = onFinish
         }
 
@@ -97,9 +121,11 @@ struct WebLoginView: UIViewRepresentable {
             case .block:
                 decisionHandler(.cancel)
             case .leave(let other):
-                // Another site than Loore's and X's sign-in pages: the browser.
+                // Another site than Loore's and X's: the browser. A server
+                // redirect cancelled here also ends in `didFailProvisionalNavigation`.
                 decisionHandler(.cancel)
-                UIApplication.shared.open(other)
+                isLoading = false
+                onLeave(other)
             case .finish(let landing):
                 decisionHandler(.cancel)
                 finish(on: landing, webView: webView)
@@ -132,6 +158,13 @@ struct WebLoginView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            isLoading = false
+        }
+
+        /// A page that never started loading: a step cancelled here (another
+        /// site, the landing) or a network error.
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+                     withError error: Error) {
             isLoading = false
         }
     }

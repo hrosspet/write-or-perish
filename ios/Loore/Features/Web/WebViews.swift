@@ -159,18 +159,22 @@ enum SessionWebFlowHosts {
 
     static let all: Set<String> = [stripeCheckout, stripeBillingPortal, xAuthorize, xAuthorizeContinued]
 
-    /// Sign in with X and Connect X: flask-dance's authorisation page
+    /// X's domains. The X flows (Sign in with X, Connect X, the X bookmarks
+    /// connect) go through X's sites besides Loore: flask-dance's OAuth 1 page
     /// (`https://api.twitter.com/oauth/authorize`, `make_twitter_blueprint`,
-    /// backend/oauth.py).
-    static let xOAuth1Authorize = "api.twitter.com"
-    /// The same page on X's own domain, where api.twitter.com may send it.
-    static let xOAuth1AuthorizeContinued = "api.x.com"
+    /// backend/oauth.py) and `api.x.com`, where X moves it; `X_AUTHORIZE_URL`
+    /// for the bookmarks (`twitter.com`, backend/routes/external.py); and
+    /// x.com, where X signs the person in (password, 2-step code, checks) and
+    /// continues.
+    static let xDomains: Set<String> = [xAuthorize, xAuthorizeContinued]
 
-    /// The sites the X flows (Sign in with X, Connect X, the X bookmarks
-    /// connect) go through besides Loore: X's OAuth 1 page for the first two,
-    /// `X_AUTHORIZE_URL` for the bookmarks, and x.com, where X signs the person
-    /// in and continues. Exact hosts over https; no subdomain is needed.
-    static let xOAuth: Set<String> = [xOAuth1Authorize, xOAuth1AuthorizeContinued, xAuthorize, xAuthorizeContinued]
+    /// x.com, twitter.com or any subdomain of either: the test X's own web
+    /// client uses for its hosts. Every such host is X's; t.co (X's link
+    /// shortener) is not one of them.
+    static func isX(_ host: String) -> Bool {
+        let host = host.lowercased()
+        return xDomains.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
 }
 
 /// The sheet that hosts a `WebPresentation`.

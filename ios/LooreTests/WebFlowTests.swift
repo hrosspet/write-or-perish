@@ -1,3 +1,5 @@
+import SwiftUI
+import WebKit
 import XCTest
 @testable import Loore
 
@@ -45,26 +47,35 @@ final class WebFlowTests: XCTestCase {
     }
 
     /// The web view shows no address, so a flow never shows another site's page.
-    func testTheXFlowsStayOnLooreAndXsOAuthHostsAndSendEverythingElseToTheBrowser() {
+    /// X's sites are x.com, twitter.com and their subdomains, as X's own web
+    /// client counts them.
+    func testTheXFlowsStayOnLooreAndXsSitesAndSendEverythingElseToTheBrowser() {
         let stay = [
             "https://api.twitter.com/oauth/authorize?oauth_token=t",
             "https://api.x.com/oauth/authorize?oauth_token=t",
             "https://twitter.com/i/oauth2/authorize?client_id=a&state=b",
             "https://x.com/i/oauth2/authorize?client_id=a&state=b",
             "https://X.com/i/flow/login",
+            "https://x.com/account/access",
+            "https://help.x.com/en/rules-and-policies",
+            "https://mobile.twitter.com/login",
+            "https://www.x.com/",
+            "https://WWW.Twitter.com/",
             "https://loore.org/auth/twitter",
         ]
         let leave = [
             "https://example.com/",
-            "https://help.x.com/en/rules-and-policies",
-            "https://mobile.twitter.com/login",
-            "https://www.x.com/",
+            "https://t.co/abc123",
             "https://x.com.example.com/i/flow/login",
+            "https://twitter.com.example.com/",
             "https://notx.com/",
+            "https://evilx.com/",
+            "https://x.co/",
             "https://appleid.apple.com/auth/authorize",
             "https://accounts.google.com/o/oauth2/v2/auth",
             "http://x.com/i/flow/login",
             "http://api.twitter.com/oauth/authorize",
+            "http://help.x.com/",
             "https://loore.org@example.com/profile",
             "https://example.com/?next=https://loore.org/profile",
             "https://staging.loore.org/profile",
@@ -116,10 +127,19 @@ final class WebFlowTests: XCTestCase {
         XCTAssertEqual(next(admin, "https://example.com/embed", isMainFrame: false), .allow)
     }
 
-    func testTheXOAuthHostsAreTheFourNamedOnes() {
-        XCTAssertEqual(SessionWebFlowHosts.xOAuth, ["api.twitter.com", "api.x.com", "twitter.com", "x.com"])
-        XCTAssertEqual(WebFlow.xSignIn.flowHosts, SessionWebFlowHosts.xOAuth)
-        XCTAssertEqual(WebFlow.sessionPage.flowHosts, SessionWebFlowHosts.all)
+    func testXsSitesAreXComTwitterComAndTheirSubdomains() {
+        XCTAssertEqual(SessionWebFlowHosts.xDomains, ["x.com", "twitter.com"])
+        for host in ["x.com", "twitter.com", "api.x.com", "api.twitter.com", "help.x.com", "a.b.twitter.com", "X.COM"] {
+            XCTAssertTrue(SessionWebFlowHosts.isX(host), host)
+        }
+        for host in ["t.co", "x.co", "notx.com", "evilx.com", "x.com.example.com", "twitter.com.example.com", "com", ""] {
+            XCTAssertFalse(SessionWebFlowHosts.isX(host), host)
+        }
+        // The X flows take X's sites; the signed-in page its exact hosts.
+        XCTAssertTrue(WebFlow.xConnect.staysOverHTTPS(on: "help.x.com"))
+        XCTAssertFalse(WebFlow.xConnect.staysOverHTTPS(on: "checkout.stripe.com"))
+        XCTAssertTrue(WebFlow.sessionPage.staysOverHTTPS(on: "checkout.stripe.com"))
+        XCTAssertFalse(WebFlow.sessionPage.staysOverHTTPS(on: "help.x.com"))
     }
 }
 
@@ -194,5 +214,76 @@ final class WebViewCookiesTests: XCTestCase {
         XCTAssertEqual(sent("https://www.loore.org/"), [])
         XCTAssertEqual(sent("https://x.com/i/flow/login"), [])
         XCTAssertEqual(sent("https://api.twitter.com/oauth/authorize"), [])
+    }
+}
+
+/// The Sign in with X sheet's web view acting on each decision: a step that
+/// leaves Loore's and X's sites is not loaded, goes to `onLeave` (the sheet
+/// opens Safari and says so) and stops the spinner.
+@MainActor
+final class WebLoginCoordinatorTests: XCTestCase {
+    /// A navigation the page asks for (no target frame: decided as the page's own).
+    private final class Action: WKNavigationAction {
+        private let target: URL
+        init(_ string: String) {
+            target = URL(string: string)!
+            super.init()
+        }
+        override var request: URLRequest { URLRequest(url: target) }
+        override var targetFrame: WKFrameInfo? { nil }
+    }
+
+    private final class Seen: @unchecked Sendable {
+        var loading = true
+        var left: [URL] = []
+        var finished: [Result<WebLoginResult, AuthFailure>] = []
+    }
+
+    private let seen = Seen()
+    private lazy var webView = WKWebView()
+    private lazy var coordinator: WebLoginView.Coordinator = { [seen] in
+        WebLoginView.Coordinator(environment: .production,
+                                 isLoading: Binding(get: { seen.loading }, set: { seen.loading = $0 }),
+                                 onLeave: { seen.left.append($0) },
+                                 onFinish: { seen.finished.append($0) })
+    }()
+
+    private func policy(_ string: String) -> WKNavigationActionPolicy? {
+        var decided: WKNavigationActionPolicy?
+        coordinator.webView(webView, decidePolicyFor: Action(string)) { decided = $0 }
+        return decided
+    }
+
+    func testAStepOutsideLooreAndXIsNotLoadedGoesOutAndStopsTheSpinner() {
+        XCTAssertEqual(policy("https://example.com/help"), .cancel)
+        XCTAssertEqual(seen.left, [URL(string: "https://example.com/help")!])
+        XCTAssertFalse(seen.loading)
+        XCTAssertEqual(WebLoginSheet.leftForSafariNotice,
+                       "This step opened in Safari. Come back and try again, or sign in by email link.")
+    }
+
+    func testXsPagesLoadAndAnAppsSchemeIsNeitherLoadedNorOpened() {
+        XCTAssertEqual(policy("https://api.twitter.com/oauth/authorize?oauth_token=t"), .allow)
+        XCTAssertEqual(policy("https://x.com/i/flow/login"), .allow)
+        XCTAssertEqual(policy("https://help.x.com/en"), .allow)
+        XCTAssertEqual(policy("twitter://login"), .cancel)
+        XCTAssertEqual(seen.left, [])
+        XCTAssertTrue(seen.loading)
+    }
+
+    func testAPageThatNeverStartedStopsTheSpinner() {
+        coordinator.webView(webView, didFailProvisionalNavigation: nil, withError: URLError(.cancelled))
+        XCTAssertFalse(seen.loading)
+    }
+
+    func testBackFromXWithoutASignInFinishesWithTheWebsMessage() {
+        XCTAssertEqual(policy("https://loore.org/login?error=x_cancelled&returnUrl=%2Fprofile"), .cancel)
+        XCTAssertEqual(seen.finished.count, 1)
+        if case .failure(let failure) = seen.finished.first {
+            XCTAssertEqual(failure.message, "Sign in with X was cancelled.")
+        } else {
+            XCTFail("a cancelled sign-in is no sign-in")
+        }
+        XCTAssertEqual(seen.left, [])
     }
 }
