@@ -125,6 +125,10 @@ final class NodeFormModel {
     /// leave that choice alone (the user's edit wins).
     @ObservationIgnored private(set) var privacyChosen = false
     @ObservationIgnored private(set) var aiUsageChosen = false
+    /// The AI usage is the account's Default AI usage (not a remembered choice,
+    /// the parent's or the entry's): with the selector hidden, Account is
+    /// where it changes (`audioDisabledReason`).
+    private(set) var aiUsageIsAccountDefault = false
     var useAgenticPrompt: Bool {
         didSet { if config.allowAgenticPrompt { defaults.set(useAgenticPrompt, forKey: DefaultsKey.agenticReply) } }
     }
@@ -191,6 +195,17 @@ final class NodeFormModel {
     private(set) var openedPrivacy: PrivacyLevel?
     private(set) var openedAIUsage: AIUsage?
 
+    /// The privacy levels every route a new top-level entry may go to takes:
+    /// `/textmode/start` takes private, anonymous and public (backend
+    /// textmode.py `VALID_PRIVACY_LEVELS`), so not "circles".
+    static let newEntryPrivacy: Set<PrivacyLevel> = [.private, .public]
+
+    static let aiOffReason = "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access."
+    static let aiOffReasonAccount =
+        "Set Default AI usage to Chat or Train in Account to record or upload audio — transcription needs AI access."
+    static let aiOffReasonCraft =
+        "This entry's AI usage is None. Turn on craft mode in More to choose Chat or Train and record or upload audio — transcription needs AI access."
+
     /// What the form says when its Save was refused for a newer version (#799).
     static let newerEntryEditMessage =
         "There's a newer version of this entry, so your edit wasn't saved. Your text is still here: copy it, go back and open the entry again, then apply your changes to the newer version."
@@ -210,15 +225,32 @@ final class NodeFormModel {
         let user = app.user
         let remembers = !config.isEdit && config.parentId == nil
         func remembered(_ key: String) -> String? { remembers ? defaults.string(forKey: key) : nil }
-        privacy = config.edit?.initialPrivacy
-            ?? remembered(DefaultsKey.lastPrivacyLevel).map(PrivacyLevel.init(rawString:))
-            ?? user?.defaultPrivacyLevel ?? .private
+        // A stored value a new entry cannot be sent with is no choice: the
+        // account default stands in (Private when that cannot be sent either),
+        // so a form whose selectors are hidden (craft mode off) never sends a
+        // value the server refuses and the person cannot change there. That is
+        // a Circles picked before the selector stopped offering it:
+        // `/textmode/start`, where an agentic entry and Text mode go, refuses
+        // "circles" (backend textmode.py), and an unknown value.
+        let rememberedPrivacy = remembered(DefaultsKey.lastPrivacyLevel).map(PrivacyLevel.init(rawString:))
+            .flatMap { Self.newEntryPrivacy.contains($0) ? $0 : nil }
+        let rememberedAIUsage = remembered(DefaultsKey.lastAIUsage).map(AIUsage.init(rawString:))
+            .flatMap { usage -> AIUsage? in
+                if case .unknown = usage { return nil }
+                return usage
+            }
+        let accountPrivacy = user?.defaultPrivacyLevel ?? .private
+        let defaultPrivacy = !remembers || Self.newEntryPrivacy.contains(accountPrivacy) ? accountPrivacy : .private
+        privacy = config.edit?.initialPrivacy ?? rememberedPrivacy ?? defaultPrivacy
         if let initial = config.edit?.initialAIUsage {
             aiUsage = initial
-        } else if config.aiUsageFromGlobalDefault {
-            aiUsage = user?.defaultAIUsage ?? .off
+            aiUsageIsAccountDefault = false
+        } else if let rememberedAIUsage, !config.aiUsageFromGlobalDefault {
+            aiUsage = rememberedAIUsage
+            aiUsageIsAccountDefault = false
         } else {
-            aiUsage = remembered(DefaultsKey.lastAIUsage).map(AIUsage.init(rawString:)) ?? user?.defaultAIUsage ?? .off
+            aiUsage = user?.defaultAIUsage ?? .off
+            aiUsageIsAccountDefault = true
         }
         func persisted(_ key: String) -> Bool {
             guard config.allowAgenticPrompt else { return false }
@@ -256,7 +288,10 @@ final class NodeFormModel {
                 parentOwned = ownerId != nil && ownerId == app.user?.id
                 parentPrivacyChanged(parent.privacyLevel)
                 // A None picked before this answer arrived stays None.
-                if !aiUsageChosen { aiUsage = parent.replyAIUsage ?? parent.aiUsage }
+                if !aiUsageChosen {
+                    aiUsage = parent.replyAIUsage ?? parent.aiUsage
+                    aiUsageIsAccountDefault = false
+                }
             }
         }
         await draftLoad
@@ -332,6 +367,7 @@ final class NodeFormModel {
     func chooseAIUsage(_ usage: AIUsage) {
         aiUsageChosen = true
         aiUsage = usage
+        aiUsageIsAccountDefault = false
     }
 
     /// The form left the screen: save the pending draft now (the debounce and the
@@ -366,6 +402,18 @@ final class NodeFormModel {
     /// What a send does about the automatic reply.
     var autoGenerateOn: Bool { useAutoGenerate && !autoGenerateLocked }
 
+    /// With the selectors hidden (craft mode off), a new top-level entry that
+    /// will not be private says so near Send: the Log's simplified Write New
+    /// Entry and Text mode (Peter, 2026-12-11, "yes pls" to one line "This entry
+    /// will be public" when it is not Private). Only Private and Public can be
+    /// sent from these forms (`newEntryPrivacy`), so Public is the one line.
+    var hiddenPrivacyNotice: String? {
+        guard config.hidePowerFeatures, !config.isEdit, config.parentId == nil else { return nil }
+        return effectivePrivacy == .public ? Self.publicEntryNotice : nil
+    }
+
+    static let publicEntryNotice = "This entry will be public."
+
     var showsAgenticToggles: Bool {
         config.allowAgenticPrompt && !config.isEdit && config.parentId == nil && !config.hidePowerFeatures
             && aiUsage != .off
@@ -375,9 +423,16 @@ final class NodeFormModel {
         (!content.jsTrimmed.isEmpty || (!config.isEdit && uploadedFile != nil)) && !loading && isOnline && !isRecording
     }
 
-    /// Why Record / Upload are unavailable (the web's tooltip, #62).
+    /// Why Record / Upload are unavailable (the web's tooltip, #62). With the
+    /// AI usage selector hidden (craft mode off) it names a place the person
+    /// can reach: Account's Default AI usage when the form took it from there,
+    /// else craft mode, which shows the selector (a choice remembered from the
+    /// craft form, or a reply's thread).
     var audioDisabledReason: String? {
-        if aiUsage == .off { return "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access." }
+        if aiUsage == .off {
+            if !config.hidePowerFeatures { return Self.aiOffReason }
+            return aiUsageIsAccountDefault ? Self.aiOffReasonAccount : Self.aiOffReasonCraft
+        }
         if !isOnline { return "You're offline — reconnect to record or upload audio." }
         if isRecording { return "Finish the current recording first." }
         return nil

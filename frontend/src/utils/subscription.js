@@ -109,6 +109,27 @@ export const LEVEL_NAMES = {
   discounted: 'Reduced',
 };
 
+// What each level is, under its name: Settings' levels and the public
+// pricing page (pages/PricingPage) say the same.
+export const LEVEL_NOTES = {
+  standard: "Loore with AI replies, Voice mode and your profile kept up to date.",
+  supporter: "The same Loore. What you pay above Standard keeps a lower price open for people who can't afford it.",
+  // Offered without a code only to alpha testers (#438).
+  discounted: "The same Loore, at the price for alpha testers.",
+};
+
+// "Need a lower price? Write to <address> for a code. No proof needed."
+// (Settings and the pricing page; the address is SUBSCRIPTION_CONTACT_EMAIL.)
+export const LOWER_PRICE_BEFORE = 'Need a lower price? Write to ';
+export const LOWER_PRICE_AFTER = ' for a code. No proof needed.';
+
+// What a change of level and a cancellation do (Settings and the pricing
+// page).
+export const LEVEL_CHANGES_TEXT = 'Moving up is charged for the rest of the '
+  + 'month at once; moving down takes effect when the month you paid for '
+  + 'ends. A cancelled subscription runs to the end of the period you paid '
+  + 'for.';
+
 export function formatPrice(cents, currency = 'usd') {
   const amount = (cents || 0) / 100;
   try {

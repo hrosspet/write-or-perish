@@ -1186,7 +1186,9 @@ def whitelist_x_handle(handle, x_lookup=False, payer_id=None,
             log_user_read(payer_id, handle)  # no account of ours to bill
         raise WhitelistRefused({"error": error}, 400)
 
-    user = User(twitter_id=resolved.x_id, username=handle, approved=False)
+    from backend.utils.new_accounts import person_account
+    user = person_account(twitter_id=resolved.x_id, username=handle,
+                          approved=False)
     from backend.utils.approval import let_in
     # Payments on (#697): approved now, no welcome email.
     let_in(user, automatic=False)

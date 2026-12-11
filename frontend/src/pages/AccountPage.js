@@ -993,7 +993,7 @@ export default function AccountPage() {
             the Chrome clipper on the{" "}
             <Link to="/references#sources" style={{ color: "var(--accent)" }}>
               References page
-            </Link>. Experimental.
+            </Link>.
           </div>
         </div>
       )}

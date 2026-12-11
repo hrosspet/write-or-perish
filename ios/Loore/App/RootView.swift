@@ -27,7 +27,7 @@ struct RootView: View {
         }
         .sheet(item: $router.presentedWeb) { presentation in
             WebPresentationView(presentation: presentation, cookies: app.api.backendCookies(),
-                                sessionHosts: app.environment.sessionHosts)
+                                environment: app.environment)
         }
         .sheet(isPresented: updatesBinding) {
             if let payload = app.pendingUpdates {

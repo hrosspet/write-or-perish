@@ -72,7 +72,7 @@ struct AccountView: View {
         .loorePageBackground()
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $connectingX) {
-            CookieWebFlowSheet(title: "Connect X", startURL: app.environment.url(path: APIPath.xConnect)) { url in
+            CookieWebFlowSheet(flow: .xConnect) { url in
                 Task { await model?.xLoginReturned(AccountModel.xConnectOutcome(url)) }
             }
         }
@@ -449,7 +449,7 @@ private struct AccountForm: View {
     private var externalHelper: some View {
         (Text(AccountModel.externalReferencesHelperLead)
          + Text("[References page](loore-app://references)").foregroundColor(LooreColor.accent)
-         + Text(". Experimental."))
+         + Text(AccountModel.externalReferencesHelperEnd))
             .helperStyle()
             .environment(\.openURL, OpenURLAction { _ in
                 app.open(.references(anchor: "sources"))

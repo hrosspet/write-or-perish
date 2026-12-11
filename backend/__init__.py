@@ -680,6 +680,13 @@ def create_app():
            request.path.startswith("/api/terms"):
             return
 
+        # The public pricing page's numbers, the same for everyone and
+        # nothing of any account (routes/pricing; a blocked account has
+        # them in approval.BLOCKED_OPEN).
+        from backend.utils.subscriptions import is_pricing_request
+        if is_pricing_request(request.method, request.path):
+            return
+
         # Deleting the account (#269) is open to every account, waitlisted
         # ones included (Deletion rule; App Store 5.1.1(v)): the request,
         # the emailed link's confirmation, and the restore question. The
@@ -810,6 +817,11 @@ def create_app():
     # The signed-in user's subscription (#438): 404 unless PAYMENTS_ENABLED.
     from backend.routes.billing import billing_bp
     app.register_blueprint(billing_bp, url_prefix="/api/billing")
+
+    # The public pricing page's numbers: 404 unless PAYMENTS_ENABLED; open
+    # to everyone, signed out or in.
+    from backend.routes.pricing import pricing_bp
+    app.register_blueprint(pricing_bp, url_prefix="/api/pricing")
 
     # The invite (#439): 404 unless payments and referrals are on.
     from backend.routes.referrals import referrals_bp
@@ -980,6 +992,8 @@ def create_app():
     app.cli.add_command(unclaimed_accounts_command)
     from backend.activity_cli import artifact_names_cleanup_command
     app.cli.add_command(artifact_names_cleanup_command)
+    from backend.references_cli import external_references_on_command
+    app.cli.add_command(external_references_on_command)
     from backend.news_cli import (
         news_fetch_command, news_sentinel_fetch_command,
         news_sentinel_login_command, news_sentinel_logout_command)

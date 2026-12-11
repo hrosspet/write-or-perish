@@ -125,15 +125,15 @@ def _config():
 
 
 def turn_limit():
-    """O2 (open): the person's turns in the first reflection before the
+    """Peter, 2026-12-10 (five): the person's turns in the first reflection before the
     start, counted from the reply that said the prepared question."""
-    return int(_config().get("FIRST_REFLECTION_TURNS") or 6)
+    return int(_config().get("FIRST_REFLECTION_TURNS") or 5)
 
 
 def audio_limit_seconds():
-    """O2 (open): the minutes of the person's recordings in the first
-    reflection before the start, in all."""
-    return 60 * int(_config().get("FIRST_REFLECTION_AUDIO_MINUTES") or 60)
+    """Peter, 2026-12-10 (two hours): the minutes of the person's recordings
+    in the first reflection before the start, in all."""
+    return 60 * int(_config().get("FIRST_REFLECTION_AUDIO_MINUTES") or 120)
 
 
 def default_days():
@@ -143,6 +143,19 @@ def default_days():
 def shows_price():
     """O1 (open): the web dialog names Standard's price."""
     return bool(_config().get("FREE_PERIOD_DIALOG_SHOWS_PRICE", True))
+
+
+def uninvited_free_days_without_card(config=None):
+    """Whether a new account that signs up without a letter is offered its
+    free days without a card (D6). False: that source is not built, and
+    such an account gets the subscribe page's trial with a card. The
+    uninvited sign-up's free period (draft PR #883, its switch
+    UNINVITED_FREE_PERIOD) is to make this True while its switch is on and
+    its UNINVITED_FREE_PERIOD_SINCE is set. The public pricing page reads
+    it (subscriptions.public_prices, ``uninvited_without_card``): True, it
+    says a new account's free days need no card, in place of the card
+    trial's sentence."""
+    return False
 
 
 def _now():
