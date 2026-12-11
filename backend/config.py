@@ -599,9 +599,9 @@ class Config:
     #   their recordings in it in all. At either, Loore's reply closes the
     #   reflection and the thread stays readable.
     FIRST_REFLECTION_TURNS = int(
-        os.environ.get("FIRST_REFLECTION_TURNS") or "6")
+        os.environ.get("FIRST_REFLECTION_TURNS") or "5")
     FIRST_REFLECTION_AUDIO_MINUTES = int(
-        os.environ.get("FIRST_REFLECTION_AUDIO_MINUTES") or "60")
+        os.environ.get("FIRST_REFLECTION_AUDIO_MINUTES") or "120")
     # Where the letter page's preview cards and their pictures live on the
     # server: previews.json and picture files, never in git (they hold
     # other people's names, posts and pictures), served per letter
