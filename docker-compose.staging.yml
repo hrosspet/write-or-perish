@@ -36,6 +36,24 @@ services:
       - SEMANTIC_SEARCH_AGENTIC=true
       # First letters (docs/experiments/FIRST-LETTERS.md).
       - COHORT_V1=true
+      # Payments, the free period's dialog and the uninvited period, from
+      # .env.staging: off (or the app's own default) unless set there. The
+      # base file passes none of them, so staging could not switch them on
+      # (the Beta walk, 2026-12-12). The Stripe keys and the webhook's
+      # signing secret come from .env.staging only.
+      - PAYMENTS_ENABLED=${PAYMENTS_ENABLED:-false}
+      - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}
+      - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-}
+      # The app's own default is true (unset and "true" are the same).
+      - FREE_PERIOD_DIALOG_SHOWS_PRICE=${FREE_PERIOD_DIALOG_SHOWS_PRICE:-true}
+      # Empty: the app's defaults (5 turns, 120 minutes).
+      - FIRST_REFLECTION_TURNS=${FIRST_REFLECTION_TURNS:-}
+      - FIRST_REFLECTION_AUDIO_MINUTES=${FIRST_REFLECTION_AUDIO_MINUTES:-}
+      # The uninvited sign-up's period (read once PR 883 is in; unread
+      # before, so harmless).
+      - UNINVITED_FREE_PERIOD=${UNINVITED_FREE_PERIOD:-false}
+      - UNINVITED_FREE_PERIOD_SINCE=${UNINVITED_FREE_PERIOD_SINCE:-}
+      - SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD=${SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD:-}
       # Server-rendered public pages read the built SPA shell.
       - FRONTEND_BUILD_DIR=/app/frontend/build-staging
     volumes:
@@ -61,6 +79,17 @@ services:
       - COHORT_V1=true
       # As the backend: no KMS key on staging.
       - ENCRYPTION_DISABLED=true
+      # As the backend (the workers decide whether a reply may run, write
+      # the first reflection's turn notes, re-read subscription periods at
+      # Stripe and stop a deleted account's renewal).
+      - PAYMENTS_ENABLED=${PAYMENTS_ENABLED:-false}
+      - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}
+      - FREE_PERIOD_DIALOG_SHOWS_PRICE=${FREE_PERIOD_DIALOG_SHOWS_PRICE:-true}
+      - FIRST_REFLECTION_TURNS=${FIRST_REFLECTION_TURNS:-}
+      - FIRST_REFLECTION_AUDIO_MINUTES=${FIRST_REFLECTION_AUDIO_MINUTES:-}
+      - UNINVITED_FREE_PERIOD=${UNINVITED_FREE_PERIOD:-false}
+      - UNINVITED_FREE_PERIOD_SINCE=${UNINVITED_FREE_PERIOD_SINCE:-}
+      - SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD=${SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD:-}
     deploy:
       resources:
         limits:
