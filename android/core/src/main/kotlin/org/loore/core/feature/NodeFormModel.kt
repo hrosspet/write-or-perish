@@ -857,9 +857,9 @@ class NodeFormModel(
         if (recording) content = preDictationContent
     }
 
-    /** Sign-out: the dictation stops at once. */
+    /** Sign-out: the dictation stops; a recording is left with its last segment kept (review 4, finding 4). */
     fun cancelDictation() {
-        dictation?.cancel()
+        dictation?.signedOut()
     }
 
     companion object {

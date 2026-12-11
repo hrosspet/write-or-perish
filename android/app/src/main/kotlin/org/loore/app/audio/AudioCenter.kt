@@ -263,7 +263,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     /** Sign-out: the conversation and a dictation end, the queue closes, the service stops. */
     fun signedOut() {
         controller?.tearDown()
-        activeDictation?.cancel()
+        activeDictation?.signedOut()
         listen.reset()
         player.close()
         File(context.cacheDir, "listen").deleteRecursively()

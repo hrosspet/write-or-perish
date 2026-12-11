@@ -596,7 +596,19 @@ class DictationController(
         State.FINALIZING, State.IDLE, State.ERROR -> null
     }
 
-    /** Sign-out: everything stops at once, and the segment not yet cut is dropped. Stored chunks stay on the server. */
+    /**
+     * Sign-out (review 4, finding 4): a recording is left as a closed form
+     * leaves it ([leave]), so the segment not yet cut joins the queued chunks
+     * and, after a sign-out the person did not ask for (a 401), uploads when
+     * the same account signs in again, as a Voice recording does. (A Logout
+     * has deleted that account's queue first, so nothing is kept then.)
+     * Anything else stops at once ([cancel]).
+     */
+    fun signedOut() {
+        if (state == State.RECORDING && recorder != null) leave() else cancel()
+    }
+
+    /** Everything stops at once, and the segment not yet cut is dropped. Stored chunks stay on the server. */
     fun cancel() {
         generation += 1
         recorder?.cancel()

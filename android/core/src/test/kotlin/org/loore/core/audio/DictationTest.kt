@@ -783,6 +783,34 @@ class DictationLeaveTest : StubbedAppTest() {
         assertFalse(calls.any { it.endsWith("/finalize") || it.endsWith("/discard") })
     }
 
+    /** Review 4, finding 4: a 401 mid-dictation keeps the segment not yet cut for the same account, as Voice does. */
+    @Test
+    fun aSignOutThePersonDidNotAskForKeepsTheLastSegmentQueued() = test {
+        uploader.resumePending(5)
+        val d = start()
+        recorded(d, 2.5)
+        assertTrue("nothing cut yet: the 15 s segment is still in the writer", stored.isEmpty())
+        // The order of a 401: the queue is held first, then the audio center signs the dictation out.
+        uploader.hold()
+        d.signedOut()
+        assertEquals(DictationController.State.IDLE, d.state)
+        assertTrue(eventually { File(root, "d1").listFiles()?.any { it.name.endsWith(".body") } == true })
+        assertTrue("kept for the account it was recorded under", uploader.holdsUnsentAudio(5))
+        assertTrue("nothing uploads while signed out", stored.isEmpty())
+        uploader.resumePending(5)
+        assertTrue("it uploads when the same account signs in again", eventually { stored.isNotEmpty() })
+    }
+
+    @Test
+    fun aSignOutWhileFinalizingStopsAtOnce() = test {
+        val d = start()
+        recorded(d, 2.5)
+        d.stop()
+        assertTrue(eventually { d.state != DictationController.State.RECORDING })
+        d.signedOut()
+        assertEquals(DictationController.State.IDLE, d.state)
+    }
+
     @Test
     fun leavingAShortAccidentalRecordingDiscardsIt() = test {
         val d = start()
