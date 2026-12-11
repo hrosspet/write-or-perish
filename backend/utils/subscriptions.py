@@ -202,6 +202,12 @@ def refuse_not_let_in(user):
     from flask import request
     if user is None or not getattr(user, "approved", False):
         return None
+    # An account that signed up uninvited is offered the free period that
+    # starts in the dialog, in place of the subscribe page's trial with a
+    # card (Peter, 2026-12-11; UNINVITED_FREE_PERIOD, off by default: then
+    # nothing here runs and no query is made).
+    from backend.utils.free_period import offer_to_uninvited
+    offer_to_uninvited(user)
     if open_without_subscription(request.method, request.path):
         return None
     if access_state(user) != "none":

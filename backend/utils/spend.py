@@ -244,8 +244,15 @@ def trial_limit_usd(user, config):
         return 0
     if cohort_free_since(user) is not None:
         # A first-letters free period counts as a plan set by hand for
-        # access, and has the trial's ceiling (Peter, 2026-11-30).
-        return float(config.get("SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD") or 0)
+        # access, and has the trial's ceiling (Peter, 2026-11-30). The
+        # uninvited sign-up's has its own setting, the trial's unless it is
+        # set (Peter, 2026-12-11: the 30-dollar ceiling per person stays;
+        # a lower one for uninvited people is not decided).
+        trial = float(config.get("SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD") or 0)
+        if getattr(user, "free_period_source", None) == "signup":
+            own = config.get("SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD")
+            return trial if own is None else float(own)
+        return trial
     if getattr(user, "plan_set_by_hand", True):
         return 0
     if alpha_unpaid_since(user) is not None:

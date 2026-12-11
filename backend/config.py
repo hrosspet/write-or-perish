@@ -602,6 +602,20 @@ class Config:
         os.environ.get("FIRST_REFLECTION_TURNS") or "6")
     FIRST_REFLECTION_AUDIO_MINUTES = int(
         os.environ.get("FIRST_REFLECTION_AUDIO_MINUTES") or "60")
+    # The same free period for people who sign up uninvited (Peter,
+    # 2026-12-11: "The same rule for everyone"; backend/utils/
+    # signup_reflection.py): the first reflection opened by the question
+    # Loore prepares for everyone, the same dialog, SUBSCRIPTION_TRIAL_DAYS
+    # with no card, in place of the subscribe page's trial with a card.
+    # Dark, default off, and only with COHORT_V1 and PAYMENTS_ENABLED on.
+    UNINVITED_FREE_PERIOD = os.environ.get(
+        "UNINVITED_FREE_PERIOD", "false").lower() in ("1", "true", "yes")
+    # HEURISTIC: the model-cost ceiling of their period, counted from its
+    # start. Unset: SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD, the same for
+    # everyone (a lower one for uninvited people is not decided).
+    SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD = (
+        float_from_env("SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD", None)
+        if os.environ.get("SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD") else None)
     # Where the letter page's preview cards and their pictures live on the
     # server: previews.json and picture files, never in git (they hold
     # other people's names, posts and pictures), served per letter

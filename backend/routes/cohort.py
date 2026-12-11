@@ -496,10 +496,14 @@ def claim():
             if ch.leave_alpha_if_prepared(
                     inv, current_user._get_current_object()):
                 db.session.commit()
+            days = ch.cohort_free_days(db.session.get(Cohort, inv.cohort_id))
+            # Offered the uninvited sign-up's period and not started it:
+            # the letter's takes its place.
+            if free_period.take_over_for_invitation(
+                    current_user._get_current_object(), days):
+                db.session.commit()
             if free_period.offer(current_user._get_current_object(),
-                                 free_period.SOURCE_COHORT,
-                                 ch.cohort_free_days(db.session.get(
-                                     Cohort, inv.cohort_id))):
+                                 free_period.SOURCE_COHORT, days):
                 db.session.commit()
         _reconcile_free_ceiling([current_user.id])
         if bound:

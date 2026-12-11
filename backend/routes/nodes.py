@@ -99,6 +99,18 @@ def _own_recording(node):
                 and (node.audio_original_url or node.streaming_transcription))
 
 
+QUESTION_NO_AUDIO = "This question has no audio yet."
+
+
+def _is_signup_question(node):
+    """The question an uninvited person's first reflection opened with
+    (utils/signup_reflection.is_question_node): its speech is one file
+    for everyone. No query unless *node* is a completed reply of Loore's
+    under a parent."""
+    from backend.utils.signup_reflection import is_question_node
+    return is_question_node(node)
+
+
 def _visible_node(node_id):
     """The node when the current user may see it (the rule GET /<id>
     applies), else None. Callers answer None with _node_not_found(), so a
@@ -2142,6 +2154,11 @@ def get_audio_urls(node_id):
     # Only return URLs for files that actually exist on disk
     original_url = node.audio_original_url if _media_file_exists(node.audio_original_url) else None
     tts_url = node.audio_tts_url if _media_file_exists(node.audio_tts_url) else None
+    if tts_url is None and _is_signup_question(node):
+        # The question an uninvited person's first reflection opened with:
+        # its speech is the one file made for everyone, when it is there.
+        from backend.utils.signup_reflection import question_audio_url
+        tts_url = question_audio_url()
     if own_only:
         # The recording only: no speech for an account without Voice mode.
         tts_url = None
@@ -2506,6 +2523,17 @@ def generate_tts(node_id):
     # Already generated?
     if node.audio_tts_url:
         return jsonify({"message": "TTS already available", "tts_url": node.audio_tts_url}), 200
+
+    # The question an uninvited person's first reflection opened with: its
+    # speech is one file made once for everyone, never a speech request.
+    if _is_signup_question(node):
+        from backend.utils.signup_reflection import question_audio_url
+        url = question_audio_url()
+        if url:
+            return jsonify({"message": "TTS already available",
+                            "tts_url": url}), 200
+        return jsonify({"error": QUESTION_NO_AUDIO,
+                        "code": "question_audio_missing"}), 409
 
     # Already in progress (e.g. triggered by server-side LLM chain)?
     if node.tts_task_status in ('pending', 'processing'):

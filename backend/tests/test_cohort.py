@@ -3193,6 +3193,7 @@ def test_acceptance_offers_a_period_that_has_not_started(app):
                         "started_at": None, "ends_at": None,
                         "ending_soon": False,
                         "price": {"cents": 3000, "currency": "usd"},
+                        "source": "cohort",
                         "paths": letter}
     # Once the reflection is opened, its thread at its tip.
     opened = _reflect(app)

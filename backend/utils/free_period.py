@@ -16,9 +16,11 @@ Peter, 2026-12-10 (docs/experiments/FIRST-LETTERS.md, "The free period"):
   readable.
 * D5. No card before or during the period. At its end the person is told
   and offered the subscription; nothing converts by itself.
-* D6. The same rule is meant for people who sign up uninvited (not built):
-  the period lives on the account (User.free_period_*), and a source only
-  offers it and says whether its offer still holds. See SOURCES.
+* D6. The same rule for people who sign up uninvited (Peter, 2026-12-11:
+  "The same rule for everyone"): the period lives on the account
+  (User.free_period_*), and a source only offers it and says whether its
+  offer still holds. See SOURCES; the uninvited sign-up's own parts are
+  utils/signup_reflection.py, dark behind UNINVITED_FREE_PERIOD.
 * D7. Invitations accepted before #849 keep their cohort's Free until
   (utils/cohort.free_access reads it for an account with no source).
 
@@ -51,12 +53,13 @@ logger = logging.getLogger(__name__)
 
 # ── The sources ─────────────────────────────────────────────────────────
 # A source offers an account its period (User.free_period_source) and says
-# whether the offer still holds. The uninvited sign-up is meant to be the
-# second one: it sets free_period_source = "signup" and the days when the
-# account is made, and adds its own entries below (its flag and its "the
-# offer holds", its first reflection, its letter-less "Not now" target).
+# whether the offer still holds: "cohort", an invitation of the first
+# letters accepted; "signup", an account that signed up uninvited (offered
+# at its first request once let in, offer_to_uninvited; its first
+# reflection and its "Not now" target are utils/signup_reflection's).
 SOURCE_COHORT = "cohort"
-SOURCES = (SOURCE_COHORT,)
+SOURCE_SIGNUP = "signup"
+SOURCES = (SOURCE_COHORT, SOURCE_SIGNUP)
 
 # ── Codes and sentences ─────────────────────────────────────────────────
 NOT_STARTED_CODE = "free_period_not_started"
@@ -85,6 +88,11 @@ QUESTION_MIN_CHARS = 12
 MAX_REFLECTION_NODES = 500
 # The longest a free period may be, in days (the founder's form).
 MAX_DAYS = 365
+# INTRODUCED HEURISTIC: Loore's replies in the first reflection that may
+# fail before the start, per account; after this many, no reply is asked
+# for again until the period starts (a failed reply may otherwise be
+# asked for again, and each attempt sends the conversation once more).
+MAX_FAILED_REPLIES = 3
 
 
 def _config():
@@ -131,14 +139,32 @@ def own_access(user):
                 or getattr(user, "subscription_grants_access", False))
 
 
+def signup_enabled(config=None):
+    """The uninvited sign-up's free period is on: UNINVITED_FREE_PERIOD and
+    COHORT_V1 (PAYMENTS_ENABLED is asked where it applies). Off by
+    default; off, nothing of it runs and no query is made."""
+    cfg = config if config is not None else _config()
+    return bool(cfg.get("UNINVITED_FREE_PERIOD")) and bool(
+        cfg.get("COHORT_V1"))
+
+
 def offer_holds(user):
     """The source that offered *user*'s period still offers it: for a
     cohort, COHORT_V1 is on and a live invitation is bound to the account
-    (the founder's Close or a "Not for me" ends it). False for no source."""
+    (the founder's Close or a "Not for me" ends it); for the uninvited
+    sign-up, its switch is on, or, once the person started the period,
+    COHORT_V1 is (turning UNINVITED_FREE_PERIOD off offers no new period
+    and holds none that has not started, but ends no period that runs:
+    the person was told its days). False for no source."""
     source = getattr(user, "free_period_source", None)
     if source == SOURCE_COHORT:
         from backend.utils import cohort as ch
         return ch.cohort_enabled() and ch.has_live_invitation(user.id)
+    if source == SOURCE_SIGNUP:
+        if getattr(user, "free_period_started_at", None) is not None:
+            from backend.utils.cohort import cohort_enabled
+            return cohort_enabled()
+        return signup_enabled()
     return False
 
 
@@ -242,6 +268,70 @@ def start(user, now=None):
     return bool(started)
 
 
+def offer_to_uninvited(user):
+    """The uninvited sign-up's offer (Peter, 2026-12-11: "The same rule
+    for everyone"), asked by the request gate for every request of an
+    approved account while payments are on (subscriptions.
+    refuse_not_let_in), before anything else of the gate: an account let
+    in (the waiting list from OUTSIDE_TRIALS_HOLD_PER_DAY holds a new
+    account before it is approved, utils/trial_alerts), not blocked or
+    held as spam, not being deleted, with no access of its own
+    (own_access), no free run used (free_run_used: a subscription's
+    trial, an alpha tester's month, a payment), no period offered before,
+    and no invitation of the first letters bound to it in any state (its
+    letter's own rule applies, the founder's Close included), is offered
+    SUBSCRIPTION_TRIAL_DAYS: where the subscribe page offered a trial
+    with a card, the first reflection and the dialog come instead. One
+    conditional update (two requests at once offer it once). Nothing, and
+    no query, while UNINVITED_FREE_PERIOD, COHORT_V1 or PAYMENTS_ENABLED
+    is off. Commits. Returns True when offered now."""
+    if user is None or not signup_enabled():
+        return False
+    if getattr(user, "free_period_source", None):
+        return False
+    from backend.utils.subscriptions import payments_enabled
+    if not payments_enabled():
+        return False
+    if getattr(user, "deleted_at", None) is not None:
+        return False
+    if own_access(user) or free_run_used(user):
+        return False
+    from backend.utils.approval import counts_as_approved
+    if not counts_as_approved(user):
+        return False
+    from backend.models import CohortInvitation
+    if db.session.query(CohortInvitation.id).filter(
+            CohortInvitation.user_id == user.id).first() is not None:
+        return False
+    user = getattr(user, "_get_current_object", lambda: user)()
+    offered = User.query.filter(
+        User.id == user.id,
+        User.free_period_source.is_(None)).update(
+        {User.free_period_source: SOURCE_SIGNUP,
+         User.free_period_days: max(1, min(default_days(), MAX_DAYS))},
+        synchronize_session=False)
+    db.session.commit()
+    db.session.refresh(user)
+    from backend.utils.cohort import forget_cohort_cache
+    forget_cohort_cache()
+    return bool(offered)
+
+
+def take_over_for_invitation(user, days):
+    """An account offered the uninvited sign-up's period accepts an
+    invitation before starting it: the letter's period takes its place
+    (source "cohort", the cohort's days), so the letter's first reflection
+    is the one that opens; turns already made in the other count toward
+    the same limit (it is counted per account). A period started stays as
+    it is (one per account). Does not commit. Returns True when it moved."""
+    if (getattr(user, "free_period_source", None) != SOURCE_SIGNUP
+            or getattr(user, "free_period_started_at", None) is not None):
+        return False
+    user.free_period_source = SOURCE_COHORT
+    user.free_period_days = max(1, min(int(days), MAX_DAYS))
+    return True
+
+
 def set_days_before_start(user_ids, days):
     """The founder changed a cohort's length: the accounts of its live
     invitations that have not started theirs get it. Does not commit."""
@@ -339,18 +429,32 @@ def payload(user, now=None):
             st == "running" and ends is not None
             and now >= ends - timedelta(days=ENDING_NOTICE_DAYS)),
         "price": price(),
+        # "cohort" or "signup": the clients' words differ where an invited
+        # person has a letter and an uninvited one has none.
+        "source": user.free_period_source,
     }
+    if user.free_period_source == SOURCE_SIGNUP:
+        # The question the first reflection opens with (and its audio,
+        # when the file is there), the one place the clients read it.
+        from backend.utils.signup_reflection import question_json
+        out["question"] = question_json()
     if st == "not_started":
         # Where the web's "Not now" and navigation bar lead: the letter,
-        # and the first reflection once it was opened.
+        # and the first reflection once it was opened; for an uninvited
+        # person, the first reflection's page ("start") instead of a
+        # letter.
         out["paths"] = _paths(user)
     return out
 
 
 def _paths(user):
-    if getattr(user, "free_period_source", None) == SOURCE_COHORT:
+    source = getattr(user, "free_period_source", None)
+    if source == SOURCE_COHORT:
         from backend.utils.cohort import reflection_paths
         return reflection_paths(user)
+    if source == SOURCE_SIGNUP:
+        from backend.utils.signup_reflection import paths
+        return paths(user)
     return None
 
 
@@ -387,11 +491,16 @@ class FirstReflection:
 
 def first_reflection(user):
     """*user*'s first reflection (the source's), or None: for a cohort,
-    the live invitation's reflection thread, once the person opened it."""
-    if getattr(user, "free_period_source", None) == SOURCE_COHORT or (
-            getattr(user, "free_period_source", None) is None):
+    the live invitation's reflection thread, once the person opened it;
+    for the uninvited sign-up, its thread once it was made
+    (utils/signup_reflection)."""
+    source = getattr(user, "free_period_source", None)
+    if source == SOURCE_COHORT or source is None:
         from backend.utils import cohort as ch
         return ch.first_reflection_of(user)
+    if source == SOURCE_SIGNUP:
+        from backend.utils.signup_reflection import reflection_of
+        return reflection_of(user)
     return None
 
 
@@ -665,6 +774,14 @@ def note_limit_reached(user, refl, usage):
         db.session.flush()
 
 
+def failed_replies(rows, user, reply_id=None):
+    """Loore's replies in the account's first reflections that failed or
+    were cancelled (deleted ones included), *reply_id* left out."""
+    return sum(1 for r in rows if r.node_type == "llm"
+               and r.human_owner_id == user.id and r.id != reply_id
+               and r.llm_task_status in _FAILED)
+
+
 def reply_allowed(user, parent_id, reply_id=None):
     """A reply of Loore's asked for in *user*'s first reflection, before
     the start (utils/subscriptions.ai_replies_allowed with the thread).
@@ -683,6 +800,11 @@ def reply_allowed(user, parent_id, reply_id=None):
         return False
     parent_id = int(parent_id)
     rows = _rows_of(user, refl)
+    if failed_replies(rows, user, reply_id) >= MAX_FAILED_REPLIES:
+        # Stops after repeated failures (Peter, 2026-10-06): a reply that
+        # failed may be asked for again, but not without end before the
+        # start; the period's own ceiling applies after it.
+        return False
 
     def live_reply_under(pid):
         return any(r.parent_id == pid and r.node_type == "llm"
@@ -797,8 +919,11 @@ def in_first_reflection(user, node_id):
 
 _ALWAYS_PREFIXES = ("/api/cohort/", "/api/invitation/")
 _ALWAYS_EXACT = {
-    # The free period's own routes.
+    # The free period's own routes (an uninvited person's first reflection
+    # opens with its own, and its question's audio).
     ("GET", "/api/free-period"), ("POST", "/api/free-period/start"),
+    ("POST", "/api/free-period/reflection"),
+    ("GET", "/api/free-period/question.mp3"),
     # What the Voice page asks on opening (ids of the caller's own drafts
     # only), and its turn timing (ids of the caller's own nodes only).
     ("GET", "/api/drafts/interrupted"),
