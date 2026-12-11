@@ -593,8 +593,6 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
             serviceForDictation = false
             if (controller?.isActive == true) return
             AudioService.stop(context)
-            // Stopping clears the notification's buttons; a conversation made earlier keeps them.
-            if (controller != null) AudioService.handler = lockScreenHandler
         }
 
         override fun playErrorSound() = sounds.playError()

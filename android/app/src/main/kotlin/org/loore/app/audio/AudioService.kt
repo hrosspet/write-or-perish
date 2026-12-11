@@ -149,7 +149,12 @@ class AudioService : Service() {
         private var instance: AudioService? = null
         private var current: VoiceNotice? = null
 
-        /** Receives the notification's buttons (set by the conversation; null when there is none). */
+        /**
+         * Receives the notification's buttons: set once the app's audio has a
+         * conversation, for the life of the process (a stop keeps it, or the
+         * next conversation's buttons would find nobody). Null only when the
+         * process started again without one.
+         */
         @Volatile
         var handler: ((VoiceAction) -> Unit)? = null
 
@@ -201,7 +206,6 @@ class AudioService : Service() {
         /** Leaves the foreground and stops; the notification goes. */
         fun stop(context: Context) {
             current = null
-            handler = null
             instance?.let {
                 it.releaseWakeLock()
                 ServiceCompat.stopForeground(it, ServiceCompat.STOP_FOREGROUND_REMOVE)
