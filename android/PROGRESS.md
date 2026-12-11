@@ -180,8 +180,8 @@ makes' battery rules, an hour-long recording).
 After the second review (PR 876): the debug launch options are accepted
 only from the debugger and only for the local environment; the session
 store deletes the sign-in only when its tag fails and replaces a broken key
-once; the Updates sheet keeps a typed poll answer; while signed out the
-cookie jar refuses sign-in cookies; CI checks the Gradle that writes the
+once; the Updates sheet keeps a typed poll answer; after sign-out, Android
+accepts no sign-in cookie until the next sign-in begins; CI checks the Gradle that writes the
 wrapper jar; backups leave the web views' store out.
 
 - **Thread, read-only:** `GET /api/nodes/<id>` parsed to a JSON tree and
@@ -521,8 +521,8 @@ Design §3.5 and §3.6; nothing of it was tried on an emulator or a phone yet.
   view's store (on disk) until the next flow or sign-out empties it; the
   iPhone's store lives in memory only. Decided in the review: no clearing at
   launch (it would load the web view at every start).
-- The X flows stay on Loore's and X's OAuth hosts (above); the iPhone's
-  load any site.
+- On Android the X sign-in pages stay on Loore's and X's own addresses;
+  other links open in the browser (above).
 
 **Trying it against the local Docker stack:** the backend gives X
 `FRONTEND_URL` + `/auth/twitter/authorized` as the callback
@@ -791,7 +791,6 @@ not in an inline reply, the Reply sheet or Write New Entry.
 | Paste | the system Paste button | a Paste button that reads the clipboard when tapped | platform (§3.4) |
 | First launch after an install | clears a Keychain record an earlier install left | nothing to clear | Android deletes the app's files with the app |
 | Dialogs (Logout, craft mode, invite question) | confirmation dialogs and the dialog card | Material alert dialogs in Loore's colours | platform |
-| A cookie set by an answer that arrives after Logout | stored: the next launch can be signed in again (unchanged in this PR) | not stored until the next sign-in begins | review of PR 876, finding 3 |
 | Account deletion's paste instruction | "touch and hold Review and confirm in the email, choose Copy Link" | "… in the email, copy the link" | mail apps on Android name the item differently |
 | Shared files (the export) | deleted when the share sheet closes | deleted at the next launch, at sign-out, or by a newer export | Android does not say when the receiving app has read the file (§3.31) |
 | Workspace bubble menu | context menu on a long press | a dropdown on a long press; Edit and Delete also as accessibility actions | platform |
@@ -819,11 +818,6 @@ Behaviours the iPhone app has too, kept the same on Android for now:
   `base_content` and becomes its newest version, and "Create Todo" after a
   failed first load saves without `base_revision` (finding 6). The history
   keeps the earlier version in each case.
-- The iPhone's X web views (Sign in with X in `WebLoginView`, Connect X and
-  the bookmarks connect in `CookieWebFlowSheet`) load any site: only the
-  frontend landing is stopped. Android keeps them on the environment's hosts
-  and X's OAuth hosts, any other site in the browser (review of e87bbb2b);
-  the iPhone is left as it is.
 
 ## Input kept across a tab switch and a configuration change (review 3, finding 1)
 
