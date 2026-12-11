@@ -9,7 +9,11 @@ import NodeOpeningSpinner from "./NodeOpeningSpinner";
 import useNodePrefetch from "../hooks/useNodePrefetch";
 import RecordsHeader from "./RecordsHeader";
 
-function Log({ onSearchClick }) {
+// `onNewEntryClick` opens Write new entry (App's modal) from the header's
+// plus, for everyone (Peter, 2026-12-11; until then a craft-mode item in
+// the ⋮ menu). Without craft mode the form leaves out privacy, AI usage,
+// Agentic Reply and Auto-generate and sends what they would show (App.js).
+function Log({ onSearchClick, onNewEntryClick }) {
   const [logNodes, setLogNodes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -174,7 +178,9 @@ function Log({ onSearchClick }) {
 
   // The header stays while the cards load or fail, so moving between
   // the Log and References keeps the names in their places.
-  const header = <RecordsHeader current="log" onSearchClick={onSearchClick} />;
+  const header = (
+    <RecordsHeader current="log" onSearchClick={onSearchClick} onAdd={onNewEntryClick} />
+  );
   const pageStyle = { padding: "3rem 2rem 4rem", maxWidth: "720px", margin: "0 auto" };
 
   if (loading) {

@@ -3,7 +3,7 @@
 // current page is the h2 with aria-current; the other is a link; the
 // order is always Log, then References.
 import React from 'react';
-import { render, screen, within, fireEvent } from '@testing-library/react';
+import { render, screen, within, fireEvent, cleanup } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import RecordsHeader from './RecordsHeader';
 
@@ -86,4 +86,52 @@ test('the search button names the viewer\'s own shortcut, or none on touch', () 
 test('no search button without a handler', () => {
   render(<MemoryRouter><RecordsHeader current="log" /></MemoryRouter>);
   expect(screen.queryByRole('button')).toBeNull();
+});
+
+// The plus (Peter, 2026-12-11): one component, the same icon, size and
+// place on both pages, at the right end of the row; named for the page.
+describe('the plus', () => {
+  function renderWithPlus(current, onAdd = jest.fn()) {
+    render(
+      <MemoryRouter>
+        <RecordsHeader current={current} onSearchClick={jest.fn()} onAdd={onAdd} />
+      </MemoryRouter>,
+    );
+    return screen.getByTestId('records-add');
+  }
+
+  test.each([
+    ['log', 'Write new entry'],
+    ['references', 'Save a reference'],
+  ])('on %s it is named "%s" and calls its handler', (current, name) => {
+    const onAdd = jest.fn();
+    const plus = renderWithPlus(current, onAdd);
+    expect(plus).toBe(screen.getByRole('button', { name }));
+    expect(plus).toHaveAttribute('title', name);
+    fireEvent.click(plus);
+    expect(onAdd).toHaveBeenCalledTimes(1);
+  });
+
+  test('it is the last thing in the row, after the search button', () => {
+    const plus = renderWithPlus('log');
+    const row = screen.getByRole('navigation', { name: 'Your records' }).parentElement;
+    const buttons = within(row).getAllByRole('button');
+    expect(buttons[buttons.length - 1]).toBe(plus);
+  });
+
+  test('the same icon and style on both pages', () => {
+    const onLog = renderWithPlus('log').outerHTML.replace(/aria-label="[^"]*"|title="[^"]*"/g, '');
+    cleanup();
+    const onRefs = renderWithPlus('references').outerHTML.replace(/aria-label="[^"]*"|title="[^"]*"/g, '');
+    expect(onRefs).toBe(onLog);
+  });
+
+  test('keyboard focus is shown by the shared class', () => {
+    expect(renderWithPlus('log')).toHaveClass('records-header-icon');
+  });
+
+  test('no plus without a handler', () => {
+    render(<MemoryRouter><RecordsHeader current="references" onSearchClick={jest.fn()} /></MemoryRouter>);
+    expect(screen.queryByTestId('records-add')).toBeNull();
+  });
 });
