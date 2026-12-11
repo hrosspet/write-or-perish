@@ -31,7 +31,7 @@ export function readPricing(data) {
     // Letters (COHORT_V1): an invited person's free days need no card.
     letters: data.letters === true,
     // A new account without a letter needs no card either (the uninvited
-    // sign-up's free period; false until it is built and switched on).
+    // sign-up's free period: true exactly while its switch offers it).
     uninvitedWithoutCard: data.uninvited_without_card === true,
   };
 }

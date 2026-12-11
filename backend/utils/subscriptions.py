@@ -805,8 +805,8 @@ def public_prices(config=None):
     gives, so the page says only what is true here: ``letters`` (COHORT_V1:
     an invited person's free days need no card) and ``uninvited_without_
     card`` (a new account without a letter needs no card either; utils/
-    free_period.uninvited_free_days_without_card, False until the
-    uninvited sign-up's period is built).
+    free_period.uninvited_free_days_without_card, True exactly while the
+    uninvited sign-up's offer runs).
     The same answer for everyone: nothing of any account. The discounted
     level is left out: its price is opened by a code and shown nowhere
     (Peter, 2026-11-12)."""

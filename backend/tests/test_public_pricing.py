@@ -104,9 +104,48 @@ def test_the_kinds_of_free_days_follow_the_switches(app, monkeypatch):
     assert body["uninvited_without_card"] is True
 
 
-def test_no_source_offers_uninvited_free_days_yet(app):
+def test_new_accounts_need_no_card_exactly_while_the_uninvited_offer_runs(app):
+    """#883: the hook is the uninvited sign-up's offer's own condition:
+    UNINVITED_FREE_PERIOD with COHORT_V1 and payments on, and its moment
+    set and reached. GET /api/pricing says so in both states."""
+    from datetime import datetime, timedelta
     from backend.utils.free_period import uninvited_free_days_without_card
+    c = _signed_out(app)
+    # The switch off (the default): the card trial's sentence.
     assert uninvited_free_days_without_card(app.config) is False
+    assert c.get("/api/pricing").get_json()["uninvited_without_card"] is False
+    # On, with its moment set and reached: no card.
+    app.config["UNINVITED_FREE_PERIOD"] = True
+    app.config["UNINVITED_FREE_PERIOD_SINCE"] = "2026-01-01T00:00:00Z"
+    assert uninvited_free_days_without_card(app.config) is True
+    body = c.get("/api/pricing").get_json()
+    assert body["uninvited_without_card"] is True and body["letters"] is True
+    # Each condition of the offer off: the card trial's sentence again.
+    later = (datetime.utcnow() + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for key, value in (("UNINVITED_FREE_PERIOD_SINCE", ""),
+                       ("UNINVITED_FREE_PERIOD_SINCE", "not a date"),
+                       ("UNINVITED_FREE_PERIOD_SINCE", later),
+                       ("COHORT_V1", False),
+                       ("PAYMENTS_ENABLED", False),
+                       ("UNINVITED_FREE_PERIOD", False)):
+        saved = app.config[key]
+        app.config[key] = value
+        assert uninvited_free_days_without_card(app.config) is False, (key, value)
+        if key != "PAYMENTS_ENABLED":
+            assert c.get("/api/pricing").get_json()[
+                "uninvited_without_card"] is False, (key, value)
+        app.config[key] = saved
+    # The offer itself agrees: an account let in now is offered the period
+    # while the page says no card.
+    from backend.extensions import db as _db
+    from backend.models import User
+    from backend.utils import free_period
+    sam = User(username="sam", approved=True, accepted_terms_version="2.0",
+               accepted_terms_at=datetime.utcnow(), plan="free",
+               let_in_at=datetime.utcnow(), email="sam@example.com")
+    _db.session.add(sam)
+    _db.session.commit()
+    assert free_period.offer_to_uninvited(sam) is True
 
 
 def test_the_discounted_price_is_not_in_it(app):

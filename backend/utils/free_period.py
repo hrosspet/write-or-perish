@@ -147,15 +147,23 @@ def shows_price():
 
 def uninvited_free_days_without_card(config=None):
     """Whether a new account that signs up without a letter is offered its
-    free days without a card (D6). False: that source is not built, and
-    such an account gets the subscribe page's trial with a card. The
-    uninvited sign-up's free period (draft PR #883, its switch
-    UNINVITED_FREE_PERIOD) is to make this True while its switch is on and
-    its UNINVITED_FREE_PERIOD_SINCE is set. The public pricing page reads
-    it (subscriptions.public_prices, ``uninvited_without_card``): True, it
+    free days without a card (D6): exactly while the uninvited sign-up's
+    offer is made (offer_to_uninvited): UNINVITED_FREE_PERIOD and
+    COHORT_V1 on (signup_enabled), PAYMENTS_ENABLED on, and
+    UNINVITED_FREE_PERIOD_SINCE set and reached (an account arriving now
+    is one the offer is for). Otherwise False: such an account gets the
+    subscribe page's trial with a card. The public pricing page reads it
+    (subscriptions.public_prices, ``uninvited_without_card``): True, it
     says a new account's free days need no card, in place of the card
     trial's sentence."""
-    return False
+    cfg = config if config is not None else _config()
+    if not signup_enabled(cfg):
+        return False
+    from backend.utils.subscriptions import payments_enabled
+    if not payments_enabled(cfg):
+        return False
+    since = signup_since(cfg)
+    return since is not None and since <= _now()
 
 
 def _now():
