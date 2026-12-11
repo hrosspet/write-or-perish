@@ -48,6 +48,18 @@ data class WebFlow(val kind: Kind, val startUrl: String, val title: String) {
     /** Whether the flow ends by itself on a frontend page. */
     val endsOnLanding: Boolean get() = kind != Kind.SESSION_PAGE
 
+    /**
+     * What the sheet says once a step of an X flow opened in the browser
+     * (it left the flow's sites): the flow cannot finish there. Null for a
+     * signed-in page, whose links to other sites are the person's own.
+     */
+    val leftMessage: String?
+        get() = when (kind) {
+            Kind.X_SIGN_IN -> "This step opened in your browser. Come back and try again, or sign in by email link."
+            Kind.X_CONNECT, Kind.X_BOOKMARKS_CONNECT -> "This step opened in your browser. Come back and try again."
+            Kind.SESSION_PAGE -> null
+        }
+
     /** The button that closes it: Cancel for a flow, Done for a page. */
     val closeTitle: String get() = if (kind == Kind.SESSION_PAGE) "Done" else "Cancel"
 
@@ -70,6 +82,9 @@ data class WebFlow(val kind: Kind, val startUrl: String, val title: String) {
         }
         if (!isMainFrame) return Navigation.Allow
         if (endsOnLanding && WebLoginRouting.isFrontendLanding(url, environment)) return Navigation.Finish(url)
+        // The X flows: any page of x.com or twitter.com over https (X's sign-in
+        // steps move between their subdomains); nobody can try them against X here.
+        if (kind != Kind.SESSION_PAGE && scheme == "https" && SessionWebFlowHosts.isX(LooseUrl.parse(url).host)) return Navigation.Allow
         val flowHosts = if (kind == Kind.SESSION_PAGE) SessionWebFlowHosts.ALL else SessionWebFlowHosts.X_OAUTH
         return if (SessionWebView.leaves(url, inFrame = false, hosts = environment.sessionHosts, flowHosts = flowHosts)) {
             Navigation.Leave(url)
@@ -240,4 +255,14 @@ object SessionWebFlowHosts {
      * and continues. Exact hosts over https; no subdomain is needed.
      */
     val X_OAUTH: Set<String> = setOf(X_OAUTH1_AUTHORIZE, X_OAUTH1_AUTHORIZE_CONTINUED, X_AUTHORIZE, X_AUTHORIZE_CONTINUED)
+
+    /**
+     * The X flows' rule: x.com, twitter.com and any subdomain of either
+     * (the caller requires https). Not t.co, X's link shortener, whose
+     * links lead anywhere.
+     */
+    fun isX(host: String?): Boolean {
+        val h = host?.lowercase()?.trimEnd('.') ?: return false
+        return h == X_AUTHORIZE_CONTINUED || h.endsWith(".$X_AUTHORIZE_CONTINUED") || h == X_AUTHORIZE || h.endsWith(".$X_AUTHORIZE")
+    }
 }

@@ -234,9 +234,13 @@ class WebFlowTest {
         assertEquals(WebFlow.Navigation.Finish("https://loore.org/import?x_connect=ok"), bookmarks.next("https://loore.org/import?x_connect=ok"))
     }
 
-    /** Review of e87bbb2b: the web view shows no address, so a flow never shows another site's page. */
+    /**
+     * Review of e87bbb2b: the web view shows no address, so a flow never
+     * shows another site's page. Widened later to any https page of x.com,
+     * twitter.com and their subdomains (X's steps cannot be tried here); not t.co.
+     */
     @Test
-    fun theXFlowsStayOnLooreAndXsOAuthHostsAndSendEverythingElseToTheBrowser() {
+    fun theXFlowsStayOnLooreAndXsSitesAndSendEverythingElseToTheBrowser() {
         for (flow in listOf(signIn, connect, bookmarks)) {
             for (url in listOf(
                 "https://api.twitter.com/oauth/authorize?oauth_token=t",
@@ -245,15 +249,23 @@ class WebFlowTest {
                 "https://x.com/i/oauth2/authorize?client_id=a&state=b",
                 "https://X.com/i/flow/login",
                 "https://loore.org/auth/twitter",
+                // Any subdomain of x.com or twitter.com (the coordinator's rule after the iPhone review).
+                "https://help.x.com/en/rules-and-policies",
+                "https://mobile.twitter.com/login",
+                "https://www.x.com/",
+                "https://www.twitter.com/i/flow/login",
+                "https://x.com./i/flow/login",
             )) {
                 assertEquals(url, WebFlow.Navigation.Allow, flow.next(url))
             }
             for (url in listOf(
                 "https://example.com/",
-                "https://help.x.com/en/rules-and-policies",
-                "https://mobile.twitter.com/login",
-                "https://www.x.com/",
+                "https://t.co/abc",
+                "https://x.co/",
+                "https://twitter.co/",
+                "https://mytwitter.com/",
                 "https://x.com.example.com/i/flow/login",
+                "https://twitter.com.example.com/",
                 "https://notx.com/",
                 "https://appleid.apple.com/auth/authorize",
                 "https://accounts.google.com/o/oauth2/v2/auth",

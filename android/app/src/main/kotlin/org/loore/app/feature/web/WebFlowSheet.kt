@@ -179,6 +179,9 @@ class WebFlowSession(
     /** The phone has no usable web view (it is being updated, or missing). */
     val unavailable = MutableStateFlow(false)
 
+    /** A step of an X flow opened in the browser: the sheet says so ([WebFlow.leftMessage]). */
+    val leftToBrowser = MutableStateFlow(false)
+
     /** Called on the main thread with the frontend landing and, for Sign in with X, the backend's cookie header. */
     var onLanding: (url: String, cookieHeader: String?) -> Unit = { _, _ -> }
 
@@ -256,6 +259,7 @@ class WebFlowSession(
                 WebFlow.Navigation.Allow -> false
                 WebFlow.Navigation.Block -> true
                 is WebFlow.Navigation.Leave -> {
+                    if (flow.leftMessage != null) leftToBrowser.value = true
                     onLeave(next.url)
                     true
                 }
@@ -386,6 +390,7 @@ fun WebFlowSheet(
     }
     val loading by session.loading.collectAsState()
     val unavailable by session.unavailable.collectAsState()
+    val leftToBrowser by session.leftToBrowser.collectAsState()
     val isPage = flow.kind == WebFlow.Kind.SESSION_PAGE
 
     Dialog(
@@ -421,6 +426,16 @@ fun WebFlowSheet(
                 }
             }
             HairlineDivider()
+            val left = flow.leftMessage
+            if (leftToBrowser && left != null) {
+                Text(
+                    left,
+                    style = LooreType.sans(14.4f),
+                    color = c.textSecondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().background(c.bgSurface).padding(horizontal = 24.dp, vertical = 12.dp).testTag("webflow.leftToBrowser"),
+                )
+            }
             Box(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().imePadding()) {
                 if (unavailable) {
                     Text(

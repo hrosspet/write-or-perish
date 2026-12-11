@@ -118,6 +118,23 @@ class WebFlowShellTest {
         assertEquals(1, landings.size)
     }
 
+    /** A step of an X flow that leaves for the browser: the sheet says so; an X page stays. */
+    @Test
+    fun aStepThatOpensInTheBrowserIsSaidInTheSheet() {
+        val (session, view) = start(WebFlow.xSignIn(prod))
+        assertFalse(view.navigate("https://help.x.com/en/forms"))
+        assertFalse("an X page stays in the view", session.leftToBrowser.value)
+        assertTrue(view.navigate("https://appleid.apple.com/auth/authorize"))
+        assertEquals(listOf("https://appleid.apple.com/auth/authorize"), left)
+        assertTrue(session.leftToBrowser.value)
+        assertEquals(
+            "This step opened in your browser. Come back and try again, or sign in by email link.",
+            WebFlow.xSignIn(prod).leftMessage,
+        )
+        assertEquals("This step opened in your browser. Come back and try again.", WebFlow.xConnect(prod).leftMessage)
+        session.close()
+    }
+
     /** Review 4, finding 6: an open flow leaves a marker; a launch that finds it empties the store. */
     @Test
     fun aFlowCutByTheProcessEndingIsClearedAtTheNextLaunch() {
