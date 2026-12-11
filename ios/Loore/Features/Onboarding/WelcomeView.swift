@@ -8,6 +8,14 @@ struct WelcomeView: View {
     @State private var writing = false
     @State private var importing = false
 
+    /// The greeting's sentence (web `welcomeIntro`); with the Beta's wording
+    /// (the user's `beta_wording`) it says Beta instead of alpha.
+    static func introText(betaWording: Bool) -> String {
+        betaWording
+            ? "You're one of the first people here. Loore is in Beta — still changing. Your experience and your feedback shape what Loore becomes."
+            : "You're one of the first people here. This is an alpha — things are raw, evolving, alive. Your experience and your feedback shape what Loore becomes."
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
@@ -88,7 +96,7 @@ struct WelcomeView: View {
                 .padding(.bottom, 19)
                 .looreFadeIn(delay: 0.1)
                 .accessibilityAddTraits(.isHeader)
-            Text("You're one of the first people here. This is an alpha — things are raw, evolving, alive. Your experience and your feedback shape what Loore becomes.")
+            Text(Self.introText(betaWording: app.user?.betaWording ?? false))
                 .font(LooreFont.bodyLarge)
                 .foregroundStyle(LooreColor.textSecondary)
                 .lineSpacing(6.3)
