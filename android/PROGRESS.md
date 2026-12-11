@@ -1080,6 +1080,88 @@ the logic in `:core` (`feature/SaveReference.kt`), the screens in `:app`
   tweet, a page Loore cannot read, the limits), a PDF from Drive and a
   large one, TalkBack on the sheet, the largest font.
 
+## Your tweets from the Community Archive (2026-12-11)
+
+Mirrors the web and the iPhone (draft PR 890, A.184); Peter's rule, the
+phone apps mirror the web. **Needs the server from
+`feat/own-tweets-from-community-archive`** (the user's `own_tweets_handle`,
+`POST /api/import/community-archive/analyze` and `/confirm`); it is not on
+`main` or on the 2026-12-11 train. Logic in `:core`
+(`feature/OwnTweets.kt`, the `COMMUNITY_ARCHIVE` importer in
+`feature/Import.kt`, `ImportReferencesModel`), screens in `:app`
+(`feature/importdata/OwnTweetsCard.kt`, `ImportScreen`, `ImportDialogs`).
+
+- **Import, an account whose X account Loore knows** (`own_tweets_handle`
+  set): above the file importers, "Your tweets from the Community
+  Archive", the web's two sentences (the first's link adapted, below),
+  and "Fetch my tweets". It posts the analyze with no body (the server
+  reads the account's X account), then polls `/api/import/status/<task>`
+  every 1.5 s: "Reading your tweets… N" while it runs, the file importers
+  dimmed and refusing to open a picker; a failure's sentence (or the
+  start's refusal: no X account, the day's limit, the queue) in accent
+  under the button; five failed polls in a row, or 10 minutes with no
+  change: "Lost track of the fetch. Please try again." A second press
+  while one runs follows that fetch. A finished fetch never replaces a
+  dialog already open.
+- **Without a known X account:** in the card's place, the title and
+  "Loore can bring in your tweets as entries once it knows your X account:
+  connect X on your Account page." (the link opens Account; Android's
+  Account does not scroll to its X row, which is near the top). Import
+  screen only; Welcome's importers have neither.
+- **The dialog:** "Confirm Twitter Import" (the X archive's), with Include
+  replies off, separate entries, private, AI usage at the account's
+  default. Its lines for this source, in the web's words and order: the
+  read line ("Found N tweets of @h in the Community Archive (…)", or "Read
+  the N newest …" with "The older ones are already in Loore." when it
+  stopped at known tweets), how many are not in Loore yet, the tweets
+  already in Loore that become part of this import and take its AI usage,
+  the prepared tweets after a no to "Start from your tweets", the older
+  replies that may be missing, the cap; then Skipped retweets, Estimated
+  tokens, Include replies, Import Type, AI usage. The counts follow
+  Include replies. Confirm posts the X archive confirm's body to
+  `/api/import/community-archive/confirm`; the job, "Import Finished" and
+  the deleted-content question are the X archive's. An expired stash: the
+  server's "These tweets are no longer waiting to be imported. Please
+  fetch them again."
+- **The Community Archive card** (Import References, on the Import page on
+  Android): the new help sentence, and when the typed handle is the
+  person's own (`own_tweets_handle`; one leading "@", case and spaces
+  ignored), nothing is posted and "These are your own tweets" asks:
+  "Save as references" (the fetch as before), "Import as entries" (scrolls
+  to the card at the top), Cancel, Back or a tap outside (nothing saved).
+  Neither choice looks like the default. Any other handle is fetched at
+  once.
+- **Four sentences adapted,** because on Android the Community Archive
+  card is still on the Import page (the web and the iPhone moved it to
+  References in #870; not ported, see Known gaps): the card's "…save them
+  as references on the References page instead." is "…save them as
+  references with the Community Archive card below instead." (the link
+  scrolls to it); the Community Archive help's "…use the Import page." is
+  "…use “Your tweets from the Community Archive” above." (scrolls up); the
+  choices' second lines "Loore saves them on this page." and "Opens the
+  Import page, where you confirm the import." are "Loore saves them as
+  references." and "Goes to the card at the top of this page, where you
+  confirm the import."
+- **Tests:** `OwnTweetsImportTest` (core, 18: the user field, the card or
+  the line, handle matching, the fetch with no body and the dialog it
+  opens, the count while it runs and the importers held back, a failed
+  fetch, the start's refusals, a fetch already running, five failed polls,
+  the stall, the confirm's body and route, an expired stash, deleted
+  tweets, every dialog line, the Community Archive question and an other
+  handle) and `OwnTweetsScreenTest` (app, 3: the card, the line, the
+  question), against stubs that answer and refuse as the branch's routes.
+- **On the emulator (2026-12-11),** against the read-only stand-in, which
+  added `own_tweets_handle` to the dashboard's answer and answered the
+  fetch, its status and the confirm with canned replies (nothing read from
+  the archive, nothing stored, no model): in dark and light, the card,
+  "Reading your tweets… 400" with the file importers dimmed, the dialog
+  with "Read the 1,240 newest tweets …", the new and already-in-Loore
+  lines, and with Include replies ticked their reply counts and the older
+  replies line; Confirm to "Import Finished"; the line to Connect X for an
+  account without X; on the Community Archive card, "@seowriter" asked
+  "These are your own tweets" and "Import as entries" scrolled to the top
+  card with nothing posted.
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |
@@ -1205,7 +1287,9 @@ model kept for the sign-in session (`SessionModels.keep`, `rememberKept`,
   (the web's share target: an Android intent filter that opens Save a
   reference with the link filled in; a follow-up, not built); References'
   intro paragraph and "Add from other sources" section (the web moved the
-  sources there in #870; on Android they are still on the Import page).
+  sources there in #870; on Android they are still on the Import page,
+  which is why four sentences of "Your tweets from the Community Archive"
+  are adapted).
 - **Open questions from the dictation port:**
   - The root screen does not pass a recording in progress (Voice's or
     `dictationInProgress`) to `Gates.rootScreen`, so a gate (the waiting

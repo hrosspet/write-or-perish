@@ -247,6 +247,13 @@ the emulator"). The list for the first device run (the iPhone's list in
   field); a PDF from Downloads and one from Drive, Save as a reference and
   Cancel; close the sheet while a save runs (the toast, no sheet closed
   later); TalkBack and the largest font on the sheet.
+- Import's "Your tweets from the Community Archive" (needs the server from
+  `feat/own-tweets-from-community-archive`): signed in with X, Fetch my
+  tweets (the count while it reads, the file importers held back), the
+  dialog's lines with Include replies on and off, Confirm, then the
+  entries in the Log; an account without X sees the line to Connect X;
+  your own handle on the Community Archive card asks first (both
+  choices and Cancel). TalkBack on the card and the dialog.
 - A reference card in a reply (owner): ⊕/⊖, Mark as read, Twitter ↗ marks
   it read, the card opens the reference page; on a gleaning's pick the
   verdict pair opening into two and the bookmark.
