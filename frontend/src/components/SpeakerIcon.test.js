@@ -125,6 +125,8 @@ test('the icon is on for a profile version AI may read', () => {
 // usage decides (the server refuses new speech as well). Speech already
 // stored plays: playing a file sends nothing to a model.
 describe('a saved reference follows the account', () => {
+  // The tests above made POSTs of their own.
+  beforeEach(() => { mockPosts.length = 0; });
   afterEach(() => {
     mockUser = mockDefaultUser;
     mockStoredTtsUrl = null;
