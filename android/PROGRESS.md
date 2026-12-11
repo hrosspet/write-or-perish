@@ -528,6 +528,17 @@ Design §3.5 and §3.6; nothing of it was tried on an emulator or a phone yet.
     iPhone a new in-memory store per attempt made X's login loop back to its
     login page on the second attempt of one app run. Not tried against X
     here.
+  - Connect X and the X bookmarks connect (Peter's iPhone, 2026-12-11:
+    after Disconnect X, Connect X in the same run showed X's login again,
+    each iPhone sheet having made its own store; "fix the android app as
+    well"): on Android they already go through the same `WebFlowSession`
+    and `WebViewData.prepare` as Sign in with X, so the process's one
+    store is emptied before each attempt, the app's sign-in is set for
+    the backend, and the store is emptied again when the flow lands or is
+    cancelled. A test now runs each twice in one run, the first landing
+    and a third after a cancel, and finds nothing of an earlier X login at
+    the start (`WebFlowShellTest`). Needs a phone with X: the README's
+    checks.
   - Tried on the emulator against a stub page standing in for X's (served
     at the backend's `/auth/login` by the test stub): the `target=_blank`
     link and the `window.open` button opened the browser and the page
@@ -943,6 +954,47 @@ account's write was refused, so only the app's copy changed), the sheet
 with the editor, Send and the microphone only; More without Write new
 entry. Nothing was sent from either sheet; what Send sends is covered by
 the tests above.
+
+**The public line and the review's three findings (2026-12-11):**
+- Peter, 2026-12-11, to the question whether the form without the privacy
+  control should say "This entry will be public" when the entry is not
+  Private: "yes pls". The form without the privacy control (Write New
+  Entry and Text mode with craft mode off; new entries only) shows "This
+  entry will be public." in one line above Send when the entry will be
+  public, and nothing when it will be private. No other level can be sent
+  from there (next point), so there is no other sentence. TalkBack reads
+  it as plain text (`nodeForm.privacyNotice`).
+- A form without the controls stores no choice, on opening or on Send
+  (`storesChoices` excludes `hidePowerFeatures`, also for Agentic Reply and
+  Auto-generate), so a later change of the account's defaults reaches the
+  next entry; a choice made in the full form is still read. (Before this,
+  the Android form already stored only when a control was used; the rule
+  now holds whatever calls the setters.)
+- `/api/textmode/start` takes private, anonymous and public, not circles.
+  A remembered privacy a new entry cannot be sent with (Circles, an unknown
+  value) falls back to the account default, or Private when that is
+  Circles too; an unknown remembered AI usage falls back to the account
+  default. The selector lists Circles but it cannot be picked (as on the
+  web and the iPhone); an entry already at Circles still shows it. The
+  tests' stubs refuse what each route refuses.
+- With AI usage None and no AI usage control, Record's reason (read by
+  TalkBack) names a place the person can reach, in the iPhone's words:
+  "Set Default AI usage to Chat or Train in Account to record or upload
+  audio — transcription needs AI access." when the None is the account's
+  default (always in Text mode), else "This entry's AI usage is None. Turn
+  on craft mode in More to choose Chat or Train and record or upload audio
+  — transcription needs AI access."
+- Tests: `WriteNewEntryTest` +5 (no stored choice, then new account
+  defaults Private / None reach the next entry, for Write New Entry and
+  Text mode; a full-form choice read; Circles falling back and Send going
+  through; the public line; Record's reasons), `LogPlusTest` +3 (the line
+  shown and not shown, Circles not selectable). Looked at on the emulator
+  in light and dark (the line in the sheet and in Text mode, Circles greyed
+  out), against the read-only stand-in.
+
+**Account:** External references' helper no longer ends with
+"Experimental." (Peter, 2026-12-11: "It's no longer experimental, I've
+been using it for months"); Public sharing's text is unchanged.
 
 **Fixed on the way (with a test):** More's Craft mode switch stayed on,
 with Export data and Prompts under it, after it was turned off, until More
