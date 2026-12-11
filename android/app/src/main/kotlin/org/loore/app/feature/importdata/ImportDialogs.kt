@@ -92,7 +92,7 @@ private fun ConfirmImportDialog(model: ImportModel, s: ImportModel.State, analys
     // Not closed by Back or a tap outside: the analysis would be lost with it (the iPhone's dialog has no backdrop close either).
     LooreDialog(analysis.kind.confirmTitle, onDismiss = {}, dismissible = false, tag = "import.confirmDialog") {
         Summary(analysis, s.includeReplies)
-        if (analysis.kind == ImportKind.TWITTER) {
+        if (analysis.kind.isTweets) {
             Row(
                 Modifier.fillMaxWidth()
                     .toggleable(s.includeReplies, enabled = !s.busy, role = Role.Checkbox, onValueChange = model::setIncludeReplies)
@@ -105,8 +105,8 @@ private fun ConfirmImportDialog(model: ImportModel, s: ImportModel.State, analys
                 Text("Include replies (${analysis.replyCount})", style = LooreType.sans(14.4f), color = c.textSecondary)
             }
         }
-        if (analysis.kind == ImportKind.MARKDOWN || analysis.kind == ImportKind.TWITTER) {
-            val twitter = analysis.kind == ImportKind.TWITTER
+        if (analysis.kind == ImportKind.MARKDOWN || analysis.kind.isTweets) {
+            val twitter = analysis.kind.isTweets
             RadioGroup(
                 "Import Type", s.importType, !s.busy, model::setImportType,
                 listOf(
@@ -160,10 +160,27 @@ private fun ConfirmImportDialog(model: ImportModel, s: ImportModel.State, analys
 internal fun progressLabel(kind: ImportKind, progress: ImportModel.Progress?): String {
     if (progress == null || progress.total <= 0) return "Importing…"
     return when (kind) {
-        ImportKind.TWITTER -> "Importing… ${progress.done} / ${progress.total}"
+        ImportKind.TWITTER, ImportKind.COMMUNITY_ARCHIVE -> "Importing… ${progress.done} / ${progress.total}"
         ImportKind.CLAUDE, ImportKind.CHATGPT -> "Importing… ${JsText.localeNumber(progress.done)} of ${JsText.localeNumber(progress.total)} messages"
         ImportKind.MARKDOWN -> "Importing…"
     }
+}
+
+/**
+ * Own tweets from the Community Archive (A.184), after the read line: how many
+ * are new, what happens to those already in Loore, the prepared tweets after a
+ * no to "Start from your tweets", and when the read did not cover everything.
+ * They follow Include replies where they depend on it.
+ */
+private fun ownTweetsLines(analysis: ImportAnalysis, includeReplies: Boolean): List<AnnotatedString> {
+    if (analysis.kind != ImportKind.COMMUNITY_ARCHIVE) return emptyList()
+    return listOfNotNull(
+        analysis.newLine(includeReplies),
+        analysis.inLooreLine(includeReplies),
+        analysis.withheldLine,
+        analysis.repliesLine(includeReplies),
+        if (analysis.capped) analysis.capLine else null,
+    ).map(::AnnotatedString)
 }
 
 /** The counts the analyze found, with the numbers in medium weight. */
@@ -182,8 +199,13 @@ private fun Summary(analysis: ImportAnalysis, includeReplies: Boolean) {
             line { append("Estimated tokens: "); bold(analysis.totalTokens) },
             AnnotatedString("Each conversation will be imported as a separate thread."),
         ) + analysis.notices.map(::AnnotatedString)
-        ImportKind.TWITTER -> listOfNotNull(
-            line { append("Found "); bold(analysis.totalTweets); append(" tweets (${analysis.originalCount} original, ${analysis.replyCount} replies)") },
+        ImportKind.TWITTER, ImportKind.COMMUNITY_ARCHIVE -> listOfNotNull(
+            if (analysis.kind == ImportKind.COMMUNITY_ARCHIVE) {
+                AnnotatedString(analysis.readLine)
+            } else {
+                line { append("Found "); bold(analysis.totalTweets); append(" tweets (${analysis.originalCount} original, ${analysis.replyCount} replies)") }
+            },
+        ) + ownTweetsLines(analysis, includeReplies) + listOfNotNull(
             if (analysis.skippedRetweets > 0) AnnotatedString("Skipped ${analysis.skippedRetweets} retweets") else null,
             line {
                 append("Estimated tokens: ")

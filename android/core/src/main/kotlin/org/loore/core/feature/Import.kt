@@ -22,6 +22,7 @@ import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.asRequestBody
 import org.loore.core.json.LooreJson
+import org.loore.core.json.bool
 import org.loore.core.json.int
 import org.loore.core.json.intValue
 import org.loore.core.json.obj
@@ -36,12 +37,20 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 
-/** The four archive importers (web `ImportData`, port of `ImportKind`). */
+/**
+ * The four archive importers (web `ImportData`, port of `ImportKind`), and
+ * the person's own tweets from the Community Archive (A.184), which needs no
+ * file: the server reads the account's own X account.
+ */
 enum class ImportKind(val raw: String) {
     CLAUDE("claude"),
     CHATGPT("chatgpt"),
     MARKDOWN("markdown"),
-    TWITTER("twitter");
+    TWITTER("twitter"),
+    COMMUNITY_ARCHIVE("community_archive");
+
+    /** Tweets: the X archive's dialog (Include replies, one node per tweet). */
+    val isTweets: Boolean get() = this == TWITTER || this == COMMUNITY_ARCHIVE
 
     val buttonTitle: String
         get() = when (this) {
@@ -49,6 +58,7 @@ enum class ImportKind(val raw: String) {
             CHATGPT -> "Import ChatGPT"
             MARKDOWN -> "Import Markdown (e.g. Obsidian)"
             TWITTER -> "Import Tweets"
+            COMMUNITY_ARCHIVE -> OwnTweets.BUTTON
         }
 
     val analyzePath: String
@@ -57,6 +67,7 @@ enum class ImportKind(val raw: String) {
             CHATGPT -> ApiPath.IMPORT_CHATGPT_ANALYZE
             MARKDOWN -> ApiPath.IMPORT_MARKDOWN_ANALYZE
             TWITTER -> ApiPath.IMPORT_TWITTER_ANALYZE
+            COMMUNITY_ARCHIVE -> ApiPath.IMPORT_COMMUNITY_ARCHIVE_ANALYZE
         }
 
     val confirmPath: String
@@ -65,6 +76,7 @@ enum class ImportKind(val raw: String) {
             CHATGPT -> ApiPath.IMPORT_CHATGPT_CONFIRM
             MARKDOWN -> ApiPath.IMPORT_MARKDOWN_CONFIRM
             TWITTER -> ApiPath.IMPORT_TWITTER_CONFIRM
+            COMMUNITY_ARCHIVE -> ApiPath.IMPORT_COMMUNITY_ARCHIVE_CONFIRM
         }
 
     /** The web's fallback analyze error per importer. */
@@ -74,6 +86,7 @@ enum class ImportKind(val raw: String) {
             CHATGPT -> "Error analyzing ChatGPT export. Please try again."
             MARKDOWN -> "Error analyzing import file. Please try again."
             TWITTER -> "Error analyzing Twitter export. Please try again."
+            COMMUNITY_ARCHIVE -> OwnTweets.FETCH_FAILED
         }
 
     val confirmError: String
@@ -81,7 +94,7 @@ enum class ImportKind(val raw: String) {
             CLAUDE -> "Error importing Claude data. Please try again."
             CHATGPT -> "Error importing ChatGPT data. Please try again."
             MARKDOWN -> "Error importing data. Please try again."
-            TWITTER -> "Error importing Twitter data. Please try again."
+            TWITTER, COMMUNITY_ARCHIVE -> "Error importing Twitter data. Please try again."
         }
 
     /** Claude and ChatGPT: the app extracts the conversations and uploads those, not the zip. */
@@ -93,10 +106,13 @@ enum class ImportKind(val raw: String) {
             MARKDOWN -> "Confirm Import"
             CLAUDE -> "Confirm Claude Import"
             CHATGPT -> "Confirm ChatGPT Import"
-            TWITTER -> "Confirm Twitter Import"
+            TWITTER, COMMUNITY_ARCHIVE -> "Confirm Twitter Import"
         }
 
     companion object {
+        /** The importers that open a file picker, in the page's order. */
+        val fileKinds: List<ImportKind> = listOf(CLAUDE, CHATGPT, MARKDOWN, TWITTER)
+
         fun from(raw: String?): ImportKind? = entries.firstOrNull { it.raw == raw }
     }
 }
@@ -125,6 +141,71 @@ class ImportAnalysis(val kind: ImportKind, val raw: JsonObject) {
     val replyCount: Int get() = count("reply_count")
     val skippedRetweets: Int get() = count("skipped_retweets")
     val originalTokens: Int get() = count("original_tokens")
+
+    // Own tweets from the Community Archive (A.184): the X handle read, how many
+    // tweets are not entries yet, how the read ended, and what the confirm does
+    // to tweets already in Loore. The lines are the web's (`ImportData.js`).
+
+    val handle: String get() = raw.string("handle") ?: ""
+    val newCount: Int get() = count("new_count")
+    val newOriginalCount: Int get() = count("new_original_count")
+    val inLooreCount: Int get() = count("in_loore_count")
+    val inLooreOriginalCount: Int get() = count("in_loore_original_count")
+    val withheldCount: Int get() = count("withheld_count")
+    val capped: Boolean get() = raw.bool("capped", false)
+    val maxTweets: Int get() = count("max_tweets")
+
+    /** How the read ended: "end", "known_page" or "cap". */
+    val stopped: String get() = raw.string("stopped") ?: "end"
+    val repliesComplete: Boolean get() = raw.bool("replies_complete", true)
+
+    /** The first line (web `ownTweetsReadLine`): "Found" at the end of the timeline, "Read the N newest" when it stopped earlier. */
+    val readLine: String
+        get() {
+            val counts = "($originalCount original, $replyCount replies)"
+            val n = JsText.localeNumber(totalTweets)
+            if (stopped == "end") return "Found $n tweets of @$handle in the Community Archive $counts"
+            return "Read the $n newest tweets of @$handle in the Community Archive $counts." +
+                if (stopped == "known_page") " The older ones are already in Loore." else ""
+        }
+
+    /** "N of them are not in Loore yet." for the replies choice (web `ownTweetsNewLine`). */
+    fun newLine(includeReplies: Boolean): String {
+        val fresh = if (includeReplies) newCount else newOriginalCount
+        if (fresh == 0) return "None of them are new to Loore."
+        return "${JsText.localeNumber(fresh)} of them ${if (fresh == 1) "is" else "are"} not in Loore yet."
+    }
+
+    /** What the confirm does to tweets already in Loore (web `ownTweetsInLooreLine`); null: none. */
+    fun inLooreLine(includeReplies: Boolean): String? {
+        val m = if (includeReplies) inLooreCount else inLooreOriginalCount
+        return when (m) {
+            0 -> null
+            1 -> "1 tweet already in Loore becomes part of this import and takes the AI usage chosen here."
+            else -> "${JsText.localeNumber(m)} tweets already in Loore become part of this import and take the AI usage chosen here."
+        }
+    }
+
+    /** After a no to "Start from your tweets" (web `ownTweetsWithheldLine`); null: none. */
+    val withheldLine: String?
+        get() = when (val w = withheldCount) {
+            0 -> null
+            1 -> "You said no to “Start from your tweets”, so the AI has not read the tweet Loore prepared for you. " +
+                "After this import it reads it, unless AI usage is None."
+            else -> "You said no to “Start from your tweets”, so the AI has not read the ${JsText.localeNumber(w)} tweets " +
+                "Loore prepared for you. After this import it reads them, unless AI usage is None."
+        }
+
+    /** With replies included, when the read stopped before older replies could be shown to be in Loore (web `ownTweetsRepliesLine`). */
+    fun repliesLine(includeReplies: Boolean): String? {
+        if (!includeReplies || stopped != "known_page" || repliesComplete) return null
+        return "Loore did not read older pages, so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file."
+    }
+
+    /** Web `ownTweetsCapLine`; shown when [capped]. */
+    val capLine: String
+        get() = "These are your newest ${JsText.localeNumber(maxTweets)} tweets, the most Loore reads from the archive at once. " +
+            "For older ones, use Import Tweets with your X archive file."
 }
 
 /**
@@ -285,8 +366,19 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
         val rebuildAnswer: RebuildAnswer? = null,
         /** A queued background import is being polled: the dialog can be closed meanwhile. */
         val pollingTask: Boolean = false,
+        /** "Fetch my tweets" (A.184): under way, the tweets read so far, and the card's sentence when it fails. */
+        val fetchingOwnTweets: Boolean = false,
+        val ownTweetsRead: Int = 0,
+        val ownTweetsMessage: String? = null,
     ) {
         val busy: Boolean get() = stage != null
+
+        /**
+         * The file importers wait while "Fetch my tweets" runs (as on the web):
+         * a finished fetch must not replace an open dialog, nor a picked
+         * archive's analyze drop the fetch's stash on the server.
+         */
+        val fileImportersEnabled: Boolean get() = !fetchingOwnTweets
     }
 
     private val _state = MutableStateFlow(State(aiUsage = accountAIUsage))
@@ -309,8 +401,11 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
 
     // Pick and analyze
 
-    fun openPicker(kind: ImportKind) {
+    /** False (and no picker) while "Fetch my tweets" runs. */
+    fun openPicker(kind: ImportKind): Boolean {
+        if (!_state.value.fileImportersEnabled) return false
         picking = kind
+        return true
     }
 
     /** The picker answered: the importer it was opened for, once; null when nothing was picked. */
@@ -327,7 +422,7 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
      * this ends, however it ends.
      */
     suspend fun picked(open: () -> InputStream, displayName: String?, kind: ImportKind) {
-        if (_state.value.busy) return
+        if (_state.value.busy || !_state.value.fileImportersEnabled) return
         _state.update { it.copy(error = null, stage = Stage.READING) }
         val directory = try {
             withContext(Dispatchers.IO) { ImportFiles.workDirectory(workRoot) }
@@ -398,6 +493,78 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
         }
     }
 
+    // Own tweets from the Community Archive (A.184)
+
+    /**
+     * "Fetch my tweets": `POST /api/import/community-archive/analyze` (no body:
+     * the server reads the account's X account), then `GET
+     * /api/import/status/<task>` every [pollIntervalMillis] until the read
+     * ends. Completed, its result opens the X archive's confirm dialog with
+     * Include replies off; failed, the server's sentence shows on the card.
+     * Five failed polls in a row, or no change for [stallLimitMillis]: "Lost
+     * track of the fetch. Please try again."
+     */
+    suspend fun fetchOwnTweets() {
+        val s = _state.value
+        if (s.fetchingOwnTweets || s.busy || s.analysis != null) return
+        _state.update { it.copy(fetchingOwnTweets = true, ownTweetsRead = 0, ownTweetsMessage = null, error = null) }
+        var message: String? = null
+        try {
+            message = runOwnTweetsFetch()
+        } finally {
+            _state.update { it.copy(fetchingOwnTweets = false, ownTweetsMessage = message) }
+        }
+    }
+
+    /** The fetch and its polls; the card's sentence when it did not open the dialog, else null. */
+    private suspend fun runOwnTweetsFetch(): String? {
+        val taskId = try {
+            app.api.post(ApiPath.IMPORT_COMMUNITY_ARCHIVE_ANALYZE, null) { it.string("task_id") }
+        } catch (e: ApiError) {
+            return e.serverMessage ?: OwnTweets.FETCH_FAILED
+        } ?: return OwnTweets.FETCH_FAILED
+        var lastChange = System.currentTimeMillis()
+        var lastSeen: String? = null
+        var failures = 0
+        while (true) {
+            val status = try {
+                app.api.get(ApiPath.importStatus(taskId), poll = true) { it }
+            } catch (e: ApiError) {
+                // The web's POLL_MAX_FAILURES: a phone briefly offline keeps the fetch.
+                failures += 1
+                if (failures >= OWN_TWEETS_MAX_FAILED_POLLS) return OwnTweets.LOST
+                delay(pollIntervalMillis)
+                continue
+            }
+            failures = 0
+            when (status.string("status")) {
+                "completed" -> {
+                    // A dialog open meanwhile (none can open from the file importers while this runs) is not replaced.
+                    if (_state.value.analysis != null) return OwnTweets.FETCH_FAILED
+                    val result = status.obj("result") ?: JsonObject(emptyMap())
+                    val raw = JsonObject(result + ("source" to JsonPrimitive(ImportKind.COMMUNITY_ARCHIVE.raw)))
+                    _state.update {
+                        it.copy(
+                            analysis = ImportAnalysis(ImportKind.COMMUNITY_ARCHIVE, raw), importType = "separate_nodes",
+                            includeReplies = false, aiUsage = accountAIUsage, error = null,
+                        )
+                    }
+                    return null
+                }
+                "failed" -> return status.string("error") ?: OwnTweets.FETCH_FAILED
+                "running" -> _state.update { it.copy(ownTweetsRead = status.int("done") ?: it.ownTweetsRead) }
+            }
+            val seen = "${status.string("status") ?: ""}|${status.int("done") ?: -1}"
+            if (seen != lastSeen) {
+                lastSeen = seen
+                lastChange = System.currentTimeMillis()
+            } else if (System.currentTimeMillis() - lastChange >= stallLimitMillis) {
+                return OwnTweets.LOST
+            }
+            delay(pollIntervalMillis)
+        }
+    }
+
     /** The confirm dialog opens on [analysis]: separate entries, and the account's AI usage again (#593). */
     internal fun opened(analysis: ImportAnalysis) =
         _state.update { it.copy(analysis = analysis, importType = "separate_nodes", aiUsage = accountAIUsage, stage = null) }
@@ -442,7 +609,7 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
                     put("import_type", s.importType)
                     put("date_ordering", s.dateOrdering)
                 }
-                ImportKind.TWITTER -> {
+                ImportKind.TWITTER, ImportKind.COMMUNITY_ARCHIVE -> {
                     put("import_token", analysis.importToken ?: "")
                     put("import_type", s.importType)
                     put("include_replies", s.includeReplies)
@@ -647,5 +814,8 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
          * page is reloaded). The iPhone's heuristic, not the web's or the backend's.
          */
         const val TASK_STALL_LIMIT_MILLIS = 10L * 60 * 1000
+
+        /** The web's `POLL_MAX_FAILURES` for "Fetch my tweets". */
+        const val OWN_TWEETS_MAX_FAILED_POLLS = 5
     }
 }

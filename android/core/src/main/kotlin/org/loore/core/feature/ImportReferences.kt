@@ -101,6 +101,8 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
         /** The one moment a clipper token's plaintext exists on screen. */
         val newToken: String? = null,
         val tokenMessage: String? = null,
+        /** The handle typed is the person's own X account (A.184): "These are your own tweets" asks first. */
+        val ownTweetsChoice: String? = null,
     ) {
         /** "12 archive tweets · 3 bookmarks · 1 clipped pages", or null with none. */
         val countsLine: String?
@@ -160,8 +162,30 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
         _state.update { it.copy(tokens = tokens) }
     }
 
-    /** `POST /api/external/community-archive/fetch {username}`, then the counts every 5 s, 12 times. */
+    /**
+     * "Fetch tweets": the person's own X account (`own_tweets_handle`, the
+     * one Loore knows is theirs) gets the choice first ([ownTweetsChoice]),
+     * references or entries; any other handle is saved as references at once.
+     */
     fun fetchCommunityArchive() {
+        val username = JsText.trim(_state.value.caUsername)
+        if (username.isEmpty() || _state.value.busy) return
+        val own = app.user.value?.ownTweetsHandle
+        if (OwnTweets.sameHandle(username, own)) {
+            _state.update { it.copy(ownTweetsChoice = own) }
+            return
+        }
+        saveCommunityArchive()
+    }
+
+    /** "Save as references" (true) or "Import as entries" (false; the screen goes to the Import card); null: Cancel. */
+    fun chooseOwnTweets(asReferences: Boolean?) {
+        _state.update { it.copy(ownTweetsChoice = null) }
+        if (asReferences == true) saveCommunityArchive()
+    }
+
+    /** `POST /api/external/community-archive/fetch {username}`, then the counts every 5 s, 12 times. */
+    private fun saveCommunityArchive() {
         val username = JsText.trim(_state.value.caUsername)
         if (username.isEmpty() || _state.value.busy) return
         _state.update { it.copy(busy = true, caStatus = null) }

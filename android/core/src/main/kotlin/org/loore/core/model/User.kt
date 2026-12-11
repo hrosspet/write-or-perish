@@ -38,6 +38,14 @@ data class CurrentUser(
     val searchKeptToProvider: String? = null,
     val twitterLogin: Boolean = false,
     val twitterHandle: String? = null,
+    /**
+     * The X account Loore knows is the person's (an X sign-in, Connect X or the
+     * X bookmarks connection; A.184): Import shows "Your tweets from the
+     * Community Archive" for it, and the Community Archive card asks before
+     * saving its tweets as references. Null: neither. Sent by the server from
+     * `feat/own-tweets-from-community-archive` on.
+     */
+    val ownTweetsHandle: String? = null,
     val pendingEmail: String? = null,
     val pendingEmailExpired: Boolean = false,
     val prefillConsent: PrefillConsent? = null,
@@ -95,6 +103,7 @@ data class CurrentUser(
             searchKeptToProvider = o.string("search_kept_to_provider"),
             twitterLogin = o.bool("twitter_login", false),
             twitterHandle = o.string("twitter_handle"),
+            ownTweetsHandle = o.string("own_tweets_handle")?.takeIf { it.isNotEmpty() },
             pendingEmail = o.string("pending_email"),
             pendingEmailExpired = o.bool("pending_email_expired", false),
             prefillConsent = o.string("prefill_consent")?.let(::PrefillConsent),

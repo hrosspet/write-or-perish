@@ -70,7 +70,7 @@ class ImportScreensTest {
         val app = app()
         compose.setContent { LooreTheme(ThemeChoice.DARK) { ImportScreen(app) } }
         compose.onNodeWithText("Import Data").assertIsDisplayed()
-        ImportKind.entries.forEach { compose.onNodeWithTag("import.${it.raw}").assertExists().assertTextContains(it.buttonTitle) }
+        ImportKind.fileKinds.forEach { compose.onNodeWithTag("import.${it.raw}").assertExists().assertTextContains(it.buttonTitle) }
         compose.onNodeWithText("Import References").assertExists()
         compose.onNodeWithTag("import.caCard").assertExists()
         compose.onNodeWithTag("import.xCard").assertExists()

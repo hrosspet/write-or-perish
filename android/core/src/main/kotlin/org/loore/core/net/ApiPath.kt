@@ -171,6 +171,14 @@ object ApiPath {
     const val IMPORT_CHATGPT_CONFIRM = "/api/import/chatgpt/confirm"
     const val IMPORT_TWITTER_ANALYZE = "/api/import/twitter/analyze"
     const val IMPORT_TWITTER_CONFIRM = "/api/import/twitter/confirm"
+    /**
+     * Your own tweets from the Community Archive (A.184; the server from
+     * `feat/own-tweets-from-community-archive`): the fetch takes no body (the
+     * server reads the account's X account), its result comes from
+     * [importStatus], and the confirm takes the X archive confirm's body.
+     */
+    const val IMPORT_COMMUNITY_ARCHIVE_ANALYZE = "/api/import/community-archive/analyze"
+    const val IMPORT_COMMUNITY_ARCHIVE_CONFIRM = "/api/import/community-archive/confirm"
     fun importStatus(taskId: String) = "/api/import/status/${escape(taskId)}"
     const val IMPORT_PROFILE_REBUILD = "/api/import/profile-rebuild"
     const val TWITTER_STATUS = "/api/external/twitter/status"

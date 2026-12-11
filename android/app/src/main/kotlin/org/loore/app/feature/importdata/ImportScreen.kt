@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +68,7 @@ import org.loore.app.state.rememberKeptState
 import kotlinx.coroutines.flow.drop
 import org.loore.core.feature.ImportFiles
 import org.loore.core.feature.ImportKind
+import org.loore.core.feature.OwnTweets
 import org.loore.core.feature.ImportModel
 import org.loore.core.feature.ImportReferencesModel
 import org.loore.core.nav.AppRoute
@@ -103,7 +105,8 @@ fun ImportScreen(app: AppState, anchor: String? = null) {
     val c = Loore.colors
     val scroll = rememberScrollState()
     // The scrolled content and the X card, as laid out (read once, when the scroll runs).
-    val placed = remember { arrayOfNulls<LayoutCoordinates>(2) }
+    val placed = remember { arrayOfNulls<LayoutCoordinates>(3) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     // Once per visit, not again after a rotation.
     var scrolled by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(anchor) {
@@ -124,8 +127,22 @@ fun ImportScreen(app: AppState, anchor: String? = null) {
         ) {
             Text("Import Data", style = LooreType.serif(22.4f), color = c.textPrimary,
                 modifier = Modifier.padding(bottom = 24.dp).semantics { heading() })
+            // Your tweets from the Community Archive (A.184), above the file importers.
+            OwnTweetsOffer(app, onCommunityArchiveCard = {
+                val content = placed[0]
+                val card = placed[2]
+                if (content != null && card != null && content.isAttached && card.isAttached) {
+                    scope.launch { scroll.animateScrollTo(content.localPositionOf(card, Offset.Zero).y.toInt()) }
+                }
+            })
             ImportDataSection(app)
-            ExternalImportSection(app, Modifier.padding(top = 28.dp), onXCardPlaced = { placed[1] = it })
+            ExternalImportSection(
+                app, Modifier.padding(top = 28.dp),
+                onXCardPlaced = { placed[1] = it },
+                onCommunityArchiveCardPlaced = { placed[2] = it },
+                // "Import as entries" and the Community Archive card's pointer: the own tweets card at the top.
+                onOwnTweets = { scope.launch { scroll.animateScrollTo(0) } },
+            )
         }
     }
 }
@@ -166,16 +183,19 @@ fun ImportDataSection(app: AppState) {
                 Text(s.stage?.label ?: "Working…", style = LooreType.sans(14.7f), color = c.textSecondary)
             }
         } else {
-            ImportKind.entries.forEach { kind ->
+            ImportKind.fileKinds.forEach { kind ->
+                // No picker opens while "Fetch my tweets" runs (A.184).
+                val enabled = s.fileImportersEnabled
                 Text(
                     kind.buttonTitle,
                     style = LooreType.sans(14.7f),
                     color = c.textSecondary,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
+                        .alpha(if (enabled) 1f else 0.6f)
                         .border(1.dp, c.border, RoundedCornerShape(LooreRadius.small))
-                        .clickable(role = Role.Button) {
-                            model.openPicker(kind)
+                        .clickable(role = Role.Button, enabled = enabled) {
+                            if (!model.openPicker(kind)) return@clickable
                             pickingKind = kind.raw
                             try {
                                 picker.launch(ZIP_TYPES)
@@ -222,7 +242,13 @@ private fun Status(text: String) {
  * X bookmarks (sync, connect, JSON import) and the Chrome clipper's tokens.
  */
 @Composable
-fun ExternalImportSection(app: AppState, modifier: Modifier = Modifier, onXCardPlaced: (LayoutCoordinates) -> Unit = {}) {
+fun ExternalImportSection(
+    app: AppState,
+    modifier: Modifier = Modifier,
+    onXCardPlaced: (LayoutCoordinates) -> Unit = {},
+    onCommunityArchiveCardPlaced: (LayoutCoordinates) -> Unit = {},
+    onOwnTweets: () -> Unit = {},
+) {
     val c = Loore.colors
     val context = LocalContext.current
     val workRoot = remember(context) { importWorkRoot(context) }
@@ -262,8 +288,8 @@ fun ExternalImportSection(app: AppState, modifier: Modifier = Modifier, onXCardP
         if (s.countsLine != null) {
             LooreButton("View references", { app.open(AppRoute.References) }, modifier = Modifier.padding(bottom = 16.dp).testTag("import.viewReferences"))
         }
-        Card("Community Archive", tag = "import.caCard") {
-            Help("Fetch tweets from the open Community Archive — any account that donated its archive. Try your own handle or someone you follow.")
+        Card("Community Archive", Modifier.onGloballyPositioned(onCommunityArchiveCardPlaced), tag = "import.caCard") {
+            LinkedHelp(OwnTweets.CA_HELP_LEAD, OwnTweets.CA_HELP_LINK, OwnTweets.CA_HELP_TAIL, "import.caHelp", onOwnTweets)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 LooreTextField(
                     s.caUsername, model::setCAUsername, placeholder = "@username",
@@ -313,6 +339,12 @@ fun ExternalImportSection(app: AppState, modifier: Modifier = Modifier, onXCardP
         if (user?.externalContentEnabled == true) ClipperCard(model, s)
     }
     s.newToken?.let { token -> NewTokenDialog(token, onClose = model::closeNewToken) }
+    s.ownTweetsChoice?.let { handle ->
+        OwnTweetsChoiceDialog(handle) { asReferences ->
+            model.chooseOwnTweets(asReferences)
+            if (asReferences == false) onOwnTweets()
+        }
+    }
 }
 
 /** The Chrome clipper's card: how to install it, the tokens, "Create token". */
