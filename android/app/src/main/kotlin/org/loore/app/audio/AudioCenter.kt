@@ -22,6 +22,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.loore.app.state.AppContainer
 import org.loore.core.audio.ChunkQueue
+import org.loore.core.audio.DictationController
+import org.loore.core.audio.DictationPlatform
+import org.loore.core.audio.RecordedChunk
 import org.loore.core.audio.ThinkingCueLevel
 import org.loore.core.audio.VoiceActivityState
 import org.loore.core.audio.VoiceRecorder
@@ -35,6 +38,7 @@ import org.loore.core.voice.VoiceApprovals
 import org.loore.core.voice.VoiceAudio
 import org.loore.core.voice.VoiceNotices
 import org.loore.core.voice.VoiceQueue
+import org.loore.core.voice.VoiceRecording
 import org.loore.core.voice.VoiceTurnController
 import java.io.File
 import java.util.Locale
@@ -45,7 +49,8 @@ import kotlin.coroutines.resume
  * one per process: the shared reply queue on ExoPlayer, the sounds, the
  * recording route, the Voice conversation (its controller lives here, not in
  * the screen), the conversation's notification and its buttons, and the
- * spoken refusals. Implements the Voice turn's [VoiceAudio] and [VoiceNotices].
+ * spoken refusals. Implements the Voice turn's [VoiceAudio] and [VoiceNotices],
+ * and the writing forms' dictation's [DictationPlatform] ([dictationAudio]).
  * Main-thread confined.
  */
 @OptIn(UnstableApi::class)
@@ -118,8 +123,12 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         }
         routing.onSilenced = { began ->
             if (began) controller?.systemInterruptionBegan() else controller?.systemInterruptionEnded()
+            if (began) activeDictation?.systemInterruptionBegan() else activeDictation?.systemInterruptionEnded()
         }
-        routing.onHeadsetLost = { controller?.headsetMicLost() }
+        routing.onHeadsetLost = {
+            controller?.headsetMicLost()
+            activeDictation?.headsetMicLost()
+        }
     }
 
     fun makeRecorder(): VoiceRecorder = VoiceRecorder(
@@ -161,9 +170,19 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         v.appIsActive = { Alerts.appInFront }
         v.onGleaningReady = { id -> app.open(AppRoute.Thread(id)) }
         scope.launch { v.snapshot.collect { refreshNotification(it) } }
-        AudioService.handler = { action -> scope.launch { lockScreenCommand(action) } }
-        AudioService.onTaskRemoved = { scope.launch { controller?.tearDown() } }
+        AudioService.handler = lockScreenHandler
+        AudioService.onTaskRemoved = taskRemoved
         return v
+    }
+
+    private val lockScreenHandler: (VoiceAction) -> Unit = { action -> scope.launch { lockScreenCommand(action) } }
+
+    /** Swiped away from Recents: the conversation ends, and a dictation is left as its closed form leaves it (#753). */
+    private val taskRemoved: () -> Unit = {
+        scope.launch {
+            controller?.tearDown()
+            activeDictation?.leave()
+        }
     }
 
     // App lifecycle
@@ -184,9 +203,10 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         _voiceScreenVisible.value = visible
     }
 
-    /** Sign-out: the conversation ends, the queue closes, the service stops. */
+    /** Sign-out: the conversation and a dictation end, the queue closes, the service stops. */
     fun signedOut() {
         controller?.tearDown()
+        activeDictation?.cancel()
         player.close()
         AudioService.stop(context)
         routing.endRecording()
@@ -210,7 +230,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         idleStop = scope.launch {
             delay(30L * 60 * 1000)
             val v = controller
-            if (!Alerts.appInFront && (v == null || !v.isActive) && !player.isPlaying) {
+            if (!Alerts.appInFront && (v == null || !v.isActive) && !player.isPlaying && activeDictation == null) {
                 v?.tearDown()
                 AudioService.stop(context)
             }
@@ -460,6 +480,84 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
     private fun alertId(notice: LocalNotice) = notice.ordinal + 1
 
+    // Dictation (the writing forms' microphone)
+
+    /** The writing form's dictation while it records (interruptions and the headset's loss go to it). */
+    var activeDictation: DictationController? = null
+        private set
+
+    private val dictationsInProgress = mutableSetOf<DictationController>()
+    private val _dictationInProgress = MutableStateFlow(false)
+
+    /**
+     * A dictation between its first chunk and its transcript (the iPhone's
+     * share of `AudioCenter.recordingInProgress`, #438). Not yet read: the
+     * root screen does not pass a recording in progress on Android.
+     */
+    val dictationInProgress: StateFlow<Boolean> = _dictationInProgress.asStateFlow()
+
+    /** The service was started for a dictation (not for a conversation already running). */
+    private var serviceForDictation = false
+
+    /** What a dictation needs from the device (§3.14): the shared recorder, the route, the service, sounds, alerts. */
+    val dictationAudio: DictationPlatform = object : DictationPlatform {
+        override val deviceKey: String get() = container.uploads.deviceKey
+        override val usesDebugAudioFile: Boolean get() = debugAudioFile != null
+        override val voiceActive: Boolean get() = controller?.isActive == true
+
+        override fun makeRecorder(observer: (RecordedChunk) -> Unit): VoiceRecording =
+            this@AudioCenter.makeRecorder().apply { chunkObserver = observer }
+
+        /**
+         * The route as Voice chooses it, and the foreground service (type
+         * microphone), so the recording goes on with the screen off or in
+         * another app, as on the iPhone. Started at the record tap, with the
+         * form in front, which Android requires for the microphone type.
+         */
+        override fun activateRecording() {
+            container.uploads.log.begin("dictation tap")
+            route = if (debugAudioFile != null) null else routing.beginRecording()
+            container.uploads.log.note("route: " + (route?.describe ?: "debug audio file"))
+            if (!AudioService.running) {
+                AudioService.start(context, VoiceNotice("Recording", DICTATION_NOTICE_TEXT, since = SystemClock.elapsedRealtime()))
+                AudioService.onTaskRemoved = taskRemoved
+                serviceForDictation = true
+            }
+        }
+
+        override fun reactivateRecording() = reactivate()
+
+        override fun deactivateRecording() {
+            routing.endRecording()
+            route = null
+            if (!serviceForDictation) return
+            serviceForDictation = false
+            if (controller?.isActive == true) return
+            AudioService.stop(context)
+            // Stopping clears the notification's buttons; a conversation made earlier keeps them.
+            if (controller != null) AudioService.handler = lockScreenHandler
+        }
+
+        override fun playErrorSound() = sounds.playError()
+        override fun playInterruptionAlert() = sounds.playInterruption()
+        override fun playLongRecordingWarning() = sounds.playLongRecordingWarning()
+        override fun postNotice(notice: LocalNotice) = this@AudioCenter.notify(notice)
+        override fun withdrawNotice(notice: LocalNotice) = this@AudioCenter.withdraw(notice)
+
+        override fun dictationRecording(dictation: DictationController) {
+            activeDictation = dictation
+        }
+
+        override fun dictationStopped(dictation: DictationController) {
+            if (activeDictation === dictation) activeDictation = null
+        }
+
+        override fun dictationInProgress(dictation: DictationController, inProgress: Boolean) {
+            if (inProgress) dictationsInProgress += dictation else dictationsInProgress -= dictation
+            _dictationInProgress.value = dictationsInProgress.isNotEmpty()
+        }
+    }
+
     // Spoken refusals: the server's clip, else the device's speech
 
     private var clipPlayer: MediaPlayer? = null
@@ -519,6 +617,9 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
         /** Most time a lock-screen Record waits for the session and the microphone (the iPhone's heuristic). */
         const val LOCK_SCREEN_START_WAIT = 15.0
+
+        /** The service notification's second line while a writing form records (the clock runs beside it). */
+        const val DICTATION_NOTICE_TEXT = "Loore · Dictation"
     }
 }
 
