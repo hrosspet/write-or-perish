@@ -2735,10 +2735,13 @@ def _written_from(licence, llm_node, node_chain, previous=None):
 
 def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                         quote_labels=None, client=None, hold=None,
-                        licence=None, copies=None):
+                        licence=None, copies=None, window_references=None):
     """Execute tool calls and return metadata list. *quote_labels* is the
     turn's label map ({label: ("node"|"external", id)}) so read_full can
     resolve a search-result label; None outside the retrieval loop.
+    *window_references* are the ids of the saved references this call's
+    recent raw window names (the map is seeded from them; reads during
+    the turn add to the map only); None: the window names none.
     *client* is the app the turn was asked from ('ios' / 'web' / None,
     utils/client_platform): an issue apply_github_issue files gets it as
     its platform label.
@@ -3130,17 +3133,19 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                 # reference opened by name joins the map, so the reply
                 # can quote it as {quote:reference N}.
                 named_id = reference_id_from_name(ref)
-                # Whether the map already names it: the window does (an
-                # entry of the user's open to AI quotes it), or a read
-                # earlier this turn opened it.
-                in_map = False
+                # Whether this call's window names it (an entry of the
+                # user's open to AI quotes it). Only the window's own set
+                # counts: a read earlier this turn puts a name in the map
+                # but not there.
+                in_window = (named_id is not None
+                             and named_id in (window_references or ()))
                 if named_id is not None:
                     key = reference_name(named_id).upper()
                     item = db.session.get(ExternalItem, named_id)
-                    in_map = bool(quote_labels and key in quote_labels)
                     if (item is not None and item.user_id == user_id
-                            and (in_map or _external_references_for_user(
-                                user_id))):
+                            and ((quote_labels and key in quote_labels)
+                                 or _external_references_for_user(
+                                     user_id))):
                         target = ("external", item.id)
                 elif quote_labels and ref.upper() in quote_labels:
                     target = quote_labels[ref.upper()]
@@ -3161,12 +3166,13 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                     result["error"] = (
                         "Saved external references are not enabled for "
                         "this user.")
-                elif (target[0] == "external" and not in_map
+                elif (target[0] == "external" and not in_window
                         and not account_allows_ai(User.query.get(user_id))):
                     # A saved reference has no AI usage of its own: the
                     # account's Default AI usage decides, as it does for
-                    # semantic_search (a label from a search, or a name
-                    # opened by the "External references" switch).
+                    # semantic_search: a label from a search, a name
+                    # opened by the "External references" switch, and a
+                    # name a read earlier this turn put in the map.
                     result["status"] = "error"
                     result["error"] = READ_REFERENCE_ACCOUNT_NONE_ERROR
                 else:
@@ -3175,10 +3181,10 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                     result["status"] = "success"
                     result["kind"], result["ref_id"] = target
                     result["ref"] = ref
-                    if target[0] == "external" and in_map:
-                        # Opened by a name the map gave, not by the
-                        # switch: a later delivery does not ask the
-                        # account again (_retrieval_injection_text).
+                    if in_window:
+                        # Opened by a name the window gives: a later
+                        # delivery does not ask the account again
+                        # (_retrieval_injection_text).
                         result["named_by_window"] = True
                     # Who asked, for the record. Injection re-resolves the
                     # content with permission checks as the user of the
@@ -5705,9 +5711,13 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # The saved references this call's recent raw window names
             # ("reference N", fresh or from the cached render): read_full
             # opens them by that name, and {quote:reference N} quotes
-            # them (_canonicalize_quote_labels).
-            for _ref_id in (set(context_usage.named_references)
-                            | set(cached_system_references)):
+            # them (_canonicalize_quote_labels). Kept as a set of their
+            # own as well: reads during the turn add names to the map,
+            # never to this set.
+            window_references = frozenset(
+                set(context_usage.named_references)
+                | set(cached_system_references))
+            for _ref_id in window_references:
                 quote_labels[reference_name(_ref_id).upper()] = (
                     "external", _ref_id)
             streaming_replies = flask_app.config.get(
@@ -6817,6 +6827,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         quote_labels=quote_labels, client=client,
                         hold=write_hold, licence=licence,
                         copies=artifact_copies,
+                        window_references=window_references,
                     )
                     if f_truncated:
                         for tr in tool_results:
@@ -7011,6 +7022,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         user_id, quote_labels=quote_labels, client=client,
                         hold=write_hold, licence=licence,
                         copies=artifact_copies,
+                        window_references=window_references,
                     )
                     if interim_truncated:
                         for tr in tool_results:

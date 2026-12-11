@@ -106,6 +106,66 @@ def test_a_reference_an_entry_quotes_opens_as_before(app, toggle):  # noqa: F811
     assert "AN UNQUOTED PAGE BODY" not in _everything_sent()
 
 
+def test_reads_in_any_order_open_nothing_for_an_account_set_to_none(app):  # noqa: F811,E501
+    """Two reads of the same name in one call and a third in the next
+    round: none opens, and the text is in no request."""
+    alice, _system, user_node, llm_node = _build_chain("textmode")
+    alice.default_ai_usage = "none"
+    item = _item(alice, "web_clip", REFERENCE_TEXT)
+    _db.session.commit()
+    read = {"name": "read_full", "input": {"ref": reference_name(item.id)}}
+
+    _ScriptedProvider.reset([
+        _resp("Opening it.", tool_calls=[dict(read, id="t1"),
+                                         dict(read, id="t2")]),
+        _resp("Once more.", tool_calls=[dict(read, id="t3")]),
+        _resp("Here is my answer."),
+    ])
+    generate_llm_response(_FakeSelf(), user_node.id, llm_node.id, "gpt-5",
+                          alice.id, source_mode="textmode")
+
+    assert len(_ScriptedProvider.calls) == 3
+    assert REFERENCE_TEXT not in _everything_sent()
+    _db.session.expire_all()
+    errors, node_id = [], llm_node.id
+    while node_id is not None:
+        node = _fresh(node_id)
+        errors += [e.get("error") for e in json.loads(
+            node.tool_calls_meta or "[]") if e.get("name") == "read_full"]
+        node_id = node.continuation_node_id
+    assert errors == [_llm_task_mod.READ_REFERENCE_ACCOUNT_NONE_ERROR] * 3
+
+
+def test_a_name_an_earlier_read_put_in_the_map_asks_the_account(app):  # noqa: F811,E501
+    """The first read, while the account allowed AI, puts the name in the
+    turn's map. After a switch to None, a second read of that name in the
+    same turn opens nothing, and the first read's later delivery gives
+    no text."""
+    alice, system, user_node, llm_node = _build_chain("textmode")
+    item = _item(alice, "web_clip", REFERENCE_TEXT)
+    _db.session.commit()
+    labels = {}
+
+    def read():
+        return _llm_task_mod._execute_tool_calls(
+            [{"id": "t", "name": "read_full",
+              "input": {"ref": reference_name(item.id)}}],
+            llm_node, [system, user_node, llm_node], alice.id,
+            quote_labels=labels, window_references=frozenset())[0]
+
+    first = read()
+    assert first["status"] == "success"
+    assert "named_by_window" not in first
+    assert reference_name(item.id).upper() in labels
+
+    alice.default_ai_usage = "none"
+    _db.session.commit()
+    second = read()
+
+    assert second["error"] == _llm_task_mod.READ_REFERENCE_ACCOUNT_NONE_ERROR
+    assert _llm_task_mod._retrieval_injection_text(first, alice.id) is None
+
+
 def _read_by_label(account):
     alice, system, user_node, llm_node = _build_chain("textmode")
     alice.default_ai_usage = account
