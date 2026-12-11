@@ -247,8 +247,15 @@ function App() {
   // The prices: a public page for everyone, as the terms are (the free
   // period's dialog opens it in a new tab). While payments are off the
   // server has no prices, and the page goes where an unknown address goes.
+  // As on a letter's page, an arrival here is forgotten here, so the next
+  // page load is not sent back to the prices.
   if (pathname === PRICING_PATH || pathname === `${PRICING_PATH}/`) {
-    return <PricingPage />;
+    return (
+      <>
+        <ForgetArrivalHere />
+        <PricingPage />
+      </>
+    );
   }
 
   if (noSubscription) {
