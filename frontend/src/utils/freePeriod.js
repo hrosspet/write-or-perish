@@ -43,6 +43,13 @@ export function isUninvited(fp) {
   return !!(fp && fp.source === 'signup');
 }
 
+// An uninvited person whose account is set to No AI and has no first
+// reflection: no model may hold one, so the dialog comes directly and
+// says why (`ai_off`).
+export function isAiOff(fp) {
+  return !!(fp && fp.ai_off);
+}
+
 // The first reflection's page of an uninvited person, while it has not
 // been opened (no thread yet): every page outside goes there, before any
 // dialog ("the prepared first question, then the same dialog").
@@ -128,7 +135,13 @@ export const DIALOG_INTRO = 'Your letter and your first reflection are yours '
 export const DIALOG_INTRO_UNINVITED = 'Your first reflection is yours either '
   + 'way. The rest of Loore opens when you start your free period: ';
 
+// An account set to No AI without a first reflection.
+export const DIALOG_INTRO_AI_OFF = 'Your account is set to No AI, so there is '
+  + 'no first reflection: Loore holds none without AI. The rest of Loore opens '
+  + 'when you start your free period: ';
+
 export function dialogIntro(fp) {
+  if (isAiOff(fp)) return DIALOG_INTRO_AI_OFF;
   return isUninvited(fp) ? DIALOG_INTRO_UNINVITED : DIALOG_INTRO;
 }
 
@@ -160,6 +173,9 @@ export const NOT_NOW_NOTE = '"Not now" takes you back to your first '
   + 'reflection. Loore asks again the next time you open another part.';
 // Before the reflection was opened from the letter, "Not now" leads to the
 // letter (#849, the brief), so the note says so.
+// No first reflection (an account set to No AI): "Not now" leads to Account.
+export const NOT_NOW_NOTE_ACCOUNT = '"Not now" takes you to your account. '
+  + 'Loore asks again the next time you open another part.';
 export const NOT_NOW_NOTE_LETTER = '"Not now" takes you back to your letter. '
   + 'Loore asks again the next time you open another part.';
 export const START_FAILED = "Couldn't start your free period. Please try again.";
@@ -188,6 +204,10 @@ export const ENDED_LINE = 'Loore opens again as soon as a subscription '
 // the dialog.
 export function notStartedAccountText(fp) {
   const days = (fp && fp.days) || 14;
+  if (isAiOff(fp)) {
+    return `Your ${days} free days have not started. Loore opens when you `
+      + 'start them.';
+  }
   if (isUninvited(fp)) {
     return `Your ${days} free days have not started. Your first reflection `
       + 'is open; the rest of Loore opens when you start them.';

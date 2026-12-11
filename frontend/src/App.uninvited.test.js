@@ -194,6 +194,22 @@ test('once opened, a page outside shows the same dialog without a letter; Not no
   expect(where()).toBe('/node/12');
 });
 
+test('an account set to No AI goes straight to the dialog, which says why', () => {
+  mockUser = sam({
+    ...NOT_OPENED, ai_off: true,
+    paths: { letter: null, start: null, reflection: null },
+  });
+  renderAt('/log');
+  expect(where()).toBe('/log');
+  expect(dialog()).toBeInTheDocument();
+  expect(dialog()).toHaveTextContent('Your account is set to No AI, so there is no first reflection');
+  expect(dialog()).toHaveTextContent('"Not now" takes you to your account.');
+  fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+  expect(where()).toBe('/account');
+  expect(screen.getByText(/Your 14 free days have not started. Loore opens when you start them./))
+    .toBeInTheDocument();
+});
+
 test('the Account page names no letter', () => {
   mockUser = sam(OPENED);
   renderAt('/account');
