@@ -448,7 +448,7 @@ private struct AccountForm: View {
     }
 
     private var externalHelper: some View {
-        (Text(AccountModel.externalReferencesHelperLead)
+        (Text(AccountModel.externalReferencesHelperLead(shareSheet: ShareKeychain.buildHasShareExtension()))
          + Text("[References page](loore-app://references)").foregroundColor(LooreColor.accent)
          + Text(AccountModel.externalReferencesHelperEnd))
             .helperStyle()
