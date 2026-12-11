@@ -3,6 +3,7 @@ package org.loore.core.feature
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.loore.core.model.NodeCreateResponse
+import org.loore.core.model.SaveAsNodeResponse
 import org.loore.core.model.TextmodeStartResponse
 import org.loore.core.model.isSharedWithOthers
 import org.loore.core.net.ApiPath
@@ -12,9 +13,10 @@ import org.loore.core.state.PrefKey
 
 /**
  * Text mode's submit and where it lands (port of `TextModeView.submit` and
- * `.open`, typed entries; §3.14). AI usage None: the toast and a plain
- * `POST /api/nodes/`. Otherwise `POST /api/textmode/start` with the stored
- * auto-generate preference, off for an entry others can read.
+ * `.open`, §3.14). AI usage None: the toast and a plain `POST /api/nodes/`
+ * (a dictated entry: `save-as-node` with the form's settings). Otherwise
+ * `POST /api/textmode/start` (dictated: `save-as-node` with `agentic`) with
+ * the stored auto-generate preference, off for an entry others can read.
  */
 object TextMode {
     const val TITLE = "What's on your mind?"
@@ -31,8 +33,19 @@ object TextMode {
 
     suspend fun submit(s: NodeFormSubmission, app: AppState, glean: Boolean = false): NodeFormResult {
         val gleanEntry = glean && app.capabilities.gleanEnabled
+        val sid = s.streamingSessionId
         if (!s.aiUsage.allowsAI) {
             app.toasts.show(ThreadModel.AUTO_GENERATE_TURNED_OFF, 8.0)
+            if (sid != null) {
+                // A dictated entry: a plain note, as a typed one is below.
+                val saved = app.api.post(ApiPath.streamingSaveAsNode(sid), buildJsonObject {
+                    put("content", s.content)
+                    put("privacy_level", s.privacy.raw)
+                    put("ai_usage", s.aiUsage.raw)
+                }, SaveAsNodeResponse::from)
+                app.signals.postNodeCreated(saved.id)
+                return NodeFormResult(id = saved.id)
+            }
             val created = app.api.post(ApiPath.NODES, buildJsonObject {
                 put("content", s.content)
                 put("privacy_level", s.privacy.raw)
@@ -42,6 +55,23 @@ object TextMode {
             return NodeFormResult(id = created.id)
         }
         val autoGenerate = (app.prefs.bool(PrefKey.AUTO_GENERATE) ?: true) && !s.privacy.isSharedWithOthers
+        if (sid != null) {
+            // A dictated entry starts the same agentic thread a typed one does.
+            val saved = app.api.post(ApiPath.streamingSaveAsNode(sid), buildJsonObject {
+                put("content", s.content)
+                put("privacy_level", s.privacy.raw)
+                put("ai_usage", s.aiUsage.raw)
+                put("agentic", true)
+                put("auto_generate", autoGenerate)
+                if (gleanEntry) put("entry", "glean")
+            }, SaveAsNodeResponse::from)
+            app.signals.postNodeCreated(saved.userNodeId ?: saved.id)
+            return NodeFormResult(
+                id = saved.id, userNodeId = saved.userNodeId, llmNodeId = saved.llmNodeId,
+                spendCapped = saved.spendCapped, spendCapLiftsWithPayment = saved.spendCapLiftsWithPayment,
+                llmError = saved.llmError, subscriptionMessage = saved.subscriptionNotice, llmErrorCode = saved.llmErrorCode,
+            )
+        }
         val answer = app.api.post(ApiPath.TEXTMODE_START, buildJsonObject {
             put("content", s.content)
             put("privacy_level", s.privacy.raw)
