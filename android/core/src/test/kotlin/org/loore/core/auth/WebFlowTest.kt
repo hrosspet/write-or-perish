@@ -335,9 +335,36 @@ class WebLoginCookiesTest {
         assertEquals("s1", backend.client.backendCookies().first { it.name == "session" }.value)
     }
 
+    /**
+     * Found on an iPhone (PR 881): the page's `session` cookie is there
+     * whether or not anyone was signed in, so a session alone is no sign-in;
+     * only the restore question comes with the session alone.
+     */
+    @Test
+    fun aSessionWithoutTheRememberCookieIsNoSignInExceptOnTheRestoreLanding() {
+        try {
+            backend.auth.adoptWebLoginCookieHeader("guest_id=g; session=s1", "https://loore.org/")
+            fail("a session alone signed nobody in")
+        } catch (e: AuthFailure) {
+            assertEquals("Sign in with X did not finish. Please try again.", e.message)
+        }
+        assertNull(backend.vault.load())
+        backend.auth.adoptWebLoginCookieHeader("session=s1", "https://loore.org/account-restore?token=t")
+        assertTrue("the restore question comes with the session alone", backend.auth.hasAuthCookies)
+    }
+
+    @Test
+    fun theCookieHeaderHoldsASignInOnlyWithARememberCookie() {
+        assertTrue(WebLoginRouting.holdsSignIn("session=s; remember_token=5|abc"))
+        assertFalse(WebLoginRouting.holdsSignIn("session=s; guest_id=g"))
+        assertFalse(WebLoginRouting.holdsSignIn("remember_token="))
+        assertFalse(WebLoginRouting.holdsSignIn("x_remember_token=1"))
+        assertFalse(WebLoginRouting.holdsSignIn(null))
+    }
+
     @Test
     fun withoutASignInCookieTheSignInDidNotFinishAndNothingIsStored() {
-        for (header in listOf(null, "", "guest_id=g", "session=")) {
+        for (header in listOf(null, "", "guest_id=g", "session=", "session=s1")) {
             try {
                 backend.auth.adoptWebLoginCookieHeader(header)
                 fail("no sign-in without the cookies")

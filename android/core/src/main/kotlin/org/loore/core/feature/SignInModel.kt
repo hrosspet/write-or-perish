@@ -108,7 +108,7 @@ class SignInModel(private val app: AppState, private val scope: CoroutineScope) 
             return
         }
         try {
-            app.auth.adoptWebLoginCookieHeader(cookieHeader)
+            app.auth.adoptWebLoginCookieHeader(cookieHeader, landing)
         } catch (e: AuthFailure) {
             _state.update { it.copy(xError = e.message) }
             return

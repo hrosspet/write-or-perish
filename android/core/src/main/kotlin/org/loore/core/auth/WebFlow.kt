@@ -118,6 +118,27 @@ data class WebFlow(val kind: Kind, val startUrl: String, val title: String) {
 object WebLoginRouting {
     const val DID_NOT_FINISH = "Sign in with X did not finish. Please try again."
 
+    /** The cookie every sign-in sets (`login_user(user, remember=True)`); `session` exists either way. */
+    const val REMEMBER_COOKIE = "remember_token"
+
+    /**
+     * Reading the web view's store on the landing (the iPhone's
+     * `WebLoginView.readCookies`): the answer that sends the browser there
+     * also sets the sign-in cookies, which the store may show a moment
+     * later. Up to 20 reads 150 ms apart (3 s) until [REMEMBER_COOKIE] is
+     * there; the restore landing, which comes without it, up to 3.
+     */
+    const val SIGN_IN_READS = 20
+    const val RESTORE_READS = 3
+    const val READ_INTERVAL_MS = 150L
+
+    /** Whether a cookie header holds [REMEMBER_COOKIE] with a value. */
+    fun holdsSignIn(header: String?): Boolean =
+        header.orEmpty().split(';').any { part ->
+            val (name, value) = part.trim().split('=', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+            name == REMEMBER_COOKIE && value.isNotEmpty()
+        }
+
     /** `<backend>/auth/login?next=/profile`. */
     fun startUrl(environment: AppEnvironment): String = environment.url(ApiPath.X_LOGIN) + "?next=/profile"
 

@@ -5,6 +5,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Cookie
 import org.loore.core.json.string
+import org.loore.core.model.AccountDeletion
 import org.loore.core.net.ApiClient
 import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
@@ -217,13 +218,23 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
      * `remember_token` become the app's sign-in; the store dates it now + 30
      * days, as no expiry is known (§3.5).
      */
-    fun adoptWebLoginCookieHeader(header: String?) =
-        adoptWebLoginCookies(WebLoginRouting.authCookies(header, vault.host, environment.usesHttps))
+    fun adoptWebLoginCookieHeader(header: String?, landing: String? = null) =
+        adoptWebLoginCookies(WebLoginRouting.authCookies(header, vault.host, environment.usesHttps), landing)
 
-    /** Copies the auth cookies a web sign-in collected into the jar (Sign in with X). */
-    fun adoptWebLoginCookies(cookies: List<Cookie>) {
+    /**
+     * Copies the auth cookies a web sign-in collected into the jar (Sign in
+     * with X; the iPhone's `adoptWebLoginCookies(_:landing:)`). A sign-in
+     * always sets the remember cookie (`login_user(user, remember=True)`);
+     * the `session` cookie is there either way, since it carries the OAuth
+     * state. So a login that ends on a page of the app without
+     * `remember_token` signed nobody in, and is said here. Only the restore
+     * question ([landing] `/account-restore`) comes with the session alone.
+     */
+    fun adoptWebLoginCookies(cookies: List<Cookie>, landing: String? = null) {
         val auth = CookieVault.authCookies(cookies, vault.host)
-        if (auth.isEmpty()) throw AuthFailure(WebLoginRouting.DID_NOT_FINISH)
+        val signedIn = auth.any { it.name == WebLoginRouting.REMEMBER_COOKIE }
+        val restoreQuestion = AccountDeletion.isRestoreLanding(landing)
+        if (!signedIn && !(restoreQuestion && auth.isNotEmpty())) throw AuthFailure(WebLoginRouting.DID_NOT_FINISH)
         beginSignIn(fresh = true)
         auth.forEach(api.cookieJar::set)
         attempting = false
