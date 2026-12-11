@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import api from '../api';
 import {
-  FREE_PERIOD_EVENT, START_FAILED, freePeriodNotStarted, freePeriodOf,
-  notNowPath, opensBeforeStart, startFreePeriod,
+  FREE_PERIOD_EVENT, QUESTION_PATH, START_FAILED, freePeriodNotStarted,
+  freePeriodOf, notNowPath, opensBeforeStart, questionFirst, questionPending,
+  startFreePeriod,
 } from '../utils/freePeriod';
 
 // The free period that starts per person (first letters, #849): App's one
@@ -19,6 +20,12 @@ import {
 // * "Not now" goes back to where they last were in the first reflection
 //   (D3), else its thread, else the letter; "Start" starts the period, reads
 //   the user again and shows the page they were going to.
+//
+// A person who signed up uninvited (Peter, 2026-12-11) has no letter and no
+// first reflection before the start: the dialog comes on every page but
+// Account's and the about pages, and "Not now" leads to Account. Once they
+// start, the question Loore prepares for everyone comes first
+// (QUESTION_PATH), on every page but those, until they answer or skip it.
 //
 // *blocked*: another step comes first (the terms).
 const IN_REFLECTION = /^\/(node\/\d+|voice)/;
@@ -76,6 +83,9 @@ export default function useFreePeriodGate(user, setUser, blocked = false) {
 
   const fp = freePeriodOf(user);
   const open = notStarted && !blocked && (outside || refusedAt === here);
+  // An uninvited person's question, once their period runs.
+  const redirectTo = !blocked && questionFirst(fp, location.pathname)
+    ? QUESTION_PATH : null;
 
   const onNotNow = useCallback(() => {
     if (busy) return;
@@ -112,20 +122,24 @@ export default function useFreePeriodGate(user, setUser, blocked = false) {
     }
     try {
       const res = await api.get('/dashboard', { params: { profile: 0 } });
-      if (res && res.data && res.data.user) setUser(res.data.user);
+      const fresh = res && res.data && res.data.user;
+      if (fresh) setUser(fresh);
       setRefusedAt(null);
       setRoutesKey((k) => k + 1);
+      // An uninvited person lands on the question.
+      if (fresh && questionPending(fresh.free_period)) navigate(QUESTION_PATH);
     } catch (e) {
       setError(START_FAILED);
     } finally {
       setBusy(false);
     }
-  }, [setUser]);
+  }, [setUser, navigate]);
 
   return {
     notStarted,
     open,
     hideRoutes: outside,
+    redirectTo,
     routesKey,
     dialogProps: {
       freePeriod: fp,

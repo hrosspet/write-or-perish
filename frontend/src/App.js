@@ -28,6 +28,7 @@ import WhyLoorePage from "./pages/WhyLoorePage";
 import HowToPage from "./pages/HowToPage";
 import AlphaThankYouPage from "./pages/AlphaThankYouPage";
 import WelcomePage from "./pages/WelcomePage";
+import FirstReflectionPage from "./pages/FirstReflectionPage";
 import HomePage from "./pages/HomePage";
 import VoicePage from "./pages/VoicePage";
 import WritePage from "./pages/WritePage";
@@ -154,7 +155,7 @@ function App() {
   const [searchScope, setSearchScope] = useState('archive');
   const nodeFormRef = useRef(null);
   const [showTerms, setShowTerms] = useState(false);
-  const { user, setUser, markHasOwnEntries } = useUser();
+  const { user, setUser, markHasOwnEntries, reloadUser } = useUser();
   const navigate = useNavigate();
   // The page this load arrived on, kept for a new account's steps (#704).
   useRememberArrival();
@@ -266,6 +267,10 @@ function App() {
             onAccepted={() => {
               setUser({ ...user, terms_up_to_date: true });
               setShowTerms(false);
+              // The server offers an uninvited account its free period only
+              // once the terms are accepted: read the user again, so the
+              // dialog comes instead of this page's trial with a card.
+              reloadUser();
             }}
           />
         )}
@@ -332,6 +337,8 @@ function App() {
           onAccepted={() => {
             setUser({ ...user, terms_up_to_date: true });
             setShowTerms(false);
+            // What the server offers once the terms are accepted.
+            reloadUser();
             // If user is not approved, redirect to beta-thank-you page
             if (!user.approved) {
               navigate('/beta-thank-you');
@@ -351,7 +358,11 @@ function App() {
         {freePeriod.open && <FreePeriodDialog {...freePeriod.dialogProps} />}
         <ProfileGenerationWatcher />
         <PendingDestination />
-        {freePeriod.hideRoutes ? (
+        {freePeriod.redirectTo ? (
+          // An uninvited person whose free period runs: the question first,
+          // until they answer or skip it (Peter, 2026-12-11).
+          <Navigate to={freePeriod.redirectTo} replace />
+        ) : freePeriod.hideRoutes ? (
           // Outside the letter and the first reflection before the free
           // period starts: the dialog alone, over the app's frame.
           <div style={{ minHeight: '60vh' }} />
@@ -387,6 +398,9 @@ function App() {
           {/* Connect X found the account prepared for this person (#714).
               Not ProtectedRoute: a waitlisted account answers it too. */}
           <Route path="/prepared-account" element={<PreparedAccountPage />} />
+          {/* An uninvited person's first question, once their free period
+              runs (Peter, 2026-12-11). */}
+          <Route path="/first-reflection" element={<ProtectedRoute><FirstReflectionPage /></ProtectedRoute>} />
           {/* Welcome - protected (for newly approved users) */}
           <Route path="/welcome" element={<ProtectedRoute><WelcomePage /></ProtectedRoute>} />
           {/* Workflow routes */}

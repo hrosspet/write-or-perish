@@ -444,6 +444,57 @@ def send_trials_started_email(to_email, trials, alert_above,
           "Failed to send trials-started email")
 
 
+def send_new_accounts_email(to_email, accounts, alert_above, hold_from=0,
+                            free_days=14, limit_usd=0, trials=0):
+    """While the uninvited sign-up's free period is on (utils/
+    trial_alerts._check_new_accounts): more accounts not prepared in
+    advance were let in (or started a trial) in the last 24 hours than
+    OUTSIDE_TRIALS_EMAIL_PER_DAY. Counts only: no account is named."""
+    lines_extra = [
+        f"Each is offered {int(free_days)} free days without a card, "
+        f"which start only when they press Start"
+        + (f", with up to ${limit_usd:,.2f} of model cost from their start."
+           if limit_usd else "."),
+        "Nothing is paid by Loore before they start.",
+    ]
+    if hold_from:
+        lines_extra.append(
+            f"From {int(hold_from)}, a new account that was not prepared in "
+            f"advance waits for your approval (Users tab, Activate).")
+    if trials:
+        lines_extra.append(f"Of them, trials started with a card: "
+                           f"{int(trials)}.")
+    closing = ("Nothing was stopped or cancelled by this email. It is sent "
+               "at most once a day.")
+    lines = [
+        "New accounts",
+        "",
+        f"Accounts not prepared in advance let in during the last 24 "
+        f"hours: {int(accounts)}",
+        f"This email is sent above: {int(alert_above)}",
+        *lines_extra,
+        "", closing,
+        "Review the new accounts in the admin dashboard: "
+        "https://loore.org/admin", "",
+    ]
+    text_body = "\n".join(lines)
+    paragraphs = [
+        f'<strong style="color: #c4956a;">{int(accounts)}</strong> accounts '
+        f'that were not prepared in advance were let in during the last 24 '
+        f'hours\n'
+        f'      (this email is sent above '
+        f'<strong style="color: #ede8dd;">{int(alert_above)}</strong>).']
+    paragraphs += lines_extra
+    paragraphs.append(closing)
+    html_body = _card("New accounts", paragraphs,
+                      "Open admin dashboard", "https://loore.org/admin")
+    _send(to_email,
+          f"Loore: {int(accounts)} new accounts in the last 24 hours",
+          text_body, html_body,
+          f"New-accounts email sent ({int(accounts)})",
+          "Failed to send new-accounts email")
+
+
 def send_trials_hold_email(to_email, places, hold_from, trials, waiting):
     """Tell the admin that the waiting list is in effect: a new account
     that was not prepared in advance was held for approval, the first

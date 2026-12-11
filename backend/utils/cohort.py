@@ -313,7 +313,14 @@ def free_access_user_ids():
         User.free_period_source == SOURCE_COHORT,
         User.free_period_started_at.isnot(None),
         User.free_period_ends_at > now)}
-    return sorted(by_date | running)
+    # The uninvited sign-up's periods that run (utils/free_period.
+    # offer_holds: a started one holds while COHORT_V1 is on).
+    from backend.utils.free_period import SOURCE_SIGNUP
+    signup = {uid for (uid,) in db.session.query(User.id).filter(
+        User.free_period_source == SOURCE_SIGNUP,
+        User.free_period_started_at.isnot(None),
+        User.free_period_ends_at > now)}
+    return sorted(by_date | running | signup)
 
 
 def free_ceiling_start(user):
@@ -378,9 +385,17 @@ def reflection_paths(user):
     return out
 
 
+SIGNUP_CAP_MESSAGE = ("You've reached the usage limit of your free period. "
+                      "Write to info@loore.org about it.")
+
+
 def free_cap_message(user):
     """The sentence for an account stopped by the free period's ceiling:
-    it names whom to write to, never a payment."""
+    it names whom to write to, never a payment (an uninvited person, who
+    has no founder's letter, writes to Loore's address)."""
+    from backend.utils.free_period import SOURCE_SIGNUP
+    if getattr(user, "free_period_source", None) == SOURCE_SIGNUP:
+        return SIGNUP_CAP_MESSAGE
     inv = invitation_for_user(user.id)
     cohort = db.session.get(Cohort, inv.cohort_id) if inv else None
     if cohort is None:
@@ -1024,6 +1039,9 @@ ACCOUNT_COLUMNS = {
     # of the intentions artifact (user_artifact above).
     "intentions_run.user_id": RECORD,
     "referral.friend_id": RECORD,
+    # An uninvited person's first question (utils/signup_reflection):
+    # ids and times; its thread is the node columns above.
+    "signup_reflection.user_id": RECORD,
     "user_notification.user_id": RECORD,
     "username_history.user_id": RECORD,
 }

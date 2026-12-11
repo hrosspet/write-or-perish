@@ -35,6 +35,35 @@ export function freePeriodEnded(user) {
   return !!(fp && fp.state === 'ended');
 }
 
+// A person who signed up uninvited (Peter, 2026-12-11; the server's
+// backend/utils/signup_reflection.py): no letter and no first reflection
+// before the start ("the decision to start free period right after they
+// sign up"); once the period runs, the question Loore prepares for
+// everyone, which the server sends (`question: {text, audio, pending}`).
+export function isUninvited(fp) {
+  return !!(fp && fp.source === 'signup');
+}
+
+// The question's page.
+export const QUESTION_PATH = '/first-reflection';
+
+// The uninvited person's question is still to be shown: their period
+// runs, they have neither answered it nor skipped it, and the account
+// allows AI (the server's `question.pending`).
+export function questionPending(fp) {
+  return !!(isUninvited(fp) && fp.state === 'running'
+    && fp.question && fp.question.pending);
+}
+
+// While the question is pending, every page but its own and the
+// account's and about pages (OPEN_PAGES) shows the question first, until
+// it is answered or skipped.
+export function questionFirst(fp, pathname) {
+  if (!questionPending(fp) || !pathname) return false;
+  if (pathname === QUESTION_PATH) return false;
+  return !OPEN_PAGES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+}
+
 // Pages a person before the start opens without the dialog: the account's
 // own (Account: the free period's line, the data download, deleting it;
 // the deletion and restore steps), the public about pages, and the
@@ -104,6 +133,14 @@ export function dialogTitle(days) {
 
 export const DIALOG_INTRO = 'Your letter and your first reflection are yours '
   + 'either way. The rest of Loore opens when you start your free period: ';
+// An uninvited person has no letter and no first reflection before the
+// start.
+export const DIALOG_INTRO_UNINVITED = 'Your account is ready. Loore opens '
+  + 'when you start your free period: ';
+
+export function dialogIntro(fp) {
+  return isUninvited(fp) ? DIALOG_INTRO_UNINVITED : DIALOG_INTRO;
+}
 
 export function dialogIntroStrong(days) {
   return `${days} days of everything, with no card.`;
@@ -137,6 +174,10 @@ export const NOT_NOW_NOTE = '"Not now" takes you back to your first '
   + 'reflection. Loore asks again the next time you open another part.';
 // Before the reflection was opened from the letter, "Not now" leads to the
 // letter (#849, the brief), so the note says so.
+// No letter and no first reflection (an uninvited person): "Not now" leads
+// to Account.
+export const NOT_NOW_NOTE_ACCOUNT = '"Not now" takes you to your account. '
+  + 'Loore asks again the next time you open another part.';
 export const NOT_NOW_NOTE_LETTER = '"Not now" takes you back to your letter. '
   + 'Loore asks again the next time you open another part.';
 export const START_FAILED = "Couldn't start your free period. Please try again.";
@@ -165,9 +206,29 @@ export const ENDED_LINE = 'Loore opens again as soon as a subscription '
 // the dialog.
 export function notStartedAccountText(fp) {
   const days = (fp && fp.days) || 14;
+  if (isUninvited(fp)) {
+    return `Your ${days} free days have not started. Loore opens when you `
+      + 'start them.';
+  }
   return `Your ${days} free days have not started. Your letter and your `
     + 'first reflection are open; the rest of Loore opens when you start '
     + 'them.';
+}
+
+// The question's page of an uninvited person, once their period runs
+// (FirstReflectionPage).
+export const FIRST_REFLECTION_EYEBROW = 'Your first reflection';
+export const LISTEN_LABEL = 'Listen to the question';
+export const FIRST_REFLECTION_NOTE = 'It is private unless you share it.';
+export const SKIP_LABEL = 'Not now';
+export const OPEN_FAILED = "Couldn't open your first reflection. Please try again.";
+
+export function openFirstReflection(mode) {
+  return api.post('/free-period/reflection', { mode });
+}
+
+export function skipFirstQuestion() {
+  return api.post('/free-period/question/dismiss', {});
 }
 
 // After the first reflection's limit (D4): where the reply or the record

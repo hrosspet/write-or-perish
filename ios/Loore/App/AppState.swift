@@ -416,12 +416,41 @@ final class AppState {
     // MARK: Terms and account
 
     /// `POST /api/terms/accept`. On success the user's terms are current; an
-    /// unapproved user then sees the waitlist screen.
+    /// unapproved user then sees the waitlist screen. The user is then read
+    /// again: the server offers what it could not before the terms (an
+    /// uninvited account's free period, Peter 2026-12-11, is offered only once
+    /// they are accepted, so the first who-am-I had none and the no-subscription
+    /// screen would stay until the next launch).
     func acceptTerms() async throws {
         let _: TermsAcceptResponse = try await api.post(APIPath.termsAccept)
         user?.termsUpToDate = true
         fetchUpdatesIfNeeded()
         openLaunchRouteIfReady()
+        await loadUser()
+    }
+
+    /// An uninvited person answers the question Loore prepares for them, once
+    /// their period runs (the web's `/first-reflection`): `POST
+    /// /api/free-period/reflection` with `{mode}` makes the thread, with the
+    /// question as Loore's first message and no model call, and the app opens
+    /// it on its own screens: Voice at the record button under the question,
+    /// or the thread with its reply form. Throws a refusal (No AI, the period
+    /// not running) for the screen to say.
+    func answerFirstQuestion(byVoice: Bool) async throws {
+        let mode = byVoice ? "voice" : "text"
+        let answer: FirstQuestionAnswer = try await api.post(
+            APIPath.freePeriodReflection, json: .object(["mode": .string(mode)]))
+        if let freePeriod = answer.freePeriod { user?.freePeriod = freePeriod } else { await loadUser() }
+        guard let node = answer.questionNodeId else { return }
+        open(byVoice ? .voice(parentId: node, resumeLLMId: nil) : .thread(id: node, awaitLLM: nil))
+    }
+
+    /// The question's "Not now": `POST /api/free-period/question/dismiss`; it
+    /// is not shown again, and the app opens.
+    func skipFirstQuestion() async throws {
+        let answer: FirstQuestionAnswer = try await api.post(
+            APIPath.freePeriodQuestionDismiss, json: .object([:]))
+        if let freePeriod = answer.freePeriod { user?.freePeriod = freePeriod } else { await loadUser() }
     }
 
     /// First letters (#849): the dialog's "Start the N days",

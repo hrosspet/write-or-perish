@@ -785,6 +785,10 @@ def delete_identity(user_id, *, notify=True, reserve_handles=True):
     counts["cohort.owner_user_id"] += Cohort.query.filter(
         Cohort.owner_user_id == U).update(
         {Cohort.owner_user_id: None}, synchronize_session=False)
+    # An uninvited person's first question's record (ids and times; its
+    # thread went with the account's nodes).
+    from backend.utils.signup_reflection import forget_for_purge
+    counts["signup_reflection"] += forget_for_purge(U)
 
     handles = {(user.username or "").lower()}
     handles.update(h for (h,) in db.session.query(

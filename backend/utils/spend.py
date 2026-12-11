@@ -237,6 +237,19 @@ def under_trial_ceiling(user):
             and getattr(user, "subscription_trial_start", None) is not None)
 
 
+def signup_limit_usd(config):
+    """The uninvited sign-up's free period's ceiling:
+    SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD when it is above 0; unset, 0, a
+    negative or an unreadable value mean the trial's
+    (SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD), never no ceiling."""
+    trial = float(config.get("SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD") or 0)
+    try:
+        own = float(config.get("SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD") or 0)
+    except (TypeError, ValueError):
+        own = 0
+    return own if own > 0 else trial
+
+
 def trial_limit_usd(user, config):
     if not under_trial_ceiling(user):
         return 0
@@ -244,8 +257,14 @@ def trial_limit_usd(user, config):
         return 0
     if cohort_free_since(user) is not None:
         # A first-letters free period counts as a plan set by hand for
-        # access, and has the trial's ceiling (Peter, 2026-11-30).
-        return float(config.get("SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD") or 0)
+        # access, and has the trial's ceiling (Peter, 2026-11-30). The
+        # uninvited sign-up's has its own setting, the trial's unless it is
+        # set (Peter, 2026-12-11: the 30-dollar ceiling per person stays;
+        # a lower one for uninvited people is not decided).
+        trial = float(config.get("SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD") or 0)
+        if getattr(user, "free_period_source", None) == "signup":
+            return signup_limit_usd(config)
+        return trial
     if getattr(user, "plan_set_by_hand", True):
         return 0
     if alpha_unpaid_since(user) is not None:

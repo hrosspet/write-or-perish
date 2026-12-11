@@ -1,10 +1,10 @@
 import React, { useEffect, useRef } from 'react';
 import { useTheme } from '../contexts/ThemeContext';
 import {
-  DIALOG_INTRO, NOT_NOW_LABEL, NOT_NOW_NOTE, NOT_NOW_NOTE_LETTER,
+  NOT_NOW_LABEL, NOT_NOW_NOTE, NOT_NOW_NOTE_ACCOUNT, NOT_NOW_NOTE_LETTER,
   NO_PRICE_TEXT, PRICE_AFTER, PRICE_BEFORE, PRICING_LINK_LABEL,
-  PRICING_LINK_NEW_TAB, dialogIntroStrong, dialogTitle, endDayText,
-  priceWords, startLabel,
+  PRICING_LINK_NEW_TAB, dialogIntro, dialogIntroStrong, dialogTitle,
+  endDayText, isUninvited, priceWords, startLabel,
 } from '../utils/freePeriod';
 import { PRICING_PATH } from '../utils/pricing';
 
@@ -182,7 +182,7 @@ export default function FreePeriodDialog({
       >
         <h2 id="free-period-title" style={titleStyle}>{dialogTitle(days)}</h2>
         <p id="free-period-intro" style={textStyle}>
-          {DIALOG_INTRO}
+          {dialogIntro(freePeriod)}
           <strong style={strongStyle}>{dialogIntroStrong(days)}</strong>
         </p>
         <div style={marksStyle(days)} aria-hidden="true">
@@ -230,7 +230,8 @@ export default function FreePeriodDialog({
         </div>
         {error && <p role="alert" style={errorStyle}>{error}</p>}
         <div style={smallStyle}>
-          {reflectionOpened ? NOT_NOW_NOTE : NOT_NOW_NOTE_LETTER}
+          {isUninvited(freePeriod) ? NOT_NOW_NOTE_ACCOUNT
+            : (reflectionOpened ? NOT_NOW_NOTE : NOT_NOW_NOTE_LETTER)}
         </div>
       </div>
     </div>
