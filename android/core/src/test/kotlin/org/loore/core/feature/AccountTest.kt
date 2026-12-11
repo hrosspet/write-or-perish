@@ -85,12 +85,26 @@ class AccountSettingsTest : StubbedAppTest() {
         assertEquals(false, model.isOn(AccountModel.Switch.PUBLIC_SHARING))
     }
 
-    /** Peter, 2026-12-11: "It's no longer experimental, I've been using it for months". */
+    /**
+     * The web's helper (`AccountPage.js`), word for word; its last "References
+     * page" links to the sources. Peter, 2026-12-11, on "Experimental": "It's
+     * no longer experimental, I've been using it for months".
+     */
     @Test
-    fun externalReferencesNoLongerSaysExperimental() {
-        val helper = AccountModel.Switch.EXTERNAL_REFERENCES.helper!!
-        assertTrue(helper.endsWith("Import bookmarks or set up the Chrome clipper on the Import page."))
-        assertTrue("Experimental" !in helper)
+    fun externalReferencesHelperIsTheWebs() {
+        val setting = AccountModel.Switch.EXTERNAL_REFERENCES
+        assertEquals(
+            "Let Loore also search your saved external references (imported tweets, bookmarks and clipped web pages) " +
+                "during conversations, and quote what it finds. Your own archive is always searchable; this switch " +
+                "only adds references. When it is off, the Chrome clipper does not save pages, and Loore does not " +
+                "index your saved references or read them for its nightly digest; they stay on your References page. " +
+                "Add bookmarks or set up the Chrome clipper on the References page.",
+            setting.helper,
+        )
+        assertEquals("References page", setting.helperLink)
+        assertTrue(setting.helper!!.endsWith("${setting.helperLink}."))
+        assertTrue("Experimental" !in setting.helper!!)
+        assertTrue("Import page" !in setting.helper!!)
     }
 
     @Test

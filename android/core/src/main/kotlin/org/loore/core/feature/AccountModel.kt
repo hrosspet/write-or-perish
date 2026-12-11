@@ -274,11 +274,19 @@ class AccountModel(private val app: AppState) {
 
     // On/off settings: the same field and request as the web's selects.
 
-    enum class Switch(val field: String, val title: String, val helper: String?) {
+    /**
+     * [helperLink]: the words at the end of [helper] that open a page, as the
+     * web's helper links them (External references: "References page", to
+     * `/references#sources`).
+     */
+    enum class Switch(val field: String, val title: String, val helper: String?, val helperLink: String? = null) {
         EXTERNAL_REFERENCES("external_content_enabled", "External references",
             "Let Loore also search your saved external references (imported tweets, bookmarks and clipped web pages) " +
                 "during conversations, and quote what it finds. Your own archive is always searchable; this switch " +
-                "only adds references. Import bookmarks or set up the Chrome clipper on the Import page."),
+                "only adds references. When it is off, the Chrome clipper does not save pages, and Loore does not " +
+                "index your saved references or read them for its nightly digest; they stay on your References " +
+                "page. Add bookmarks or set up the Chrome clipper on the References page.",
+            helperLink = "References page"),
         PUBLIC_SHARING("public_sharing_enabled", "Public sharing",
             "The public side of Loore: publish shares to your public page and the Commons, and respond in " +
                 "public threads. Experimental. Off takes your public pieces and replies off the open web and the " +

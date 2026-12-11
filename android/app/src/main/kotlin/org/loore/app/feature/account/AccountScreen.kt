@@ -31,8 +31,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -194,7 +199,10 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                 ) { scope.launch { model.saveField("default_privacy_level", JsonPrimitive(it)) } }
             }
             listOf(AccountModel.Switch.EXTERNAL_REFERENCES, AccountModel.Switch.PUBLIC_SHARING).filter(model::shows).forEach { setting ->
-                SettingSwitch(model, state, setting) { on -> scope.launch { model.saveSwitch(setting, on) } }
+                // External references' "References page" opens References with its sources (web `/references#sources`).
+                SettingSwitch(model, state, setting, onHelperLink = { app.open(AppRoute.References("sources")) }) { on ->
+                    scope.launch { model.saveSwitch(setting, on) }
+                }
             }
             AccountRow("Default AI usage", helper = "Controls how AI can use your new entries by default.") {
                 Choices(
@@ -331,11 +339,18 @@ fun DisconnectXDialog(busy: Boolean, onChoose: (endBookmarkSync: Boolean) -> Uni
 /** An on/off setting: the switch shows the saved value; a refusal says why under it. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SettingSwitch(model: AccountModel, state: AccountModel.State, setting: AccountModel.Switch, onChange: (Boolean) -> Unit) {
+private fun SettingSwitch(
+    model: AccountModel,
+    state: AccountModel.State,
+    setting: AccountModel.Switch,
+    onHelperLink: (() -> Unit)? = null,
+    onChange: (Boolean) -> Unit,
+) {
     val c = Loore.colors
     val on = model.isOn(setting)
     val saving = setting.field in state.savingFields
-    AccountRow(setting.title, helper = setting.helper) {
+    val link = setting.helperLink?.let { words -> onHelperLink?.let { words to it } }
+    AccountRow(setting.title, helper = setting.helper, helperLink = link, helperTag = "account.${setting.name.lowercase()}.helper") {
         Column {
             Row(
                 Modifier.fillMaxWidth().combinedClickable(enabled = !saving, role = Role.Switch, onClick = { onChange(!on) })
@@ -351,7 +366,14 @@ private fun SettingSwitch(model: AccountModel, state: AccountModel.State, settin
 }
 
 @Composable
-private fun AccountRow(label: String, helper: String? = null, message: AccountModel.Message? = null, content: @Composable () -> Unit) {
+private fun AccountRow(
+    label: String,
+    helper: String? = null,
+    message: AccountModel.Message? = null,
+    helperLink: Pair<String, () -> Unit>? = null,
+    helperTag: String? = null,
+    content: @Composable () -> Unit,
+) {
     val c = Loore.colors
     Column(Modifier.fillMaxWidth().padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(label, style = LooreType.sans(13.6f), color = c.textSecondary)
@@ -364,8 +386,31 @@ private fun AccountRow(label: String, helper: String? = null, message: AccountMo
             }
             Text(it.text, style = helperStyle(), color = color, modifier = Modifier.testTag("account.message"))
         }
-        helper?.let { Text(it, style = helperStyle(), color = c.textMuted) }
+        helper?.let { HelperText(it, helperLink, helperTag) }
     }
+}
+
+/** A row's helper; [link]'s words, the last time they appear, open their page (the web's `<Link>` in the helper). */
+@Composable
+private fun HelperText(text: String, link: Pair<String, () -> Unit>?, tag: String?) {
+    val c = Loore.colors
+    val tagged = if (tag != null) Modifier.testTag(tag) else Modifier
+    val at = link?.let { text.lastIndexOf(it.first) } ?: -1
+    if (link == null || at < 0) {
+        Text(text, style = helperStyle(), color = c.textMuted, modifier = tagged)
+        return
+    }
+    val (words, onLink) = link
+    Text(
+        buildAnnotatedString {
+            append(text.substring(0, at))
+            withLink(LinkAnnotation.Clickable("helper-link", TextLinkStyles(SpanStyle(color = c.accent))) { onLink() }) {
+                append(words)
+            }
+            append(text.substring(at + words.length))
+        },
+        style = helperStyle(), color = c.textMuted, modifier = tagged,
+    )
 }
 
 @Composable
