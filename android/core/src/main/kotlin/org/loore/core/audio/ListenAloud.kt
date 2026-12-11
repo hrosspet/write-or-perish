@@ -225,13 +225,15 @@ class ListenAloud(
                         }
                     }
                     is TTSStreamEvent.AllComplete -> {
+                        // One fetch serves the playing chunks and the cached single file.
+                        val streamed = chapters(target, singleFile = false)
                         if (queue.source == target.source) {
                             if (target is ListenTarget.Node) appendAnnouncement(target.id)
                             queue.generatingTTS = false
-                            queue.setChapters(chapters(target, singleFile = false))
+                            queue.setChapters(streamed)
                         }
                         e.complete.ttsUrl?.let { url ->
-                            cache[key] = CacheEntry(listOf(url), listOf(null), chapters(target, singleFile = true), tts = true)
+                            cache[key] = CacheEntry(listOf(url), listOf(null), streamed.map { it.copy(chunkIndex = null) }, tts = true)
                         }
                         onTtsGenerated?.invoke()
                         throw StreamDone

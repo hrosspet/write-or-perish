@@ -73,7 +73,7 @@ fun RootScreen(container: AppContainer) {
 
     val screen = Gates.rootScreen(phase, user)
     // Screens keep their models (typed text, open questions) for the session: see `rememberKept`.
-    androidx.compose.runtime.CompositionLocalProvider(org.loore.app.state.LocalSessionModels provides models) {
+    androidx.compose.runtime.CompositionLocalProvider(org.loore.app.state.LocalSessionModels provides models, org.loore.app.feature.listen.LocalAudioCenter provides container.audio) {
     Box(Modifier.fillMaxSize().background(c.bgDeep)) {
         when (screen) {
             Screen.LAUNCH -> LaunchScreen()

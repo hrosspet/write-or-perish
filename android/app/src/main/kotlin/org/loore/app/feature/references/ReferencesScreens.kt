@@ -122,7 +122,18 @@ fun ReferenceScreen(app: AppState, id: Int, fromNode: Int?) {
             ) {
                 Text(item.sourceLabel.uppercase(), style = LooreType.eyebrow, color = c.accent)
                 val byline = listOfNotNull(item.authorName, item.authorHandle?.let { if (item.isTweet) "@$it" else it }).joinToString(" ")
-                if (byline.isNotEmpty()) Text(byline, style = LooreType.sans(13.6f), color = c.textMuted)
+                androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    if (byline.isNotEmpty()) {
+                        Text(byline, style = LooreType.sans(13.6f), color = c.textMuted, modifier = Modifier.weight(1f))
+                    } else {
+                        androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                    }
+                    // Listen (§3.20): the title as a heading, then the text, as the iPhone reads it.
+                    val spoken = item.title?.takeIf { it.isNotEmpty() }?.let { "# $it\n${item.content ?: ""}" } ?: (item.content ?: "")
+                    org.loore.app.feature.listen.SpeakerButton(
+                        org.loore.core.audio.ListenTarget.Item(item.id), spoken, voiceMode = app.user.collectAsState().value?.voiceModeEnabled == true,
+                    )
+                }
                 item.title?.takeIf { it.isNotEmpty() }?.let { Text(it, style = LooreType.serif(24f, FontWeight.Normal), color = c.textPrimary) }
                 Text(item.content ?: item.preview, style = LooreType.serif(18f), color = c.textPrimary)
                 item.url?.let { url ->

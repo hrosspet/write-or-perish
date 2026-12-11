@@ -104,6 +104,11 @@ fun ProfileScreen(
         val profile = s.profile
         DocTitleRow("Profile") {
             if (profile != null) {
+                // Listen (§3.20): with Voice mode, as on the iPhone; the profile's AI usage turns it off.
+                org.loore.app.feature.listen.SpeakerButton(
+                    org.loore.core.audio.ListenTarget.Profile(profile.id), profile.content,
+                    voiceMode = app.user.collectAsState().value?.voiceModeEnabled == true, aiUsage = profile.aiUsage,
+                )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     VersionChip("v${s.versionNumber ?: ""} · ${LooreDateFormat.date(profile.createdAt)}", tag = "profile.version") {
                         if (s.editing) save() else model.startEditing()
