@@ -194,8 +194,12 @@ the emulator"). The list for the first device run (the iPhone's list in
   entry).
 - Craft mode: the privacy and AI usage selectors on a new entry and a reply,
   their choices sent as shown (check the entry's settings on the web
-  afterwards); Write New Entry from More with Agentic Reply and
+  afterwards); Write New Entry from the Log's plus with Agentic Reply and
   Auto-generate; LLM Response with a model picked in the picker.
+- Without craft mode: the Log's plus opens Write New Entry with no privacy,
+  AI usage, Agentic Reply or Auto-generate controls; the entry's settings
+  on the web afterwards are the ones the craft-mode form would have shown.
+  The plus with TalkBack ("Write new entry") and at the largest font.
 - Thread actions: Reply, Edit, Delete (with replies, and under a system
   prompt), Pin on a public entry, ticking a checklist item, the thread-length
   notice (`state` helpers permitting).

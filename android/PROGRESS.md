@@ -12,7 +12,8 @@ code and the iPhone app disagree on what the app does, the iPhone app wins
   the wrapper check, the JVM tests (`:core:test`), the Robolectric tests
   (`:app:testDebugUnitTest`), the debug build and lint.
 - **Two emulator runs, no phone yet** (below): the screens on 2026-12-10,
-  recording, Voice and reply audio on 2026-12-11. The look follows the
+  recording, Voice and reply audio on 2026-12-11; and a short look at the
+  Log's plus on 2026-12-11 ("The Log's plus"). The look follows the
   iPhone's code (tokens, sizes, paddings); the screens were looked at on the
   emulator, not compared with the iPhone's side by side. The device list is
   in `README.md` ("Only a real phone can test").
@@ -253,7 +254,8 @@ wrapper jar; backups leave the web views' store out.
   public yet (409 `quotes_not_public`). Bodies of `POST /api/nodes/`,
   `PUT /api/nodes/<id>`, `POST /api/textmode/start` and the automatic reply
   request as the iPhone sends them (tested field by field).
-- **Text mode (typed)** and **Write New Entry** (More, craft mode).
+- **Text mode (typed)** and **Write New Entry** (the Log's plus since
+  2026-12-11, below; More, craft mode, before).
 - **Thread actions:** kebabs (Reply for everyone; Edit and Delete for the
   owner, an AI reply's owner being who asked for it), the Reply and Edit
   Text sheets, "Edit prompt for this thread only?", Delete with replies or
@@ -871,6 +873,82 @@ not in an inline reply, the Reply sheet or Write New Entry.
     recording does (review 4, finding 4).
   - A fatal upload also clears `activeDictation`.
 
+## The Log's plus (2026-12-11)
+
+Peter, 2026-12-11, about the web's References page, then extended: "I can
+see the input link for adding new references. I don't like the visual.
+There should be a plus instead, which would pop up a modal with the input
+field and save button that is now at the top of the page. When Log is
+opened instead of references, there should be the same looking plus icon,
+which would do what the Write new entry in the kebab menu does now. It
+should also not be in the kebab menu anymore". Who sees the Log's plus:
+"everyone, but what opens should depend on whether craft mode is on, or
+not. If yes, it's the same as now. If not, a simplified view without the
+privacy, ai usage, agentic reply, and auto-generate should be shown. The
+choices should be prefilled as they are prefilled now". Platforms: "all
+three - web, iphone, android".
+
+**Built (the Log):**
+- A plus in the Log's header, right of Search, for everyone
+  (`HeaderPlus`: the shape of Material's `Add`, drawn as a Loore glyph
+  since the app has no icon library; muted like Search; 22 dp on a 40 dp
+  button with Material's 48 dp touch target; content description "Write
+  new entry", test tag `log.write`). The app has no top app bar: the page
+  header's trailing slot, where Search already is, is its place for a
+  page's actions.
+- Craft mode on: the Write New Entry sheet that More opened before
+  (privacy, AI usage, Agentic Reply, Auto-generate).
+- Craft mode off: the same sheet and form without those four controls
+  (`WriteNewEntry.config(craftMode = false)` sets `hidePowerFeatures`, the
+  switch Text mode and the reply forms already use). What is sent is the
+  form's own prefill, filled by the same `NodeFormModel` code as for the
+  craft-mode form: the remembered privacy and AI usage of new entries, else
+  the account's defaults; the stored Agentic Reply and Auto-generate
+  choices, else on. The send reads that state, not whether the controls
+  are on screen, so a public or circles entry still gets no automatic
+  reply, and AI usage None still sends a plain entry. The simplified form
+  changes no stored choice.
+- The two variants are kept under separate form keys (`write-new-entry`,
+  `write-new-entry/simple`), so a form made for one setting is never
+  reused for the other.
+- "Write new entry" is no longer in More (craft mode's rows there are
+  Export data and Prompts). Welcome's "Write New Entry" button is
+  unchanged: it opens the full form, as before.
+- Tests: `WriteNewEntryTest` (core, 5: the four controls left out, the
+  same prefill, eight stored combinations sent from both forms and
+  compared request by request, the stored choices untouched) and
+  `LogPlusTest` (app, 4: the plus and its label, the sheet with and
+  without craft mode, More without the row, More's switch below).
+
+**Not built (References):** the Android app has the References list and
+a reference's page, but not "Save a link" (#856, built for the web and
+the iPhone) nor "A PDF by someone else" on References (#870); the server
+route for saving a link is not on this branch's base either. So there is
+no plus on References yet: it waits for those two to be ported. When they
+are, the link field and Save (and the PDF below them) go into a dialog
+behind a `HeaderPlus` in the References header, in the same place as the
+Log's, with "Save a reference" as its label.
+
+**On the emulator (2026-12-11):** the debug build on the Android 17
+emulator, signed in as the test user with `loore.sessionCookie`, against a
+read-only stand-in for the local backend on `10.0.2.2:5021` (GET passed to
+the local backend; every other method and the event streams refused), so
+the app wrote nothing to the local stack and no model was called (the
+first look, with craft mode on, went through the earlier stub instead;
+nothing was typed or sent then either). Looked at
+in light and dark: the plus right of Search; with craft mode on, the sheet
+with the selectors and the toggles (the test user's stored Agentic Reply
+and Auto-generate, both off); with craft mode off (turned off in More; the
+account's write was refused, so only the app's copy changed), the sheet
+with the editor, Send and the microphone only; More without Write new
+entry. Nothing was sent from either sheet; what Send sends is covered by
+the tests above.
+
+**Fixed on the way (with a test):** More's Craft mode switch stayed on,
+with Export data and Prompts under it, after it was turned off, until More
+was shown again: the screen read the user only inside one of its groups.
+It now reads it at the top, so every group follows at once.
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |
@@ -931,7 +1009,7 @@ model kept for the sign-in session (`SessionModels.keep`, `rememberKept`,
 | Delete my account | the typed username, "link sent", the dialog and paste sheets, the pasted link |
 | Confirm email, Confirm deletion | the model (a rotation does not post the token again) |
 | Updates sheet | a poll's typed or drafted answer (a draft being written is watched again) |
-| Log | the search's query and results, the rename and delete dialogs and the typed name |
+| Log | the search's query and results, the rename and delete dialogs and the typed name, the plus's Write New Entry sheet |
 | Welcome, waiting page | the prefill card's answer, the Write New Entry sheet |
 | More | the Logout and craft-mode questions |
 | Proposal card | the row "+" text |
@@ -992,7 +1070,9 @@ model kept for the sign-in session (`SessionModels.keep`, `rememberKept`,
   (`submitReadReply`, with its recorded case); a news gleaning's article
   cards ("What Loore read", "Discussion ↗"); Selection's "•\t" copy format
   and the link's long-press menu (Open Link / Copy Link); the waiting page's
-  "Get notified" email form.
+  "Get notified" email form; Save a link and a PDF by someone else on
+  References (#856, #870), and with them the References plus (above, "The
+  Log's plus").
 - **Open questions from the dictation port:**
   - The root screen does not pass a recording in progress (Voice's or
     `dictationInProgress`) to `Gates.rootScreen`, so a gate (the waiting
