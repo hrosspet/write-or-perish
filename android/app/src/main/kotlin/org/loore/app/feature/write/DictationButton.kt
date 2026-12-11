@@ -91,7 +91,10 @@ fun DictationButtons(model: NodeFormModel, dictation: DictationController, onlin
     val state = d.state
     val interrupted = d.isInterrupted && state == DictationController.State.RECORDING
     val idleOffline = !online && state == DictationController.State.IDLE
-    val disabled = form.loading || form.aiUsage == org.loore.core.model.AIUsage.OFF
+    // Greyed out before a recording only: once the microphone is on, Stop and Resume always work
+    // (on the iPhone, AI usage set to None mid-recording greyed out Stop too).
+    val disabled = state != DictationController.State.RECORDING &&
+        (form.loading || form.aiUsage == org.loore.core.model.AIUsage.OFF)
     val blocked = disabled || idleOffline || state == DictationController.State.INITIALIZING ||
         state == DictationController.State.FINALIZING
     val words = (state == DictationController.State.RECORDING && !interrupted) || state == DictationController.State.ERROR

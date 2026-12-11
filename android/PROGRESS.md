@@ -635,7 +635,9 @@ on an emulator or a phone.
     for the thread page's automatic reply), and Text mode posts
     `nodeCreated` for a dictated entry as for a typed one.
   - The form itself refuses a Record press with AI usage None or offline
-    (the iPhone relies on the disabled button).
+    (the iPhone relies on the disabled button). Once recording, Stop and
+    Resume stay available whatever the AI usage (on the iPhone, None picked
+    mid-recording greys out Stop as well).
   - A permission question left open when the form leaves the screen (a
     rotation) counts as refused: Retry asks again.
   - "Save audio": the copy stays until the next launch, sign-out or the next
