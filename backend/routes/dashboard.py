@@ -643,6 +643,9 @@ def update_user():
     if "external_content_enabled" in data:
         current_user.external_content_enabled = bool(
             data["external_content_enabled"])
+        # The person's own choice, on record: `flask
+        # external-references-on` never overrides it.
+        current_user.external_content_set_at = datetime.utcnow()
 
     # The user's own Glean switch (#435): an explicit choice, which wins
     # over the default from their X / Community Archive data.

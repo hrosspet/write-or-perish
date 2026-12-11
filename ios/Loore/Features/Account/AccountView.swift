@@ -449,7 +449,7 @@ private struct AccountForm: View {
     private var externalHelper: some View {
         (Text(AccountModel.externalReferencesHelperLead)
          + Text("[References page](loore-app://references)").foregroundColor(LooreColor.accent)
-         + Text(". Experimental."))
+         + Text(AccountModel.externalReferencesHelperEnd))
             .helperStyle()
             .environment(\.openURL, OpenURLAction { _ in
                 app.open(.references(anchor: "sources"))

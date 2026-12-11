@@ -175,9 +175,14 @@ _COLUMN_SIGNALS = (
         bool(u.profile_both_providers)
         or u.profile_both_providers_answered_at is not None)),
     ("chose a Glean setting", lambda u: u.glean_enabled is not None),
+    # Not External references: new accounts start with it on while
+    # EXTERNAL_REFERENCES_DEFAULT_ON is on, and `flask
+    # external-references-on` turns it on for accounts nobody has used
+    # (Peter, 2026-12-11: "a bad choice, tying these two unrelated things
+    # together"). A person who turns it on or off is signed in, which is
+    # on record.
     ("turned a setting on", lambda u: bool(
-        u.craft_mode or u.public_sharing_enabled
-        or u.external_content_enabled)),
+        u.craft_mode or u.public_sharing_enabled)),
     ("changed a default", lambda u: (
         (u.default_ai_usage or "chat") != "chat"
         or (u.default_privacy_level or "private") != "private")),

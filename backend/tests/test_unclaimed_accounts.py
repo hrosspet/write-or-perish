@@ -180,6 +180,9 @@ SIGNALS = {
     "signed in with X": lambda u: setattr(u, "twitter_handle", "alicebirds"),
     "answered the tweet seed": lambda u: setattr(u, "prefill_consent", "yes"),
     "chose a Glean setting": lambda u: setattr(u, "glean_enabled", False),
+    "turned craft mode on": lambda u: setattr(u, "craft_mode", True),
+    "turned public sharing on": lambda u: setattr(
+        u, "public_sharing_enabled", True),
     "changed a default": lambda u: setattr(u, "default_ai_usage", "none"),
     "asked to change the email": lambda u: setattr(u, "pending_email", "a@b.c"),
     "an entry written in Loore": lambda u: _own_entry(u),
@@ -250,6 +253,11 @@ CONTROLS = {
     # A loader copies the time zone from a bundle; the browser's report
     # cannot be told apart from it.
     "a time zone": lambda u: setattr(u, "timezone", "Europe/Prague"),
+    # On for new accounts while EXTERNAL_REFERENCES_DEFAULT_ON is on, and
+    # switched on by `flask external-references-on` (Peter, 2026-12-11:
+    # "a bad choice, tying these two unrelated things together").
+    "External references on": lambda u: setattr(
+        u, "external_content_enabled", True),
     "a pre-fill from before the provenance column": lambda u: _own_entry(
         u, origin="twitter", source_key="twitter:legacy-1"),
 }

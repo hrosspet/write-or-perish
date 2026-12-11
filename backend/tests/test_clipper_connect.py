@@ -155,11 +155,15 @@ def test_switch_off_is_refused_unless_the_press_turns_it_on(app, client):
         assert res.get_json()["code"] == "external_references_off"
     db.session.refresh(user)
     assert user.external_content_enabled is False
+    assert user.external_content_set_at is None
     assert ClipperConnectCode.query.count() == 0
 
     code = _code(client, turn_on_external_references=True)
     db.session.refresh(user)
     assert user.external_content_enabled is True
+    # The person's own choice, on record (`flask external-references-on`
+    # never overrides one).
+    assert user.external_content_set_at is not None
     assert _exchange(app, code).status_code == 201
 
 
@@ -171,7 +175,8 @@ def test_ai_setting_none_connects_and_nothing_else_changes(app, client):
     db.session.refresh(user)
     after = {c.name: getattr(user, c.name) for c in User.__table__.columns}
     changed = {k for k in before if before[k] != after[k]}
-    assert changed <= {"external_content_enabled", "last_seen_at"}
+    assert changed <= {"external_content_enabled", "external_content_set_at",
+                       "last_seen_at"}
     assert user.external_content_enabled is True
     assert user.default_ai_usage == "none"
 

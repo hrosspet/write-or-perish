@@ -424,8 +424,9 @@ export default function ExternalImport({ onItemsChanged, onAlreadySaved }) {
         />
       </div>
 
-      {/* Rides the external-content opt-in (Account, shipped off): the
-          clipper only makes sense once Loore searches references. */}
+      {/* Rides the Account's "External references" switch (on for new
+          accounts while EXTERNAL_REFERENCES_DEFAULT_ON is on): the clipper
+          only makes sense once Loore searches references. */}
       {user && user.external_content_enabled && (
       <div id="clipper" style={{ ...cardStyle, scrollMarginTop: '72px' }}>
         <h3 style={titleStyle}>Chrome clipper</h3>
