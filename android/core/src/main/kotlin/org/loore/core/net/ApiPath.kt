@@ -118,6 +118,8 @@ object ApiPath {
     fun externalItemRead(id: Int) = "/api/external/items/$id/read"
     fun externalItemFeedback(id: Int) = "/api/external/items/$id/feedback"
     fun externalItemSave(id: Int) = "/api/external/items/$id/save"
+    /** Save a link (needs the server from train/2026-12-11-clipper-free-period, #856). */
+    const val SAVE_LINK = "/api/external/save-link"
 
     // Proposals
     const val TODO_APPLY_DRAFT = "/api/todo/apply-draft"

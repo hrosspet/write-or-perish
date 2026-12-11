@@ -79,9 +79,9 @@ import java.io.InputStream
 fun importWorkRoot(context: Context): File = File(context.cacheDir, ImportFiles.DIR)
 
 /** What the Storage Access Framework gave: how to read it, and its name. */
-private class PickedFile(val open: () -> InputStream, val name: String?)
+internal class PickedFile(val open: () -> InputStream, val name: String?)
 
-private fun pickedFile(context: Context, uri: Uri): PickedFile {
+internal fun pickedFile(context: Context, uri: Uri): PickedFile {
     val resolver = context.applicationContext.contentResolver
     val name = runCatching {
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->

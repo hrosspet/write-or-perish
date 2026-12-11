@@ -113,7 +113,12 @@ class ReferencesModel(private val app: AppState, private val scope: CoroutineSco
                 it.list("items", ExternalItem::from) to it.bool("has_more", false)
             }
             _state.update { s ->
-                s.copy(items = if (first) items else s.items + items, hasMore = hasMore, page = page, error = null, loading = false, loadingMore = false)
+                // A card saved on top since (putOnTop) shifts the pages by one: what the list shows is left out.
+                val shown = s.items.mapTo(HashSet()) { it.id }
+                s.copy(
+                    items = if (first) items else s.items + items.filterNot { it.id in shown },
+                    hasMore = hasMore, page = page, error = null, loading = false, loadingMore = false,
+                )
             }
         } catch (e: ApiError) {
             _state.update { it.copy(error = "Error loading references.", loading = false, loadingMore = false) }
@@ -123,6 +128,14 @@ class ReferencesModel(private val app: AppState, private val scope: CoroutineSco
     fun refresh() {
         scope.launch { fetch(1) }
     }
+
+    /** A reference just saved: on top of the list, once. */
+    fun putOnTop(item: ExternalItem) =
+        _state.update { s -> s.copy(items = listOf(item) + s.items.filterNot { it.id == item.id }, loading = false) }
+
+    /** A listed reference's newer copy (a save that filled in its text). */
+    fun replace(item: ExternalItem) =
+        _state.update { s -> s.copy(items = s.items.map { if (it.id == item.id) item else it }) }
 
     fun loadMore() {
         val s = _state.value
@@ -141,7 +154,6 @@ class ReferencesModel(private val app: AppState, private val scope: CoroutineSco
     }
 
     companion object {
-        const val EMPTY = "Pages and tweets you save from elsewhere will appear here."
         const val DELETE_TITLE = "Delete reference?"
         const val DELETE_BODY = "It leaves your saved references and search. The original stays where it is."
     }

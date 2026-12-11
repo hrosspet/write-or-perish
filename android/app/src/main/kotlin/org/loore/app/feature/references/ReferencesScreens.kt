@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -26,6 +27,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -35,6 +37,7 @@ import org.loore.app.designsystem.ButtonKind
 import org.loore.app.designsystem.ChoiceButton
 import org.loore.app.designsystem.DialogBodyText
 import org.loore.app.designsystem.ErrorLine
+import org.loore.app.designsystem.HeaderPlus
 import org.loore.app.designsystem.LoadingLine
 import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreButton
@@ -45,22 +48,57 @@ import org.loore.app.designsystem.PageHeader
 import org.loore.app.feature.log.BubbleAction
 import org.loore.app.feature.log.BubbleCard
 import org.loore.app.feature.log.BubbleData
+import org.loore.app.state.rememberKept
 import org.loore.core.feature.ExternalItem
 import org.loore.core.feature.ReferenceModel
 import org.loore.core.feature.ReferencesModel
+import org.loore.core.feature.SaveFollowUp
+import org.loore.core.feature.SaveLinkCopy
+import org.loore.core.feature.SaveReferenceModel
 import org.loore.core.nav.AppRoute
 import org.loore.core.state.AppState
 import org.loore.core.text.LooreDateFormat
 
-/** References (port of `ReferencesView.swift`): saved references as cards, paged; a card opens its page. */
+/**
+ * References (port of `ReferencesView.swift`): saved references as cards,
+ * paged; a card opens its page. The header's plus opens "Save a reference"
+ * (Peter, 2026-12-11), as on the web and the iPhone; a save puts its card on
+ * top, or scrolls to or opens one saved before. The list and the sheet are
+ * kept for the sign-in session, so a rotation keeps a typed link and a save
+ * answers into the same list.
+ */
 @Composable
 fun ReferencesScreen(app: AppState) {
     val c = Loore.colors
     val scope = rememberCoroutineScope()
-    val model = remember(app) { ReferencesModel(app, scope) }
+    val context = LocalContext.current
+    val model = rememberKept("references/list") { s -> ReferencesModel(app, s) }
+    val workRoot = remember(context) { org.loore.app.feature.importdata.importWorkRoot(context) }
+    val save = rememberKept("references/save") { s -> SaveReferenceModel(app, s, model, workRoot) }
     val state by model.state.collectAsState()
+    val saving by save.state.collectAsState()
+    val list = rememberLazyListState()
     var deleteTarget by remember { mutableStateOf<ExternalItem?>(null) }
     LaunchedEffect(model) { model.fetch(1) }
+    // After a save: the new card on top, a card saved before scrolled to, or its page opened.
+    LaunchedEffect(saving.followUp) {
+        when (val f = saving.followUp) {
+            is SaveFollowUp.Reveal -> list.animateScrollToItem(0)
+            is SaveFollowUp.ScrollTo -> {
+                val index = model.state.value.items.indexOfFirst { it.id == f.id }
+                if (index >= 0) list.animateScrollToItem(index + 1)
+            }
+            is SaveFollowUp.Open -> app.open(AppRoute.Reference(f.id))
+            null -> return@LaunchedEffect
+        }
+        save.followUpTaken()
+    }
+    if (saving.sheet != null) {
+        SaveReferenceSheet(save, onImportPage = {
+            save.close()
+            app.open(AppRoute.ImportData())
+        })
+    }
     deleteTarget?.let { target ->
         LooreDialog(ReferencesModel.DELETE_TITLE, { deleteTarget = null }) {
             DialogBodyText(ReferencesModel.DELETE_BODY)
@@ -73,15 +111,27 @@ fun ReferencesScreen(app: AppState) {
     }
     LazyColumn(
         Modifier.fillMaxSize().background(c.bgDeep).testTag("references"),
+        state = list,
         contentPadding = PaddingValues(start = LooreSpacing.gutter, end = LooreSpacing.gutter, top = 24.dp, bottom = 48.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        item { PageHeader("References", Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(bottom = 16.dp)) }
+        item(key = "header") {
+            PageHeader("References", Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(bottom = 16.dp), trailing = {
+                // The same plus as the Log's, in the same place; it works in every state of the list.
+                HeaderPlus(SaveLinkCopy.TITLE, "references.add") { save.open() }
+            })
+        }
         when {
             state.loading -> item { LoadingLine("Loading references...") }
             state.error != null -> item { Text(state.error ?: "", style = LooreType.body, color = c.accent) }
-            state.items.isEmpty() -> item { Text(ReferencesModel.EMPTY, style = LooreType.body, color = c.textMuted) }
+            state.items.isEmpty() -> item {
+                EmptyReferences(
+                    onSave = { save.open() },
+                    onImportPage = { app.open(AppRoute.ImportData()) },
+                    modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
+                )
+            }
             else -> {
                 items(state.items, key = { it.id }) { item ->
                     Box(Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
