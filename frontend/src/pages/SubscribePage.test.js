@@ -150,7 +150,7 @@ describe('a prepared account for an email sign-in', () => {
   };
 
   test('email sign-in without X: the line and the button, above the levels', async () => {
-    renderAt(user({ twitter_login: false }));
+    renderAt(user({ twitter_login: false, prepared_account_question: true }));
     const line = screen.getByText(
       'Did someone prepare a Loore account for you? Sign in with X to open it.');
     const button = screen.getByText('Sign in with X').closest('a');
@@ -162,7 +162,20 @@ describe('a prepared account for an email sign-in', () => {
   });
 
   test('an account with X does not show it', () => {
-    renderAt(user({ twitter_login: true, twitter_handle: 'ana' }));
+    renderAt(user({ twitter_login: true, twitter_handle: 'ana', prepared_account_question: false }));
+    expect(screen.queryByText(/Did someone prepare a Loore account/)).toBeNull();
+  });
+
+  // The Beta walk of 2026-12-12: an invited person whose free days ended
+  // signs in by email and has no X, but the account is their own (their
+  // letter's, with their writing): the server says the question does not
+  // apply.
+  test('an email account that already used Loore does not show it', () => {
+    renderAt(user({
+      twitter_login: false, prepared_account_question: false,
+      free_period: { state: 'ended', days: 14, ends_at: '2026-12-10T21:34:00Z' },
+    }));
+    expect(screen.getByText('Your free days have ended')).toBeInTheDocument();
     expect(screen.queryByText(/Did someone prepare a Loore account/)).toBeNull();
   });
 
