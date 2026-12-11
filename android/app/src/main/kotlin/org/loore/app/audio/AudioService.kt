@@ -31,13 +31,17 @@ data class VoiceNotice(
     val media: Boolean = false,
 )
 
-/** The notification's buttons; each works without unlocking, as on the iPhone. */
-enum class VoiceAction(val label: String, val intentAction: String) {
+/**
+ * The notification's buttons. Pause, Resume and Stop work on a locked
+ * phone; starting a new turn or a gleaning ([needsUnlock]) asks for the
+ * phone to be unlocked first.
+ */
+enum class VoiceAction(val label: String, val intentAction: String, val needsUnlock: Boolean = false) {
     PAUSE("Pause", "org.loore.app.voice.PAUSE"),
     RESUME("Resume", "org.loore.app.voice.RESUME"),
     STOP("Stop", "org.loore.app.voice.STOP"),
-    RECORD("Record a reply", "org.loore.app.voice.RECORD"),
-    GLEAN("Glean", "org.loore.app.voice.GLEAN"),
+    RECORD("Record a reply", "org.loore.app.voice.RECORD", needsUnlock = true),
+    GLEAN("Glean", "org.loore.app.voice.GLEAN", needsUnlock = true),
 }
 
 /**
@@ -76,8 +80,11 @@ class AudioService : Service() {
                 Alerts.post(this, Alerts.RECORD_FAILED, "Loore could not start recording",
                     "Loore was closed in the meantime. Open Voice in Loore to continue the conversation.")
                 stopSelf()
-            } else {
+            } else if (accepts(voiceAction, intent?.getIntExtra(EXTRA_CONVERSATION, -1) ?: -1, current)) {
                 h(voiceAction)
+            } else if (current == null) {
+                // A late or replayed button with no conversation: nothing starts, and the service goes again.
+                stopSelf()
             }
             return START_NOT_STICKY
         }
@@ -149,6 +156,27 @@ class AudioService : Service() {
         private var instance: AudioService? = null
         private var current: VoiceNotice? = null
 
+        private const val EXTRA_CONVERSATION = "org.loore.app.voice.CONVERSATION"
+
+        /**
+         * The conversation the notification's buttons belong to: each stop
+         * ends it, so a button of an earlier one (a late tap, a watch's copy,
+         * a replayed intent) never acts on the next.
+         */
+        @Volatile
+        var conversation: Int = 1
+            private set
+
+        /** The buttons' PendingIntents of the current conversation, cancelled when it ends. */
+        private val issued = mutableListOf<PendingIntent>()
+
+        /**
+         * Whether a button press acts: only for the conversation it belongs to,
+         * and only while the notification offers it (review 4, finding 5).
+         */
+        fun accepts(action: VoiceAction, fromConversation: Int, shown: VoiceNotice?): Boolean =
+            fromConversation == conversation && shown != null && action in shown.actions
+
         /**
          * Receives the notification's buttons: set once the app's audio has a
          * conversation, for the life of the process (a stop keeps it, or the
@@ -206,11 +234,20 @@ class AudioService : Service() {
         /** Leaves the foreground and stops; the notification goes. */
         fun stop(context: Context) {
             current = null
+            endConversation()
             instance?.let {
                 it.releaseWakeLock()
                 ServiceCompat.stopForeground(it, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 it.stopSelf()
             }
+        }
+
+        /** The buttons of the conversation that ended stop working, and the next one gets its own. */
+        @Synchronized
+        private fun endConversation() {
+            issued.forEach { it.cancel() }
+            issued.clear()
+            conversation += 1
         }
 
         fun ensureChannels(context: Context) {
@@ -244,14 +281,27 @@ class AudioService : Service() {
                 builder.setUsesChronometer(true).setWhen(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - it)).setShowWhen(true)
             }
             for (action in notice.actions) {
-                val pending = PendingIntent.getService(
-                    context, action.ordinal + 1, Intent(context, AudioService::class.java).setAction(action.intentAction),
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                val pending = actionIntent(context, action)
+                builder.addAction(
+                    NotificationCompat.Action.Builder(0, action.label, pending)
+                        // A new turn or a gleaning from a locked phone asks for it to be unlocked first.
+                        .setAuthenticationRequired(action.needsUnlock)
+                        .build(),
                 )
-                builder.addAction(0, action.label, pending)
             }
             mediaStyle(builder, notice)
             return builder.build()
+        }
+
+        /** One button's intent, for this conversation only (its own request code and extra). */
+        @Synchronized
+        private fun actionIntent(context: Context, action: VoiceAction): PendingIntent {
+            val intent = Intent(context, AudioService::class.java)
+                .setAction(action.intentAction)
+                .putExtra(EXTRA_CONVERSATION, conversation)
+            val code = (conversation % 100_000) * 8 + action.ordinal + 1
+            return PendingIntent.getService(context, code, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                .also { if (it !in issued) issued += it }
         }
 
         @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
