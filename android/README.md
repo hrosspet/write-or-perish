@@ -254,6 +254,11 @@ the emulator"). The list for the first device run (the iPhone's list in
   entries in the Log; an account without X sees the line to Connect X;
   your own handle on the Community Archive card asks first (both
   choices and Cancel). TalkBack on the card and the dialog.
+- Share a page from Chrome and a post from the X app to Loore: References
+  opens with "Save a reference" and the link filled in; signed out, the
+  sign-in comes first, then the sheet; text without a link gives the
+  sentence. References' "Add from other sources" (closed with references,
+  open without), a link to `/references#x-bookmarks` from Account's notice.
 - A reference card in a reply (owner): ⊕/⊖, Mark as read, Twitter ↗ marks
   it read, the card opens the reference page; on a gleaning's pick the
   verdict pair opening into two and the bookmark.
@@ -273,7 +278,7 @@ the emulator"). The list for the first device run (the iPhone's list in
 - Sign in with X, Logout, Sign in with X again without closing the app: X
   asks for the login again and the second sign-in finishes.
 - Account: Disconnect X, then Connect X, twice in one run (X asks for the
-  login each time and the connect finishes); Import's X bookmarks connect
+  login each time and the connect finishes); References' X bookmarks connect
   twice in one run, once cancelled half-way.
 - Sign out with a recording kept on the phone (airplane mode at Stop): every
   sign-out button asks first; "Stay signed in" keeps it and it uploads when

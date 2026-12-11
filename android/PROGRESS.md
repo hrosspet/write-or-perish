@@ -386,7 +386,9 @@ handling), `ImportScreensTest` (9, Robolectric).
   ChatGPT, with the archive's line), the notes (#638, #689, #677), the rebuild
   question (#625; Keep sends nothing); OK reads the user again, tells the Log
   and starts the profile watcher when a build was handed off.
-- **Import References:** counts and "View references"; Community Archive
+- **Import References** (since #870, 2026-12-11, References' "Add from
+  other sources", below; the counts line and "View references" went with
+  the move): Community Archive
   (the trimmed handle, then the counts every 5 s, 12 times); the X card's
   four states, Sync bookmarks (status every 3 s, up to 20 times), Connect /
   Reconnect X; bookmarks JSON (craft mode, or without direct sync, review 4,
@@ -1123,25 +1125,21 @@ phone apps mirror the web. **Needs the server from
   the deleted-content question are the X archive's. An expired stash: the
   server's "These tweets are no longer waiting to be imported. Please
   fetch them again."
-- **The Community Archive card** (Import References, on the Import page on
-  Android): the new help sentence, and when the typed handle is the
+- **The Community Archive card** (References' "Add from other sources"
+  since the move below; first built on the Import page): the new help sentence, and when the typed handle is the
   person's own (`own_tweets_handle`; one leading "@", case and spaces
   ignored), nothing is posted and "These are your own tweets" asks:
-  "Save as references" (the fetch as before), "Import as entries" (scrolls
-  to the card at the top), Cancel, Back or a tap outside (nothing saved).
+  "Save as references" (the fetch as before), "Import as entries" (opens
+  Import at the own tweets card), Cancel, Back or a tap outside (nothing
+  saved).
   Neither choice looks like the default. Any other handle is fetched at
   once.
-- **Four sentences adapted,** because on Android the Community Archive
-  card is still on the Import page (the web and the iPhone moved it to
-  References in #870; not ported, see Known gaps): the card's "…save them
-  as references on the References page instead." is "…save them as
-  references with the Community Archive card below instead." (the link
-  scrolls to it); the Community Archive help's "…use the Import page." is
-  "…use “Your tweets from the Community Archive” above." (scrolls up); the
-  choices' second lines "Loore saves them on this page." and "Opens the
-  Import page, where you confirm the import." are "Loore saves them as
-  references." and "Goes to the card at the top of this page, where you
-  confirm the import."
+- **The web's words throughout** since the sources moved to References
+  (next section): the card's "References page" opens References at "Add
+  from other sources"; the Community Archive help's "Import page" and
+  "Import as entries" open Import at this card (`/import#own-tweets`).
+  (For a few hours the same day, four of these sentences pointed within
+  the Import page, where Android's Community Archive card then was.)
 - **Tests:** `OwnTweetsImportTest` (core, 18: the user field, the card or
   the line, handle matching, the fetch with no body and the dialog it
   opens, the count while it runs and the importers held back, a failed
@@ -1161,6 +1159,62 @@ phone apps mirror the web. **Needs the server from
   account without X; on the Community Archive card, "@seowriter" asked
   "These are your own tweets" and "Import as entries" scrolled to the top
   card with nothing posted.
+
+## References' sources and links shared from other apps (2026-12-11)
+
+Peter, 2026-12-11: "android gaps: yes" (the two gaps left between the
+Android app and the web).
+
+- **The sources moved to References** (web and iPhone in #870, the second
+  train): References has the web's intro ("A reference is something
+  written by someone else that you save here, such as a web page, a tweet
+  or a PDF. You can read and search it next to your own writing (the
+  search icon above), and it stays out of your profile. For your own
+  writing, use the Import page."), a Search in its header (references
+  only, as the web's "Search your references"), and "Add from other
+  sources" with the Community Archive, X Bookmarks and the Chrome clipper
+  cards in the web's words. The section is open when there are no
+  references yet or when a link asks for a source (`/references#sources`,
+  `#x-bookmarks`, `#clipper`; an old `/import#x-bookmarks` and an X
+  connect landing on `/import?x_connect=…` open References' X card),
+  else closed; then only the person opens or closes it. New references
+  from a source read the list's newest page again. The empty list says
+  the web's "Nothing saved yet. Save a link or a PDF, or add references
+  from the sources below."
+- **Import** takes the person's own writing only: the web's intro ("Bring
+  in what you wrote elsewhere: … For things written by someone else, use
+  References."), the own tweets card and the four importers.
+  `/import#own-tweets` scrolls to the own tweets card.
+- **The plus** on the Log and References is in the accent now, as on the
+  web and the iPhone (Search beside it stays muted).
+- **A link shared from another app** (`ACTION_SEND`, `text/plain`; the
+  web's share target): Loore appears in the share sheet; the first link in
+  the shared text, else in its subject (web `linkFromShare`: trailing
+  punctuation dropped), opens References with "Save a reference" and the
+  field filled. Nothing is saved before Save. Signed out, or behind a
+  gate (Terms, the waiting page), it waits: after the sign-in References
+  opens with the sheet. Text without a link opens nothing and says "There
+  is no web link in what you shared. Loore saves pages and links." (the
+  iPhone share extension's words; the web says nothing). A share while
+  Loore runs comes through `onNewIntent`; a share is not read again when
+  Android re-creates the Activity.
+- **Tests:** `SharedLinkTest` (core, 4: the link in the text or subject,
+  signed in, no link, signed out then the sign-in), the route anchors in
+  `AppRouteTest`, the web's exact own tweets sentences in
+  `OwnTweetsImportTest`, `ImportScreensTest` (Import without the reference
+  cards, with its intro; the sources' cards), `OwnTweetsScreenTest` (the
+  question's web sub-lines on the sources), `ReferencesPlusTest` (the
+  web's empty line).
+- **On the emulator (2026-12-11),** against the read-only stand-in: a
+  share at a cold start (signed in by the debug cookie while the share
+  waited) opened References with the sheet and the link; text without a
+  link gave the sentence; a second share while Loore ran filled the sheet
+  again; "Add from other sources" opened with the three cards; "@seowriter"
+  on the Community Archive card asked, with the web's sub-lines, and
+  "Import as entries" opened Import at the own tweets card with nothing
+  posted; `/import#x-bookmarks` opened References at the X card; light and
+  dark. Not tried: a real share from Chrome or the X app on a phone, and
+  the sign-in screen between a share and the sheet (unit tested).
 
 ## Differences from the iPhone app
 
@@ -1283,13 +1337,10 @@ model kept for the sign-in session (`SessionModels.keep`, `rememberKept`,
   (`submitReadReply`, with its recorded case); a news gleaning's article
   cards ("What Loore read", "Discussion ↗"); Selection's "•\t" copy format
   and the link's long-press menu (Open Link / Copy Link); the waiting page's
-  "Get notified" email form; a link shared into the app from another app
-  (the web's share target: an Android intent filter that opens Save a
-  reference with the link filled in; a follow-up, not built); References'
-  intro paragraph and "Add from other sources" section (the web moved the
-  sources there in #870; on Android they are still on the Import page,
-  which is why four sentences of "Your tweets from the Community Archive"
-  are adapted).
+  "Get notified" email form; Word (.docx) and PDF files in the Markdown
+  importer (the web's button says "Import Markdown, Word (.docx) or PDF";
+  Android's picker offers zips); the web's header that names the Log and
+  References side by side (#855; on Android References is under More).
 - **Open questions from the dictation port:**
   - The root screen does not pass a recording in progress (Voice's or
     `dictationInProgress`) to `Gates.rootScreen`, so a gate (the waiting
