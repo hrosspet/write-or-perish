@@ -153,7 +153,7 @@ function App() {
   const [searchScope, setSearchScope] = useState('archive');
   const nodeFormRef = useRef(null);
   const [showTerms, setShowTerms] = useState(false);
-  const { user, setUser, markHasOwnEntries } = useUser();
+  const { user, setUser, markHasOwnEntries, reloadUser } = useUser();
   const navigate = useNavigate();
   // The page this load arrived on, kept for a new account's steps (#704).
   useRememberArrival();
@@ -251,6 +251,10 @@ function App() {
             onAccepted={() => {
               setUser({ ...user, terms_up_to_date: true });
               setShowTerms(false);
+              // The server offers an uninvited account its free period only
+              // once the terms are accepted: read the user again, so the
+              // dialog comes instead of this page's trial with a card.
+              reloadUser();
             }}
           />
         )}
@@ -312,6 +316,8 @@ function App() {
           onAccepted={() => {
             setUser({ ...user, terms_up_to_date: true });
             setShowTerms(false);
+            // What the server offers once the terms are accepted.
+            reloadUser();
             // If user is not approved, redirect to beta-thank-you page
             if (!user.approved) {
               navigate('/beta-thank-you');

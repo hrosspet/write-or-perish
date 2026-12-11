@@ -604,10 +604,11 @@ class Config:
         os.environ.get("FIRST_REFLECTION_AUDIO_MINUTES") or "60")
     # The same free period for people who sign up uninvited (Peter,
     # 2026-12-11: "The same rule for everyone"; backend/utils/
-    # signup_reflection.py): the first reflection opened by the question
-    # Loore prepares for everyone, the same dialog, SUBSCRIPTION_TRIAL_DAYS
-    # with no card, in place of the subscribe page's trial with a card.
-    # Dark, default off, and only with COHORT_V1 and PAYMENTS_ENABLED on.
+    # signup_reflection.py): the same dialog right after sign-up and the
+    # terms, SUBSCRIPTION_TRIAL_DAYS with no card, then the question Loore
+    # prepares for everyone inside the period, in place of the subscribe
+    # page's trial with a card. Nothing before the start. Dark, default
+    # off, and only with COHORT_V1 and PAYMENTS_ENABLED on.
     UNINVITED_FREE_PERIOD = os.environ.get(
         "UNINVITED_FREE_PERIOD", "false").lower() in ("1", "true", "yes")
     # The moment the switch goes on (ISO date-time, UTC unless it names a
@@ -624,9 +625,10 @@ class Config:
     # people is not decided).
     SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD = float_from_env(
         "SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD", 0.0)
-    # HEURISTICS: the length cap of every first reflection before the
-    # start, invited or not (Peter, 2026-12-11; utils/free_period.
-    # caps_config). The conversation (the person's writing and Loore's
+    # HEURISTICS: the length cap of a first reflection before the start
+    # (Peter, 2026-12-11; utils/free_period.caps_config): an invited
+    # person's, since an uninvited person has none before the start. The
+    # conversation (the person's writing and Loore's
     # replies; the prompt, profile, intentions and letter are not counted)
     # at most this many tokens: a write that would take it over is refused
     # as a turn after the limit is. A reply's visible text at most this

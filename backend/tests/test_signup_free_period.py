@@ -581,6 +581,9 @@ def test_the_new_accounts_email_names_no_account(app_on, monkeypatch):
     assert captured["subject"] == "Loore: 12 new accounts in the last 24 hours"
     assert "12" in captured["text"] and "From 20" in captured["text"]
     assert "@" not in captured["text"].replace("admin@example.com", "")
+    # Nothing is paid before the start: no first reflection to pay for.
+    assert "first reflection" not in captured["text"]
+    assert "Nothing is paid by Loore before they start." in captured["text"]
 
 
 def test_the_purge_takes_the_record(app_on):

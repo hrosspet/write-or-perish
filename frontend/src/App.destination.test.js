@@ -24,6 +24,9 @@ jest.mock('./contexts/UserContext', () => {
     useUser: () => ({
       user: useSyncExternalStore(subscribe, () => mockUser),
       loading: false, setUser, markHasOwnEntries: () => {},
+      // Reading the user again after the terms: the account as the test
+      // set it (the server would answer the same here).
+      reloadUser: () => Promise.resolve(),
     }),
   };
 });

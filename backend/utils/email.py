@@ -451,10 +451,11 @@ def send_new_accounts_email(to_email, accounts, alert_above, hold_from=0,
     advance were let in (or started a trial) in the last 24 hours than
     OUTSIDE_TRIALS_EMAIL_PER_DAY. Counts only: no account is named."""
     lines_extra = [
-        f"Each gets a first reflection paid by Loore, then {int(free_days)} "
-        f"free days without a card"
+        f"Each is offered {int(free_days)} free days without a card, "
+        f"which start only when they press Start"
         + (f", with up to ${limit_usd:,.2f} of model cost from their start."
            if limit_usd else "."),
+        "Nothing is paid by Loore before they start.",
     ]
     if hold_from:
         lines_extra.append(

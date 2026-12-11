@@ -271,9 +271,10 @@ def check_trials_started(config, now=None, send_email=None):
     if signup_enabled(config):
         # The uninvited sign-up's free period (Peter, 2026-12-11: "an
         # email to you above 10 new uninvited accounts a day"): such an
-        # account starts no trial at Stripe, and Loore pays for its first
-        # reflection from its first request, so the email counts the new
-        # accounts let in, the places the waiting list counts.
+        # account starts no trial at Stripe (its free period starts at its
+        # own Start, and nothing costs before it), so the email counts the
+        # new accounts let in, the places the waiting list counts: an upper
+        # bound of the periods that can start.
         return _check_new_accounts(config, now, since, above, send_email)
     count = outside_trials_started_since(since)
     summary = {"status": "ok", "trials": count,

@@ -21,9 +21,17 @@ jest.mock('./contexts/UserContext', () => {
     useUser: () => ({
       user: useSyncExternalStore(subscribe, () => mockUser),
       loading: false, setUser, markHasOwnEntries: () => {},
+      // The who-am-I read again: the user the server answers now.
+      reloadUser: () => {
+        mockCalls.push(['GET', '/dashboard']);
+        if (mockReloaded) setUser(mockReloaded);
+        return Promise.resolve();
+      },
     }),
   };
 });
+// The user the server answers when the app reads it again.
+let mockReloaded = null;
 jest.mock('./contexts/ThemeContext', () => ({
   useTheme: () => ({ theme: 'dark', toggleTheme: () => {} }),
 }));
@@ -64,7 +72,9 @@ jest.mock('./pages/VoicePage', () => () => <div>voice-page</div>);
 jest.mock('./pages/SubscribePage', () => () => <div>subscribe-page</div>);
 jest.mock('./pages/AccountPage', () => () => <div>full-account-page</div>);
 jest.mock('./pages/ClipperConnectPage', () => () => <div>clipper-connect-page</div>);
-jest.mock('./components/TermsModal', () => () => null);
+jest.mock('./components/TermsModal', () => ({ onAccepted }) => (
+  <button type="button" onClick={onAccepted}>accept-terms</button>
+));
 jest.mock('./components/NavBar', () => () => null);
 jest.mock('./components/SpendCapBanner', () => () => null);
 jest.mock('./components/DataDeletionBanner', () => () => null);
@@ -128,6 +138,7 @@ const opened = (fp) => () => Promise.resolve({ data: {
 
 beforeEach(() => {
   mockCalls.length = 0;
+  mockReloaded = null;
   Object.keys(mockAnswers).forEach((k) => delete mockAnswers[k]);
   window.sessionStorage.clear();
   window.localStorage.clear();
@@ -135,6 +146,24 @@ beforeEach(() => {
 
 test('not sent to the subscribe page', () => {
   expect(notLetIn(sam())).toBe(false);
+});
+
+test('a new account: the terms, then the dialog, not the card trial', () => {
+  // The first who-am-I: the terms not accepted, so the server has offered
+  // nothing yet (no free_period): the subscribe page under the terms.
+  mockUser = { ...sam(), terms_up_to_date: false };
+  delete mockUser.free_period;
+  renderAt('/');
+  expect(screen.getByText('accept-terms')).toBeInTheDocument();
+  expect(screen.getByText('subscribe-page')).toBeInTheDocument();
+  // Accepted: the user is read again, and the server now offers the period.
+  mockReloaded = sam();
+  fireEvent.click(screen.getByText('accept-terms'));
+  expect(mockCalls).toContainEqual(['GET', '/dashboard']);
+  expect(screen.queryByText('subscribe-page')).toBeNull();
+  expect(screen.queryByText('accept-terms')).toBeNull();
+  expect(dialog()).toBeInTheDocument();
+  expect(dialog()).toHaveTextContent('Your account is ready. Loore opens when you start your free period');
 });
 
 test('before the start, every page shows the dialog, with no letter and no first reflection', () => {
