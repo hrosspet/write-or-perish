@@ -103,6 +103,18 @@ final class WebFlowTests: XCTestCase {
                        .leave(url("http://127.0.0.1:3001/profile")), "another host than the app's")
     }
 
+    func testALinkThatAsksForANewWindowGoesToTheBrowserWhateverItsSite() {
+        for flow in [WebFlow.xSignIn, .xConnect, .sessionPage] {
+            for site in ["https://x.com/tos", "https://help.x.com/a", "https://loore.org/terms", "https://example.com/"] {
+                let url = URL(string: site)!
+                XCTAssertEqual(flow.decide(url, isMainFrame: true, opensNewWindow: true, environment: .production),
+                               .leave(url), "\(flow) \(site)")
+            }
+            XCTAssertEqual(flow.decide(URL(string: "twitter://post")!, isMainFrame: true, opensNewWindow: true,
+                                       environment: .production), .block)
+        }
+    }
+
     func testFramesAreLeftAloneAndAppSchemesNeverLoad() {
         let admin = WebFlow.sessionPage
         XCTAssertEqual(next(.xSignIn, "https://loore.org/profile", isMainFrame: false), .allow)
@@ -222,17 +234,6 @@ final class WebViewCookiesTests: XCTestCase {
 /// opens Safari and says so) and stops the spinner.
 @MainActor
 final class WebLoginCoordinatorTests: XCTestCase {
-    /// A navigation the page asks for (no target frame: decided as the page's own).
-    private final class Action: WKNavigationAction {
-        private let target: URL
-        init(_ string: String) {
-            target = URL(string: string)!
-            super.init()
-        }
-        override var request: URLRequest { URLRequest(url: target) }
-        override var targetFrame: WKFrameInfo? { nil }
-    }
-
     private final class Seen: @unchecked Sendable {
         var loading = true
         var left: [URL] = []
@@ -248,9 +249,10 @@ final class WebLoginCoordinatorTests: XCTestCase {
                                  onFinish: { seen.finished.append($0) })
     }()
 
-    private func policy(_ string: String) -> WKNavigationActionPolicy? {
+    private func policy(_ string: String, newWindow: Bool = false) -> WKNavigationActionPolicy? {
         var decided: WKNavigationActionPolicy?
-        coordinator.webView(webView, decidePolicyFor: Action(string)) { decided = $0 }
+        coordinator.decide(URL(string: string)!, isMainFrame: true, opensNewWindow: newWindow,
+                           webView: webView) { decided = $0 }
         return decided
     }
 
@@ -269,6 +271,12 @@ final class WebLoginCoordinatorTests: XCTestCase {
         XCTAssertEqual(policy("twitter://login"), .cancel)
         XCTAssertEqual(seen.left, [])
         XCTAssertTrue(seen.loading)
+    }
+
+    func testALinkOnXsPageThatAsksForANewWindowOpensInTheBrowser() {
+        let help = "https://help.x.com/en/forgot-password"
+        XCTAssertEqual(policy(help, newWindow: true), .cancel)
+        XCTAssertEqual(seen.left, [URL(string: help)!])
     }
 
     func testAPageThatNeverStartedStopsTheSpinner() {

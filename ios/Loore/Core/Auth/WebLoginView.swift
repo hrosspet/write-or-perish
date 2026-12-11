@@ -113,9 +113,16 @@ struct WebLoginView: UIViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
-            // No target frame: a link that asks for a new window, decided as the page's own.
-            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
-            switch WebFlow.xSignIn.decide(url, isMainFrame: isMainFrame, environment: environment) {
+            // No target frame: a link that asks for a new window, which opens in the browser.
+            decide(url, isMainFrame: navigationAction.targetFrame?.isMainFrame ?? true,
+                   opensNewWindow: navigationAction.targetFrame == nil, webView: webView,
+                   decisionHandler: decisionHandler)
+        }
+
+        /// The decision for one navigation, apart from WebKit's own types so a test can ask it.
+        func decide(_ url: URL, isMainFrame: Bool, opensNewWindow: Bool, webView: WKWebView,
+                    decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            switch WebFlow.xSignIn.decide(url, isMainFrame: isMainFrame, opensNewWindow: opensNewWindow, environment: environment) {
             case .allow:
                 decisionHandler(.allow)
             case .block:

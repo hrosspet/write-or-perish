@@ -66,13 +66,19 @@ enum WebFlow: Equatable {
     /// environment's hosts and the sites a flow it starts goes through. Any
     /// other site opens in the browser: the web view shows no address, so it
     /// never shows a page of another site.
-    func decide(_ url: URL, isMainFrame: Bool, environment: AppEnvironment) -> Navigation {
+    ///
+    /// `opensNewWindow` is true for a link that asks for a new window (X's help
+    /// and terms links do). The web view shows one page and no windows, so such
+    /// a link opens in the browser, on whatever site it is.
+    func decide(_ url: URL, isMainFrame: Bool, opensNewWindow: Bool = false,
+                environment: AppEnvironment) -> Navigation {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             // about:, data: and blob: belong to the page; any other scheme (an
             // app's own, mailto:, file:) cannot load in a web view.
             return url.scheme.map { Self.pageSchemes.contains($0.lowercased()) } == true ? .allow : .block
         }
         guard isMainFrame else { return .allow }
+        if opensNewWindow { return .leave(url) }
         if endsOnLanding, WebLoginRouting.isFrontendLanding(url, environment: environment) { return .finish(url) }
         guard let host = url.host?.lowercased() else { return .leave(url) }
         if environment.sessionHosts.contains(host) { return .allow }

@@ -103,9 +103,10 @@ struct AuthenticatedWebView: UIViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
-            // No target frame: a link that asks for a new window, decided as the page's own.
+            // No target frame: a link that asks for a new window, which opens in the browser.
+            let opensNewWindow = navigationAction.targetFrame == nil
             let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
-            switch flow.decide(url, isMainFrame: isMainFrame, environment: environment) {
+            switch flow.decide(url, isMainFrame: isMainFrame, opensNewWindow: opensNewWindow, environment: environment) {
             case .allow:
                 decisionHandler(.allow)
             case .block:
