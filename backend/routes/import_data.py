@@ -107,8 +107,17 @@ WHOSE_WRITING = ("mine", "someone_else")
 PROVENANCE_ARCHIVE_UPLOAD = "archive_upload"  # the user's own export
 PROVENANCE_PREFILL_CA = "prefill_ca"          # Loore fetched, Community Archive
 PROVENANCE_PREFILL_X = "prefill_x"            # Loore fetched, X API
+# The person asked Loore to fetch their own tweets from the Community
+# Archive, by the X account they proved is theirs (A.184, utils/own_tweets).
+PROVENANCE_IMPORT_CA = "import_ca"
 PROVENANCES = (PROVENANCE_ARCHIVE_UPLOAD, PROVENANCE_PREFILL_CA,
-               PROVENANCE_PREFILL_X)
+               PROVENANCE_PREFILL_X, PROVENANCE_IMPORT_CA)
+# The imports a person starts with their own tweets: their own archive
+# upload, and their own tweets fetched from the Community Archive. Each
+# takes over a pre-fill's copy of a tweet it also holds (#662,
+# _claim_prefilled_tweets): the person's own input wins over the pre-fill.
+OWN_TWEET_IMPORT_PROVENANCES = (PROVENANCE_ARCHIVE_UPLOAD,
+                                PROVENANCE_IMPORT_CA)
 
 
 def approximate_token_count(text):
@@ -662,11 +671,16 @@ class _Matched:
         return bool(self.skipped or self.restored)
 
 
-def _claim_prefilled_tweets(user_id, uploaded, changes):
+def _claim_prefilled_tweets(user_id, uploaded, changes,
+                            provenance=PROVENANCE_ARCHIVE_UPLOAD):
     """The person's own archive upload holds tweets a pre-fill already
     brought in (#662): skipped as duplicates, they become the upload's
     (provenance archive_upload), since the person gave them to Loore
-    themselves; the user's own input wins over the pre-fill's. After a
+    themselves; the user's own input wins over the pre-fill's. The same
+    holds for the person's own import from the Community Archive (A.184,
+    *provenance* import_ca): they asked for their tweets as their writing,
+    and its copy is the archive's text of a tweet of the X account they
+    proved is theirs. After a
     no to the tweet seed this is what brings them back into what AI reads
     (utils/privacy.withheld_prefill_clauses), so each such tweet counts
     as an entry this import added when the import lets AI read it, and
@@ -687,6 +701,8 @@ def _claim_prefilled_tweets(user_id, uploaded, changes):
     from backend.utils.encryption import new_dek
     from backend.utils.privacy import (
         PREFILL_PROVENANCES, withheld_prefill_clauses)
+    if provenance not in OWN_TWEET_IMPORT_PROVENANCES:
+        raise ValueError(f"Not an own import: {provenance!r}")
     withheld = bool(withheld_prefill_clauses(user_id))
     ids = [i for i in uploaded if i is not None]
     was_withheld = set()
@@ -706,7 +722,7 @@ def _claim_prefilled_tweets(user_id, uploaded, changes):
             node.set_content(text, dek=dek)
             node.token_count = (token_count if token_count is not None
                                 else approximate_token_count(text))
-            node.provenance = PROVENANCE_ARCHIVE_UPLOAD
+            node.provenance = provenance
             if withheld:
                 was_withheld.add(node.id)
                 changes.entry_added(node.created_at, node.token_count)
@@ -2084,8 +2100,8 @@ def create_twitter_nodes(user_id, rows, total, import_type, include_replies,
                 matched.skip(key_index[source_key])
                 if source_key not in deleted_keys:
                     skipped_alive_ids.append(key_index[source_key])
-                    if provenance == PROVENANCE_ARCHIVE_UPLOAD:
-                        # The upload's own copy, for a claim (#689).
+                    if provenance in OWN_TWEET_IMPORT_PROVENANCES:
+                        # The import's own copy, for a claim (#689).
                         uploaded_texts[key_index[source_key]] = (
                             content, token_count)
             if import_type == 'single_thread':
@@ -2131,9 +2147,9 @@ def create_twitter_nodes(user_id, rows, total, import_type, include_replies,
                 on_progress(done)
 
     withheld_claimed = set()
-    if provenance == PROVENANCE_ARCHIVE_UPLOAD:
+    if provenance in OWN_TWEET_IMPORT_PROVENANCES:
         withheld_claimed = _claim_prefilled_tweets(
-            user_id, uploaded_texts, changes)
+            user_id, uploaded_texts, changes, provenance=provenance)
     claimed_updated = 0
     if withheld_claimed:
         # Counted as added by the claim (#662): they take this import's
@@ -2538,12 +2554,27 @@ def confirm_twitter_import():
 
     Returns 202 {"task_id": "...", "total": N}.
     """
-    from backend.utils import run_locks
+    return _confirm_tweet_stash(source=None)
+
+
+# The confirm's answer when the analyzed tweets are gone (the stash is
+# swept after a day, or replaced by a newer analyze).
+_ARCHIVE_EXPIRED_MESSAGE = (
+    "Import data expired — please upload the archive again.")
+
+
+def _confirm_tweet_stash(source):
+    """The confirm of analyzed tweets: the person's own X archive upload
+    (*source* None) or their own tweets fetched from the Community Archive
+    (*source* own_tweets.STASH_SOURCE). A stash is confirmed only by the
+    route of its own source; the job reads the entries' provenance from
+    the stash itself (twitter_archive.stash_source)."""
+    from backend.utils import own_tweets, run_locks
     from backend.utils import twitter_archive as ta
 
-    data = request.get_json()
+    data = request.get_json(silent=True)
 
-    if not data:
+    if not data or not isinstance(data, dict):
         return jsonify({"error": "No data provided"}), 400
 
     import_type = data.get('import_type', 'separate_nodes')
@@ -2557,11 +2588,14 @@ def confirm_twitter_import():
     if invalid:
         return invalid
 
-    path = ta.stash_path(current_user.id, data.get('import_token'))
-    if path is None or not path.exists():
-        return jsonify({
-            "error": "Import data expired — please upload the archive again."
-        }), 400
+    token = data.get('import_token')
+    path = ta.stash_path(current_user.id,
+                         token if isinstance(token, str) else None)
+    if (path is None or not path.exists()
+            or ta.stash_source(path) != source):
+        return jsonify({"error": (
+            own_tweets.EXPIRED_MESSAGE if source == own_tweets.STASH_SOURCE
+            else _ARCHIVE_EXPIRED_MESSAGE)}), 400
 
     if import_type not in ['single_thread', 'separate_nodes']:
         return jsonify({
@@ -2569,7 +2603,6 @@ def confirm_twitter_import():
                      "Must be 'single_thread' or 'separate_nodes'"
         }), 400
 
-    token = data['import_token']
     running = ta.running_import(current_user.id)
     if running and ta.import_job_over(current_user.id, running):
         # Its job ended or was stopped without freeing the key (a deploy).
@@ -2598,14 +2631,19 @@ def confirm_twitter_import():
             return _running_twitter_import_response(running, token, path)
         return jsonify({"error": IMPORT_RUNNING_MESSAGE,
                         "code": "import_running"}), 409
+    options = {
+        "import_type": import_type,
+        "include_replies": include_replies,
+        "privacy_level": privacy_level,
+        "ai_usage": ai_usage,
+        "on_deleted": on_deleted,
+    }
+    if source is not None:
+        # The words of the job's own failures; the entries' provenance
+        # comes from the stash.
+        options["source"] = source
     try:
-        _dispatch_twitter_import(current_user.id, token, task_id, {
-            "import_type": import_type,
-            "include_replies": include_replies,
-            "privacy_level": privacy_level,
-            "ai_usage": ai_usage,
-            "on_deleted": on_deleted,
-        })
+        _dispatch_twitter_import(current_user.id, token, task_id, options)
     except Exception as e:
         lock.release()
         current_app.logger.exception(
@@ -2643,6 +2681,94 @@ def _running_twitter_import_response(running, token, path):
         "error": IMPORT_RUNNING_MESSAGE, "code": "import_running",
         "task_id": running["task_id"],
     }), 409
+
+
+@import_bp.route("/import/community-archive/analyze", methods=["POST"])
+@login_required
+def analyze_own_community_archive():
+    """Fetch the person's own tweets from the Community Archive for the
+    import (A.184, utils/own_tweets): the step that the X archive's upload
+    and analyze are for a file.
+
+    Takes no input. The X account is the one Loore knows is the person's
+    (own_tweets.verified_x_account), read from the account; nothing in the
+    request names a handle or an id, so nobody can bring in someone else's
+    tweets as their own writing.
+
+    The fetch runs in the background; poll GET /import/status/<task_id>.
+    Completed, its result is the confirm dialog's numbers, as
+    /import/twitter/analyze answers, with "import_token", "handle",
+    "new_count", "new_original_count", "capped" and "max_tweets";
+    failed, its error is a sentence for the person. Confirm with
+    POST /import/community-archive/confirm (the X archive confirm's body).
+
+    One fetch per account at a time: a second press while one is queued
+    or running answers 202 with that fetch's task id ("already_running").
+    Counted with the References page's fetches against
+    CA_FETCHES_PER_DAY (429 "too_many_fetches"). 400 "no_x_account" when
+    Loore knows no X account of the person's.
+
+    Returns 202 {"task_id", "status": "queued", "handle"}."""
+    from backend.routes.external import (
+        CA_FETCH_BEAT_SECONDS, CA_FETCH_COUNT_KEY, CA_FETCH_QUEUED_TTL,
+        CA_FETCH_RUNNING_TTL, CA_FETCHES_PER_DAY, CA_FETCHES_PER_DAY_MESSAGE)
+    from backend.utils import own_tweets
+    from backend.utils.task_owner import record_task_owner
+
+    account = own_tweets.verified_x_account(current_user)
+    if account is None:
+        return jsonify({"error": own_tweets.NO_X_ACCOUNT_MESSAGE,
+                        "code": "no_x_account"}), 400
+    key = own_tweets.lock_key(current_user.id)
+    held = run_locks.holder(key)
+    if held and run_locks.job_over(key, held, CA_FETCH_RUNNING_TTL,
+                                   3 * CA_FETCH_BEAT_SECONDS):
+        # Its job ended or was stopped without freeing it (a deploy).
+        run_locks.free_if_held_by(key, held)
+        held = None
+    if held:
+        return jsonify({"task_id": held, "status": "running",
+                        "handle": account["handle"],
+                        "already_running": True}), 202
+    started = run_locks.count(
+        CA_FETCH_COUNT_KEY.format(user_id=current_user.id), 24 * 3600)
+    if started is not None and started > CA_FETCHES_PER_DAY:
+        return jsonify({"error": CA_FETCHES_PER_DAY_MESSAGE,
+                        "code": "too_many_fetches"}), 429
+
+    task_id = str(uuid.uuid4())
+    lock = run_locks.RunLock(key, task_id, CA_FETCH_QUEUED_TTL)
+    if not lock.acquire():  # another press got there first
+        held = run_locks.holder(key)
+        return jsonify({"task_id": held, "status": "running",
+                        "handle": account["handle"],
+                        "already_running": True}), 202
+    try:
+        from backend.tasks.imports import analyze_own_community_archive \
+            as fetch_task
+        fetch_task.apply_async(args=(current_user.id,), task_id=task_id)
+    except Exception as e:
+        lock.release()
+        current_app.logger.exception(
+            "Could not queue the own Community Archive fetch: %s",
+            describe_exception(e))
+        return jsonify({"error": "Could not start the fetch. Please try "
+                                 "again."}), 500
+    # /import/status answers for this task id to this user only.
+    record_task_owner(task_id, current_user.id, current_app.config)
+    return jsonify({"task_id": task_id, "status": "queued",
+                    "handle": account["handle"]}), 202
+
+
+@import_bp.route("/import/community-archive/confirm", methods=["POST"])
+@login_required
+def confirm_own_community_archive():
+    """Import the tweets /import/community-archive/analyze fetched, as the
+    person's own entries: the body, the checks, the job and its result are
+    the X archive confirm's (/import/twitter/confirm), and the entries get
+    provenance import_ca. Only a stash that fetch wrote is taken."""
+    from backend.utils import own_tweets
+    return _confirm_tweet_stash(source=own_tweets.STASH_SOURCE)
 
 
 @import_bp.route("/import/status/<task_id>", methods=["GET"])

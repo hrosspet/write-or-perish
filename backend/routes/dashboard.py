@@ -27,6 +27,7 @@ from backend.utils.approval import (
     user_payload_fields as approval_payload_fields)
 from backend.utils.llm_nodes import effective_preferred_model, is_chat_model
 from backend.utils.own_entries import has_own_entries
+from backend.utils.own_tweets import offered_handle as own_tweets_offered_handle
 from backend.utils.user_purge import deletion_status
 from backend.utils.account_deletion import account_deletion_info
 from backend.utils.glean import glean_user_fields
@@ -117,6 +118,11 @@ def _serialize_current_user():
         "default_ai_usage": current_user.default_ai_usage,
         "twitter_login": bool(current_user.twitter_id),
         "twitter_handle": current_user.twitter_handle,
+        # The X account Loore knows is the person's (an X sign-in, Connect
+        # X or the X bookmarks connection; utils/own_tweets): the Import
+        # page offers its tweets from the Community Archive, and References
+        # asks before saving them as references. Null: no such account.
+        "own_tweets_handle": own_tweets_offered_handle(current_user),
         "pending_email": current_user.pending_email,
         "pending_email_expired": _pending_email_expired(current_user),
         "prefill_consent": current_user.prefill_consent,

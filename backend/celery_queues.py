@@ -100,6 +100,10 @@ TASK_QUEUES = {
     # Beat (every minute): re-sends an import whose worker died (#546).
     "backend.tasks.chat_imports.resume_stalled_imports": _B,
     "backend.tasks.imports.import_twitter_archive": _B,
+    # The Import page's own tweets from the Community Archive: the read
+    # before the confirm dialog (a person waits, as for the References
+    # page's fetch below).
+    "backend.tasks.imports.analyze_own_community_archive": _B,
     "backend.tasks.imports.prefill_community_archive": _B,
     "backend.tasks.imports.prefill_x_api": _B,
     # Pre-fill bundles from the lab (#698): a load's runs, and the beat
