@@ -15,7 +15,7 @@ enum TermsText {
             "**Loore is run by [OPERATOR NAME] in the Czech Republic.** Czech law applies, and you keep the consumer protection of the country you live in.",
             "**Your writing is yours.** We claim no rights to it beyond what we need to run Loore, unless you mark it for training.",
             "**It is private by default and encrypted at rest.** We can technically decrypt it, so this rests on trust. The [Privacy Policy](https://loore.org/privacy) says what we keep and who receives what.",
-            "**AI reads what you allow, and new entries allow it by default.** You can set any entry, or your whole account, to None. AI requests go to OpenAI and Anthropic. Content you mark for training can't be taken back out of models already trained on it.",
+            "**AI reads what you allow, and new entries and saved references allow it by default.** You can set the AI usage of any entry, or of your whole account, to None. AI requests go to OpenAI and Anthropic. Content you mark for training can't be taken back out of models already trained on it.",
             "**A subscription renews every month until you cancel.** It starts with a 14-day free trial. Link, Stripe's checkout service, sells it and charges you.",
             "**You can leave at any time.** Export your writing, or delete your account: you have 30 days to change your mind, then it is deleted forever.",
         ]),
@@ -78,6 +78,7 @@ enum TermsText {
         .paragraph("**One exception, the training opt-in:** if you mark content for training (see section 9), you grant the AI providers concerned **and Loore** a license to use it for training machine learning models."),
         .paragraph("**Public content.** If you make content public, anyone can read it, and others may keep copies we can't remove. Making it private again stops new readers on Loore."),
         .sectionTitle("7. Your privacy choices"),
+        .paragraph("In Loore, an **entry** is something you write or record yourself, or that Loore's AI writes in reply to you. A **reference** is something written by someone else that you save in Loore: a tweet, a bookmark, a page you clip or a document. Entries can shape your profile. References never do."),
         .paragraph("New content is **private by default**: only you can see it. Unless you change it, AI may read it, so that Loore can reply to you."),
         .paragraph("**Who can see it:**"),
         .plainList([
@@ -85,7 +86,7 @@ enum TermsText {
             "Circles: shared with specific groups *(coming soon, not yet available)*",
             "Public: anyone",
         ]),
-        .paragraph("**What AI may do with it:**"),
+        .paragraph("**AI usage: what AI may do with it:**"),
         .plainList([
             "None: no AI reads it",
             "Chat (default): AI may read it to reply to you, but not train on it (section 8)",

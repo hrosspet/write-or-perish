@@ -8,7 +8,7 @@
       "items": [
         "**Your writing is private by default.** Only you can read it, unless you make an entry public.",
         "**It is encrypted, but not end to end.** Loore's server decrypts it to show it to you and to send it to AI. We don't read it.",
-        "**AI reads what you allow, and new entries allow it by default.** You can set any entry, or your whole account, to None.",
+        "**AI reads what you allow, and new entries and saved references allow it by default.** You can set the AI usage of any entry, or of your whole account, to None.",
         "**No ads, no tracking, no selling.** We never sell your data or use it for advertising.",
         "**You can take your data and leave.** Export it, ask us for a copy, or delete it. A deleted account can be recovered for 30 days; after that it is deleted forever."
       ]
@@ -23,6 +23,7 @@
     { "type": "subheading", "text": "Your account" },
     { "type": "paragraph", "text": "Your email address and username. If you sign in with X: your X user ID and handle. Your settings (such as your model, your privacy defaults and your time zone), when you accepted the Terms, and whether your account is approved. We need these to run your account." },
     { "type": "subheading", "text": "What you write and record" },
+    { "type": "paragraph", "text": "In Loore, an **entry** is something you write or record yourself, or that Loore's AI writes in reply to you. A **reference** is something written by someone else that you save in Loore: a tweet, a bookmark, a page you clip or a document. Entries can shape your profile. References never do." },
     { "type": "paragraph", "text": "Your entries, voice recordings and their transcripts, and the AI's replies. Earlier versions of what you edit. Drafts and thread names. What you save or import: bookmarks, clipped web pages, documents, tweets and conversations from other apps. And what Loore makes from it for you: your profile, intentions, todo list, AI preferences and other documents, and the audio when Loore reads text aloud. This is the service you use." },
     { "type": "subheading", "text": "Search data" },
     { "type": "paragraph", "text": "Embeddings: lists of numbers that describe the meaning of a text. We make them for every entry the AI may read and for every saved reference, so that you and the AI can search by meaning." },
@@ -70,9 +71,9 @@
       "type": "table",
       "header": ["When", "What is sent", "To whom"],
       "rows": [
-        ["AI replies", "The thread, the documents the AI may read (such as your profile) and what it finds in your entries", "The provider of the model you use"],
+        ["AI replies", "The thread, the documents the AI may read (such as your profile) and what it finds in your entries and saved references", "The provider of the model you use"],
         ["Background work: your profile, intentions, recent context, todo list", "Entries and documents the AI may read", "Your model's provider, or both if you chose \"Anthropic and OpenAI\" under Background tasks"],
-        ["A nightly summary of your saved references", "Your saved tweets, bookmarks and clipped pages", "Your model's provider"],
+        ["A nightly summary of your saved references", "The title and the first lines of each saved reference: tweets, bookmarks, clipped pages and documents", "Your model's provider"],
         ["A draft answer to a poll, only if you ask for one", "Your profile, recent context and intentions, or your recent writing the AI may read, as the poll says", "The model the poll names when you ask, which can be the other provider"],
         ["Turning a recording into text", "The audio", "OpenAI"],
         ["Reading text aloud", "The text", "OpenAI"],
@@ -85,8 +86,9 @@
       "type": "bullets",
       "items": [
         "Nothing set to None is sent to AI.",
+        "Saved references are covered by your account's AI usage, not by a setting of their own. Loore's AI may read them unless your account's AI usage is set to None. To keep all of them from AI, turn off External references on the Account page: Loore then stops indexing them, stops the nightly summary, and the AI no longer searches them. They stay on your References page.",
         "OpenAI turns every recording into text, so Loore records and uploads audio only for entries the AI may read, and refuses it for an entry set to None. If you set an entry to None while its recording is still being turned into text, Loore keeps the audio and sends no more of it to OpenAI.",
-        "Search uses AI: the words you search for are sent to OpenAI to search by meaning. So search is not available when your account is set to None.",
+        "Search uses AI: the words you search for are sent to OpenAI to search by meaning. So search is not available when your account's AI usage is set to None.",
         "Under OpenAI's and Anthropic's API terms, they don't train their models on what we send, except content you mark Train. Where we have a separate training key for a provider, content set to Chat is never sent with it.",
         "With each request, OpenAI receives a code that stands for your account, so that it can act on one account's requests if its safety filter flags them. The code is not your name, email or account number, and nobody without our key can tell whose it is.",
         "Background work often goes through the providers' batch services. As soon as Loore has saved what a batch returned, it deletes the batch's files at OpenAI and the batch itself at Anthropic. A batch Loore gives up on, or whose delete fails, is deleted at Anthropic later; at OpenAI, its files may stay. How long a provider keeps anything, deleted or not, is set by its own terms."
