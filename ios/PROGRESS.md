@@ -391,8 +391,9 @@ reached by routes that never push (admin, waitlist, web pages).
   sanitiser and validation, description required, unsaved-changes guard, `viewed` ping, Intentions view, history).
 - **Version history**: list → detail sheet; line diff with word refinement, folded unchanged runs, Changes/Full
   text (heavy rewrites open in Full), "Initial version", revert; prompts' file default as v0.
-- **Save a link** (A.162, 2026-12-09; in the sheet of References' "+" since 2026-12-11): a "Paste a link" field
-  with the system Paste control and Save at the top of References (also when empty), the web's toasts and refusal line, the X bookmarks note when X is connected; a
+- **Save a link** (A.162, 2026-12-09): a "Paste a link" field with the system Paste control and Save, the web's
+  toasts and refusal line, the X bookmarks note when X is connected; at the top of References (also when empty)
+  until 2026-12-11, since then in the sheet of References' "+" (see "The "+" on the Log and References"); a
   reference saved without text says "Loore could not read this page." with "Paste the text" (opens the Edit sheet).
 - **References**: list (cards with reference footer and tags, page paging, Open source, Delete), detail (title
   with speaker, tweet embed via widgets.js, YouTube nocookie embed, stored text toggle, footer and tags,
@@ -1481,9 +1482,20 @@ No server change.
   change of Account's defaults reaches the next entry. (2) With AI usage None, Record and Upload are off; their
   VoiceOver hint (`audioDisabledReason`) in a form with hidden selectors now names Account's Default AI usage when
   the form took it from there, else craft mode (a None remembered from the craft form, a reply's thread); it named
-  the hidden selector before, in Text mode and replies too. (3) A stored privacy or AI usage the app does not know
-  falls back to the account's default in every new-entry form; "circles" is kept, as `/textmode/start`, `/nodes/`
-  and `save-as-node` accept it.
+  the hidden selector before, in Text mode and replies too. (3) A stored privacy a new entry cannot be sent with
+  falls back to the account's default (Private when that cannot be sent either), in every new-entry form; so does an
+  unknown stored AI usage. That includes "circles": `/textmode/start` (an agentic entry, Text mode) takes only
+  private, anonymous and public (backend textmode.py); `/nodes/` and `save-as-node` take circles. The first version
+  of this PR said every route took it (its test's stub took any body); the second review found it.
+- **Circles is shown and not selectable** in the privacy selector (`PrivacySelectorView.unselectablePrivacy`,
+  `SelectField(unselectable:)`), as on the web (PR 885) and Account: a remembered Circles otherwise left the
+  simplified form, which has no selector, refused by `/textmode/start` with no way out there. An entry already at
+  Circles still shows it as its level.
+- **A refusal after the sheet was closed** (swiped away or × while Loore was answering) shows as a toast on
+  References: "Could not save the link. " and the server's sentence, 6 s (web `linkNotSavedMessage`).
+- **The References header at the largest text sizes**: when the title row is wider than the page (accessibility
+  sizes 4–5 on a 375 pt phone), search and "+" go under the title, at the right (`ViewThatFits`); the row pushed the
+  whole page past its left margin before. At ordinary sizes nothing changes.
 - **More.** "Write new entry" left the craft items (Export data and Prompts stay). Welcome's first-entry prompt still
   opens the craft form, as before (`WriteNewEntrySheet`'s default).
 - `SheetTitleBar` (ThreadSheets.swift): `NodeFormSheet`'s serif title and ×, shared with the new sheet.
@@ -1492,15 +1504,17 @@ No server change.
 - Tests: `PlusButtonTests.swift`. `SaveReferenceSheetTests` (the sheet opens with an unsaved link kept; a save
   closes it, the outcome is handed over once, the new card goes on top; "already saved" closes it and is scrolled to
   or opened; a refusal and "could not be reached" keep it open; a sheet swiped away before Loore answered still
-  shows what the save came to, once; nothing to save sends nothing; each outcome's list
+  shows what the save came to, once, a refusal included; nothing to save sends nothing; each outcome's list
   step; the empty screen's words). `WriteNewEntryPlusTests` (the craft form is the one More opened; craft off hides
   the four controls and changes nothing else; the Log follows the account's craft mode; the hidden values equal the
   craft form's prefilled ones on a fresh device, with remembered choices and for Default AI usage None; opening the
   simplified form stores nothing; both forms send the same requests for an agentic entry, an entry with a reply asked
   after it, a remembered Public and Default AI usage None; account defaults Public/Chat, a send, then Private/None:
-  the next entry goes out private with None and nothing was stored; the AI-usage-None reason per form; an unknown
-  stored value falls back, "circles" stays). `PlusButtonRenderingTests` draws the Log and References,
-  each sheet, the empty References screen and both pages at accessibility size 3, light and dark, into
-  `TEST_RUNNER_LOORE_SNAPSHOT_DIR`; it skips without it.
+  the next entry goes out private with None and nothing was stored; the AI-usage-None reason per form; a remembered
+  Circles or unknown value falls back to the account default, or Private, and is sent, against a stub that refuses
+  what each real route refuses; Circles is not selectable). `PlusButtonRenderingTests` draws the Log and References,
+  each sheet, the empty References screen and both pages at accessibility sizes 3 to 5, light and dark, at the
+  simulator's screen size, into `TEST_RUNNER_LOORE_SNAPSHOT_DIR`; it skips without it (the size-5 headers were
+  checked on an iPhone SE, 375 pt).
 - Seen in those renders (each sheet presented with SwiftUI's `.sheet` over its page; a sheet presented through UIKit
   in a test window drew no system Paste control); not run against a backend and not on a phone.

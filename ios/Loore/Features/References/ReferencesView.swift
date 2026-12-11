@@ -142,28 +142,48 @@ struct ReferencesView: View {
     }
 
     /// H2 "References" with a rule the title's width, then search and "+" (Save
-    /// a reference, in the accent colour), where the Log has them.
+    /// a reference, in the accent colour), where the Log has them. When the
+    /// row is wider than the page (the largest text sizes on a 375 pt phone),
+    /// the icons go under the title, at the right, instead of pushing the page
+    /// past its margins.
     private var header: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 12.8) {
-                Text("References")
-                    .font(LooreFont.pageTitle)
-                    .foregroundStyle(LooreColor.textPrimary)
-                    .accessibilityAddTraits(.isHeader)
-                Rectangle().fill(LooreColor.accent.opacity(0.5)).frame(height: 1)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center) {
+                headerTitle
+                Spacer()
+                headerIcons
             }
-            .fixedSize()
-            Spacer()
-            HStack(spacing: 0) {
-                PageHeaderIconButton(systemName: "magnifyingglass", label: "Search your references") { searching = true }
-                    .keyboardShortcut("k", modifiers: .command)
-                PageHeaderIconButton(systemName: "plus", label: SaveReferenceSheet.title, color: LooreColor.accent) {
-                    saveLink.openSheet()
+            VStack(alignment: .leading, spacing: 8) {
+                headerTitle
+                HStack {
+                    Spacer()
+                    headerIcons
                 }
-                .accessibilityIdentifier("references.add")
             }
-            .padding(-8)
         }
+    }
+
+    private var headerTitle: some View {
+        VStack(alignment: .leading, spacing: 12.8) {
+            Text("References")
+                .font(LooreFont.pageTitle)
+                .foregroundStyle(LooreColor.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+            Rectangle().fill(LooreColor.accent.opacity(0.5)).frame(height: 1)
+        }
+        .fixedSize()
+    }
+
+    private var headerIcons: some View {
+        HStack(spacing: 0) {
+            PageHeaderIconButton(systemName: "magnifyingglass", label: "Search your references") { searching = true }
+                .keyboardShortcut("k", modifiers: .command)
+            PageHeaderIconButton(systemName: "plus", label: SaveReferenceSheet.title, color: LooreColor.accent) {
+                saveLink.openSheet()
+            }
+            .accessibilityIdentifier("references.add")
+        }
+        .padding(-8)
     }
 
     /// No references yet: where adding one starts, since the field is no
@@ -240,6 +260,12 @@ struct ReferencesView: View {
     /// references", …) on this screen, where it can be seen, and the list's step:
     /// a new reference on top, one saved before scrolled to or opened.
     private func showSaveOutcome(_ outcome: SaveLinkOutcome) {
+        if case .refused(let reason) = outcome {
+            // The sheet was closed before Loore answered: its line under the
+            // field is not on screen.
+            app.toasts.show(SaveLinkCopy.notSaved(reason), duration: 6)
+            return
+        }
         if let toast = outcome.toast { app.toasts.show(toast.text, duration: toast.seconds) }
         switch outcome.apply(to: &items) {
         case .none: break

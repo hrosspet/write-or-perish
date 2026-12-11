@@ -18,6 +18,10 @@ enum SaveLinkCopy {
     static let xBookmarksNote = "For tweets, bookmarking on X also works: bookmarks come in every night."
     static let pasteTheText = "Paste the text"
 
+    /// A refusal that arrived after the sheet was closed, as a toast on
+    /// References (web `linkNotSavedMessage`).
+    static func notSaved(_ reason: String) -> String { "Could not save the link. \(reason)" }
+
     static func savedWithoutText(tweet: Bool) -> String {
         "Saved the link. Loore could not read this \(tweet ? "tweet" : "page"); open it to paste the text."
     }
@@ -167,11 +171,11 @@ final class SaveLinkModel {
     /// and waits in `pendingOutcome` until it has closed; a refusal keeps the
     /// sheet open with its sentence under the field. Returns the outcome only
     /// when the sheet had already been swiped away before Loore answered: the
-    /// screen shows it at once.
+    /// screen shows it at once, a refusal too ("Could not save the link. …").
     @discardableResult
     func saveFromSheet(api: APIClient) async -> SaveLinkOutcome? {
         guard let outcome = await save(api: api) else { return nil }
-        if case .refused = outcome { return nil }
+        if case .refused = outcome { return sheetShown ? nil : outcome }
         pendingOutcome = outcome
         sheetOpen = false
         return sheetShown ? nil : takeOutcome()

@@ -112,6 +112,23 @@ final class SaveReferenceSheetTests: StubbedAppTestCase {
         XCTAssertNil(model.pendingOutcome, "not shown twice")
     }
 
+    /// A refusal that comes after the sheet was closed reaches the person as a
+    /// toast on References (the web's words); with the sheet open it stays
+    /// under the field only.
+    func testARefusalAfterTheSheetWasClosedIsHandedToTheScreen() async {
+        StubURLProtocol.install { _ in .json(400, #"{"error":"You saved 60 links this hour.","code":"too_many_links"}"#) }
+        let model = SaveLinkModel(link: "https://example.com/one-more")
+        model.openSheet()
+        let save = Task { await model.saveFromSheet(api: app.api) }
+        model.sheetOpen = false
+        XCTAssertNil(model.sheetDismissed())
+        let atOnce = await save.value
+        XCTAssertEqual(atOnce, .refused("You saved 60 links this hour."))
+        XCTAssertEqual(SaveLinkCopy.notSaved("You saved 60 links this hour."),
+                       "Could not save the link. You saved 60 links this hour.")
+        XCTAssertEqual(model.refusal, "You saved 60 links this hour.", "and under the field when it opens again")
+    }
+
     func testLooreUnreachableKeepsTheSheetOpen() async {
         StubURLProtocol.install { _ in StubResponse(status: 200, chunks: [], failWith: URLError(.notConnectedToInternet)) }
         let model = SaveLinkModel(link: "https://example.com")
@@ -255,25 +272,14 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
     /// One send of "hello" from the form; the requests other than drafts, with
     /// their bodies as sorted JSON.
     private func send(craftMode: Bool) async -> Sent {
-        StubURLProtocol.install { request in
-            switch request.url?.path(percentEncoded: true) ?? "" {
-            case "/api/textmode/start":
-                return .json(202, #"{"conversation_id":1,"user_node_id":30,"llm_node_id":31}"#)
-            case "/api/nodes/":
-                let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-                return .json(201, #"{"id":20,"privacy_level":"\#(body?["privacy_level"] as? String ?? "private")"}"#)
-            case "/api/nodes/20/llm":
-                return .json(202, #"{"node_id":21,"status":"pending"}"#)
-            default:
-                return .json(404, "{}")
-            }
-        }
+        installRoutes()
         let form = model(craftMode: craftMode)
         var opened: NodeFormResult?
         form.onSuccess = { opened = $0 }
         form.content = "hello"
         await form.submit()
         XCTAssertNotNil(opened, "the entry opens")
+        XCTAssertNil(form.error)
         let requests = StubURLProtocol.requests.filter {
             !($0.url?.path(percentEncoded: true) ?? "").hasPrefix("/api/drafts")
         }
@@ -285,6 +291,28 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
                 else { return "" }
                 return String(decoding: sorted, as: UTF8.self)
             })
+    }
+
+    /// The routes a new entry goes to. The stub refuses the privacy levels each
+    /// real route refuses (backend textmode.py and privacy.py `VALID_PRIVACY_LEVELS`).
+    private func installRoutes() {
+        StubURLProtocol.install { request in
+            let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let privacy = body?["privacy_level"] as? String ?? "private"
+            func refused() -> StubResponse { .json(400, #"{"error":"Invalid privacy_level: \#(privacy)"}"#) }
+            switch request.url?.path(percentEncoded: true) ?? "" {
+            case "/api/textmode/start":
+                guard ["private", "anonymous", "public"].contains(privacy) else { return refused() }
+                return .json(202, #"{"conversation_id":1,"user_node_id":30,"llm_node_id":31}"#)
+            case "/api/nodes/":
+                guard ["private", "circles", "public"].contains(privacy) else { return refused() }
+                return .json(201, #"{"id":20,"privacy_level":"\#(privacy)"}"#)
+            case "/api/nodes/20/llm":
+                return .json(202, #"{"node_id":21,"status":"pending"}"#)
+            default:
+                return .json(404, "{}")
+            }
+        }
     }
 
     func testBothFormsSendTheSameAgenticEntry() async {
@@ -360,10 +388,42 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         XCTAssertEqual(text.audioDisabledReason, NodeFormModel.aiOffReasonAccount)
     }
 
-    /// (3) A stored value the app does not know is no choice: the account's
-    /// default stands in, in both forms. "circles" is kept: every route that
-    /// saves a new entry accepts it.
-    func testAStoredValueTheAppDoesNotKnowFallsBackToTheAccountDefault() async throws {
+    /// (3) A remembered Circles (picked before the selector stopped offering
+    /// it) is refused by `/textmode/start`, where an agentic entry goes: the
+    /// account default is sent instead, so the simplified form, which has no
+    /// selector, is never stuck. Against a stub that refuses what the routes do.
+    func testARememberedCirclesFallsBackToTheAccountDefaultAndIsSent() async throws {
+        defaults.set("circles", forKey: DefaultsKey.lastPrivacyLevel)
+        let simple = await send(craftMode: false)
+        XCTAssertEqual(simple.calls, ["POST /api/textmode/start"])
+        XCTAssertEqual(simple.bodies.first,
+                       #"{"ai_usage":"chat","auto_generate":true,"content":"hello","privacy_level":"private"}"#)
+        let craft = await send(craftMode: true)
+        XCTAssertEqual(craft, simple, "the same prefill in the craft form")
+        // An account whose default is Public: Public.
+        try signIn(privacy: "public", aiUsage: "chat")
+        XCTAssertEqual(model(craftMode: false).privacy, .public)
+        // A default the route refuses too: Private.
+        try signIn(privacy: "circles", aiUsage: "chat")
+        defaults.removeObject(forKey: DefaultsKey.lastPrivacyLevel)
+        XCTAssertEqual(model(craftMode: false).privacy, .private)
+        let fromDefault = await send(craftMode: false)
+        XCTAssertEqual(fromDefault.calls, ["POST /api/textmode/start"])
+    }
+
+    /// The stub refuses Circles at `/textmode/start` as the server does: the
+    /// craft form without the fallback would have shown this refusal.
+    func testTheStubRefusesCirclesWhereTheServerDoes() async {
+        installRoutes()
+        let form = model(craftMode: true)
+        form.choosePrivacy(.circles)
+        form.content = "hello"
+        await form.submit()
+        XCTAssertEqual(form.error, "Invalid privacy_level: circles")
+    }
+
+    /// A stored value the app does not know is no choice either.
+    func testAStoredValueTheAppDoesNotKnowFallsBackToTheAccountDefault() async {
         defaults.set("friends", forKey: DefaultsKey.lastPrivacyLevel)
         defaults.set("sometimes", forKey: DefaultsKey.lastAIUsage)
         XCTAssertEqual(model(craftMode: false).privacy, .private)
@@ -372,8 +432,13 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         let sent = await send(craftMode: false)
         XCTAssertEqual(sent.bodies.first,
                        #"{"ai_usage":"chat","auto_generate":true,"content":"hello","privacy_level":"private"}"#)
-        defaults.set("circles", forKey: DefaultsKey.lastPrivacyLevel)
-        XCTAssertEqual(model(craftMode: false).privacy, .circles)
+    }
+
+    /// The craft form's selector lists Circles but does not offer it (web PR 885).
+    func testCirclesIsListedButNotSelectable() {
+        XCTAssertTrue(PrivacySelectorView.privacyOptions.contains { $0.0 == .circles })
+        XCTAssertEqual(PrivacySelectorView.unselectablePrivacy, [.circles])
+        XCTAssertFalse(NodeFormModel.newEntryPrivacy.contains(.circles))
     }
 
     func testDefaultAIUsageNoneSavesAPlainEntryWithNoReplyFromEither() async throws {
@@ -433,8 +498,6 @@ final class PlusButtonRenderingTests: StubbedAppTestCase {
     ],"total":3,"has_more":false,"counts":{"web_clip":2,"twitter_bookmark":1}}
     """
 
-    /// Draws `page` (and `sheet` presented over it as the app presents a sheet)
-    /// in an iPhone 17 sized window, light and dark.
     /// `page` with `sheet` presented through SwiftUI's `.sheet`, as the screens do.
     /// The text size is given to the sheet again: a sheet takes it from the
     /// system, not from the view that presents it.
@@ -451,13 +514,15 @@ final class PlusButtonRenderingTests: StubbedAppTestCase {
         }
     }
 
+    /// Draws `page` (and `sheet` presented over it) in a window the size of the
+    /// simulator's screen (run on an iPhone SE for 375 pt), light and dark.
     private func draw(_ name: String, page: AnyView, sheet: AnyView? = nil,
                       typeSize: DynamicTypeSize = .large) throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let shown = sheet.map { AnyView(SheetOver(page: page, sheet: $0, typeSize: typeSize)) } ?? page
         for scheme in [ColorScheme.light, .dark] {
             let window = UIWindow(windowScene: scene)
-            window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+            window.frame = scene.screen.bounds
             window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
             let root = UIHostingController(rootView: shown.environment(app).environment(\.dynamicTypeSize, typeSize))
             window.rootViewController = root
@@ -482,6 +547,7 @@ final class PlusButtonRenderingTests: StubbedAppTestCase {
         try draw("log-ax3", page: log, typeSize: .accessibility3)
         try draw("log-plus-simplified-ax3", page: log, sheet: AnyView(WriteNewEntrySheet(craftMode: false)),
                  typeSize: .accessibility3)
+        try draw("log-ax5", page: log, typeSize: .accessibility5)
     }
 
     /// Not `async`: while an async test spins the run loop, the views' own tasks
@@ -500,6 +566,9 @@ final class PlusButtonRenderingTests: StubbedAppTestCase {
                  sheet: AnyView(SaveReferenceSheet(model: refused, xConnected: true) {}))
         try draw("references-ax3", page: references, typeSize: .accessibility3)
         try draw("references-plus-ax3", page: references, sheet: sheet, typeSize: .accessibility3)
+        try draw("references-ax4", page: references, typeSize: .accessibility4)
+        try draw("references-ax5", page: references, typeSize: .accessibility5)
+        try draw("references-plus-ax5", page: references, sheet: sheet, typeSize: .accessibility5)
         try installStubs(referencesEmpty: true)
         try draw("references-empty", page: AnyView(NavigationStack { ReferencesView() }))
     }

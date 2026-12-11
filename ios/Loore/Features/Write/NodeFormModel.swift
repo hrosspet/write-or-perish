@@ -195,6 +195,11 @@ final class NodeFormModel {
     private(set) var openedPrivacy: PrivacyLevel?
     private(set) var openedAIUsage: AIUsage?
 
+    /// The privacy levels every route a new top-level entry may go to takes:
+    /// `/textmode/start` takes private, anonymous and public (backend
+    /// textmode.py `VALID_PRIVACY_LEVELS`), so not "circles".
+    static let newEntryPrivacy: Set<PrivacyLevel> = [.private, .public]
+
     static let aiOffReason = "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access."
     static let aiOffReasonAccount =
         "Set Default AI usage to Chat or Train in Account to record or upload audio — transcription needs AI access."
@@ -220,21 +225,23 @@ final class NodeFormModel {
         let user = app.user
         let remembers = !config.isEdit && config.parentId == nil
         func remembered(_ key: String) -> String? { remembers ? defaults.string(forKey: key) : nil }
-        // A stored value the app does not know (no selector of it writes one)
-        // is no choice: the account default stands in, so a form whose
-        // selectors are hidden (craft mode off) never sends a value the server
-        // refuses and the person cannot change there.
+        // A stored value a new entry cannot be sent with is no choice: the
+        // account default stands in (Private when that cannot be sent either),
+        // so a form whose selectors are hidden (craft mode off) never sends a
+        // value the server refuses and the person cannot change there. That is
+        // a Circles picked before the selector stopped offering it:
+        // `/textmode/start`, where an agentic entry and Text mode go, refuses
+        // "circles" (backend textmode.py), and an unknown value.
         let rememberedPrivacy = remembered(DefaultsKey.lastPrivacyLevel).map(PrivacyLevel.init(rawString:))
-            .flatMap { level -> PrivacyLevel? in
-                if case .unknown = level { return nil }
-                return level
-            }
+            .flatMap { Self.newEntryPrivacy.contains($0) ? $0 : nil }
         let rememberedAIUsage = remembered(DefaultsKey.lastAIUsage).map(AIUsage.init(rawString:))
             .flatMap { usage -> AIUsage? in
                 if case .unknown = usage { return nil }
                 return usage
             }
-        privacy = config.edit?.initialPrivacy ?? rememberedPrivacy ?? user?.defaultPrivacyLevel ?? .private
+        let accountPrivacy = user?.defaultPrivacyLevel ?? .private
+        let defaultPrivacy = !remembers || Self.newEntryPrivacy.contains(accountPrivacy) ? accountPrivacy : .private
+        privacy = config.edit?.initialPrivacy ?? rememberedPrivacy ?? defaultPrivacy
         if let initial = config.edit?.initialAIUsage {
             aiUsage = initial
             aiUsageIsAccountDefault = false
