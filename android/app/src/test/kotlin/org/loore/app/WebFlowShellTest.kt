@@ -241,6 +241,56 @@ class WebFlowShellTest {
         assertNull(cookies.getCookie("https://loore.org"))
     }
 
+    /**
+     * Found on Peter's iPhone (2026-12-11): after Disconnect X, Connect X in the
+     * same run showed X's login again, because each sheet made a new store. On
+     * Android every flow uses the one process-wide store, emptied before each
+     * attempt: the second Connect X (and the second bookmarks connect) starts
+     * with the app's sign-in for the backend and nothing of the first attempt's
+     * X login, whether the first one landed or was cancelled.
+     */
+    @Test
+    fun connectXAndTheBookmarksConnectTwiceInOneRunStartCleanEachTime() {
+        val flows = listOf(
+            { WebFlow.xConnect(prod) } to "https://loore.org/account?x_login=linked#x",
+            { WebFlow.xBookmarksConnect(prod) } to "https://loore.org/import?x_connect=ok",
+        )
+        for ((make, landing) in flows) {
+            landings.clear()
+            // First attempt: X signs the web view in on its own hosts, then the flow lands.
+            val (first, firstView) = start(make(), appSignIn)
+            cookies.setCookie("https://x.com", "auth_token=first-account")
+            cookies.setCookie("https://api.x.com", "twid=u%3D1")
+            cookies.setCookie("https://loore.org", "session=changed-by-the-flow")
+            assertTrue(firstView.navigate(landing))
+            assertEquals(landing, landings.single().first)
+            assertTrue(first.ended)
+            assertNull("nothing stays after the landing", cookies.getCookie("https://x.com"))
+
+            // Second attempt in the same run (after Disconnect X): a new web view, the same store, emptied first.
+            cookies.setCookie("https://x.com", "auth_token=left-somehow")
+            val (second, secondView) = start(make(), appSignIn)
+            assertTrue("a new web view", secondView !== firstView)
+            assertNull("nothing of the first X login", cookies.getCookie("https://x.com"))
+            assertNull(cookies.getCookie("https://api.x.com"))
+            val seeded = cookies.getCookie("https://loore.org").orEmpty()
+            assertTrue("the app's sign-in carried in", seeded.contains("session=app-session"))
+            assertFalse(seeded.contains("changed-by-the-flow"))
+            assertEquals(make().startUrl, shadowOf(secondView).lastLoadedUrl)
+
+            // Cancelled mid-flow with X's cookies in the store: the next attempt starts clean too.
+            cookies.setCookie("https://x.com", "auth_token=second-account")
+            second.close()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertNull(cookies.getCookie("https://x.com"))
+            val (third, _) = start(make(), appSignIn)
+            assertNull(cookies.getCookie("https://x.com"))
+            assertTrue(cookies.getCookie("https://loore.org").orEmpty().contains("remember_token=5|app"))
+            third.close()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
     @Test
     fun theSignedInPageStaysOnLooreSendsOtherSitesOutAndIsClosedByDone() {
         val (session, view) = start(WebFlow.sessionPage("https://loore.org/admin", "Admin"), appSignIn)
