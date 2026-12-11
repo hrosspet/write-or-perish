@@ -257,8 +257,12 @@ the emulator"). The list for the first device run (the iPhone's list in
 - Share a page from Chrome and a post from the X app to Loore: References
   opens with "Save a reference" and the link filled in; signed out, the
   sign-in comes first, then the sheet; text without a link gives the
-  sentence. References' "Add from other sources" (closed with references,
-  open without), a link to `/references#x-bookmarks` from Account's notice.
+  sentence. Back out of Loore after the share, then open it from Recents:
+  the sheet does not open again. References' "Add from other sources"
+  (closed with references, open without), a link to
+  `/references#x-bookmarks` from Account's notice (at a cold start too,
+  the list scrolls to the X card). Account's External references:
+  "References page" opens References' sources.
 - A reference card in a reply (owner): ⊕/⊖, Mark as read, Twitter ↗ marks
   it read, the card opens the reference page; on a gleaning's pick the
   verdict pair opening into two and the bookmark.

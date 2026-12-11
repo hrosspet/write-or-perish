@@ -1176,7 +1176,8 @@ Android app and the web).
   cards in the web's words. The section is open when there are no
   references yet or when a link asks for a source (`/references#sources`,
   `#x-bookmarks`, `#clipper`; an old `/import#x-bookmarks` and an X
-  connect landing on `/import?x_connect=…` open References' X card),
+  connect landing on `/import?x_connect=…` open References' X card; the
+  scroll to the card waits until the first page is in),
   else closed; then only the person opens or closes it. New references
   from a source read the list's newest page again. The empty list says
   the web's "Nothing saved yet. Save a link or a PDF, or add references
@@ -1197,9 +1198,25 @@ Android app and the web).
   is no web link in what you shared. Loore saves pages and links." (the
   iPhone share extension's words; the web says nothing). A share while
   Loore runs comes through `onNewIntent`; a share is not read again when
-  Android re-creates the Activity.
-- **Tests:** `SharedLinkTest` (core, 4: the link in the text or subject,
-  signed in, no link, signed out then the sign-in), the route anchors in
+  Android re-creates the Activity, nor when the person opens Loore from
+  Recents (a task a share started keeps the share as its intent:
+  `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`). A link still waiting at a
+  sign-out is forgotten, so the next account does not get it. A second
+  share while References is open puts another References screen on the
+  More stack, so Back shows References again (left as it is: review of
+  PR 876, finding 5).
+- **Account:** External references' helper is the web's current text
+  ("… When it is off, the Chrome clipper does not save pages, and Loore
+  does not index your saved references or read them for its nightly
+  digest; they stay on your References page. Add bookmarks or set up the
+  Chrome clipper on the References page."); its last "References page"
+  opens References with the sources open (web `/references#sources`).
+- **Tests:** `SharedLinkTest` (core, 7: the link in the text or subject,
+  a long text, signed in, no link, signed out then the sign-in, a sign-out
+  forgets a waiting link and one not yet taken), `SharedTextTest` (app, 3:
+  a share, a launch from Recents, other intents),
+  `AccountReferencesLinkTest` (app: the helper's words and its link),
+  `AccountTest` (the helper word for word), the route anchors in
   `AppRouteTest`, the web's exact own tweets sentences in
   `OwnTweetsImportTest`, `ImportScreensTest` (Import without the reference
   cards, with its intro; the sources' cards), `OwnTweetsScreenTest` (the
