@@ -151,7 +151,7 @@ _OPEN_EXACT = {
     # everyone, nothing of any account.
     ("GET", "/api/pricing"),
 }
-_OPEN_PREFIXES =("/api/billing", "/api/terms", "/api/webhooks",
+_OPEN_PREFIXES = ("/api/billing", "/api/terms", "/api/webhooks",
                   "/api/health", "/api/ready", "/api/live")
 
 NO_SUBSCRIPTION_ERROR = "no_subscription"
@@ -795,10 +795,16 @@ def public_prices(config=None):
     without a code, their monthly amounts before tax and their currency,
     the free days (SUBSCRIPTION_TRIAL_DAYS: a subscription's trial, and a
     free period whose source names no length of its own) and the address
-    to ask for a lower price.
+    to ask for a lower price. And which kinds of free days this server
+    gives, so the page says only what is true here: ``letters`` (COHORT_V1:
+    an invited person's free days need no card) and ``uninvited_without_
+    card`` (a new account without a letter needs no card either; utils/
+    free_period.uninvited_free_days_without_card, False until the
+    uninvited sign-up's period is built).
     The same answer for everyone: nothing of any account. The discounted
     level is left out: its price is opened by a code and shown nowhere
     (Peter, 2026-11-12)."""
+    from backend.utils.free_period import uninvited_free_days_without_card
     cfg = _config(config)
     return {
         "currency": (cfg.get("SUBSCRIPTION_CURRENCY") or "usd").lower(),
@@ -807,6 +813,8 @@ def public_prices(config=None):
                    for level in OFFERED_LEVELS],
         "free_days": int(cfg.get("SUBSCRIPTION_TRIAL_DAYS") or 0),
         "contact_email": cfg.get("SUBSCRIPTION_CONTACT_EMAIL"),
+        "letters": bool(cfg.get("COHORT_V1")),
+        "uninvited_without_card": bool(uninvited_free_days_without_card(cfg)),
     }
 
 
