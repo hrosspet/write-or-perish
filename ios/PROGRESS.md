@@ -1677,3 +1677,59 @@ web's "Import Markdown, Word (.docx) or PDF" (it took only a .zip of Markdown on
   `zip_file`, a .doc, a PDF without `whose_writing`). `ImportDocumentsRenderingTests` draws the Import page, the
   confirm dialog for a PDF and the .doc refusal, light and dark, into `TEST_RUNNER_LOORE_SNAPSHOT_DIR`.
   `ImportDataSection(model:)`: a test can draw a given model.
+
+## The Beta walk as a new person, iPhone (2026-12-12, A.190)
+
+An agent tapped through the app on a simulator as a new person (Loore node 202561); branch `fix/beta-walk-ios`, on
+PR 897. The standing rules: the phone mirrors the web, with the web's sentences; no price, amount or link to pricing in
+the app; nothing changes for people outside the free-period flows. No server change: what the app needed was sent
+already.
+
+- **Send above the keyboard** (`Features/Write/KeyboardActions.swift`). In Write New Entry and a thread's reply form the
+  keyboard covered the Send / discard / record / attach row. The scroll view holding a form (`NodeFormSheet`, Text mode,
+  `ThreadView`) passes `.revealsNodeFormActions(proxy)`; the form's `KeepsFormActionsAboveKeyboard` compares the row's
+  bottom with the keyboard's top (from the keyboard notifications) whenever either moves and scrolls the row about 10
+  points above the keyboard, keeping that room below the row while the keyboard is up. Found in the simulator: a
+  `scrollTo(id, anchor: .bottom)` stopped about 20 points short of the keyboard's drawn top, and room under the row in an
+  overlay (not in the layout) did not let it go further; so the room is real padding, grown by what was missing
+  (`FormActionsReveal.nextStrip`), at most three scrolls in a row. Looks are debounced (the keyboard's animation, a new
+  line, the "Draft saved" line and the scroll itself come in bursts). The row is not moved out of the form (a pinned bar
+  would rebuild the dictation button and end a running dictation). Dragging the text down into the keyboard closes it:
+  `.scrollDismissesKeyboard(.interactively)` was there already; the walk's drag stopped about 90 points above the
+  keyboard, where it does nothing. Checked on iPhone 17 (iOS 26.3) with the software keyboard: Write New Entry, a
+  thread's reply, Text mode.
+- **Account's Subscription row** read "Included with your plan (Free)." during the free days (they let the account in
+  as a plan set by hand). `statusText(plan:freePeriod:)` says the web's sentences: running ("Your free period runs until
+  24 December. Before it ends, Loore tells you and offers a subscription. Nothing is charged unless you choose it
+  then."), not started, ended ("Your 14 free days ended on 24 December."). Deviation: the web's "here" and ", so the
+  first payment is due at checkout" are left out; both name a place to buy, which the app does not offer.
+- **The end of the free days.** `FreePeriodNotice` (web's): from `ending_soon` (3 days), one line at the top of each
+  page under its navigation bar, "Your free period ends on 24 December.", a "Subscription" link to Account's row
+  (`/account#subscription`) and × (dismissed for that end date, the web's key `loore:free-period-notice-dismissed`). Not
+  on Voice or a thread (the web's `isConversationPage`; Text mode shows it, as `/textmode` on the web). It is a top inset
+  of each page of `TabStack`, not of the `NavigationStack` (there it covered the back button). After the end,
+  `NoSubscriptionView` says the web subscribe page's "Your free days have ended" and its line; still no price, link or
+  button to subscribe.
+- **Before the start** (`FreePeriodView`): "Open your letter" (outline, under Start) opens the person's own letter in
+  Safari, where the reflection lives: `free_period.paths.letter` on the user (sent before the start, for the account's own
+  live invitation only), else `reflection.letter_path` from `GET /api/free-period`; only an `/invitation/<code>` path on
+  the environment's site opens (`FreePeriodScreenModel.letterURL`). The screen reads `GET /api/free-period` on opening and
+  when the app comes back; with `reflection.usage.limit_reached` it says the web's "Your first reflection is complete for
+  now." and "The rest of it, and of Loore, opens when you start your free period: 14 days of everything, with no card.",
+  and the dialog's note drops its sentence about the reflection continuing.
+- **References** on the iPhone showed the Chrome clipper's install card. In a build with the share extension
+  (`ShareKeychain.buildHasShareExtension()`: the Info.plist key `share-extension.yml` writes) the card is "Save from
+  Safari or another app" with PR 873's account of the share sheet and the clipper card's sentence on what a saved page
+  is; clipper tokens made on a computer are listed there with Revoke, and no token is made on the phone. Account's
+  External references helper says the share sheet and the clipper stop saving when it is off and points to References
+  for the share sheet. A build without the extension keeps the clipper card.
+- **Delete my account**: the sentence above the button follows the dialog's per-case rule ("at once" only without an
+  email address), on the web (Account, the waitlist page: `deleteAccountSectionText`) and here.
+- **Sign-in**: "Terms & privacy" under the About links opens `/terms` in the same sheet; `AppRoute` parses `/terms` and
+  `/privacy` as web pages.
+- **Dates**: `AccountDeletion.formatDate` writes "10 January 2027" (the web's `formatDeletionDate` example).
+- **Not a defect of the app**: the "?" box in Confirm Import's AI-usage selector is the 💬 of "💬 Chat · …" (the web's
+  own label); this simulator runtime draws every emoji as that box, and Safari in the same simulator draws 💬 the same.
+- Unit tests 1,359 (13 new; 5 skip without their inputs): `FormActionsKeyboardTests`, `SubscriptionTests.testTheFreePeriodInTheSubscriptionRow`, `FreePeriodTests` (the
+  notice, the ended screen, the letter, the complete reflection), `AccountSwitchesTests.testOnTheIPhoneSavingPagesMeansTheShareSheet`,
+  `AccountDeletionTests` (the date, the section sentence), `AppRouteTests` (the terms link).
