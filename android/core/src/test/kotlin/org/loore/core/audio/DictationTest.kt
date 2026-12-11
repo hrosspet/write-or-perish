@@ -236,7 +236,8 @@ class DictationControllerTest : StubbedAppTest() {
         assertTrue(eventually { heard.finished.isNotEmpty() })
         assertEquals(listOf("d1" to "first words and more"), heard.finished)
         assertEquals(DictationController.State.IDLE, d.state)
-        assertEquals(listOf("d1"), recorder.forgotten)
+        // The chunks go once finalize is answered, which may come after the stream's end (seen on CI).
+        assertTrue(eventually { recorder.forgotten == listOf("d1") })
         assertEquals(listOf("activate", "deactivate"), platform.events.filterNot { it.startsWith("withdraw") })
         assertNull(platform.recording)
     }
