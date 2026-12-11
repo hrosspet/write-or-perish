@@ -5,8 +5,8 @@ import UniformTypeIdentifiers
 /// References page since the Import page holds only the person's own writing):
 /// Community Archive, X bookmarks (sync, connect in a signed-in web view, JSON
 /// import) and the Chrome clipper token card. Everything added here is saved as
-/// references. The web also saves a PDF by someone else here; the app has no
-/// PDF upload.
+/// references. A PDF someone else wrote is saved from the "+" sheet
+/// (`PdfReferencePart`), as on the web.
 struct ReferenceSourcesSection: View {
     @Environment(AppState.self) private var app
     @State private var counts: [String: Int] = [:]

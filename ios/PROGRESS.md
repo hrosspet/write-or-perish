@@ -561,7 +561,7 @@ doc §6. **parity** = same behaviour (a web view where §6 says so); **deviation
 | Updates modal | `UpdatesSheet` | deviation | bottom sheet; poll "Draft with AI" not exercised (billed) |
 | Search modal | `SearchView` sheet | deviation | from the Log and References magnifiers (⌘K there); no app-wide ⌘K |
 | NodeFormModal (Write New Entry, Edit, Reply, Edit Reference) | sheets | deviation | swipe down closes; the draft keeps the text; Write New Entry from the Log's "+" (2026-12-11) |
-| References "+" modal (2026-12-11) | `SaveReferenceSheet` | deviation | the link only: no "A PDF by someone else" on the iPhone |
+| References "+" modal (2026-12-11) | `SaveReferenceSheet` | deviation | the link and a PDF someone else wrote; no upload percentage ("Reading the PDF…" throughout) |
 | Craft mode dialog | `CraftModeDialog` | deviation | copy says "in More" |
 | New token dialog | `NewTokenDialog` | deviation | "Tap" for "Click" |
 | Delete, Rename, Regenerate audio, Apply to replies, Public reply, Split content, Unsaved changes, Not public yet (2026-11-12) dialogs | `.looreDialog` cards | parity | one presenter per dialog chain |
@@ -1542,12 +1542,14 @@ No server change.
   before is centred, or its page opens when the loaded pages do not hold it, as before. A refusal keeps the sheet
   open with the link and its sentence. A sheet swiped away (or closed with ×) before Loore answered shows the
   answer's toast and list step when it comes. A link typed and not saved is still there when the sheet opens again. The
-  sheet keeps its ways of adding one under the other: the web's modal also offers "A PDF by someone else" under the
-  link; the iPhone has no PDF upload (ReferenceSources.swift), so the link is the only one for now.
+  sheet keeps its ways of adding one under the other: the link, then (since the next section) a PDF someone else
+  wrote.
 - At accessibility text sizes the sheet puts Paste and Save under the field (`AdaptiveStack`); side by side they
   squeezed the field to a few letters (seen at accessibility size 3; the field on the page did the same before).
 - **An empty References screen** says, under the intro: "Nothing saved yet. Tap + at the top to save a link, or add
-  from other sources below." ("Add from other sources" opens by itself when the list is empty, as before.)
+  from other sources below." ("Add from other sources" opens by itself when the list is empty, as before.) Since the
+  PDF part: the web's "Nothing saved yet. Save a link or a PDF, or add references from the sources below.", where
+  "Save a link or a PDF" opens the sheet.
 - **No link arrives pre-filled on the iPhone**: the share sheet (A.171) saves without opening the app and no route
   carries a link. The web's share target (Android's installed web app, A.162) fills its field.
 - **Log.** The same "+" (VoiceOver "Write new entry"), for everyone, opens Write New Entry (`WriteNewEntrySheet`).
@@ -1604,3 +1606,42 @@ No server change.
   checked on an iPhone SE, 375 pt).
 - Seen in those renders (each sheet presented with SwiftUI's `.sheet` over its page; a sheet presented through UIKit
   in a test window drew no system Paste control); not run against a backend and not on a phone.
+
+## A PDF someone else wrote, from the "+" sheet (Peter, 2026-12-11)
+
+Peter, on the default "not built now" for the iPhone: "that's a bad default … we want the phone apps to mirror the
+web apps". The web's `PdfReferenceUpload` (PR 885) on the iPhone; no server change.
+
+- **Where.** In the "Save a reference" sheet, under the link field and a hairline: "Or save a PDF someone else wrote,
+  such as a paper or a book. A PDF you wrote belongs on the Import page." ("Import page" closes the sheet and opens
+  it), and an outlined "Choose a PDF" (`PdfReferencePart`, PdfReference.swift). It opens the system document picker
+  for PDFs only.
+- **Reading.** The picked file is copied into the app first (`ImportFiles.copyPicked`: a file from Files or iCloud
+  is readable only while its security-scoped access is open), checked against the 200 MB upload limit, and sent as
+  the Import page sends a file: a multipart body written to a temporary file (`ImportFiles.multipartBody`, field
+  `zip_file`, `application/pdf`) and `APIClient.upload` to `POST /api/import/analyze`. The button says "Reading the
+  PDF…" meanwhile; the web shows the upload's percentage first, which the app's upload call does not report. A
+  signed-out answer or the usage limit go through the app's usual handling.
+- **What was read.** "“Title” by Author, N pages, M chapters from its bookmarks." (and, for a PDF longer than a
+  reference holds, "This PDF is longer than a reference holds: only the first N characters are saved."), with
+  "Save as a reference" (filled) and Cancel. Save posts the analyzed entry back to `POST /api/import/confirm` with
+  `import_type: separate_nodes`, `date_ordering: modified`, `privacy_level: private`, `whose_writing:
+  someone_else` (no AI usage, as the web), from a file as the Import page's confirm.
+- **After a save** the sheet closes, as for a link: "Saved" (or "Saved. The PDF was longer than a reference holds,
+  so only its beginning was saved.", 6 s), and the first page is fetched again with the new card on top; the same
+  PDF saved before: "Already in your references", its card is scrolled to or its page opens. A refusal stays under
+  the part; one that arrives after the sheet was closed is a toast: "Could not save the PDF. " and the server's
+  sentence (`SaveLinkOutcome.pdfSaved / pdfAlreadySaved / pdfRefused`, `SaveLinkModel.sheetAnswered`).
+- **Messages, as the web:** "Choose a PDF file." (not a .pdf), "Loore could not read a PDF from this file." (no PDF
+  in the answer), the server's sentence, else the web's words for 413, 504, 502/503, 5xx, a timeout and no
+  connection; the app's "This file is larger than 200 MB, the most Loore accepts in one upload." before sending;
+  the web's sentence when the file cannot be copied.
+- **Gap:** the sentence sends a PDF the person wrote to the Import page, and the iPhone's Import page takes only
+  .zip archives (the web's also takes a .pdf and a .docx). Needs Peter in the PR.
+- The note in ReferenceSources.swift that the app has no PDF upload is gone; no card sends people to the web for it.
+- Tests: `PdfReferenceTests.swift` (the multipart request and the summary, one page / no author / a long PDF, not a
+  PDF, no PDF in the answer, the server's sentence, too large before sending, the web's upload messages, the confirm
+  body, a truncated save, saved before, a refused save keeps what was read, a save without the server's words, Cancel,
+  the sheet's close and a late refusal, the empty screen and the sentence), against a stub that refuses what the
+  routes refuse (confirm without `whose_writing` for a PDF, more than one PDF as a reference, no `zip_file`).
+  `PlusButtonRenderingTests.testThePDFPartOfTheSheet` draws nothing chosen, a PDF read, saving and an error.

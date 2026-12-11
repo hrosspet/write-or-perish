@@ -66,7 +66,8 @@ struct SaveLinkAnswer: Decodable, Equatable, Sendable {
     }
 }
 
-/// What one press of Save came to.
+/// What one press of Save in the "Save a reference" sheet came to: the link's
+/// Save, or the PDF's "Save as a reference" (`PdfReferenceModel`).
 enum SaveLinkOutcome: Equatable {
     case saved(ExternalItem?)
     case savedWithoutText(ExternalItem?, tweet: Bool)
@@ -78,6 +79,13 @@ enum SaveLinkOutcome: Equatable {
     case stillWithoutText(id: Int?, item: ExternalItem?, tweet: Bool)
     /// Nothing saved; the words stay under the field.
     case refused(String)
+    /// A PDF someone else wrote, saved as a new reference (only its beginning
+    /// when it was longer than a reference holds).
+    case pdfSaved(id: Int?, truncated: Bool)
+    /// The same PDF was saved before.
+    case pdfAlreadySaved(id: Int?)
+    /// The PDF was not saved; the words stay under its part of the sheet.
+    case pdfRefused(String)
 
     /// The toast it shows (a refusal shows none) and for how long. It shows once
     /// the sheet has closed: a toast drawn under the sheet would not be seen.
@@ -85,10 +93,30 @@ enum SaveLinkOutcome: Equatable {
         switch self {
         case .saved: return (SaveLinkCopy.saved, 3)
         case .savedWithoutText(_, let tweet): return (SaveLinkCopy.savedWithoutText(tweet: tweet), 6)
-        case .alreadySaved: return (SaveLinkCopy.alreadySaved, 3)
+        case .alreadySaved, .pdfAlreadySaved: return (SaveLinkCopy.alreadySaved, 3)
         case .textFilledIn: return (SaveLinkCopy.textFilledIn, 3)
         case .stillWithoutText(_, _, let tweet): return (SaveLinkCopy.stillWithoutText(tweet: tweet), 6)
-        case .refused: return nil
+        case .pdfSaved(_, let truncated):
+            return truncated ? (PdfReferenceCopy.truncatedSaved, 6) : (SaveLinkCopy.saved, 3)
+        case .refused, .pdfRefused: return nil
+        }
+    }
+
+    /// Nothing was saved: the sheet stays open with the reason.
+    var isRefusal: Bool {
+        switch self {
+        case .refused, .pdfRefused: return true
+        default: return false
+        }
+    }
+
+    /// A refusal that arrived after the sheet was closed, as the toast that
+    /// says it on References (the web's words, 6 s).
+    var lateRefusalToast: String? {
+        switch self {
+        case .refused(let reason): return SaveLinkCopy.notSaved(reason)
+        case .pdfRefused(let reason): return PdfReferenceCopy.notSaved(reason)
+        default: return nil
         }
     }
 
@@ -110,16 +138,22 @@ enum SaveLinkOutcome: Equatable {
     func apply(to items: inout [ExternalItem]) -> SaveLinkFollowUp {
         switch self {
         case .saved(let item), .savedWithoutText(let item, _):
-            guard let item else { return .reload }
+            guard let item else { return .reload(reveal: nil) }
             items.removeAll { $0.id == item.id }
             items.insert(item, at: 0)
             return .reveal(item.id)
+        case .pdfSaved(let id, _):
+            // The answer holds no card: the first page again, the new one on top.
+            return .reload(reveal: id)
         case .alreadySaved, .textFilledIn, .stillWithoutText:
             guard let before = savedBefore, let id = before.id else { return .none }
             guard let index = items.firstIndex(where: { $0.id == id }) else { return .open(id) }
             if let item = before.item { items[index] = item }
             return .scrollTo(id)
-        case .refused:
+        case .pdfAlreadySaved(let id):
+            guard let id else { return .none }
+            return items.contains(where: { $0.id == id }) ? .scrollTo(id) : .open(id)
+        case .refused, .pdfRefused:
             return .none
         }
     }
@@ -128,8 +162,9 @@ enum SaveLinkOutcome: Equatable {
 /// The References list's step after a save (`SaveLinkOutcome.apply(to:)`).
 enum SaveLinkFollowUp: Equatable {
     case none
-    /// The answer had no item: fetch the first page again.
-    case reload
+    /// The answer had no card: fetch the first page again, then bring this
+    /// one into view.
+    case reload(reveal: Int?)
     /// A new card on top: scrolled only as far as it takes to show it.
     case reveal(Int)
     /// A listed card saved before: centred, as before the sheet.
@@ -175,7 +210,14 @@ final class SaveLinkModel {
     @discardableResult
     func saveFromSheet(api: APIClient) async -> SaveLinkOutcome? {
         guard let outcome = await save(api: api) else { return nil }
-        if case .refused = outcome { return sheetShown ? nil : outcome }
+        return sheetAnswered(outcome)
+    }
+
+    /// A save in the sheet answered (the link's, or the PDF's). A save closes
+    /// the sheet and waits in `pendingOutcome`; a refusal keeps it open. The
+    /// outcome comes back only when the sheet was closed before the answer.
+    func sheetAnswered(_ outcome: SaveLinkOutcome) -> SaveLinkOutcome? {
+        if outcome.isRefusal { return sheetShown ? nil : outcome }
         pendingOutcome = outcome
         sheetOpen = false
         return sheetShown ? nil : takeOutcome()
@@ -313,15 +355,19 @@ struct SaveLinkField: View {
     }
 }
 
-/// The sheet of the References "+" (web: the modal of the same "+"): "Save a
+/// The sheet of the References "+" (web `SaveReferenceModal`): "Save a
 /// reference", the link field with Paste and Save, the refusal under it, the X
-/// bookmarks note. The ways of adding a reference stand one under the other:
-/// the web also offers "A PDF by someone else" below the link (Peter,
-/// 2026-12-11); the iPhone has no PDF upload, so the link is the only one yet.
+/// bookmarks note; under a hairline the quieter second way, a PDF someone else
+/// wrote (`PdfReferencePart`; Peter, 2026-12-11: "we want the phone apps to
+/// mirror the web apps").
 struct SaveReferenceSheet: View {
     @Bindable var model: SaveLinkModel
     var xConnected: Bool
     let onSave: () -> Void
+    /// The PDF part; none in a sheet drawn without it (tests).
+    var pdf: PdfReferenceModel?
+    var onSavePdf: () -> Void = {}
+    var onOpenImport: () -> Void = {}
 
     static let title = "Save a reference"
 
@@ -331,6 +377,9 @@ struct SaveReferenceSheet: View {
                 SheetTitleBar(title: Self.title) { model.sheetOpen = false }
                 VStack(alignment: .leading, spacing: 28) {
                     SaveLinkField(model: model, xConnected: xConnected, onSave: onSave)
+                    if let pdf {
+                        PdfReferencePart(model: pdf, onSave: onSavePdf, onOpenImport: onOpenImport)
+                    }
                 }
             }
             .padding(LooreSpacing.lg)
