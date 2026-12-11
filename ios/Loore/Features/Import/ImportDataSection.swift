@@ -15,7 +15,8 @@ struct ImportDataSection: View {
     var body: some View {
         Group {
             if let model {
-                ImportOptions(model: model)
+                // The Import page only, not the Welcome sheet (web: `inline`).
+                ImportOptions(model: model, ownTweetsHandle: compact ? nil : app.user?.ownTweetsHandle)
             } else {
                 Color.clear.frame(height: 1)
             }
@@ -26,9 +27,16 @@ struct ImportDataSection: View {
 
 private struct ImportOptions: View {
     @Bindable var model: ImportModel
+    /// The X account Loore knows is the person's (A.184): its card above the
+    /// file importers. Nil: no card.
+    var ownTweetsHandle: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9.6) {
+            if let ownTweetsHandle {
+                OwnTweetsCard(model: model, handle: ownTweetsHandle)
+                    .padding(.bottom, 9.6)
+            }
             if let error = model.error {
                 Text(error)
                     .font(LooreFont.sans(13.6, .light))
@@ -59,7 +67,7 @@ private struct ImportOptions: View {
                     .accessibilityIdentifier("import.debugFile")
                 }
                 #endif
-                ForEach(ImportKind.allCases) { kind in
+                ForEach(ImportKind.fileKinds) { kind in
                     Button { model.openPicker(kind) } label: {
                         Text(kind.buttonTitle)
                             .font(LooreFont.sans(14.7, .light))
@@ -125,8 +133,8 @@ private struct ConfirmImportDialog: View {
         LooreDialogCard {
             ImportDialogTitle(text: title)
             summary
-            if analysis.kind == .markdown || analysis.kind == .twitter {
-                if analysis.kind == .twitter {
+            if analysis.kind == .markdown || analysis.kind.isTweets {
+                if analysis.kind.isTweets {
                     Button { model.includeReplies.toggle() } label: {
                         HStack(spacing: 8) {
                             Image(systemName: model.includeReplies ? "checkmark.square" : "square")
@@ -142,10 +150,10 @@ private struct ConfirmImportDialog: View {
                     .accessibilityValue(model.includeReplies ? "Checked" : "Not checked")
                 }
                 radioGroup("Import Type", selection: $model.importType, options: [
-                    ("separate_nodes", analysis.kind == .twitter
+                    ("separate_nodes", analysis.kind.isTweets
                         ? "Import as separate top-level nodes (one node per tweet)"
                         : "Import as separate top-level nodes (one thread per file)"),
-                    ("single_thread", analysis.kind == .twitter
+                    ("single_thread", analysis.kind.isTweets
                         ? "Import as a single thread (all tweets connected sequentially)"
                         : "Import as a single thread (all files connected sequentially)"),
                 ])
@@ -198,14 +206,14 @@ private struct ConfirmImportDialog: View {
         case .markdown: return "Confirm Import"
         case .claude: return "Confirm Claude Import"
         case .chatgpt: return "Confirm ChatGPT Import"
-        case .twitter: return "Confirm Twitter Import"
+        case .twitter, .communityArchive: return "Confirm Twitter Import"
         }
     }
 
     private var progressLabel: String {
         guard let progress = model.progress, progress.total > 0 else { return "Importing…" }
         switch analysis.kind {
-        case .twitter:
+        case .twitter, .communityArchive:
             return "Importing… \(progress.done) / \(progress.total)"
         case .claude, .chatgpt:
             return "Importing… \(jsLocaleNumber(progress.done)) of \(jsLocaleNumber(progress.total)) messages"
@@ -226,9 +234,22 @@ private struct ConfirmImportDialog: View {
                 line(Text("Estimated tokens: ") + bold(analysis.totalTokens))
                 line(Text("Each conversation will be imported as a separate thread."))
                 ForEach(analysis.notices, id: \.self) { line(Text($0)) }
-            case .twitter:
-                line(Text("Found ") + bold(analysis.totalTweets)
-                     + Text(" tweets (\(analysis.originalCount) original, \(analysis.replyCount) replies)"))
+            case .twitter, .communityArchive:
+                if analysis.kind == .communityArchive {
+                    // Own tweets from the Community Archive (A.184): whose, how
+                    // many are new, and the newest only past the cap.
+                    line(Text("Found ") + bold(analysis.totalTweets)
+                         + Text(" tweets of @\(analysis.handle) in the Community Archive (\(analysis.originalCount) original, \(analysis.replyCount) replies)"))
+                    line(Text(analysis.newLine(includeReplies: model.includeReplies)))
+                        .accessibilityIdentifier("import.ownTweetsNew")
+                    if analysis.capped {
+                        line(Text(analysis.capLine))
+                            .accessibilityIdentifier("import.ownTweetsCapped")
+                    }
+                } else {
+                    line(Text("Found ") + bold(analysis.totalTweets)
+                         + Text(" tweets (\(analysis.originalCount) original, \(analysis.replyCount) replies)"))
+                }
                 if analysis.skippedRetweets > 0 {
                     line(Text("Skipped \(analysis.skippedRetweets) retweets"))
                 }
