@@ -26,7 +26,8 @@ class MainActivity : ComponentActivity() {
         val container = (application as LooreApplication).container(intent, restored = savedInstanceState != null)
         askForLocalNetworkIfNeeded(container.environment)
         container.start(savedInstanceState?.getStringArrayList(SAVED_STACKS))
-        // A link shared from another app; not again when Android re-creates the Activity.
+        // A link shared from another app; not again when Android re-creates the Activity
+        // or when the person opens Loore from Recents (`SharedText`).
         if (savedInstanceState == null) receiveShare(intent)
         setContent {
             val choice by container.theme.choice.collectAsState()
@@ -92,10 +93,16 @@ class MainActivity : ComponentActivity() {
 
 private const val SAVED_STACKS = "loore.stacks"
 
-/** What another app shared (`ACTION_SEND` with text): its text and subject, or null for any other intent. */
+/**
+ * What another app shared (`ACTION_SEND` with text): its text and subject, or
+ * null for any other intent. Also null when Loore is opened from Recents: a
+ * task a share started keeps that share as its intent, and the person has
+ * already seen it.
+ */
 object SharedText {
     fun of(intent: android.content.Intent?): Pair<String?, String?>? {
         if (intent?.action != android.content.Intent.ACTION_SEND) return null
+        if ((intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null
         val type = intent.type ?: return null
         if (!type.startsWith("text/")) return null
         val text = intent.getCharSequenceExtra(android.content.Intent.EXTRA_TEXT)?.toString()
