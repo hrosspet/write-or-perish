@@ -160,4 +160,35 @@ final class ThreadReplyModelTests: StubbedAppTestCase {
         let sent = await pressLLMResponse(model)
         XCTAssertNil(sent?["model"])
     }
+
+    /// The Beta walk of 2026-12-12: a first reflection's first message, which
+    /// Loore prepared and no model wrote, was labelled "gpt-6-luna". The
+    /// server marks it `by_loore`; the label is "Loore", and its stored model
+    /// still names the thread's model (the reply picks it up on the server).
+    func testAMessageLoorePreparedIsLabelledLoore() throws {
+        let prepared = try decode(TreeNode.self, """
+        {"id":21,"content":"Welcome. Are you ready?","node_type":"llm","llm_model":"gpt-6-luna",
+         "by_loore":true,"username":"gpt-6-luna","children":[]}
+        """)
+        XCTAssertTrue(prepared.byLoore)
+        XCTAssertEqual(prepared.llmModel, "gpt-6-luna", "the stored model is untouched")
+        let data = BubbleData(prepared)
+        XCTAssertEqual(NodeFooterView(username: data.username, createdAt: nil, childCount: 0,
+                                      llmModel: data.llmModel, byLoore: data.byLoore).displayName, "Loore")
+        let reply = try decode(TreeNode.self, """
+        {"id":22,"content":"An answer.","node_type":"llm","llm_model":"gpt-6-luna","username":"gpt-6-luna","children":[]}
+        """)
+        XCTAssertFalse(reply.byLoore)
+        XCTAssertEqual(NodeFooterView(username: "gpt-6-luna", createdAt: nil, childCount: 0,
+                                      llmModel: reply.llmModel, byLoore: reply.byLoore).displayName, "gpt-6-luna")
+        let detail = try decode(NodeDetail.self, """
+        {"id":21,"content":"Welcome.","node_type":"llm","llm_model":"gpt-6-luna","by_loore":true,
+         "user":{"id":3,"username":"gpt-6-luna"},"privacy_level":"private","ai_usage":"chat","children":[],"ancestors":[]}
+        """)
+        XCTAssertTrue(detail.byLoore)
+        let card = try decode(LogCard.self, """
+        {"id":21,"preview":"Welcome.","node_type":"llm","llm_model":"gpt-6-luna","by_loore":true,"username":"gpt-6-luna"}
+        """)
+        XCTAssertTrue(BubbleData(card).byLoore)
+    }
 }

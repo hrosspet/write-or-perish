@@ -2038,6 +2038,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           childrenCount={highlightedChildrenCount}
           humanOwnerUsername={humanOwnerUsername}
           llmModel={node.llm_model}
+          byLoore={!!node.by_loore}
           origin={node.origin}
           publicPage={node.privacy_level === 'public'}
         >

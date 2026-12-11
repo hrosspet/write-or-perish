@@ -4,16 +4,18 @@ import { FaRegCommentDots } from 'react-icons/fa';
 import { useUser } from '../contexts/UserContext';
 import { formatDateTime } from '../utils/date';
 
-const NodeFooter = ({ username, createdAt, childrenCount, humanOwnerUsername, llmModel, origin, onReplyClick, publicPage = false, children }) => {
+const NodeFooter = ({ username, createdAt, childrenCount, humanOwnerUsername, llmModel, byLoore = false, origin, onReplyClick, publicPage = false, children }) => {
   const { user } = useUser();
 
   // LLM nodes: private threads show just the model — whose thread it is
   // needs no announcing in your own diary. PUBLIC nodes attribute the
   // human who generated it ("model · via human"), matching the Commons
-  // and the funnel.
-  const displayUsername = llmModel
+  // and the funnel. A message Loore prepared (a first reflection's first
+  // message, `by_loore`) was written by no model: it is Loore's.
+  const shownModel = byLoore ? 'Loore' : llmModel;
+  const displayUsername = shownModel
     ? (publicPage && humanOwnerUsername
-        ? `${llmModel} · via ${humanOwnerUsername}` : llmModel)
+        ? `${shownModel} · via ${humanOwnerUsername}` : shownModel)
     : username;
 
   // Link goes to human owner's dashboard for LLM nodes. On PUBLIC posts
