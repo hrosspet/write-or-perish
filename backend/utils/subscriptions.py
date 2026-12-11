@@ -219,6 +219,10 @@ def refuse_not_let_in(user):
     from backend.utils import free_period
     if free_period.before_start(user):
         return free_period.refuse_before_start(user, request)
+    # Its period ended: the letter and the first reflection stay its own,
+    # to read (utils/free_period.reads_reflection_after_end).
+    if free_period.reads_reflection_after_end(user, request):
+        return None
     if finishes_recording_in_progress(user, request):
         return None
     return no_subscription_response()

@@ -1131,6 +1131,54 @@ def refuse_before_start(user, req):
     return not_started_response()
 
 
+# ── After the period ended ────────────────────────────────────────────
+#
+# The dialog says "Your letter and your first reflection are yours either
+# way". An account whose period ended (state "ended") and that has no
+# subscription is in the subscription gate's state "none". Its letter is
+# open there already (utils/cohort.open_without_subscription: the letter's
+# page and GET /api/cohort/me). Its first reflection's thread stays
+# readable through the reads below, each about a node of that thread
+# (its root included). Nothing else opens: a new write (text or voice), a
+# reply, new speech and every other call keep the gate's
+# ``no_subscription``, so no model is called for the account.
+
+# /api/nodes/<id>[/<what>] read in the thread, GET only: the node with its
+# thread, its quotes, its statuses, its recordings and the speech made
+# already, and the model a reply would default to (a read of stored
+# nodes; the thread page's model label asks it).
+_READS_AFTER_END = (None, "resolve-quotes", "tts-chapters", "llm-status",
+                    "tts-status", "transcription-status", "audio",
+                    "audio-chunks", "audio-download", "suggested-model")
+
+
+def ended(user):
+    """The period applies to *user* and has ended (no subscription since:
+    one that gives access is own access, and applies() is then False)."""
+    return applies(user) and state(user) == "ended"
+
+
+def reads_reflection_after_end(user, req):
+    """Whether *req* (a Flask request) only reads *user*'s first
+    reflection after the period ended (the comment above)."""
+    if req.method not in ("GET", "HEAD") or not ended(user):
+        return False
+    refl = first_reflection(user)
+    if refl is None:
+        return False
+    path = req.path.rstrip("/") or "/"
+    m = _NODE_CALL.match(path)
+    if m:
+        return (m.group(2) in _READS_AFTER_END
+                and in_thread(refl, m.group(1)))
+    m = _SSE_NODE.match(path)
+    if m:
+        return in_thread(refl, m.group(1))
+    if path.startswith("/media/"):
+        return in_thread(refl, _media_node(path))
+    return False
+
+
 def not_started_response(reason=None, message=None):
     body = {"error": NOT_STARTED_CODE,
             "message": message or NOT_STARTED_MESSAGE}
