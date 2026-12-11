@@ -283,14 +283,17 @@ final class AccountModel {
     /// The line under a switch whose change did not save, when the server gives no words.
     static let saveFailed = "Couldn't save your choice. Please try again."
 
-    /// External references' helper text up to its link to the Import page (the view
-    /// adds the link and ". Experimental."), the web's words.
+    /// External references' helper text up to its link to the References page (the
+    /// view adds the link and `externalReferencesHelperEnd`), the web's words.
     static let externalReferencesHelperLead =
         "Let Loore also search your saved external references (imported tweets, bookmarks and clipped web "
         + "pages) during conversations, and quote what it finds. Your own archive is always searchable; this "
         + "switch only adds references. When it is off, the Chrome clipper does not save pages, and Loore does "
         + "not index your saved references or read them for its nightly digest; they stay on your References "
         + "page. Add bookmarks or set up the Chrome clipper on the "
+    /// What follows the link: the sentence's full stop. No "Experimental" since
+    /// 2026-12-11 (Peter: "It's no longer experimental, I've been using it for months").
+    static let externalReferencesHelperEnd = "."
 
     // MARK: On/off settings (Peter, 2026-12-04: one switch design for every on/off)
 
@@ -316,8 +319,8 @@ final class AccountModel {
 
         /// The web's helper text under the row, unchanged. External references' has a
         /// link to the References page, so the view writes it (`AccountForm.externalHelper`).
-        /// "Experimental" stays in the helper, as the web has it; the select's
-        /// "On (experimental)" option has no place on a switch.
+        /// Public sharing's "Experimental" stays in the helper, as the web has it; the
+        /// select's "On (experimental)" option has no place on a switch.
         var helper: String? {
             switch self {
             case .externalReferences:

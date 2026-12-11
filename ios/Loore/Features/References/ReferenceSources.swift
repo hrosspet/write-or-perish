@@ -32,7 +32,8 @@ struct ReferenceSourcesSection: View {
         VStack(alignment: .leading, spacing: 0) {
             communityArchiveCard
             xBookmarksCard.id("x-bookmarks")
-            // Rides the external-content opt-in (Account, shipped off), as on the web.
+            // Rides the Account's "External references" switch (on for new accounts while
+            // EXTERNAL_REFERENCES_DEFAULT_ON is on), as on the web.
             if app.user?.externalContentEnabled == true {
                 clipperCard.id("clipper")
             }
