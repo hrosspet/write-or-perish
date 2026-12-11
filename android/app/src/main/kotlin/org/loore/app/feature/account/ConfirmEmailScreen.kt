@@ -50,7 +50,7 @@ fun ConfirmEmailScreen(app: AppState, token: String?) {
     // Kept for the session: a rotation does not post the token a second time.
     val model = org.loore.app.state.rememberKept("confirmEmail/$token") { s -> ConfirmEmailModel(app, token, s) }
     val status by model.status.collectAsState()
-    var signOutQuestion by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val signOut = rememberSignOutRequest(app)
     LaunchedEffect(model) { model.startOnce() }
     Column(
         Modifier.fillMaxSize().background(c.bgDeep).verticalScroll(rememberScrollState()).testTag("confirmEmail"),
@@ -71,23 +71,10 @@ fun ConfirmEmailScreen(app: AppState, token: String?) {
                         if (model.approved) app.open(AppRoute.Account("email")) else app.router.pop()
                     }, kind = ButtonKind.LINK)
                     ConfirmEmailModel.Action.RETRY -> LooreButton("Try again", model::confirm, kind = ButtonKind.LINK)
-                    ConfirmEmailModel.Action.SIGN_OUT -> LooreButton("Sign out and use the other account →", { signOutQuestion = true }, kind = ButtonKind.LINK)
+                    ConfirmEmailModel.Action.SIGN_OUT -> LooreButton("Sign out and use the other account →", { signOut.ask(org.loore.core.state.SignOutQuestion.SIGN_OUT) }, kind = ButtonKind.LINK)
                 }
             }
         }
     }
-    if (signOutQuestion) {
-        AlertDialog(
-            onDismissRequest = { signOutQuestion = false },
-            title = { Text("Log out of Loore?", style = LooreType.dialogTitle, color = c.textPrimary) },
-            confirmButton = {
-                TextButton(onClick = {
-                    signOutQuestion = false
-                    scope.launch { app.signOut() }
-                }) { Text("Logout", style = LooreType.button, color = c.error) }
-            },
-            dismissButton = { TextButton(onClick = { signOutQuestion = false }) { Text("Cancel", style = LooreType.button, color = c.textSecondary) } },
-            containerColor = c.bgCard,
-        )
-    }
+    SignOutDialog(signOut)
 }

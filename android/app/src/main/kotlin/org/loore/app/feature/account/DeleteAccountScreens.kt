@@ -178,7 +178,7 @@ private fun ConfirmAccountDeletionContent(app: AppState, token: String?, onKeep:
     val scope = rememberCoroutineScope()
     val model = org.loore.app.state.rememberKept("confirmDeletion/$token") { ConfirmAccountDeletionModel(app, token) }
     val state by model.state.collectAsState()
-    var signOutQuestion by rememberSaveable { mutableStateOf(false) }
+    val signOut = rememberSignOutRequest(app)
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text(model.heading, style = LooreType.serif(28f), color = c.textPrimary, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
         Text(model.message, style = LooreType.sans(15f).copy(lineHeight = 24.sp), color = c.textSecondary, textAlign = TextAlign.Center)
@@ -196,26 +196,13 @@ private fun ConfirmAccountDeletionContent(app: AppState, token: String?, onKeep:
                     Text(it, style = LooreType.sans(14.4f), color = c.error, textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth().testTag("confirmAccountDeletion.error"))
                     if (model.offersSignOut) {
-                        LooreButton("Sign out and use the other account →", { signOutQuestion = true }, kind = ButtonKind.LINK)
+                        LooreButton("Sign out and use the other account →", { signOut.ask(org.loore.core.state.SignOutQuestion.SIGN_OUT) }, kind = ButtonKind.LINK)
                     }
                 }
             }
         }
     }
-    if (signOutQuestion) {
-        AlertDialog(
-            onDismissRequest = { signOutQuestion = false },
-            title = { Text("Log out of Loore?", style = LooreType.dialogTitle, color = c.textPrimary) },
-            confirmButton = {
-                TextButton(onClick = {
-                    signOutQuestion = false
-                    scope.launch { app.signOut() }
-                }) { Text("Logout", style = LooreType.button, color = c.error) }
-            },
-            dismissButton = { TextButton(onClick = { signOutQuestion = false }) { Text("Cancel", style = LooreType.button, color = c.textSecondary) } },
-            containerColor = c.bgCard,
-        )
-    }
+    SignOutDialog(signOut)
 }
 
 /** The `/confirm-account-deletion?token=` route (a link opened in the app). */

@@ -70,7 +70,8 @@ fun MoreScreen(app: AppState, theme: ThemeManager, models: org.loore.app.state.S
     val themeChoice by theme.choice.collectAsState()
     val systemLight = !isSystemInDarkTheme()
     val caps = app.capabilities
-    var confirmLogout by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    // Logout asks; with unsent recorded audio on this phone, in the words that say it goes (#763).
+    val logout = org.loore.app.feature.account.rememberSignOutRequest(app)
     var craftDialog by remember { mutableStateOf(false) }
     var writing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val export = rememberExport(app)
@@ -120,26 +121,11 @@ fun MoreScreen(app: AppState, theme: ThemeManager, models: org.loore.app.state.S
                 MenuRow("How To") { app.open(AppRoute.WebPage("/how-to")) }
             }
             MenuGroup {
-                MenuRow("Logout", "more.logout", chevron = false) { confirmLogout = true }
+                MenuRow("Logout", "more.logout", chevron = false) { logout.ask() }
             }
         }
     }
-    if (confirmLogout) {
-        AlertDialog(
-            onDismissRequest = { confirmLogout = false },
-            title = { Text("Log out of Loore?", style = LooreType.dialogTitle, color = c.textPrimary) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmLogout = false
-                    scope.launch { app.signOut() }
-                }) { Text("Logout", style = LooreType.button, color = c.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmLogout = false }) { Text("Cancel", style = LooreType.button, color = c.textSecondary) }
-            },
-            containerColor = c.bgCard,
-        )
-    }
+    org.loore.app.feature.account.SignOutDialog(logout)
     if (craftDialog) {
         CraftModeDialog(
             onConfirm = {

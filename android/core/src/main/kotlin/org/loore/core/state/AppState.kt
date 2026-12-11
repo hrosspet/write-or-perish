@@ -396,7 +396,30 @@ class AppState(
         loadUser()
     }
 
-    /** Logout: `GET /auth/logout`, then forget everything local. */
+    /**
+     * Whether a sign-out the person asks for would delete recorded audio of
+     * this account that has not reached Loore (#763; any account's when the
+     * user could not be loaded, as on the iPhone).
+     */
+    val signOutDeletesUnsentAudio: Boolean get() = recordingHooks?.holdsUnsentAudio(_user.value?.id) == true
+
+    /**
+     * The question a sign-out button asks first (#763, the iPhone's
+     * `requestSignOut`): null when nothing unsent is on this phone; the
+     * every-account words when the user could not be loaded; else [words].
+     */
+    fun signOutQuestion(words: SignOutQuestion = SignOutQuestion.SIGN_OUT): SignOutQuestion? = when {
+        !signOutDeletesUnsentAudio -> null
+        _user.value == null -> SignOutQuestion.EVERY_ACCOUNT
+        else -> words
+    }
+
+    /**
+     * The person's own sign-out (Logout, a gate's Sign out): `GET
+     * /auth/logout`, then everything local goes, with this account's recorded
+     * audio that has not reached the server; any account's when the user
+     * could not be loaded. Every button asks first ([signOutQuestion]).
+     */
     suspend fun signOut() {
         recordingHooks?.signedOutByPerson(_user.value?.id)
         auth.signOut()
@@ -578,4 +601,7 @@ interface RecordingHooks {
 
     /** A sign-out the person did not ask for: the queue is held for the same account; a deleted account's audio gets an end. */
     fun signedOutBySystem(deleted: DeletedAccount?)
+
+    /** Whether this phone holds recorded audio of [account] not yet on the server (any account's when null, #763). */
+    fun holdsUnsentAudio(account: Int?): Boolean = false
 }

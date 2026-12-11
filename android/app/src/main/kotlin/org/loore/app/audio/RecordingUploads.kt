@@ -55,6 +55,8 @@ class RecordingUploads(context: Context, private val api: ApiClient, private val
         log.deleteAll()
     }
 
+    override fun holdsUnsentAudio(account: Int?): Boolean = uploader.holdsUnsentAudio(account)
+
     override fun signedOutBySystem(deleted: DeletedAccount?) {
         uploader.hold()
         UploadWorker.cancelAll(appContext)

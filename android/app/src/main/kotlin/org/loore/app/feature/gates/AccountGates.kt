@@ -130,7 +130,9 @@ fun NoSubscriptionScreen(app: AppState) {
     MessagePage("Your account has no active subscription yet.", "", "noSubscription") {
         // "Start from your tweets?" (#697): with payments on, a new account comes here.
         Column(Modifier.widthIn(max = 420.dp).padding(bottom = 12.dp)) { PrefillConsentCard(app, eyebrow = "Already on X?") }
-        LooreButton("Sign out", kind = ButtonKind.LINK, onClick = { scope.launch { app.signOut() } })
+        val signOut = org.loore.app.feature.account.rememberSignOutRequest(app)
+        LooreButton("Sign out", kind = ButtonKind.LINK, onClick = { signOut.request() })
+        org.loore.app.feature.account.SignOutDialog(signOut)
         DownloadYourData(app)
         // Every account can delete itself.
         Column(Modifier.widthIn(max = 420.dp).padding(top = 28.dp)) { DeleteAccountSection(app) }
@@ -142,7 +144,9 @@ fun NoSubscriptionScreen(app: AppState) {
 fun AccountNotActiveScreen(app: AppState) {
     val scope = rememberCoroutineScope()
     MessagePage("This account is not active. Write to info@loore.org.", "", "accountNotActive") {
-        LooreButton("Sign out", kind = ButtonKind.LINK, onClick = { scope.launch { app.signOut() } })
+        val signOut = org.loore.app.feature.account.rememberSignOutRequest(app)
+        LooreButton("Sign out", kind = ButtonKind.LINK, onClick = { signOut.request() })
+        org.loore.app.feature.account.SignOutDialog(signOut)
         DownloadYourData(app)
         Column(Modifier.widthIn(max = 420.dp).padding(top = 28.dp)) { DeleteAccountSection(app) }
     }
@@ -184,7 +188,9 @@ fun WaitlistScreen(app: AppState) {
             Column(Modifier.padding(top = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 LooreButton("Why Loore", kind = ButtonKind.QUIET, onClick = { app.open(AppRoute.WebPage("/why-loore")) })
                 LooreButton("How To", kind = ButtonKind.QUIET, onClick = { app.open(AppRoute.WebPage("/how-to")) })
-                LooreButton("Logout", kind = ButtonKind.QUIET, onClick = { scope.launch { app.signOut() } })
+                val signOut = org.loore.app.feature.account.rememberSignOutRequest(app)
+                LooreButton("Logout", kind = ButtonKind.QUIET, onClick = { signOut.request(org.loore.core.state.SignOutQuestion.LOG_OUT) })
+                org.loore.app.feature.account.SignOutDialog(signOut)
             }
         }
     }

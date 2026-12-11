@@ -72,7 +72,10 @@ fun UnreachableScreen(app: AppState, message: String) {
                 }
             },
         )
-        LooreButton("Sign out", kind = ButtonKind.QUIET, onClick = { scope.launch { app.signOut() } })
+        // #763: asks first when unsent recorded audio would go (every account's when no user is loaded).
+        val signOut = org.loore.app.feature.account.rememberSignOutRequest(app)
+        LooreButton("Sign out", kind = ButtonKind.QUIET, onClick = { signOut.request() })
+        org.loore.app.feature.account.SignOutDialog(signOut)
     }
 }
 
