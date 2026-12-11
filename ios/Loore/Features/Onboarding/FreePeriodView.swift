@@ -11,8 +11,8 @@ import SwiftUI
 /// rule `NoSubscriptionView` keeps): the design's variant without the price.
 /// A person who signed up uninvited (Peter, 2026-12-11) has no letter and no
 /// first reflection before the start: the same dialog right after sign-up, in
-/// words without them; once they start, Home as for anyone (the question's
-/// page is the web's; the welcome card asks it too, WelcomeView).
+/// words without them; once they start, the question Loore prepares for them
+/// (FirstQuestionView), as on the web, until they answer or skip it.
 struct FreePeriodView: View {
     @Environment(AppState.self) private var app
     @State private var dialogShown = true

@@ -20,7 +20,8 @@ struct FreePeriodState: Decodable, Equatable, Sendable {
     var source: String?
     /// For an uninvited person: the question Loore asks them first once
     /// their period runs, the server's words (one place for every client).
-    /// The app's welcome card asks it (WelcomeView).
+    /// The app asks it on its own screen once the period runs
+    /// (FirstQuestionView), and on the welcome card (WelcomeView).
     var question: FirstQuestion?
 
     enum CodingKeys: String, CodingKey {
@@ -59,22 +60,65 @@ struct FreePeriodState: Decodable, Equatable, Sendable {
     /// Offered to an account that signed up uninvited: no letter and no first
     /// reflection before the start.
     var uninvited: Bool { source == "signup" }
+
+    /// An uninvited person whose period runs and whose question is still to
+    /// be shown (the web's `questionPending`): the question's screen comes
+    /// first (FirstQuestionView).
+    var questionPending: Bool { uninvited && state == "running" && question?.pending == true }
 }
 
-/// `free_period.question`: the question Loore asks an uninvited person first
-/// (its audio and whether the web still shows it are the web's).
+/// `free_period.question`: the question Loore asks an uninvited person first,
+/// once their period runs, as the web's `/first-reflection` page asks it.
 struct FirstQuestion: Decodable, Equatable, Sendable {
     var text: String
+    /// The one audio file made for everyone, or nil while it is not there.
+    var audio: String?
+    /// The node that holds it once the person answered it (Voice under it
+    /// shows it in place of its everyday question).
+    var nodeId: Int?
+    /// Still to be shown: the period runs, AI is allowed on the account, and
+    /// the person has neither answered it nor skipped it (the server's word).
+    var pending: Bool
 
-    enum CodingKeys: String, CodingKey { case text }
+    enum CodingKeys: String, CodingKey {
+        case text, audio, pending
+        case nodeId = "node_id"
+    }
 
-    init(text: String) {
+    init(text: String, audio: String? = nil, nodeId: Int? = nil, pending: Bool = false) {
         self.text = text
+        self.audio = audio
+        self.nodeId = nodeId
+        self.pending = pending
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         text = c.tolerant(.text, default: "")
+        audio = c.tolerant(.audio)
+        nodeId = c.flexibleInt(.nodeId)
+        pending = c.tolerant(.pending, default: false)
+    }
+
+    var hasAudio: Bool { !(audio ?? "").isEmpty }
+}
+
+/// `POST /api/free-period/reflection` → `{created, reflection_node_id,
+/// question_node_id, mode, open, free_period}`, and the dismissal's
+/// `{free_period}`.
+struct FirstQuestionAnswer: Decodable, Sendable {
+    var questionNodeId: Int?
+    var freePeriod: FreePeriodState?
+
+    enum CodingKeys: String, CodingKey {
+        case questionNodeId = "question_node_id"
+        case freePeriod = "free_period"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        questionNodeId = c.flexibleInt(.questionNodeId)
+        freePeriod = c.tolerant(.freePeriod)
     }
 }
 
@@ -158,5 +202,23 @@ enum FreePeriodText {
          endText(days: days),
          introLeadUninvited + introStrong(days: days), notNowNoteUninvited, screenMessageUninvited,
          screenBodyUninvited(days: days)]
+    }
+}
+
+/// The question's screen (FirstQuestionView): the web's `FirstReflectionPage`
+/// words (`utils/freePeriod.js`), the same on both.
+enum FirstQuestionText {
+    static let eyebrow = "Your first reflection"
+    static let listen = "Listen to the question"
+    static let stopListening = "Stop"
+    static let answerByVoice = "Answer by voice"
+    static let answerInText = "Answer in text"
+    static let privateNote = "It is private unless you share it."
+    static let notNow = "Not now"
+    static let account = "Account"
+    static let openFailed = "Couldn't open your first reflection. Please try again."
+
+    static var all: [String] {
+        [eyebrow, listen, stopListening, answerByVoice, answerInText, privateNote, notNow, account, openFailed]
     }
 }
