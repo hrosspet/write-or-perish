@@ -11,10 +11,11 @@ code and the iPhone app disagree on what the app does, the iPhone app wins
 - Every change runs `.github/workflows/android.yml`: the Terms text check,
   the wrapper check, the JVM tests (`:core:test`), the Robolectric tests
   (`:app:testDebugUnitTest`), the debug build and lint.
-- **One emulator run, no phone yet** (below). The look follows the iPhone's
-  code (tokens, sizes, paddings); the screens were looked at on the emulator,
-  not compared with the iPhone's side by side. The device list is in
-  `README.md` ("Only a real phone can test").
+- **Two emulator runs, no phone yet** (below): the screens on 2026-12-10,
+  recording, Voice and reply audio on 2026-12-11. The look follows the
+  iPhone's code (tokens, sizes, paddings); the screens were looked at on the
+  emulator, not compared with the iPhone's side by side. The device list is
+  in `README.md` ("Only a real phone can test").
 
 ## First emulator run (2026-12-10)
 
@@ -56,14 +57,87 @@ Light and dark, and 200 % font, on every tab.
 - At 200 % font the tab labels broke inside words ("Artifac / ts"). They now
   grow up to 1.3 times and stay on one line.
 
-**Not checked on the emulator:** anything that calls a model or speech (LLM
-Response, the automatic reply, Text mode's reply, Glean, profile generation,
-TTS, search that embeds, a reply with AI usage Chat or Train); audio and
-Voice; Account's confirmation-link paste field (it shows only after a
-confirmation email is sent, and the local backend sends real mail); the
-Terms and waiting-page gates (they need the test user's state changed
-outside the app); Delete my account; TalkBack; a real phone's Keystore,
-predictive back and gesture navigation.
+**Not checked on the emulator in this run:** anything that calls a model or
+speech (the second run below did part of it); Account's confirmation-link
+paste field (it shows only after a confirmation email is sent, and the
+local backend sends real mail); the Terms and waiting-page gates (they need
+the test user's state changed outside the app); Delete my account;
+TalkBack; a real phone's Keystore, predictive back and gesture navigation.
+
+## Recording, Voice and reply audio on the emulator (2026-12-11)
+
+The same emulator, started headless with `-no-audio` and an AVD with
+`hw.audioInput=no`: the Mac's microphone and speakers were never used and
+nothing was played aloud. The app recorded from WAV files (made with
+`say -o`, 48 kHz mono) through the debug extra `loore.audioFile`, or from
+the emulator's virtual microphone, which gives silence; the microphone and
+notification permissions were answered in the app's own prompts or with
+`adb shell pm grant`/`revoke`.
+
+**Against a stub of the streaming endpoints** (a Python server on
+`127.0.0.1:5021`, reached as `10.0.2.2:5021`, passing everything else to the
+local backend except the routes that would call a provider, which it
+refused): the init fields (privacy, AI usage, label, device key); 15-second
+chunks, chunk 0 with the init segment and the rest without; a 40 s file in
+three chunks; the chunks joined with the server's own
+`concat_fragmented_media` and probed with ffprobe (durations match);
+Pause, Resume and Stop from the notification; chunk uploads refused with
+503, retried, and sent later by WorkManager with the app in the background;
+a recording left mid-way, then Discard and Continue in the recovery banner
+(Continue claims the next numbers and starts a new init segment); leaving
+mid-recording (queued, then released); a refused microphone (the toast); a
+simulated call (`adb emu gsm call`: the recording held, the texts and the
+notification, then Resume).
+
+**Against the local backend, paid** (approved by Peter: at most 2 USD, small
+models; the test user's model set to GPT-6 Luna in Account; the test user's
+total in the local cost log went from 3.6326 to 3.7040 USD, so 0.07 USD):
+- Voice: transcription, the reply, the thinking cue's state (no sound out),
+  the reply's speech streamed into the player, a follow-up turn chained
+  under the first, an interruption, a reply with a Todo proposal (the card
+  under the player; a tick saved to the reply with `PUT`), the second
+  conversation's notification buttons, a whole turn with notifications
+  refused (the service still in the foreground, its notification hidden),
+  Voice Mode from a thread (the reply and its card played again), a memory
+  change (the model wrote it directly: no approval was asked, so the
+  approval dialog in Voice was not reached).
+- Writing: a typed entry with the automatic reply; LLM Response; dictation
+  in Text mode (it stopped at the file's end, the transcript came into the
+  form, Save audio offered `loore-dictation.m4a`, Send saved the entry
+  through `save-as-node`); a dictation cut by ending the process came back
+  in the Voice page's recovery banner and was discarded.
+- Reply audio: a short reply's speaker (`POST …/tts`, the chunks streamed
+  into the mini-player), its download (`node-<id>-tts.mp3` in the share
+  sheet), Listen on the Profile (its speech and chapters) and on a saved
+  reference (generated).
+- Account → Voice: the cue level stored on the device.
+
+**Fixed (each with tests):**
+- Starting the foreground service with the microphone type without
+  `RECORD_AUDIO` (the debug file) threw and ended the app: the type is now
+  added only with the permission.
+- A relative chunk-upload URL threw inside OkHttp and ended the app: uploads
+  resolve paths on the backend, and an unexpected error gives the chunk up
+  instead of ending the app.
+- The notification stayed on "Thinking…": Android drops updates past five a
+  second; updates are now merged (at most one per 300 ms) with a steady
+  clock.
+- A refused microphone said nothing: a toast says how to turn it on.
+- The reply's speech did not play ("Network error loading audio"): the
+  stream's chunk paths are now made absolute.
+- The second conversation's notification buttons answered "Loore was closed
+  in the meantime": a service stop cleared their receiver.
+- A dictation test failed on CI only (the stream ended before finalize was
+  answered).
+
+**Not tried:** a change waiting for approval in Voice (not reached; the
+tests cover it); Glean in Voice, imports that build a profile and profile
+generation (not allowed in the paid round); the 59-minute warning and the
+two-hour limit (unit tests only); a WebM recording's MP3 and a recording's
+download (no such node); the 30-minute idle stop; Sign in with X (the local
+callback). **Needs a real phone:** the list under "Only a real phone can
+test" in `README.md` (locked screen, background, Bluetooth, calls, other
+makes' battery rules, an hour-long recording).
 
 ## M1 — Sign in and the Log (built)
 
@@ -208,7 +282,7 @@ wrapper jar; backups leave the web views' store out.
 
 - Home's greeting and cards: Reflect and Glean with the Voice / Text switch
   remembered per card, or Voice, Text and Share without Glean. Voice opens
-  the placeholder until Voice mode is built.
+  the Voice screen.
 - **Glean:** the Glean button and its source picker, "Glean for this
   reflection", the gleaning's head on the system prompt, picks read and
   marked, the empty day, the Glean card's sources on Home (with two or
@@ -464,11 +538,13 @@ on X's side, not visible here). Opening either X sheet makes the backend ask
 X for a request token. Admin needs no X: `--es loore.route /admin` opens the
 web page for any signed-in account (the More row is for admins only).
 
-## Voice turn (built, not yet wired)
+## Voice turn (built and wired)
 
 Ported from `ios/Loore/Audio/Voice/` and `Features/Voice/` (design §3.10,
-§3.13, §3.15 controller part, §3.23, §7). Nothing calls it yet: the audio
-center constructs it, implements its interfaces and opens the screen.
+§3.13, §3.15 controller part, §3.23, §7). The audio center
+(`app/audio/AudioCenter.kt`, next section) constructs it, implements its
+interfaces, and Home's Voice card, the thread's Voice Mode and the lock
+screen's Record open it.
 
 - **Core, `org.loore.core.voice`:** `VoiceTurnController` with the iPhone's
   states, flags, generation counter, timers and numbers (record, stop,
@@ -521,9 +597,10 @@ center constructs it, implements its interfaces and opens the screen.
   (`VoiceActivity.kt`). The lock screen's Record
   (`AudioCenter.recordFromLockScreen`) in `VoiceApprovalAppTests`,
   `VoiceLimitAndApprovalAppTests` and `VoiceRefusalSpeechAppTests` (3): the
-  audio center's, to port with it. From `VoiceApprovalAppTests` also: a
-  decision on the thread screen freeing Voice
-  (`AudioCenter.toolApprovalsDecidedElsewhere`), the SwiftUI window snapshot
+  audio center's, which has no JVM tests (it needs the device's audio). From
+  `VoiceApprovalAppTests` also: a decision on the thread screen freeing Voice
+  (`AudioCenter.toolApprovalsDecidedElsewhere`; ported since as the
+  `approvalsDecided` signal, tested in `ToolApprovalTest`), the SwiftUI window snapshot
   of the Voice screen (replaced by `VoiceScreenTest`), the announcement in
   the shared player and on a reply's speaker (3, `AudioCenter` and
   `ChunkQueuePlayer.dropTrailing`), the Now Playing titles (5,
@@ -542,19 +619,78 @@ center constructs it, implements its interfaces and opens the screen.
   - While recording, the bars follow the microphone's level (0…1, the
     recorder's `onLevel`); the iPhone animates them. In playback they animate
     as on the iPhone.
-  - The proposal card under the reply is a slot the app fills (the thread
-    page's card needs a `ThreadModel`).
-  - The recording limits' texts live in `voice/RecordingLimits` until the
-    recording code needs them elsewhere (dictation).
-  - Not ported: the debug audio file's auto-start and its skipped
-    microphone prompt; Reduce Motion (the animations do not check it).
+  - The proposal card under the reply is a slot the app fills: the thread's
+    card, hosted through `ProposalCardHost`, over the voice turn's copy of
+    the reply (the compact layout; the iPhone's is "roomy").
+  - The recording limits' texts live in `voice/RecordingLimits`.
+  - Not ported: the debug audio file's auto-start (the file is used when
+    Record is pressed, without the microphone prompt); Reduce Motion (the
+    animations do not check it).
+
+## Recording, the conversation notification and reply audio (built)
+
+Ported from `ios/Loore/Audio/` (design §3.13–§3.20, §7; M1b, M6, M7).
+
+- **Core, `org.loore.core.audio`:** `Fmp4Writer` and `SegmentPackager` (AAC
+  in fragmented MP4: chunk 0 is `ftyp`+`moov`+`moof`+`mdat`, later chunks
+  `moof`+`mdat`, a new writer after a pause or a claim starts with `ftyp`;
+  48 kHz mono AAC-LC at 64 kbps, 15-second segments); `ChunkUploader` (the
+  upload queue on disk with its manifest: retries at 2, 4, 8 and 16 s,
+  chunk 0 never overtaken, the answer table, the account rules, numbering
+  after a claim, release inside the server's 45 s window, the background
+  pass); `VoiceRecorder` (the `VoiceRecording` the turn controller uses:
+  start, hold and release of chunks, pause, resume, interrupt, stop, cancel,
+  leave, the 2 s shortest kept recording); `ChunkQueue` and `ChunkQueueMath`
+  (the shared player's queue: chapters, seek, skip, rates, a chunk appended
+  while speech is generated, the server's paths made absolute);
+  `ListenAloud` (speaker taps: a chunked recording, a WebM recording's MP3,
+  the original or spoken file with its chapters, or `POST …/tts` with Voice
+  mode on and the chunks as they stream; the failure toasts; a cache per
+  content); `ToneSynth` with `ThinkingCueLevel`; `VoiceActivity` (the
+  conversation notification's text, the Live Activity's counterpart);
+  `Coalescer`; `MicrophoneAccess`.
+- **App, `org.loore.app.audio`:** `MediaCodecAacEncoder`; `MicrophoneSource`
+  (`AudioRecord`, with a watchdog) and `WavFileSource` (debug builds);
+  `AudioRouting` (a Bluetooth headset as the communication device, a wired
+  or USB headset microphone, else the phone's; the recording reported
+  silenced by a call or another app; the headset's microphone lost); `RecordingUploads` (the
+  queue in `noBackupFilesDir/voice-uploads`, the device key) and
+  `UploadWorker` (WorkManager, network required, for chunks left when the
+  app goes to the background); `AudioService` (the foreground service,
+  types microphone and media playback, its notification with Pause, Resume,
+  Stop, Record and Glean, a Media3 media session while a reply plays);
+  `ExoQueueEngine` (Media3 ExoPlayer over OkHttp, with the session cookie);
+  `Sounds`; `RecordingLog` (the newest 20 recordings' event logs, no
+  content); `AudioFiles` (downloads); `AudioCenter` (the glue: Voice,
+  dictation, listen-aloud, the notification, the lock screen's Record and
+  Glean, the 30-minute idle stop, sign-out).
+- **App, screens:** the mini-player above the tab bar (hidden on the Voice
+  screen); the speaker and download buttons in the focal node's footer;
+  the speaker on the Profile and on a saved reference; Account → Voice
+  ("Sound while Loore thinks": Soft, Very soft, Off); the thread's Voice
+  Mode.
+- **Permissions:** the microphone at the first Record (Voice or a form);
+  notifications once, at the first Record in Voice. Refused notifications:
+  recording and replies work, without the buttons in the shade. Refused
+  microphone: a toast says where to turn it on.
+- **Deviations:**
+  - The conversation notification replaces the Live Activity and the lock
+    screen's Now Playing card; a media-style notification while a reply
+    plays.
+  - Account → Voice shows no warning for Off: the iPhone needs the cue to
+    keep iOS from pausing Loore while it thinks; on Android the foreground
+    service keeps it running.
+  - Downloads are offered from the share folder and deleted at the next
+    launch or sign-out (Android does not say when the receiving app has read
+    them).
 
 ## Dictation (built)
 
 Ported from `ios/Loore/Audio/Dictation/DictationController.swift`,
 `Features/Voice/StreamingMicButton.swift` and the dictation parts of
-`Features/Write/NodeFormModel.swift` (design §3.13, §3.14). Not yet tried
-on an emulator or a phone.
+`Features/Write/NodeFormModel.swift` (design §3.13, §3.14). Tried on the
+emulator in Text mode (the run of 2026-12-11 above); not on a phone, and
+not in an inline reply, the Reply sheet or Write New Entry.
 
 - **Core, `org.loore.core.audio.DictationController`:** the iPhone's
   states (idle, initializing, recording, finalizing, error), generation
@@ -753,8 +889,7 @@ model kept for the sign-in session (`SessionModels.keep`, `rememberKept`,
   or a save on its way runs in the session's scope, not the screen's.
 - **The SSE stall timeout is OkHttp's read timeout** (45 s without a byte
   reconnects), in place of the iPhone's separate stall watcher.
-- **Home's cards default to Voice**, as on the iPhone, although Voice mode is
-  not built yet: a card in Voice opens the placeholder.
+- **Home's cards default to Voice**, as on the iPhone.
 - **The Account's default model** is saved when the person picks one and
   when the server replaces a preference it no longer offers, as on the
   iPhone.
@@ -767,18 +902,24 @@ model kept for the sign-in session (`SessionModels.keep`, `rememberKept`,
 
 ## Known gaps (later milestones)
 
-- **Need a device (not built):** recording and dictation (M1b, M5), Voice
-  mode and the thread's "Voice Mode" button (M6), reply audio, the speaker
-  and download in the focal footer, the thinking cue setting (M6), the lock
-  screen, notifications and the foreground service (M7), audio file upload
-  from the writing form (the picker and the copy to cache want a phone to
-  check), recovered recordings in a draft.
-- **Not built, CI-verifiable in part:** a news gleaning's article cards
-  ("What Loore read", "Discussion ↗"); Selection's "•\t" copy format and the
-  link's long-press menu (Open Link / Copy Link).
-- **M8 not built:** Import (archives, references, clipper tokens; the file
-  picker wants a phone to check), the waiting page's "Get notified" email
-  form, the Profile's Listen (audio) and the voice cue (need a device).
+- **Not built:** audio file upload from the writing form (craft mode; the
+  picker and the copy to cache); a reply form under a gleaning
+  (`submitReadReply`, with its recorded case); a news gleaning's article
+  cards ("What Loore read", "Discussion ↗"); Selection's "•\t" copy format
+  and the link's long-press menu (Open Link / Copy Link); the waiting page's
+  "Get notified" email form.
+- **Open questions from the dictation port:**
+  - The root screen does not pass a recording in progress (Voice's or
+    `dictationInProgress`) to `Gates.rootScreen`, so a gate (the waiting
+    page, a lapsed subscription) can replace the screen of a recording; the
+    iPhone keeps it until the recording is done.
+  - Voice does not refuse Record while a dictation records (nor does the
+    iPhone); the two would share the microphone.
+  - After the 15-minute status poll gives up, the form stays "Finalizing"
+    with Send disabled, as on the iPhone.
+- **Built but tried only on the emulator:** everything under "Recording,
+  Voice and reply audio"; the README's device list says what a phone must
+  check.
 - Reveal animations (the iPhone's fade-ins) are not ported.
 - The share of devices on Android 12 and later (§11 item 19) was not checked:
   it is read from Android Studio's distribution chart, which needs Studio.

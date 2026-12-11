@@ -87,6 +87,24 @@ to, and determine the relative position of nearby devices": that is the
 local-network permission the debug build needs to reach `10.0.2.2`. Allow it,
 or every request waits until it times out. Release builds never ask.
 
+**Recording on the emulator without the Mac's microphone.** Start the
+emulator with `-no-audio` (and `hw.audioInput=no` in the AVD's
+`config.ini`): its virtual microphone then gives silence and nothing plays
+on the Mac. For speech, make a WAV and record from it:
+
+```sh
+say -o clip.aiff "Please add buy tomato seeds to my todo list."   # -o writes a file, plays nothing
+ffmpeg -i clip.aiff -ar 48000 -ac 1 -c:a pcm_s16le clip.wav
+adb push clip.wav /data/local/tmp/ && \
+  adb shell run-as org.loore.app sh -c 'mkdir -p files/debug-audio && cp /data/local/tmp/clip.wav files/debug-audio/'
+# then launch with --es loore.audioFile clip.wav (Debug launch extras)
+```
+
+The recording stops at the file's end. A Voice turn or a dictation on the
+local backend is billed (transcription, the reply, speech): it has real
+provider keys. `adb emu gsm call 5551234` and `adb emu gsm cancel 5551234`
+simulate a call during a recording.
+
 ## Install on a phone
 
 ```sh
@@ -133,6 +151,11 @@ ignored.
 | `loore.route /node/123` | open a screen once the user can see the app |
 | `loore.theme light\|dark` | force the theme for this launch |
 | `loore.skipUpdates true` | do not fetch the Updates at launch (screenshots) |
+| `loore.audioFile <name>` | record from `files/debug-audio/<name>` (a WAV, 48 kHz mono 16-bit) instead of the microphone, without the microphone prompt; a plain file name only |
+
+The extras are ignored when the system brings back a screen it had saved,
+for example right after `adb install -r` with Loore in Recents: stop the app
+(`am force-stop`) before the launch that should use them.
 
 ## CI
 
@@ -144,9 +167,10 @@ changes `android/**` does not deploy production (`deploy.yml` `paths-ignore`).
 
 ## Only a real phone can test
 
-None of this was checked on a phone yet; what one emulator run covered is in
-`PROGRESS.md` ("First emulator run"). The list for the first device run (the
-iPhone's list in `ios/README.md` adapted, §7 of the design):
+None of this was checked on a phone yet; what the emulator runs covered is
+in `PROGRESS.md` ("First emulator run", "Recording, Voice and reply audio on
+the emulator"). The list for the first device run (the iPhone's list in
+`ios/README.md` adapted, §7 of the design):
 
 - Sign in with a pasted email link; close and reopen the app (still signed
   in); Logout; sign in again after a restart of the phone (the Keystore key
@@ -213,7 +237,56 @@ iPhone's list in `ios/README.md` adapted, §7 of the design):
 - A reference card in a reply (owner): ⊕/⊖, Mark as read, Twitter ↗ marks
   it read, the card opens the reference page; on a gleaning's pick the
   verdict pair opening into two and the bookmark.
-- Later milestones add the recording, Voice and lock-screen items (§7).
+- Import: pick an archive from the Files app and from Google Drive; a large
+  one (over 100 MB) uploads without the app running out of memory; the
+  per-batch privacy and AI usage choices.
+- Sign in with X, Connect X and Disconnect on staging (the local callback
+  is not registered); a link to another site from those pages opens in the
+  browser.
+
+**Voice and audio.** Voice turns are billed (transcription, reply, speech):
+use short recordings. Before each item: signed in, Voice mode on, Account →
+Voice → "Sound while Loore thinks" on Soft, notifications allowed.
+- Locked phone, reply by itself: Voice → record ~10 s → lock → Stop in the
+  notification. A soft swell while it thinks ("Thinking…"), then the reply
+  plays without touching the phone, with play/pause in the media
+  notification.
+- Locked phone, Pause / Resume / Stop in the notification, a pause a minute
+  long; the transcript holds both parts.
+- Record a reply from the notification while the reply plays and after it
+  ended ("Reply finished"): a new recording starts without unlocking; Stop
+  sends it into the same thread. Swipe Loore away from Recents during a
+  recording; force-stop it after a reply, then tap Record in the
+  notification (a notification says Loore was closed).
+- The app in the background (another app in front, screen off) during a
+  recording of a few minutes: the recording goes on, the chunks upload.
+- Bluetooth headphones: record (the microphone over the headset), stop; the
+  reply plays in good quality, also locked. Switch the headphones off
+  mid-recording: the alert, Paused, Resume continues on the phone's
+  microphone; the transcript has both parts. Headphones unplugged during
+  playback pause the reply. The recording logs show the input
+  (`no_backup/recording-logs`, `adb shell run-as org.loore.app ls …`).
+- A phone call during a recording (declined and taken), and another app
+  taking the microphone: Paused, the notification, Resume; both parts in
+  the transcript.
+- The thinking cue at Very soft and Off (with Off the reply should still
+  play by itself, the service keeping Loore running).
+- Upload after the app was killed: record online, airplane mode at ~20 s,
+  stop at ~45 s, force-stop Loore, airplane mode off, wait (WorkManager
+  sends the chunks), open Voice: "Unfinished Voice recording" → Continue →
+  a few seconds → Stop; the transcript has all parts.
+- A 60-minute recording (locked): the warning at 59:00 (sound, notification,
+  toast), the whole hour in the transcript.
+- Makes that stop background work (Samsung, Xiaomi, OnePlus): a locked
+  turn and a 10-minute recording with the screen off.
+- The microphone and notification prompts on first use; refusing each
+  (recording still works without notifications; a refused microphone says
+  where to turn it on).
+- Dictation in an inline reply, the Reply sheet and Write New Entry, locked
+  and in the background; Save audio to Files.
+- The speaker and download on a recording (a WebM one plays from the MP3),
+  on a reply, on the Profile and a saved reference; the mini-player's
+  controls and rates.
 
 ## Fonts
 
