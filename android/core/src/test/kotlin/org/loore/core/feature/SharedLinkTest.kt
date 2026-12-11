@@ -57,4 +57,27 @@ class SharedLinkTest : StubbedAppTest() {
         assertEquals("https://example.com/a", app.sharedLink.value)
         assertEquals(listOf<AppRoute>(AppRoute.References()), app.router.path(AppTab.MORE))
     }
+
+    /** A link waiting behind a gate is the account's that was signed in: the next account does not get it. */
+    @Test
+    fun aWaitingLinkIsForgottenAtTheSignOut() = test {
+        backend.stub { json(200, "{}") }
+        app.didLoad(CurrentUser(id = 5, approved = true, termsUpToDate = false))
+        app.receiveShare("https://example.com/a", null)
+        assertNull("the Terms screen comes first", app.sharedLink.value)
+        app.signOutLocally()
+        app.didLoad(CurrentUser(id = 6, approved = true, termsUpToDate = true))
+        assertNull(app.sharedLink.value)
+        assertEquals(emptyList<AppRoute>(), app.router.path(AppTab.MORE))
+    }
+
+    /** A link References has not taken yet goes at the sign-out too. */
+    @Test
+    fun aLinkNotYetTakenIsForgottenAtTheSignOut() = test {
+        backend.stub { json(200, "{}") }
+        app.receiveShare("https://example.com/a", null)
+        assertEquals("https://example.com/a", app.sharedLink.value)
+        app.signOutLocally()
+        assertNull(app.sharedLink.value)
+    }
 }

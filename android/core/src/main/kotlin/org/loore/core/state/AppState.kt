@@ -504,6 +504,9 @@ class AppState(
         ApiError.paymentsEnabled = false
         SpendCap.liftsWithPayment = false
         pendingLandingPath = null
+        // A shared link waiting behind a gate or not yet taken by References is the old account's.
+        pendingSharedLink = null
+        sharedLink.value = null
         stacksBeforeProcessEnded = null
         pendingUpdates.value = null
         updatesFetched = false
