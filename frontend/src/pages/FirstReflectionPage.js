@@ -157,7 +157,7 @@ export default function FirstReflectionPage() {
       <h1 style={questionStyle} data-testid="first-question">{question}</h1>
       {audio && <ListenButton src={audio} />}
       <ModeCards verb="Answer" voice={!!user.voice_mode_enabled} busy={busy}
-        onOpen={open} />
+        onOpen={open} fit />
       <p style={noteStyle}>{FIRST_REFLECTION_NOTE}</p>
       <div>
         <button type="button" style={skipStyle} onClick={skip}

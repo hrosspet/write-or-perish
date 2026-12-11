@@ -223,6 +223,11 @@ test('the question has a Listen button when its audio file is there', () => {
   mockUser = sam({ ...RUNNING, question: { ...RUNNING.question, audio: '/api/free-period/question.mp3?v=k' } });
   renderAt('/first-reflection');
   expect(screen.getByTestId('first-question-listen')).toHaveTextContent('Listen to the question');
+  // The two cards' row has as many columns as cards, so it stays centred
+  // under the question (index.css .loore-choice-row-fit).
+  const row = document.querySelector('.loore-choice-row');
+  expect(row).toHaveClass('loore-choice-row-fit');
+  expect(row.querySelectorAll('button')).toHaveLength(2);
 });
 
 test('answering in text makes the thread and opens it', async () => {

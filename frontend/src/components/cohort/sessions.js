@@ -66,11 +66,12 @@ export function OpenError({ text }) {
 /**
  * Voice and Text for the reflection, as the small cards at the end of the
  * letter (ChoiceCards), with `trailing` (the letter's Not for me) as the
- * last card of the row.
+ * last card of the row. `fit`: the row has as many columns as cards (a
+ * page without a third card keeps them centred).
  */
-export function ModeCards({ verb, voice, busy, onOpen, trailing = null }) {
+export function ModeCards({ verb, voice, busy, onOpen, trailing = null, fit = false }) {
   return (
-    <ChoiceRow>
+    <ChoiceRow fit={fit}>
       {voice && (
         <ChoiceCard kind="voice" disabled={!!busy} onClick={() => onOpen('voice')}
           label={busy === 'voice' ? 'Opening…' : `${verb} by voice`} />
