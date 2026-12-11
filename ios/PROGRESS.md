@@ -1636,8 +1636,8 @@ web apps". The web's `PdfReferenceUpload` (PR 885) on the iPhone; no server chan
   in the answer), the server's sentence, else the web's words for 413, 504, 502/503, 5xx, a timeout and no
   connection; the app's "This file is larger than 200 MB, the most Loore accepts in one upload." before sending;
   the web's sentence when the file cannot be copied.
-- **Gap:** the sentence sends a PDF the person wrote to the Import page, and the iPhone's Import page takes only
-  .zip archives (the web's also takes a .pdf and a .docx). Needs Peter in the PR.
+- **Gap, closed in the same merge train:** the sentence sends a PDF the person wrote to the Import page, which took
+  only .zip archives on the iPhone; since #889 it also takes a .pdf and a .docx, as the web's (next section).
 - The note in ReferenceSources.swift that the app has no PDF upload is gone; no card sends people to the web for it.
 - Tests: `PdfReferenceTests.swift` (the multipart request and the summary, one page / no author / a long PDF, not a
   PDF, no PDF in the answer, the server's sentence, too large before sending, the web's upload messages, the confirm

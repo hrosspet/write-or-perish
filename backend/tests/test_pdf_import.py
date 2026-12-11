@@ -590,8 +590,8 @@ def test_confirm_requires_whose_writing(client):
 
 def test_someone_elses_writing_saved_as_reference(client):
     # With "External references" off (the column's default): the PDF
-    # upload, which References' "A PDF by someone else" card makes, saves
-    # a reference whatever the switch says.
+    # upload, which the PDF part of References' "Save a reference" dialog
+    # makes, saves a reference whatever the switch says.
     assert User.query.one().external_content_enabled is False
     f = _analyze(client, "2101.00001v2.pdf", _paper()).get_json()["files"][0]
     assert f["reference"] == {
