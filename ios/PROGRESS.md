@@ -535,7 +535,7 @@ doc §6. **parity** = same behaviour (a web view where §6 says so); **deviation
 | 14 | `/log` | Log tab | deviation | refreshes on change and pull-to-refresh, not per visit |
 | 15–17 | `/feed`, `/dashboard`, `/dashboard/:u` | Log, Profile, `/@u` web view | parity | legacy redirects |
 | 18–19 | `/prompts`, `/prompts/:key` | `PromptsView`, `PromptDetailView` (More, craft) | parity | default-updated banner unseen (staging) |
-| 20 | `/import` | `ImportView` | deviation | native file picker, 200 MB pre-check, 504 wording (Deviations, M4) |
+| 20 | `/import` | `ImportView` | deviation | native file picker, 200 MB pre-check, 504 wording (Deviations, M4); Markdown, Word (.docx) or PDF since 2026-12-11 |
 | 21–22 | `/references`, `/references/:id` | `ReferencesView` (More), `ReferenceDetailView` | deviation | first in More, as in the web's ⋮ menu since 2026-12-09; no Log / References header (web `RecordsHeader`); embeds in small web views; YouTube unseen |
 | 23–25 | `/ai-preferences`, `/artifacts`, `/artifacts/:kind`, `?create=1` | Artifacts tab documents | parity | documents switch in place (Deviations, M4) |
 | 26 | `/share` | `ShareView` | parity | "Not available." without the flag |
@@ -1431,3 +1431,35 @@ from its share target (A.162); the Chrome clipper is the desktop's. A new target
   end to end, the app's side: asking, keeping, renewing, ending, forgetting, a sign-out or another account while
   Loore answers) and `ShareSafariPageTests.swift` (Safari's page, its fallbacks, a page that lies about its address,
   `SafariPage.js` in JavaScriptCore on a page that replaced the built-ins first).
+
+## Import: Markdown, Word (.docx) or PDF (Peter, 2026-12-11)
+
+The standing rule of 2026-12-11, "we want the phone apps to mirror the web apps": the Import page's fourth way is the
+web's "Import Markdown, Word (.docx) or PDF" (it took only a .zip of Markdown on the iPhone). No server change.
+
+- **What it takes.** The system file picker offers a .zip, a .docx, a .doc and a .pdf, as the web's `accept`
+  (`ImportKind.pickerTypes`; the other importers keep .zip). A .doc is refused before any upload with the server's
+  own sentence: "Old Word (.doc) files can't be imported. Open it in Word or Google Docs, save it as .docx, and upload
+  that." One file is uploaded, as it is: a .zip of Markdown, a Word document or a PDF.
+- **Upload.** The Import page's machinery: the picked file is copied into the app inside its security-scoped access
+  (`ImportFiles.copyPicked`; a file from Files or iCloud), a .docx without its `word/media/` pictures, which the
+  server never reads (`ImportFiles.docxWithoutMedia`, ZIPFoundation; any trouble sends the original, as the web's
+  `stripDocxMedia`), checked against 200 MB, then `POST /api/import/analyze` with the multipart body written to a
+  temporary file (field `zip_file`, the file's own name and type). A copy that fails says the web's "Loore couldn't
+  read this file from your phone. …"; a failed upload the web's `describeAnalyzeError` words for a PDF or a document
+  (`ImportFiles.documentAnalyzeMessage`), the server's sentence first.
+- **Confirm Import.** "Found N document(s) (bytes)", the estimated tokens, the files the server left out (one line
+  per message: "a.pdf, c.pdf: …"), for a PDF its pages and chapters and the web's sentence "Loore imports this PDF as
+  your own writing. If someone else wrote it, save it on References instead." ("References" closes the dialog,
+  importing nothing, and Welcome's Import sheet too (`ImportDataSection(close:)`, review of #889), then opens
+  References, `ImportModel.leaveForReferences`; once the "+" sheet's PDF part, #888, is in, it can open that part as the
+  web's `/references#pdf` does). Import type, date ordering and AI usage (from the account's default) as before;
+  privacy is always Private. The confirm sends `whose_writing: "mine"` for a PDF. Import Finished, the profile watcher
+  and the rebuild question as for every import.
+- Tests: `ImportDocumentsTests.swift` (the button and the picker's types, a PDF uploaded alone and confirmed as the
+  person's own, a .docx without its picture, a .docx without pictures or not a zip goes as it is, a .doc refused
+  before uploading, the server's sentence, the web's upload words, files left out one line per message, the PDF
+  sentence, no `whose_writing` for a zip of Markdown), against a stub that refuses what the routes refuse (no
+  `zip_file`, a .doc, a PDF without `whose_writing`). `ImportDocumentsRenderingTests` draws the Import page, the
+  confirm dialog for a PDF and the .doc refusal, light and dark, into `TEST_RUNNER_LOORE_SNAPSHOT_DIR`.
+  `ImportDataSection(model:)`: a test can draw a given model.

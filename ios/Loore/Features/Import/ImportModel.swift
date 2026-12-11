@@ -12,7 +12,8 @@ enum ImportKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .claude: return "Import Claude"
         case .chatgpt: return "Import ChatGPT"
-        case .markdown: return "Import Markdown (e.g. Obsidian)"
+        // A .zip of Markdown, a Word document or a PDF (web, 2026-12-11).
+        case .markdown: return "Import Markdown, Word (.docx) or PDF"
         case .twitter: return "Import Tweets"
         }
     }
@@ -73,6 +74,26 @@ struct ImportAnalysis {
     /// Server-written lines about parts of the export that were not imported.
     var notices: [String] { (raw["notices"] as? [String]) ?? [] }
     var importToken: String? { raw["import_token"] as? String }
+    /// The analyzed PDF (a PDF is always uploaded alone): it goes in as the
+    /// person's own writing (`whose_writing: "mine"`).
+    var pdfFile: [String: Any]? {
+        (raw["files"] as? [[String: Any]])?.first { $0["source_format"] as? String == "pdf" }
+    }
+    var pdfPages: Int { (pdfFile?["pages"] as? NSNumber)?.intValue ?? 0 }
+    var pdfChapters: Int { (pdfFile?["chapters"] as? NSNumber)?.intValue ?? 0 }
+    /// Files the server left out, one line per message ("a.pdf, b.pdf: …"),
+    /// in the order the messages first appear (web: grouped the same way).
+    var errorLines: [String] {
+        let errors = (raw["errors"] as? [[String: Any]]) ?? []
+        var order: [String] = []
+        var names: [String: [String]] = [:]
+        for item in errors {
+            let message = item["error"] as? String ?? ""
+            if names[message] == nil { order.append(message) }
+            names[message, default: []].append(item["name"] as? String ?? "")
+        }
+        return order.map { "\(names[$0, default: []].joined(separator: ", ")): \($0)" }
+    }
     var totalTweets: Int { int("total_tweets") }
     var originalCount: Int { int("original_count") }
     var replyCount: Int { int("reply_count") }
@@ -237,6 +258,10 @@ final class ImportModel {
     var importType = "separate_nodes"
     var dateOrdering = "modified"
     var includeReplies = false
+    /// Under an analyzed PDF (web): "Loore imports this PDF as your own writing.
+    /// If someone else wrote it, save it on References instead."
+    static let pdfOwnWritingLead = "Loore imports this PDF as your own writing. If someone else wrote it, save it on "
+    static let pdfOwnWritingTail = " instead."
     /// Imports are always private (#677): no choice, this line in its place. Same wording as the web.
     static let privacyNote = "Imported entries are private. You can share or publish the ones you choose afterwards."
     /// Starts at the account's AI usage setting (#593, as the web), again each
@@ -299,6 +324,33 @@ final class ImportModel {
         var parts: [(filename: String, source: URL)] = [(url.lastPathComponent, url)]
         var field = "zip_file"
         var mime = "application/zip"
+        var isPDF = false
+        if kind == .markdown {
+            // A .zip of Markdown, a Word document or a PDF, as one file (web
+            // `handleImportFile`). An old .doc is refused before any upload.
+            let name = url.lastPathComponent
+            let ext = (name as NSString).pathExtension.lowercased()
+            if ext == "doc" {
+                fail(ImportFiles.oldDocMessage)
+                return
+            }
+            isPDF = ext == "pdf"
+            mime = ImportFiles.mimeType(forExtension: ext)
+            stage = .analyzing
+            do {
+                // A copy inside the app first (a file from Files or iCloud is
+                // readable only inside its security-scoped access); a .docx
+                // goes without its pictures, which the server never reads.
+                let source = try await Task.detached(priority: .userInitiated) { () throws -> URL in
+                    let copy = try ImportFiles.copyPicked(url, into: directory)
+                    return ext == "docx" ? (ImportFiles.docxWithoutMedia(copy, into: directory) ?? copy) : copy
+                }.value
+                parts = [(name, source)]
+            } catch {
+                fail(ImportFiles.fileReadMessage)
+                return
+            }
+        }
         if kind == .claude || kind == .chatgpt {
             stage = .extracting
             do {
@@ -340,7 +392,8 @@ final class ImportModel {
             aiUsage = accountAIUsage
             stage = nil
         } catch let failure as APIError {
-            fail(analyzeMessage(failure, kind: kind))
+            fail(kind == .markdown ? ImportFiles.documentAnalyzeMessage(failure, pdf: isPDF)
+                 : analyzeMessage(failure, kind: kind))
         } catch {
             fail(kind.analyzeError)
         }
@@ -370,6 +423,18 @@ final class ImportModel {
         analysis = nil
     }
 
+    /// The PDF sentence's "References": nothing is imported, the dialog closes,
+    /// and so does a sheet that holds the importer (Welcome's, `close`), then
+    /// References opens once the dialog's cover has gone.
+    func leaveForReferences(close: (() -> Void)?, open: @escaping @MainActor () -> Void) {
+        cancel()
+        close?()
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            open()
+        }
+    }
+
     /// The confirm body the web sends for this importer.
     func confirmBody(_ analysis: ImportAnalysis, onDeleted: String?) -> [String: Any] {
         var body: [String: Any] = ["privacy_level": "private", "ai_usage": aiUsage.rawString]
@@ -380,6 +445,9 @@ final class ImportModel {
             body["files"] = analysis.raw["files"] ?? []
             body["import_type"] = importType
             body["date_ordering"] = dateOrdering
+            // The server asks every PDF whose writing it is; here it is the
+            // person's own (a PDF someone else wrote is saved on References).
+            if analysis.pdfFile != nil { body["whose_writing"] = "mine" }
         case .twitter:
             body["import_token"] = analysis.importToken ?? ""
             body["import_type"] = importType

@@ -61,7 +61,8 @@ struct WelcomeView: View {
         .sheet(isPresented: $importing) {
             NavigationStack {
                 ScrollView {
-                    ImportDataSection(compact: true)
+                    // A link in it (the PDF sentence's References) closes this sheet first.
+                    ImportDataSection(compact: true) { importing = false }
                         .padding(LooreSpacing.gutter)
                 }
                 .background(LooreColor.bgCard)
