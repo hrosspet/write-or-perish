@@ -70,6 +70,8 @@ struct APIRequest: Sendable {
 ///   `remember_token` cookies are the only auth). The Keychain (`CookieVault`)
 ///   is the only place they persist: `HTTPCookieStorage.shared` would write the
 ///   `remember_token` to `Library/Cookies`, a plaintext file in device backups.
+///   The jar (`AppCookieJar`) takes no sign-in cookie from a sign-out until the
+///   next sign-in begins.
 /// - Memory-only `URLCache`: journal content never touches the disk cache.
 /// - `X-Timezone` on every request; `Cache-Control: no-cache` on polls.
 /// - Canonical trailing slashes (`APIPath.canonical`).
@@ -80,7 +82,8 @@ struct APIRequest: Sendable {
 final class APIClient: @unchecked Sendable {
     let environment: AppEnvironment
     let session: URLSession
-    let cookieStorage: HTTPCookieStorage
+    /// The session's jar: what the server sets goes through it (`AppCookieJar`).
+    let cookieStorage: AppCookieJar
     let decoder: JSONDecoder
 
     private let delegate = APISessionDelegate()
@@ -127,9 +130,10 @@ final class APIClient: @unchecked Sendable {
          configuration: URLSessionConfiguration? = nil,
          cookieStorage: HTTPCookieStorage = APIClient.makeCookieStorage()) {
         self.environment = environment
-        self.cookieStorage = cookieStorage
-        let config = configuration ?? Self.makeConfiguration(cookieStorage: cookieStorage)
-        if config.httpCookieStorage == nil { config.httpCookieStorage = cookieStorage }
+        let jar = (cookieStorage as? AppCookieJar) ?? AppCookieJar(wrapping: cookieStorage, host: environment.host)
+        self.cookieStorage = jar
+        let config = configuration ?? Self.makeConfiguration(cookieStorage: jar)
+        config.httpCookieStorage = jar
         session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         decoder = Self.makeDecoder()
     }

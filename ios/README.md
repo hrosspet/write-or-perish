@@ -256,9 +256,11 @@ The app signs in with cookies, as the web does (the share sheet has a token of i
 A link that *creates* an account works once: if it was opened in Safari first,
 send a new one. Links last 15 minutes. A link minted for another page (the Activate
 & Welcome email's `/welcome`, an email confirmation) opens that page once you are
-in. **Sign in with X** runs X's login inside the app.
+in. **Sign in with X** runs X's login inside the app, on Loore's and X's own
+addresses; a link to any other site on those pages opens in Safari.
 
-The sign-in lasts 30 days, as on the web, then you sign in again.
+The sign-in lasts 30 days, as on the web, then you sign in again. After Logout the
+app accepts no sign-in cookie until you sign in again.
 
 ## The share sheet
 
@@ -369,7 +371,7 @@ Release build they are compiled out.
 ```sh
 cd ios && xcodegen
 xcodebuild -project Loore.xcodeproj -scheme Loore \
-  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,229 unit tests (2026-12-10)
+  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,283 unit tests (2026-12-11)
 python3 ios/scripts/check_terms_text.py                          # Terms text == TermsText.js
 ```
 
@@ -520,7 +522,20 @@ xcrun devicectl device copy from --device <device id> \
 
 **Everything else**
 - [ ] Sign in by pasting a link from Mail; quit and reopen: still signed in.
-- [ ] Sign in with X (needs a real X account).
+- [ ] Sign in with X (needs a real X account, with 2-step verification): X's login
+      page, its checks and its authorisation stay in the sheet, and the spinner stops;
+      Safari never opens. Connect X (Account) and the X bookmarks connect (References)
+      the same. A help or terms link on X's page opens in the browser and the sign-in
+      goes on in the sheet, with no notice.
+- [ ] Sign in with X, Logout, Sign in with X again without closing the app: X asks
+      for the login again and the second sign-in finishes.
+- [ ] Account: Disconnect X, Connect X, twice in one run (without closing the app):
+      each time X asks for the login again, the sheet closes and Account says
+      "Connected as @…". With another X account the second time: connected as that one.
+- [ ] References: connect X bookmarks twice in one run (Account → Disconnect X and
+      stop bookmark sync in between): each time X asks again, and the card shows the
+      connection.
+- [ ] Logout, quit and reopen at once: the sign-in screen.
 - [ ] Emoji in entries, replies and the Updates sheet render.
 - [ ] VoiceOver: walk Home, Voice, a thread (open a Log card, reply, kebab), Log,
       Profile; every button says what it does.

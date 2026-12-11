@@ -48,7 +48,7 @@ struct ReferenceSourcesSection: View {
             if case .success(let url) = outcome { importBookmarks(url) }
         }
         .sheet(isPresented: $connectingX) {
-            CookieWebFlowSheet(title: "Connect X", startURL: app.environment.url(path: APIPath.twitterConnect)) { _ in
+            CookieWebFlowSheet(flow: .xBookmarksConnect) { _ in
                 // The web shows nothing for `?x_connect=ok|failed`; the card refreshes.
                 Task { await refresh() }
             }
