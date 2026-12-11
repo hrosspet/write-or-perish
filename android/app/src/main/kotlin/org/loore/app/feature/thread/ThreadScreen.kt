@@ -388,6 +388,17 @@ private fun FocalSection(
                     modifier = Modifier.semantics { contentDescription = model.pinTitle }.testTag("thread.pin"),
                 )
             }
+            // The speaker and download buttons (the iPhone's NodeAudioControls, §3.20).
+            val user = app.user.collectAsState().value
+            val isPublic = node.privacyLevel == PrivacyLevel.PUBLIC
+            val ownRecording = user?.paymentsEnabled == true && node.hasOriginalAudio && node.user?.id == user.id
+            org.loore.app.feature.listen.SpeakerButton(
+                org.loore.core.audio.ListenTarget.Node(node.id), node.content, voiceMode = user?.voiceModeEnabled == true,
+                isPublic = isPublic, aiUsage = node.aiUsage, ownRecording = ownRecording, onTtsGenerated = model::ttsGenerated,
+            )
+            org.loore.app.feature.listen.DownloadAudioButton(
+                node.id, voiceMode = user?.voiceModeEnabled == true, isPublic = isPublic, aiUsage = node.aiUsage, ownRecording = ownRecording,
+            )
             if (model.focalShowsPrivateReplyNote) {
                 Text(SharedThread.PRIVATE_REPLY_NOTE, style = LooreType.meta, color = c.textMuted)
             }

@@ -59,7 +59,15 @@ sealed interface QueueEngineEvent {
  *
  * Main-thread confined. [tick] runs every 0.1 s while playing (the app's timer).
  */
-class ChunkQueue(private val engine: QueueEngine) {
+class ChunkQueue(
+    private val engine: QueueEngine,
+    /**
+     * Makes a server path absolute (the iPhone's `urlResolver`). Found on the
+     * emulator: the reply's audio comes as paths, which the player called
+     * malformed ("Network error loading audio").
+     */
+    private val resolve: (String) -> String = { it },
+) {
     data class Entry(val url: String, val duration: Double, val failed: Boolean = false)
 
     /** What the queue is playing, so a speaker icon can show its own state. */
@@ -178,7 +186,7 @@ class ChunkQueue(private val engine: QueueEngine) {
     ) {
         engine.clear()
         dropAfterPlaying = null
-        entries = urls.mapIndexed { i, u -> Entry(u, durations.getOrNull(i) ?: 0.0) }
+        entries = urls.mapIndexed { i, u -> Entry(resolve(u), durations.getOrNull(i) ?: 0.0) }
         this.title = title
         this.source = source
         this.chapters = chapters
@@ -193,7 +201,8 @@ class ChunkQueue(private val engine: QueueEngine) {
     }
 
     /** Appends a chunk; plays it at once if the queue had drained. False for a duplicate URL. */
-    fun append(url: String, duration: Double?, chapterTitle: String? = null): Boolean {
+    fun append(path: String, duration: Double?, chapterTitle: String? = null): Boolean {
+        val url = resolve(path)
         if (entries.any { it.url == url }) return false
         entries = entries + Entry(url, duration ?: 0.0)
         val index = entries.size - 1
@@ -214,7 +223,8 @@ class ChunkQueue(private val engine: QueueEngine) {
     }
 
     /** Takes the last chunk off when it is [url] (the approval announcement no longer needed). */
-    fun dropTrailing(url: String) {
+    fun dropTrailing(path: String) {
+        val url = resolve(path)
         val last = entries.indices.lastOrNull() ?: return
         if (entries[last].url != url) return
         if (isPlaying && currentIndex == last && !waitingForChunks) {

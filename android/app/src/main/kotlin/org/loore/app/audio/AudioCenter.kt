@@ -62,10 +62,13 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     val engine = ExoQueueEngine(this.context, container.api.http)
-    val player = ChunkQueue(engine)
+    val player = ChunkQueue(engine) { url -> if (url.startsWith("/")) container.api.origin.trimEnd('/') + url else url }
     val sounds = Sounds { ThinkingCueLevel.from(container.prefs.string(THINKING_CUE_KEY)) }
     private val routing = AudioRouting(this.context)
     val backend = LiveVoiceBackend(api = { container.api }, deviceKey = { container.uploads.deviceKey })
+
+    /** The client the audio requests go through. */
+    val backendApi: org.loore.core.net.ApiClient get() = container.api
 
     /** The capture's level for the Voice screen's bars. */
     private val _inputLevel = MutableStateFlow(0f)
@@ -101,6 +104,32 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
     val hasVoice: Boolean get() = controller != null
 
+    /** Listen-aloud outside Voice: nodes, profiles and saved references in the shared queue (§3.20). */
+    val listen = org.loore.core.audio.ListenAloud(
+        api = { container.api },
+        sse = { org.loore.core.net.SseClient(container.api) },
+        queue = player,
+        scope = scope,
+        voiceModeEnabled = { app.user.value?.voiceModeEnabled == true },
+        toast = { text, seconds -> toast(text, seconds) },
+        playError = { sounds.playError() },
+        convertedRecording = { id ->
+            val file = AudioFiles.fetch(container.api, File(this.context.cacheDir, "listen"),
+                "/api/nodes/$id/audio-download?format=mp3", "node-$id-recording.mp3")
+            android.net.Uri.fromFile(file).toString()
+        },
+        appendAnnouncement = { nodeId -> appendApprovalAnnouncement(nodeId) },
+    )
+
+    /** A reply's spoken audio was loaded: while one of its changes waits for approval, the announcement joins the end. */
+    private suspend fun appendApprovalAnnouncement(nodeId: Int) {
+        val announcement = runCatching { backend.approvalAnnouncement(nodeId) }.getOrNull() ?: return
+        val url = announcement.clip ?: return
+        if (player.source == ChunkQueue.Source.Node(nodeId) && player.append(url, announcement.duration)) {
+            queuedAnnouncement = nodeId to url
+        }
+    }
+
     /** The approval dialog's model for the conversation (once per controller). */
     val approvals: VoiceApprovals by lazy {
         VoiceApprovals(container.api, voice, scope, onApproved = {}, onDecided = { recheckAnnouncement() })
@@ -111,7 +140,9 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         container.uploads.release = { backend.release(it) }
         player.onDrained = { if (player.source == ChunkQueue.Source.Voice) controller?.queueDrained() }
         player.onStartedPlaying = { if (player.source == ChunkQueue.Source.Voice) controller?.queueStartedPlaying() }
-        player.onFinished = { if (player.source == ChunkQueue.Source.Voice) controller?.queueFinished() }
+        player.onFinished = {
+            if (player.source == ChunkQueue.Source.Voice) controller?.queueFinished() else listen.finishedQueue()
+        }
         player.onTransport = { playing ->
             if (player.source == ChunkQueue.Source.Voice) {
                 if (playing) controller?.playbackResumed() else controller?.playbackPaused()
@@ -207,7 +238,9 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     fun signedOut() {
         controller?.tearDown()
         activeDictation?.cancel()
+        listen.reset()
         player.close()
+        File(context.cacheDir, "listen").deleteRecursively()
         AudioService.stop(context)
         routing.endRecording()
         route = null
