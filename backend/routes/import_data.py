@@ -803,6 +803,64 @@ def _pdf_file_entry(filename, pdf):
     }
 
 
+# ── A zip entry's time ─────────────────────────────────────────────────
+# A zip entry's own time (ZipInfo.date_time) is the wall time of the
+# machine that made the zip, with no zone; read as UTC it put a note made
+# in Prague an hour late (the Beta walk, 2026-12-12). Two readings are
+# clear: the extended timestamp field many zips carry (Info-ZIP's "UT",
+# written by macOS and Info-ZIP's zip) holds the modification time in UTC;
+# without it the wall time is read in the person's zone (the request's
+# X-Timezone, which the web and the iPhone send on every request, else the
+# account's stored zone). With neither, it is read as UTC, as before.
+_EXTENDED_TIMESTAMP_ID = 0x5455
+
+
+def _extended_mtime(extra):
+    """The modification time (naive UTC) an entry's extended timestamp
+    field holds, or None."""
+    import struct
+    pos = 0
+    while pos + 4 <= len(extra or b""):
+        header_id, size = struct.unpack_from("<HH", extra, pos)
+        data = extra[pos + 4:pos + 4 + size]
+        pos += 4 + size
+        if header_id != _EXTENDED_TIMESTAMP_ID or len(data) < 5:
+            continue
+        if not data[0] & 1:     # no modification time in it
+            return None
+        (seconds,) = struct.unpack_from("<i", data, 1)
+        try:
+            return datetime.utcfromtimestamp(seconds)
+        except (OverflowError, OSError, ValueError):
+            return None
+    return None
+
+
+def _person_zone():
+    """The person's IANA zone for this request: X-Timezone, else the
+    account's, else None (or "UTC")."""
+    from backend.utils.timefmt import is_valid_timezone
+    for name in (request.headers.get("X-Timezone"),
+                 getattr(current_user, "timezone", None)):
+        if isinstance(name, str) and is_valid_timezone(name.strip()):
+            return name.strip()
+    return None
+
+
+def _zip_entry_time(zip_info, zone):
+    """*zip_info*'s time as naive UTC (the comment above)."""
+    exact = _extended_mtime(zip_info.extra)
+    if exact is not None:
+        return exact
+    wall = datetime(*zip_info.date_time)
+    if not zone or zone == "UTC":
+        return wall
+    from datetime import timezone as _tz
+    from zoneinfo import ZoneInfo
+    return wall.replace(tzinfo=ZoneInfo(zone)).astimezone(
+        _tz.utc).replace(tzinfo=None)
+
+
 # One Markdown or text file on its own (the Beta walk, 2026-12-12: the
 # button says "Import Markdown…" and refused a .md): imported as the same
 # entry a zip holding only that file gives, within the same limit on notes
@@ -1166,6 +1224,8 @@ def _analyze_notes_upload():
         notes_text = 0
         text_message = MSG_TOO_MUCH_NOTES_TEXT.format(
             limit=MAX_NOTES_TEXT_BYTES // (1024 * 1024))
+        # The person's zone, for entry times without one of their own.
+        zone = _person_zone()
 
         with archive_limits.open_zip(zip_bytes) as zip_ref:
             # Get list of all .md / .docx files in the zip (.docm, .doc
@@ -1202,10 +1262,8 @@ def _analyze_notes_upload():
                 filename = file_path.split('/')[-1]
                 filename_without_ext = filename.rsplit('.', 1)[0] if '.' in filename else filename
 
-                # Get timestamps from zip metadata
-                # ZipInfo date_time is a tuple: (year, month, day, hour, minute, second)
-                dt_tuple = zip_info.date_time
-                file_datetime = datetime(*dt_tuple)
+                # The entry's time, as naive UTC (_zip_entry_time)
+                file_datetime = _zip_entry_time(zip_info, zone)
 
                 if filename.lower().endswith('.doc'):
                     errors.append({"name": filename,

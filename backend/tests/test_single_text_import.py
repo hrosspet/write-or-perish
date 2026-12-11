@@ -80,6 +80,65 @@ def test_empty_not_utf8_and_too_much_text_are_refused(client, monkeypatch):
     assert "more text than Loore imports at once" in r.get_json()["error"]
 
 
+# ── A zip entry's time (the Beta walk: a note from a zip an hour off) ──
+
+def _zip_entry(name, data, date_time, extra=b""):
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        info = zipfile.ZipInfo(name, date_time=date_time)
+        info.extra = extra
+        z.writestr(info, data)
+    return buf.getvalue()
+
+
+def _ut(seconds):
+    """Info-ZIP's extended timestamp field with a modification time."""
+    import struct
+    return struct.pack("<HHBi", 0x5455, 5, 1, seconds)
+
+
+def _analyze_zip(client, data, zone=None):
+    headers = {"X-Timezone": zone} if zone else {}
+    return client.post("/api/import/analyze",
+                       data={"zip_file": (io.BytesIO(data), "notes.zip")},
+                       content_type="multipart/form-data", headers=headers)
+
+
+def test_a_zip_entrys_wall_time_is_read_in_the_persons_zone(client):
+    # 20:59 on the zipping machine in Prague (CET, UTC+1) is 19:59 UTC.
+    data = _zip_entry("walk-notes.md", "# Walk\n\ntext", (2026, 12, 11, 20, 59, 38))
+    f = _analyze_zip(client, data, zone="Europe/Prague").get_json()["files"][0]
+    assert f["modified_at"] == "2026-12-11T19:59:38"
+    # Summer time: 14:00 CEST is 12:00 UTC.
+    data = _zip_entry("a.md", "text", (2026, 7, 1, 14, 0, 0))
+    f = _analyze_zip(client, data, zone="Europe/Prague").get_json()["files"][0]
+    assert f["modified_at"] == "2026-07-01T12:00:00"
+    # No zone known (none sent, none stored, or one that is not a zone):
+    # read as before.
+    for zone in (None, "Not/AZone"):
+        f = _analyze_zip(client, data, zone=zone).get_json()["files"][0]
+        assert f["modified_at"] == "2026-07-01T14:00:00", zone
+
+
+def test_the_extended_timestamp_is_utc_whatever_the_zone(client):
+    # 2026-12-11 19:59:38 UTC in the field; the wall time says 20:59.
+    exact = int((datetime(2026, 12, 11, 19, 59, 38)
+                 - datetime(1970, 1, 1)).total_seconds())
+    data = _zip_entry("walk-notes.md", "text", (2026, 12, 11, 20, 59, 38),
+                      extra=_ut(exact))
+    for zone in (None, "Europe/Prague", "America/New_York"):
+        f = _analyze_zip(client, data, zone=zone).get_json()["files"][0]
+        assert f["modified_at"] == "2026-12-11T19:59:38", zone
+
+
+def test_the_entry_imports_at_that_time(client):
+    data = _zip_entry("walk-notes.md", "# Walk\n\ntext", (2026, 12, 11, 20, 59, 38))
+    f = _analyze_zip(client, data, zone="Europe/Prague").get_json()["files"][0]
+    assert _confirm(client, [f]).status_code == 201
+    assert Node.query.one().created_at == datetime(2026, 12, 11, 19, 59, 38)
+
+
 def test_the_refusal_names_every_accepted_kind(client):
     r = _analyze(client, "notes.rtf", b"{\\rtf1 hello}")
     assert r.status_code == 400
