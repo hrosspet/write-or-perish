@@ -8,12 +8,16 @@ import UniformTypeIdentifiers
 struct ImportDataSection: View {
     /// In the Welcome sheet: same options, no page chrome.
     var compact = false
+    /// Closes the sheet that holds the importer (Welcome's), before a link in
+    /// it opens another page; nil on the Import page.
+    var close: (() -> Void)?
 
     @Environment(AppState.self) private var app
     @State private var model: ImportModel?
 
-    init(compact: Bool = false, model: ImportModel? = nil) {
+    init(compact: Bool = false, model: ImportModel? = nil, close: (() -> Void)? = nil) {
         self.compact = compact
+        self.close = close
         // A test can draw a given model (a confirm dialog on show).
         _model = State(initialValue: model)
     }
@@ -21,7 +25,7 @@ struct ImportDataSection: View {
     var body: some View {
         Group {
             if let model {
-                ImportOptions(model: model)
+                ImportOptions(model: model, close: close)
             } else {
                 Color.clear.frame(height: 1)
             }
@@ -43,6 +47,7 @@ extension ImportKind {
 
 private struct ImportOptions: View {
     @Bindable var model: ImportModel
+    var close: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9.6) {
@@ -114,7 +119,7 @@ private struct ImportOptions: View {
                     Task { await model.resolveDeleted(choice) }
                 }
             } else if let analysis = model.analysis {
-                ConfirmImportDialog(model: model, analysis: analysis)
+                ConfirmImportDialog(model: model, analysis: analysis, close: close)
             }
         }
     }
@@ -138,6 +143,7 @@ private struct ImportDialogTitle: View {
 private struct ConfirmImportDialog: View {
     @Bindable var model: ImportModel
     let analysis: ImportAnalysis
+    var close: (() -> Void)?
     @Environment(AppState.self) private var app
 
     var body: some View {
@@ -281,12 +287,8 @@ private struct ConfirmImportDialog: View {
             .foregroundStyle(LooreColor.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
             .environment(\.openURL, OpenURLAction { _ in
-                model.cancel()
-                Task { @MainActor in
-                    // Let the dialog's cover go before the page opens.
-                    try? await Task.sleep(nanoseconds: 350_000_000)
-                    app.open(.references(anchor: nil))
-                }
+                let app = app
+                model.leaveForReferences(close: close) { app.open(.references(anchor: nil)) }
                 return .handled
             })
             .accessibilityIdentifier("import.pdfOwnWriting")

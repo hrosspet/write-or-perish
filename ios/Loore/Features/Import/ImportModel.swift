@@ -423,6 +423,18 @@ final class ImportModel {
         analysis = nil
     }
 
+    /// The PDF sentence's "References": nothing is imported, the dialog closes,
+    /// and so does a sheet that holds the importer (Welcome's, `close`), then
+    /// References opens once the dialog's cover has gone.
+    func leaveForReferences(close: (() -> Void)?, open: @escaping @MainActor () -> Void) {
+        cancel()
+        close?()
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            open()
+        }
+    }
+
     /// The confirm body the web sends for this importer.
     func confirmBody(_ analysis: ImportAnalysis, onDeleted: String?) -> [String: Any] {
         var body: [String: Any] = ["privacy_level": "private", "ai_usage": aiUsage.rawString]

@@ -225,6 +225,22 @@ final class ImportDocumentsTests: StubbedAppTestCase {
         ])
     }
 
+    /// Review of #889: from Welcome's Import sheet, "References" in the PDF
+    /// sentence closes the dialog and the sheet first, then References opens;
+    /// nothing is imported.
+    func testTheReferencesLinkClosesTheSheetBeforeOpeningReferences() async throws {
+        let model = ImportModel(app: app)
+        model.analysis = ImportAnalysis(kind: .markdown,
+                                        raw: try JSONSerialization.jsonObject(with: Data(pdfAnalyze.utf8)) as? [String: Any] ?? [:])
+        var steps: [String] = []
+        model.leaveForReferences(close: { steps.append("sheet closed") }, open: { steps.append("References opened") })
+        XCTAssertNil(model.analysis, "nothing is imported")
+        XCTAssertEqual(steps, ["sheet closed"], "the sheet goes first")
+        try await Task.sleep(nanoseconds: 600_000_000)
+        XCTAssertEqual(steps, ["sheet closed", "References opened"])
+        XCTAssertTrue(calls.isEmpty)
+    }
+
     func testThePDFSentenceIsTheWebs() {
         XCTAssertEqual(ImportModel.pdfOwnWritingLead + "References" + ImportModel.pdfOwnWritingTail,
                        "Loore imports this PDF as your own writing. If someone else wrote it, save it on References instead.")

@@ -1451,7 +1451,8 @@ web's "Import Markdown, Word (.docx) or PDF" (it took only a .zip of Markdown on
 - **Confirm Import.** "Found N document(s) (bytes)", the estimated tokens, the files the server left out (one line
   per message: "a.pdf, c.pdf: …"), for a PDF its pages and chapters and the web's sentence "Loore imports this PDF as
   your own writing. If someone else wrote it, save it on References instead." ("References" closes the dialog,
-  importing nothing, and opens References; once the "+" sheet's PDF part, #888, is in, it can open that part as the
+  importing nothing, and Welcome's Import sheet too (`ImportDataSection(close:)`, review of #889), then opens
+  References, `ImportModel.leaveForReferences`; once the "+" sheet's PDF part, #888, is in, it can open that part as the
   web's `/references#pdf` does). Import type, date ordering and AI usage (from the account's default) as before;
   privacy is always Private. The confirm sends `whose_writing: "mine"` for a PDF. Import Finished, the profile watcher
   and the rebuild question as for every import.
