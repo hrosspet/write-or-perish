@@ -44,7 +44,8 @@ const inputStyle = {
   fontSize: '1rem',
   fontWeight: 300,
   padding: '9px 12px',
-  outline: 'none',
+  // No inline outline: the dialog shows the focus (index.css,
+  // .save-reference input:focus-visible).
 };
 
 const buttonStyle = {
@@ -93,16 +94,18 @@ function sentence(text) {
 }
 
 /**
- * "Paste a link" at the top of the References page: the server opens the
- * page, takes its title, author, date and readable text, and keeps it as a
- * reference (POST /external/save-link, the clipper's kind of reference).
- * Enter (or Cmd/Ctrl+Enter) saves. A refusal (not a link, a private
- * address, the day's or hour's limit) stays under the field until the link
- * changes; the other outcomes are toasts. `initialUrl` only fills the
- * field (a link shared into the app): nothing is saved until the person
- * presses Save.
+ * "Paste a link" in the References page's Save a reference dialog
+ * (SaveReferenceModal; at the top of the page until 2026-12-11): the
+ * server opens the page, takes its title, author, date and readable text,
+ * and keeps it as a reference (POST /external/save-link, the clipper's
+ * kind of reference). Enter (or Cmd/Ctrl+Enter) saves. A refusal (not a
+ * link, a private address, the day's or hour's limit) stays under the
+ * field until the link changes; the other outcomes are toasts.
+ * `initialUrl` only fills the field (a link shared into the app): nothing
+ * is saved until the person presses Save. `autoFocus` puts the cursor in
+ * the field when it appears.
  */
-function SaveLinkField({ initialUrl = '', onSaved, onAlreadySaved }) {
+function SaveLinkField({ initialUrl = '', onSaved, onAlreadySaved, autoFocus = false }) {
   const [url, setUrl] = useState(initialUrl);
   const [saving, setSaving] = useState(false);
   const [refusal, setRefusal] = useState('');
@@ -113,6 +116,10 @@ function SaveLinkField({ initialUrl = '', onSaved, onAlreadySaved }) {
   useEffect(() => {
     if (initialUrl) setUrl(initialUrl);
   }, [initialUrl]);
+
+  useEffect(() => {
+    if (autoFocus && inputRef.current) inputRef.current.focus();
+  }, [autoFocus]);
 
   useEffect(() => {
     let live = true;
@@ -157,7 +164,6 @@ function SaveLinkField({ initialUrl = '', onSaved, onAlreadySaved }) {
       // refuse "example.com/a", which the server takes.
       noValidate
       onSubmit={(e) => { e.preventDefault(); save(); }}
-      style={{ marginBottom: '2rem' }}
       data-testid="save-link"
     >
       <div style={{ display: 'flex', gap: '8px', alignItems: 'stretch' }}>

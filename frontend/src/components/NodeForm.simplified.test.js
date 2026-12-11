@@ -1,0 +1,139 @@
+// Write new entry without craft mode (Peter, 2026-12-11: "a simplified view
+// without the privacy, ai usage, agentic reply, and auto-generate should be
+// shown. The choices should be prefilled as they are prefilled now"): the
+// form hides the four controls (hidePowerFeatures, as the reply form and
+// Text mode do without craft mode) and sends what they would have shown.
+// Each case sends one entry from the full form (craft mode on, nothing
+// touched) and one from the simplified form, with the same account and the
+// same remembered choices, and the requests must be the same.
+let mockUser;
+jest.mock('../contexts/UserContext', () => ({ useUser: () => ({ user: mockUser }) }));
+jest.mock('../contexts/ToastContext', () => ({ useToast: () => ({ addToast: jest.fn() }) }));
+jest.mock('./StreamingMicButton', () => ({ __esModule: true, default: () => null }));
+const mockGet = jest.fn();
+const mockPost = jest.fn();
+jest.mock('../api', () => ({
+  __esModule: true,
+  default: {
+    get: (...a) => mockGet(...a),
+    post: (...a) => mockPost(...a),
+    put: jest.fn(() => Promise.resolve({ data: {} })),
+    delete: jest.fn(() => Promise.resolve({ data: {} })),
+  },
+}));
+
+import React, { createRef } from 'react';
+import { render, screen, fireEvent, act, cleanup } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import NodeForm from './NodeForm';
+
+beforeEach(() => {
+  localStorage.clear();
+  mockGet.mockReset();
+  mockPost.mockReset();
+  mockGet.mockRejectedValue({ response: { status: 404 } });  // no draft
+  mockPost.mockImplementation((url) => {
+    if (url === '/textmode/start') {
+      return Promise.resolve({ data: { conversation_id: 10, user_node_id: 20, tip_id: 20 } });
+    }
+    if (url === '/nodes/') return Promise.resolve({ data: { id: 20, tip_id: 20 } });
+    if (url.endsWith('/llm')) return Promise.resolve({ data: { node_id: 80 } });
+    return Promise.resolve({ data: {} });
+  });
+});
+
+// The Write new entry form as App opens it; `simplified` = craft mode off.
+async function sendEntry(simplified) {
+  const ref = createRef();
+  render(
+    <MemoryRouter>
+      <NodeForm ref={ref} parentId={null} allowAgenticPrompt hidePowerFeatures={simplified}
+        onSuccess={jest.fn()} />
+    </MemoryRouter>,
+  );
+  const controls = {
+    privacy: screen.queryByText('Privacy Level'),
+    aiUsage: screen.queryByText('AI Usage'),
+    agentic: screen.queryByText('Agentic Reply'),
+    autoGenerate: screen.queryByText('Auto-generate'),
+  };
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'A thought.' } });
+  await act(async () => { await ref.current.submit(); });
+  const calls = mockPost.mock.calls.map(([url, body]) => [url, body]);
+  mockPost.mockClear();
+  cleanup();
+  return { calls, controls };
+}
+
+// Both forms read the remembered choices, and the full one writes back
+// what it showed; each starts from the same storage.
+async function bothForms(remembered = {}) {
+  const set = () => {
+    localStorage.clear();
+    Object.entries(remembered).forEach(([k, v]) => localStorage.setItem(k, v));
+  };
+  set();
+  const full = await sendEntry(false);
+  set();
+  const simple = await sendEntry(true);
+  return { full, simple };
+}
+
+const cases = [
+  ['an account whose default AI usage is None', { default_ai_usage: 'none', default_privacy_level: 'private' }, {}],
+  ['an account whose default AI usage is Chat', { default_ai_usage: 'chat', default_privacy_level: 'private' }, {}],
+  ['remembered: Agentic Reply off, Auto-generate on', { default_ai_usage: 'chat' },
+    { loore_agentic_reply: 'false', loore_auto_generate: 'true' }],
+  ['remembered: Agentic Reply off, Auto-generate off', { default_ai_usage: 'chat' },
+    { loore_agentic_reply: 'false', loore_auto_generate: 'false' }],
+  ['remembered: Agentic Reply on, Auto-generate off', { default_ai_usage: 'chat' },
+    { loore_agentic_reply: 'true', loore_auto_generate: 'false' }],
+  ['remembered choices: Train, Private', { default_ai_usage: 'none' },
+    { loore_last_ai_usage: 'train', loore_last_privacy_level: 'private' }],
+  ['remembered AI usage None over an account default of Chat', { default_ai_usage: 'chat' },
+    { loore_last_ai_usage: 'none' }],
+  ['an account whose default privacy is Public', { default_ai_usage: 'chat', default_privacy_level: 'public' }, {}],
+];
+
+test.each(cases)('%s: the simplified form sends what the full form sends', async (_name, defaults, remembered) => {
+  mockUser = { id: 1, username: 'u', ...defaults };
+  const { full, simple } = await bothForms(remembered);
+  expect(full.calls.length).toBeGreaterThan(0);
+  expect(simple.calls).toEqual(full.calls);
+  // The full form shows the controls; the simplified one none of them.
+  expect(full.controls.privacy).not.toBeNull();
+  expect(full.controls.aiUsage).not.toBeNull();
+  expect(simple.controls).toEqual({ privacy: null, aiUsage: null, agentic: null, autoGenerate: null });
+});
+
+// The values themselves, for the cases Peter named.
+test('Default AI usage None stays None, private, with no reply asked for', async () => {
+  mockUser = { id: 1, username: 'u', default_ai_usage: 'none', default_privacy_level: 'private' };
+  const { simple } = await bothForms();
+  expect(simple.calls).toHaveLength(1);
+  const [url, body] = simple.calls[0];
+  expect(url).toBe('/nodes/');
+  expect(body).toEqual(expect.objectContaining({ ai_usage: 'none', privacy_level: 'private' }));
+  expect(body.agentic).toBeUndefined();
+  expect(body.auto_generate).toBeUndefined();
+});
+
+test('a fresh account with Chat: the agentic path with Auto-generate on, as prefilled', async () => {
+  mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
+  const { simple } = await bothForms();
+  expect(simple.calls).toEqual([['/textmode/start', expect.objectContaining({
+    content: 'A thought.', ai_usage: 'chat', privacy_level: 'private', auto_generate: true,
+  })]]);
+});
+
+test('Auto-generate on with Agentic Reply off: the entry, then the reply', async () => {
+  mockUser = { id: 1, username: 'u', default_ai_usage: 'chat' };
+  const { simple } = await bothForms({ loore_agentic_reply: 'false', loore_auto_generate: 'true' });
+  expect(simple.calls.map(([url]) => url)).toEqual(['/nodes/', '/nodes/20/llm']);
+});
+
+test('Auto-generate off as remembered: no reply', async () => {
+  mockUser = { id: 1, username: 'u', default_ai_usage: 'chat' };
+  const { simple } = await bothForms({ loore_agentic_reply: 'false', loore_auto_generate: 'false' });
+  expect(simple.calls.map(([url]) => url)).toEqual(['/nodes/']);
+});

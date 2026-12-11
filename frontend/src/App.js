@@ -270,7 +270,7 @@ function App() {
   return (
     <AudioProvider>
       <div>
-        <NavBar onNewEntryClick={() => setShowNewEntry(true)} />
+        <NavBar />
         <SpendCapBanner />
         <SubscriptionBanner />
         <div style={{ paddingTop: "60px" }}>
@@ -279,6 +279,10 @@ function App() {
         <CohortProfileBanner />
         {/* The free period ends soon (#849). */}
         <FreePeriodNotice />
+        {/* Write new entry, from the Log's plus. Without craft mode
+            (Peter, 2026-12-11) the form leaves out privacy, AI usage,
+            Agentic Reply and Auto-generate; it still sends the values
+            those controls would show, prefilled as with craft mode. */}
         {showNewEntry && (
           <NodeFormModal
             title="Write New Entry"
@@ -287,6 +291,7 @@ function App() {
               ref: nodeFormRef,
               parentId: null,
               allowAgenticPrompt: true,
+              hidePowerFeatures: !(user && user.craft_mode),
               onSuccess: (data) => {
                 setShowNewEntry(false);
                 markHasOwnEntries();
@@ -379,7 +384,9 @@ function App() {
           <Route path="/artifacts/profile" element={<Navigate to="/profile" replace />} />
           <Route path="/todo" element={<ProtectedRoute><TodoPage /></ProtectedRoute>} />
           {/* Log (renamed from feed) */}
-          <Route path="/log" element={<ProtectedRoute><Log onSearchClick={() => openSearch('archive')} /></ProtectedRoute>} />
+          <Route path="/log" element={<ProtectedRoute>
+            <Log onSearchClick={() => openSearch('archive')} onNewEntryClick={() => setShowNewEntry(true)} />
+          </ProtectedRoute>} />
           {/* Backward compatibility redirects */}
           <Route path="/feed" element={<Navigate to="/log" replace />} />
           <Route path="/dashboard" element={<Navigate to="/profile" replace />} />

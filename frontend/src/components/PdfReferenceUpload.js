@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import api from '../api';
 import { useToast } from '../contexts/ToastContext';
 import {
@@ -34,9 +34,15 @@ const ghostButtonStyle = {
   border: '1px solid var(--border)', color: 'var(--text-muted)',
 };
 
+// "Choose a PDF": the quieter second way in the Save a reference dialog
+// (the link field's filled Save is the first), so outlined, in the
+// secondary text colour for contrast on the card.
+const chooseButtonStyle = { ...ghostButtonStyle, color: 'var(--text-secondary)' };
+
 /**
- * A PDF someone else wrote, saved as a reference (the References page's
- * "A PDF by someone else"). The same two requests the Import page used
+ * A PDF someone else wrote, saved as a reference (the PDF part of the
+ * References page's Save a reference dialog, SaveReferenceModal; a card
+ * under "Add from other sources" until 2026-12-11). The same two requests the Import page used
  * when the person answered "Someone else's" until 2026-12-10: the file is
  * read by POST /import/analyze, then POST /import/confirm with
  * whose_writing "someone_else" keeps it as one reference
@@ -44,9 +50,11 @@ const ghostButtonStyle = {
  * the person sees what was read and saves it, or cancels.
  *
  * `onSaved(id)` after a new reference; `onAlreadySaved(id)` when the same
- * PDF was saved before.
+ * PDF was saved before. `autoFocus` puts the keyboard focus on "Choose a
+ * PDF" when it appears (a link to /references#pdf); once a PDF is read,
+ * the focus moves to "Save as a reference".
  */
-function PdfReferenceUpload({ onSaved, onAlreadySaved }) {
+function PdfReferenceUpload({ onSaved, onAlreadySaved, autoFocus = false }) {
   // 'uploading' | 'reading' | 'saving' while a request runs
   const [stage, setStage] = useState(null);
   const [percent, setPercent] = useState(null);
@@ -54,6 +62,17 @@ function PdfReferenceUpload({ onSaved, onAlreadySaved }) {
   const [error, setError] = useState('');
   const { addToast } = useToast();
   const busy = stage !== null;
+  const inputRef = useRef(null);
+  const chooseRef = useRef(null);
+  const saveRef = useRef(null);
+
+  useEffect(() => {
+    if (autoFocus && chooseRef.current) chooseRef.current.focus();
+  }, [autoFocus]);
+
+  useEffect(() => {
+    if (analyzed && saveRef.current) saveRef.current.focus();
+  }, [analyzed]);
 
   const pick = async (event) => {
     const picked = event.target.files && event.target.files[0];
@@ -148,7 +167,7 @@ function PdfReferenceUpload({ onSaved, onAlreadySaved }) {
               : ''}
           </p>
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '12px' }}>
-            <button type="button" onClick={save} disabled={busy} style={buttonStyle}>
+            <button ref={saveRef} type="button" onClick={save} disabled={busy} style={buttonStyle}>
               {stage === 'saving' ? 'Saving…' : 'Save as a reference'}
             </button>
             <button
@@ -162,18 +181,30 @@ function PdfReferenceUpload({ onSaved, onAlreadySaved }) {
           </div>
         </div>
       ) : (
-        <label style={{ ...buttonStyle, opacity: busy ? 0.6 : 1, cursor: busy ? 'default' : 'pointer' }}>
-          {stage === 'uploading'
-            ? `Uploading…${percent != null ? ` ${percent} %` : ''}`
-            : stage === 'reading' ? 'Reading the PDF…' : 'Choose a PDF'}
+        // A button (a label is not reachable with the keyboard) that opens
+        // the hidden file input.
+        <>
+          <button
+            ref={chooseRef}
+            type="button"
+            onClick={() => inputRef.current && inputRef.current.click()}
+            disabled={busy}
+            style={{ ...chooseButtonStyle, opacity: busy ? 0.6 : 1, cursor: busy ? 'default' : 'pointer' }}
+          >
+            {stage === 'uploading'
+              ? `Uploading…${percent != null ? ` ${percent} %` : ''}`
+              : stage === 'reading' ? 'Reading the PDF…' : 'Choose a PDF'}
+          </button>
           <input
+            ref={inputRef}
             type="file"
             accept=".pdf,application/pdf"
+            aria-label="Choose a PDF"
             onChange={pick}
             disabled={busy}
             style={{ display: 'none' }}
           />
-        </label>
+        </>
       )}
       {error && <p role="alert" style={{ ...lineStyle, color: 'var(--accent)' }}>{error}</p>}
     </div>

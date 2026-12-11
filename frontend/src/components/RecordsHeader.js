@@ -6,15 +6,19 @@ import { searchShortcut } from "../utils/searchShortcut";
 // places when moving between the pages: the Log (what they wrote) and
 // References (what they saved from elsewhere). Peter, 2026-12-09: the
 // References page was too hidden for the Beta, and the bar has no room.
+// `add` names the page's plus (Peter, 2026-12-11): on the Log it opens
+// Write new entry, on References the dialog that saves a reference.
 export const RECORDS = [
-  { key: "log", name: "Log", path: "/log", search: "Search your entries" },
-  { key: "references", name: "References", path: "/references", search: "Search your references" },
+  { key: "log", name: "Log", path: "/log", search: "Search your entries", add: "Write new entry" },
+  { key: "references", name: "References", path: "/references", search: "Search your references", add: "Save a reference" },
 ];
 
-// The titles' size as before (2rem). Measured in Chrome with the served
-// Cormorant: "Log", the 1.75rem gap and "References" take 208px, the
-// search button 36px more, so the row fits the 256px a 320px phone
-// leaves inside the page's 2rem sides; no smaller size is needed.
+// The titles' size (2rem; 1.75rem up to 359px wide, index.css). Measured
+// in Chrome with the served Cormorant: "Log", the 1.75rem gap and
+// "References" take 208px, the search button and the plus 76px more
+// (16px gap, 20px icon, 20px gap, 20px icon). That fits the 296px a
+// 360px phone leaves inside the page's 2rem sides; on a 320px phone the
+// smaller names make it fit in 256px.
 const nameStyle = {
   fontFamily: "var(--serif)",
   fontWeight: 300,
@@ -23,14 +27,58 @@ const nameStyle = {
   whiteSpace: "nowrap",
 };
 
+// The header's icon buttons: a 20px icon with an 8px tap margin around
+// it that does not move the layout. Keyboard focus: .records-header-icon
+// in index.css (the global button rule removes the outline).
+const iconButtonStyle = {
+  background: "none",
+  border: "none",
+  cursor: "pointer",
+  padding: "8px",
+  margin: "-8px",
+  display: "flex",
+  alignItems: "center",
+  flexShrink: 0,
+  transition: "color 0.15s ease",
+};
+
+/**
+ * The plus at the right end of the Log's and References' header: the
+ * same icon, size and place on both pages, named by `label`. In the
+ * accent, as the page's one action; the search icon beside it stays
+ * muted.
+ */
+export function AddButton({ label, onClick }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="records-header-icon"
+      data-testid="records-add"
+      style={{ ...iconButtonStyle, color: "var(--accent)" }}
+      onMouseEnter={(e) => { e.currentTarget.style.color = "var(--accent-hover)"; }}
+      onMouseLeave={(e) => { e.currentTarget.style.color = "var(--accent)"; }}
+    >
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"
+        aria-hidden="true">
+        <path d="M12 4.5v15M4.5 12h15" />
+      </svg>
+    </button>
+  );
+}
+
 /**
  * The header of the Log and References pages: both names side by side,
  * the current one as the page's h2 with the accent rule under it, the
- * other a link; the search button on the right. One component so the
- * two headers cannot drift apart. Hover and focus of the link live in
- * index.css (.records-header-link).
+ * other a link; on the right the search button and, with `onAdd`, the
+ * plus (AddButton). One component so the two headers cannot drift
+ * apart. Hover and focus of the link live in index.css
+ * (.records-header-link).
  */
-export default function RecordsHeader({ current, onSearchClick }) {
+export default function RecordsHeader({ current, onSearchClick, onAdd }) {
   const here = RECORDS.find((r) => r.key === current) || RECORDS[0];
   const shortcut = searchShortcut();
   return (
@@ -46,11 +94,13 @@ export default function RecordsHeader({ current, onSearchClick }) {
       }}>
         <nav
           aria-label="Your records"
+          className="records-header-names"
           style={{ display: "flex", alignItems: "baseline", gap: "1.75rem", minWidth: 0 }}
         >
           {RECORDS.map((r) => (r.key === here.key ? (
             <div key={r.key} style={{ position: "relative" }}>
-              <h2 aria-current="page" style={{ ...nameStyle, color: "var(--text-primary)" }}>
+              <h2 aria-current="page" className="records-header-name"
+                style={{ ...nameStyle, color: "var(--text-primary)" }}>
                 {r.name}
               </h2>
               {/* The rule runs the width of the current title. */}
@@ -65,40 +115,34 @@ export default function RecordsHeader({ current, onSearchClick }) {
               }} />
             </div>
           ) : (
-            <Link key={r.key} to={r.path} className="records-header-link" style={nameStyle}>
+            <Link key={r.key} to={r.path} className="records-header-link records-header-name" style={nameStyle}>
               {r.name}
             </Link>
           )))}
         </nav>
-        {onSearchClick && (
-          <button
-            type="button"
-            onClick={onSearchClick}
-            aria-label={here.search}
-            title={shortcut ? `${here.search} (${shortcut})` : here.search}
-            style={{
-              background: "none",
-              border: "none",
-              cursor: "pointer",
-              color: "var(--text-muted)",
-              // Larger tap target for mobile without shifting the layout.
-              padding: "8px",
-              margin: "-8px",
-              display: "flex",
-              alignItems: "center",
-              flexShrink: 0,
-              transition: "color 0.15s ease",
-            }}
-            onMouseEnter={(e) => { e.currentTarget.style.color = "var(--accent)"; }}
-            onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-muted)"; }}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none"
-              stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"
-              strokeLinejoin="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="7" />
-              <line x1="20" y1="20" x2="16.05" y2="16.05" />
-            </svg>
-          </button>
+        {(onSearchClick || onAdd) && (
+          <div style={{ display: "flex", alignItems: "center", gap: "20px", flexShrink: 0 }}>
+            {onSearchClick && (
+              <button
+                type="button"
+                onClick={onSearchClick}
+                aria-label={here.search}
+                title={shortcut ? `${here.search} (${shortcut})` : here.search}
+                className="records-header-icon"
+                style={{ ...iconButtonStyle, color: "var(--text-muted)" }}
+                onMouseEnter={(e) => { e.currentTarget.style.color = "var(--accent)"; }}
+                onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-muted)"; }}
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"
+                  strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7" />
+                  <line x1="20" y1="20" x2="16.05" y2="16.05" />
+                </svg>
+              </button>
+            )}
+            {onAdd && <AddButton label={here.add} onClick={onAdd} />}
+          </div>
         )}
       </div>
     </div>
