@@ -66,13 +66,15 @@ test('the X card says bookmarks are saved as references', async () => {
   expect(await within(x).findByText(/save your X bookmarks here as\s+references/)).toBeInTheDocument();
 });
 
-test('a PDF by someone else has its own card; a PDF the person wrote goes to Import', () => {
+// Since 2026-12-11 a PDF by someone else is saved from the page's plus,
+// beside a link (SaveReferenceModal.test.js); the sources hold the
+// connections only.
+test('no PDF card among the sources', async () => {
   renderSources();
-  const pdf = card('A PDF by someone else');
-  expect(pdf).toHaveAttribute('id', 'pdf');
-  expect(pdf).toHaveTextContent('A PDF you wrote belongs on the Import page.');
-  expect(within(pdf).getByRole('link', { name: 'Import page' })).toHaveAttribute('href', '/import');
-  expect(within(pdf).getByLabelText('Choose a PDF')).toHaveAttribute('accept', '.pdf,application/pdf');
+  await screen.findByRole('button', { name: 'Connect X' });
+  expect(screen.queryByRole('heading', { name: 'A PDF by someone else' })).toBeNull();
+  expect(screen.queryByLabelText('Choose a PDF')).toBeNull();
+  expect(document.getElementById('pdf')).toBeNull();
 });
 
 test('the Chrome clipper shows only with External references on, as before', async () => {

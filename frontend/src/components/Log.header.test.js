@@ -50,6 +50,34 @@ test('the entries under the header, and the search button searches entries', asy
   expect(onSearch).toHaveBeenCalledTimes(1);
 });
 
+// The plus (Peter, 2026-12-11): at the right end of the header row, after
+// the search button, for everyone; it opens Write new entry (App's modal).
+test('the plus writes a new entry, in every state of the page', async () => {
+  api.get.mockReturnValue(new Promise(() => {}));
+  const onNewEntry = jest.fn();
+  render(
+    <MemoryRouter initialEntries={['/log']}>
+      <Log onSearchClick={jest.fn()} onNewEntryClick={onNewEntry} />
+    </MemoryRouter>,
+  );
+  const plus = screen.getByRole('button', { name: 'Write new entry' });
+  const search = screen.getByRole('button', { name: 'Search your entries' });
+  expect(search.compareDocumentPosition(plus) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(plus);
+  expect(onNewEntry).toHaveBeenCalledTimes(1);
+});
+
+test('the plus is there with entries and without', async () => {
+  api.get.mockResolvedValue({ data: { nodes: [], has_more: false } });
+  render(
+    <MemoryRouter initialEntries={['/log']}>
+      <Log onSearchClick={jest.fn()} onNewEntryClick={jest.fn()} />
+    </MemoryRouter>,
+  );
+  await screen.findByText(/Your private entries will appear here/);
+  expect(screen.getByRole('button', { name: 'Write new entry' })).toBeInTheDocument();
+});
+
 test('empty: the Log keeps its own line', async () => {
   api.get.mockResolvedValue({ data: { nodes: [], has_more: false } });
   renderLog();

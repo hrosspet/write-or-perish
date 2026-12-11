@@ -44,7 +44,8 @@ const inputStyle = {
   fontSize: '1rem',
   fontWeight: 300,
   padding: '9px 12px',
-  outline: 'none',
+  // No inline outline: the dialog shows the focus (index.css,
+  // .save-reference input:focus-visible).
 };
 
 const buttonStyle = {
@@ -92,27 +93,42 @@ function sentence(text) {
   return /[.!?]$/.test(t) ? t : `${t}.`;
 }
 
+/** The toast for a refusal that arrives after the field was closed. */
+export const linkNotSavedMessage = (reason) => `Could not save the link. ${reason}`;
+
 /**
- * "Paste a link" at the top of the References page: the server opens the
- * page, takes its title, author, date and readable text, and keeps it as a
- * reference (POST /external/save-link, the clipper's kind of reference).
- * Enter (or Cmd/Ctrl+Enter) saves. A refusal (not a link, a private
- * address, the day's or hour's limit) stays under the field until the link
- * changes; the other outcomes are toasts. `initialUrl` only fills the
- * field (a link shared into the app): nothing is saved until the person
- * presses Save.
+ * "Paste a link" in the References page's Save a reference dialog
+ * (SaveReferenceModal; at the top of the page until 2026-12-11): the
+ * server opens the page, takes its title, author, date and readable text,
+ * and keeps it as a reference (POST /external/save-link, the clipper's
+ * kind of reference). Enter (or Cmd/Ctrl+Enter) saves. A refusal (not a
+ * link, a private address, the day's or hour's limit) stays under the
+ * field until the link changes; the other outcomes are toasts.
+ * `initialUrl` only fills the field (a link shared into the app): nothing
+ * is saved until the person presses Save. `autoFocus` puts the cursor in
+ * the field when it appears.
  */
-function SaveLinkField({ initialUrl = '', onSaved, onAlreadySaved }) {
+function SaveLinkField({ initialUrl = '', onSaved, onAlreadySaved, autoFocus = false }) {
   const [url, setUrl] = useState(initialUrl);
   const [saving, setSaving] = useState(false);
   const [refusal, setRefusal] = useState('');
   const [xConnected, setXConnected] = useState(false);
   const inputRef = useRef(null);
   const { addToast } = useToast();
+  // False once the field is gone (its dialog closed while a save ran).
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => { shown.current = false; };
+  }, []);
 
   useEffect(() => {
     if (initialUrl) setUrl(initialUrl);
   }, [initialUrl]);
+
+  useEffect(() => {
+    if (autoFocus && inputRef.current) inputRef.current.focus();
+  }, [autoFocus]);
 
   useEffect(() => {
     let live = true;
@@ -144,7 +160,11 @@ function SaveLinkField({ initialUrl = '', onSaved, onAlreadySaved }) {
       })
       .catch((err) => {
         const data = err.response && err.response.data;
-        setRefusal(sentence((data && data.error) || UNREACHABLE_MESSAGE));
+        const reason = sentence((data && data.error) || UNREACHABLE_MESSAGE);
+        // Under the field, or, when the field was closed meanwhile, as a
+        // toast: a refusal must not pass for a save that worked.
+        if (shown.current) setRefusal(reason);
+        else addToast(linkNotSavedMessage(reason), 6000);
       })
       .finally(() => setSaving(false));
   }, [canSave, url, addToast, onSaved, onAlreadySaved]);
@@ -157,7 +177,6 @@ function SaveLinkField({ initialUrl = '', onSaved, onAlreadySaved }) {
       // refuse "example.com/a", which the server takes.
       noValidate
       onSubmit={(e) => { e.preventDefault(); save(); }}
-      style={{ marginBottom: '2rem' }}
       data-testid="save-link"
     >
       <div style={{ display: 'flex', gap: '8px', alignItems: 'stretch' }}>
