@@ -59,7 +59,7 @@ CACHE_TTL_SECONDS = 24 * 3600
 # chat key) but not the mark, for the rest of its 24 h TTL.
 # v6: in an account whose Default AI usage is None, the recent raw window
 # names or gives a saved reference only where the person quoted it in an
-# entry of their own (export_data._reference_markers_kept); a v5 render
+# entry of their own (quotes.reference_markers_kept); a v5 render
 # would keep the lines of an AI reply's quotes for the rest of its TTL.
 _KEY_PREFIX = "wop:sysprompt:v6:"
 

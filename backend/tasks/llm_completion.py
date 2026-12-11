@@ -39,7 +39,8 @@ from backend.utils.tokens import (
 from backend.utils.quotes import (
     resolve_quotes, has_quotes,
     resolve_ext_quotes, has_ext_quotes, find_ext_quote_ids,
-    quotes_inside, release_quotes, reference_id_from_name, reference_name,
+    quotes_inside, reference_markers_kept, release_quotes,
+    reference_id_from_name, reference_name,
     REFERENCE_LINE, REFERENCE_LINE_NAMED, ReferenceLines,
 )
 from backend.utils.node_split import NODE_CHAR_CAP
@@ -6119,7 +6120,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 only=(_quotable_for_thread(node)
                                       if others_text else None),
                                 inside=quotes_inside(
-                                    user_id, _quotable_for_thread))
+                                    user_id, _quotable_for_thread),
+                                # A quoted AI reply's saved-reference
+                                # markers, in an account set to None.
+                                keep_ext=reference_markers_kept(user_id))
                             if resolved_ids:
                                 logger.info(f"Resolved quotes for node IDs: {resolved_ids}")
                                 licence.note_nodes(resolved_ids)

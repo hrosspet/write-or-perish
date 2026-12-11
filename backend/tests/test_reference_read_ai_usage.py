@@ -365,3 +365,81 @@ def test_the_data_download_keeps_every_reference(app, alice):  # noqa: F811
 
     assert CLIP_BODY in build_user_export_content(
         alice, filter_ai_usage=False)
+
+
+def _ai_reply_quoting(alice, account, node_type="llm"):  # noqa: F811
+    """An earlier session whose AI reply quotes a clip. Returns (clip,
+    reply)."""
+    alice.default_ai_usage = account
+    alice.external_content_enabled = True
+    clip = _clip(alice)
+    _system, reply = _session(alice, "textmode", NOW - timedelta(days=2), [
+        ("EARLIER ENTRY", 20, False),
+        ("Here is what I kept: {quote_ext:%d} and why" % clip.id, 20, True),
+    ])
+    reply.node_type = node_type
+    _db.session.commit()
+    return clip, reply
+
+
+@pytest.mark.parametrize("account, goes", [("none", False), ("chat", True)])
+def test_an_ai_reply_not_typed_llm_counts_as_one(app, alice, account, goes):  # noqa: F811,E501
+    """A reply the model wrote is known by its model as well as by its
+    type (session_helpers.is_llm_node)."""
+    clip, reply = _ai_reply_quoting(alice, account, node_type="text")
+    assert reply.llm_model
+    system, _entry, _reply = _new_session(alice)
+
+    window = _window(_llm_task_mod.render_system_message(system, alice.id))
+
+    assert (_line(clip, *CLIP_LINE) in window) is goes
+    assert ("{quote_ext:%d}" % clip.id in window) is not goes
+
+
+@pytest.mark.parametrize("account, goes", [("none", False), ("chat", True)])
+def test_an_entry_quoting_an_ai_reply_in_the_thread(app, alice, account, goes):  # noqa: F811,E501
+    """The person's message in this thread quotes an earlier AI reply
+    that quotes a reference: in an account set to None, the reply's
+    marker stays as written."""
+    clip, reply = _ai_reply_quoting(alice, account)
+    _system, entry, llm = _new_session(alice)
+    entry.set_content("today's entry, see {quote:%d}" % reply.id)
+    _db.session.commit()
+
+    _ScriptedProvider.reset([_resp("An answer.")])
+    generate_llm_response(_FakeSelf(), entry.id, llm.id, "gpt-5",
+                          alice.id, source_mode="textmode")
+
+    message = next(m["text"] for m in _ScriptedProvider.calls[-1]["messages"]
+                   if "today's entry" in m["text"])
+    assert "Here is what I kept" in message
+    assert (CLIP_BODY in _everything_sent()) is goes
+    if not goes:
+        assert "{quote_ext:%d}" % clip.id in message
+
+
+@pytest.mark.parametrize("embedded", [True, False])
+@pytest.mark.parametrize("account, goes", [("none", False), ("chat", True)])
+def test_an_entry_quoting_an_ai_reply_in_an_export(
+        app, alice, account, goes, embedded):  # noqa: F811
+    """The same in an export that goes to a model, with the quoted reply
+    embedded (resolve_quotes_for_export) or resolved directly
+    (resolve_quotes)."""
+    from backend.routes.export_data import _format_node_text
+    clip, reply = _ai_reply_quoting(alice, account)
+    _system, entry = _session(alice, "textmode", NOW - timedelta(days=1), [
+        ("I keep coming back to {quote:%d}" % reply.id, 20, False)])
+    embeds = ({entry.id: {reply.id: reply.get_content()}}
+              if embedded else None)
+
+    text = _format_node_text(entry, "1", alice.id, embeds, set(),
+                             filter_ai_usage=True)
+
+    assert "Here is what I kept" in text
+    assert (CLIP_BODY in text) is goes
+    assert ("{quote_ext:%d}" % clip.id in text) is not goes
+    # The person's own download keeps it.
+    assert CLIP_BODY in _format_node_text(entry, "1", alice.id, embeds,
+                                          set(), filter_ai_usage=False)
+    assert (CLIP_BODY in build_user_export_content(
+        alice, filter_ai_usage=True)) is goes
