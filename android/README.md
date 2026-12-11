@@ -240,6 +240,13 @@ the emulator"). The list for the first device run (the iPhone's list in
   title; an image under `/media/` loads; an outside image shows "Image from
   <host>" and loads only when tapped; a code block's Copy; selecting across
   two paragraphs and copying.
+- References' plus, "Save a reference" (needs the server from
+  `train/2026-12-11-clipper-free-period`): a page, a tweet, a page Loore
+  cannot read (the toast, then the card's page offers the paste), a link
+  saved before (scrolled to), a private address (the refusal under the
+  field); a PDF from Downloads and one from Drive, Save as a reference and
+  Cancel; close the sheet while a save runs (the toast, no sheet closed
+  later); TalkBack and the largest font on the sheet.
 - A reference card in a reply (owner): ⊕/⊖, Mark as read, Twitter ↗ marks
   it read, the card opens the reference page; on a gleaning's pick the
   verdict pair opening into two and the bookmark.

@@ -306,7 +306,8 @@ wrapper jar; backups leave the web views' store out.
   marked, the empty day, the Glean card's sources on Home (with two or
   more), one gleaning per node at a time across the session.
 - **References:** the list (paged, delete) and a reference's page (read
-  mark, feedback).
+  mark, feedback); since 2026-12-11 the plus with Save a link and a PDF
+  someone else wrote ("The References plus" below).
 
 ## M8 — Workspace and account pages (built, except Import)
 
@@ -931,14 +932,10 @@ three - web, iphone, android".
   `LogPlusTest` (app, 4: the plus and its label, the sheet with and
   without craft mode, More without the row, More's switch below).
 
-**Not built (References):** the Android app has the References list and
-a reference's page, but not "Save a link" (#856, built for the web and
-the iPhone) nor "A PDF by someone else" on References (#870); the server
-route for saving a link is not on this branch's base either. So there is
-no plus on References yet: it waits for those two to be ported. When they
-are, the link field and Save (and the PDF below them) go into a dialog
-behind a `HeaderPlus` in the References header, in the same place as the
-Log's, with "Save a reference" as its label.
+**The References plus (built later the same day):** at first not built,
+because the Android app had neither Save a link nor the PDF upload; then
+Peter, 2026-12-11: "we want the phone apps to mirror the web apps". See
+"The References plus" below.
 
 **On the emulator (2026-12-11):** the debug build on the Android 17
 emulator, signed in as the test user with `loore.sessionCookie`, against a
@@ -1000,6 +997,88 @@ been using it for months"); Public sharing's text is unchanged.
 with Export data and Prompts under it, after it was turned off, until More
 was shown again: the screen read the user only inside one of its groups.
 It now reads it at the top, so every group follows at once.
+
+## The References plus (2026-12-11)
+
+Peter, 2026-12-11: "we want the phone apps to mirror the web apps". Ported
+from the web (`SaveReferenceModal`, `SaveLinkField`, `PdfReferenceUpload`
+on `feat/plus-button-references-log`) and the iPhone (`SaveLink.swift`);
+the logic in `:core` (`feature/SaveReference.kt`), the screens in `:app`
+(`feature/references/`). **Save a link needs the server from
+`train/2026-12-11-clipper-free-period`** (`POST /api/external/save-link`,
+#856, not on `main` yet); the PDF part uses `/api/import/analyze` and
+`/api/import/confirm` with `whose_writing` (#870, the same train).
+
+- **The plus:** in the References header, the same `HeaderPlus` as the
+  Log's in the same place, content description "Save a reference"
+  (`references.add`); it works while the list loads or failed.
+- **The sheet "Save a reference":** the link field ("Paste a link") with
+  the filled Save first (the keyboard's Done saves too); a refusal (not a
+  link, not a public address, the hour's or day's limit, a save still
+  running) stays under the field in the server's words as a sentence until
+  the link changes; no answer: "Loore could not be reached. Try again.";
+  with X bookmarks connected, "For tweets, bookmarking on X also works:
+  bookmarks come in every night." Under a hairline: "Or save a PDF someone
+  else wrote, such as a paper or a book. A PDF you wrote belongs on the
+  Import page." ("Import page" opens it) and the outlined "Choose a PDF".
+- **After a link's save:** the sheet closes, the toast in the web's words
+  ("Saved", "Saved the link. Loore could not read this page; open it to
+  paste the text.", the tweet version, "Saved. The text is in now.",
+  "Already in your references", "Already in your references. Loore still
+  could not read this page; …"), a new card on top of the list (the list
+  scrolls to it); saved before: its card takes the answer's copy and is
+  scrolled to, or its page opens when it is not in the loaded pages.
+- **A PDF:** the system picker (`OpenDocument`, `application/pdf`); a file
+  whose name does not end in `.pdf`: "Choose a PDF file." and nothing is
+  sent. The file is copied to `cacheDir/import` (as Import does; over
+  200 MB: "This file is too big to upload.", the web's 413 sentence) and
+  sent as the multipart `zip_file` with "Uploading… N %", then "Reading the
+  PDF…"; the summary line "“Title” by Author, N pages, N chapters from its
+  bookmarks." (and the truncation sentence) with "Save as a reference" and
+  "Cancel". The confirm sends `files` [the entry], `import_type`
+  `separate_nodes`, `date_ordering` `modified`, `privacy_level` `private`,
+  `whose_writing` `someone_else`. Saved: "Saved" (or "Saved. The PDF was
+  longer than a reference holds, so only its beginning was saved."), the
+  sheet closes, the list reads its newest page; saved before: "Already in
+  your references", then scrolled to or opened. The analyze errors are the
+  web's `describeAnalyzeError` for a PDF (the server's text first).
+- **Late answers:** every opening of the sheet has a number. An answer that
+  arrives after its sheet was closed (or closed and opened again) still
+  puts a new card on the list and shows its toast, but closes no sheet
+  opened since and opens no page; a late refusal is a toast ("Could not
+  save the link. …", "Could not save the PDF. …"). Closing the sheet drops
+  a PDF read but not saved; a typed link stays for the next opening (as on
+  the iPhone).
+- **Empty list:** "Nothing saved yet. Save a link or a PDF, or add
+  references from the sources on the Import page." ("Save a link or a PDF"
+  opens the sheet, "Import page" the Import page: on Android the sources
+  are still there, the web's "sources below" adapted).
+- **Kept:** the list and the sheet's model are kept for the sign-in
+  session (`references/list`, `references/save`), so a rotation keeps the
+  typed link, a refusal and a PDF read, and an answer lands in the same
+  list. A page loaded after a card was put on top leaves out what the list
+  already shows.
+- **Tests:** `SaveReferenceTest` (core, 13, against a stub that answers and
+  refuses as the two routes do on the train: the link's outcomes and
+  toasts, scrolled to or opened, refusals in the sheet, no answer, late
+  answers, only a PDF sent, the multipart part, the confirm's body, the
+  truncated PDF, analyze errors, a PDF refusal in the sheet and as a late
+  toast, what closing keeps) and `ReferencesPlusTest` (app, 3: the plus
+  and the sheet's parts, a refusal under the field, the empty list).
+- **On the emulator (2026-12-11),** against the read-only stand-in, which
+  answered the two save routes with canned replies (nothing fetched,
+  nothing stored, no model): the plus in light and dark, the sheet, a
+  refused link under the field (kept after closing and opening again),
+  a saved link's toast and its card on top, a PDF picked from Downloads
+  through the system picker with its summary, "Save as a reference"
+  closing the sheet, the empty list with its two links (the first opens
+  the sheet).
+- **Differences:** the iPhone's sheet has a system Paste button and no PDF
+  part yet; Android has no Paste button (the field's own paste) and has
+  the PDF part, as the web.
+- **Needs a phone:** a real save against the train's server (a page, a
+  tweet, a page Loore cannot read, the limits), a PDF from Drive and a
+  large one, TalkBack on the sheet, the largest font.
 
 ## Differences from the iPhone app
 
@@ -1122,9 +1201,11 @@ model kept for the sign-in session (`SessionModels.keep`, `rememberKept`,
   (`submitReadReply`, with its recorded case); a news gleaning's article
   cards ("What Loore read", "Discussion ↗"); Selection's "•\t" copy format
   and the link's long-press menu (Open Link / Copy Link); the waiting page's
-  "Get notified" email form; Save a link and a PDF by someone else on
-  References (#856, #870), and with them the References plus (above, "The
-  Log's plus").
+  "Get notified" email form; a link shared into the app from another app
+  (the web's share target: an Android intent filter that opens Save a
+  reference with the link filled in; a follow-up, not built); References'
+  intro paragraph and "Add from other sources" section (the web moved the
+  sources there in #870; on Android they are still on the Import page).
 - **Open questions from the dictation port:**
   - The root screen does not pass a recording in progress (Voice's or
     `dictationInProgress`) to `Gates.rootScreen`, so a gate (the waiting
