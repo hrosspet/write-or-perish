@@ -264,9 +264,18 @@ final class AuthService {
     /// Copies the auth cookies a `WKWebView` login collected into the app's jar.
     /// The web view kept its own cookies until now, so a cancelled or failed X
     /// sign-in left nothing in the app.
-    func adoptWebLoginCookies(_ cookies: [HTTPCookie]) throws {
+    ///
+    /// A sign-in always sets the remember cookie (`login_user(user,
+    /// remember=True)`); the `session` cookie is there either way, since it
+    /// carries the OAuth state. So a login that ends on a page of the app
+    /// without the remember cookie signed nobody in (the server could not read
+    /// the X account and sent the browser to `/`), and is said here. Only the
+    /// restore question (`landing` `/account-restore`) comes with the session alone.
+    func adoptWebLoginCookies(_ cookies: [HTTPCookie], landing: URL? = nil) throws {
         let auth = CookieVault.authCookies(from: cookies, host: environment.host)
-        guard !auth.isEmpty else {
+        let signedIn = auth.contains { $0.name == "remember_token" }
+        let restoreQuestion = AccountDeletion.isRestoreLanding(landing?.absoluteString)
+        guard signedIn || (restoreQuestion && !auth.isEmpty) else {
             throw AuthFailure(message: "Sign in with X did not finish. Please try again.")
         }
         beginSignIn(fresh: true)

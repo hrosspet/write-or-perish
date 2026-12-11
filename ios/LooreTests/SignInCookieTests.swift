@@ -173,14 +173,40 @@ final class SignInCookieTests: XCTestCase {
 
     func testSignInWithXAfterASignOutIsTakenAndStored() async throws {
         await auth.signOut()
-        try auth.adoptWebLoginCookies([signedInCookie("session", "x1"), signedInCookie("guest_id", "g")])
+        try auth.adoptWebLoginCookies([signedInCookie("session", "x1"), signedInCookie("remember_token", "5.t|x1"),
+                                       signedInCookie("guest_id", "g")],
+                                      landing: URL(string: "https://loore.org/profile"))
         XCTAssertTrue(auth.hasAuthCookies)
-        XCTAssertEqual(vault.load()?.cookies.map(\.name), ["session"])
+        XCTAssertEqual(vault.load()?.cookies.map(\.name), ["remember_token", "session"])
         // And what the server sets afterwards is kept too.
         answer(setting: "session=x2; Path=/; HttpOnly; Secure")
         let _: EmptyResponse = try await api.get("/api/x")
         for _ in 0..<20 where vault.load()?.cookie(named: "session")?.value != "x2" { await settle() }
         XCTAssertEqual(vault.load()?.cookie(named: "session")?.value, "x2")
+    }
+
+    /// The web view holds a Flask `session` cookie whether or not anyone signed
+    /// in: it carries the OAuth state. An X sign-in that ends on a page of the
+    /// app without a sign-in (the server could not read the X account and sent
+    /// the browser to `/`) is said, not taken: before, the app took the cookie,
+    /// the user load got a 401 and the sign-in screen came back with no word.
+    func testSignInWithXThatEndsWithoutASignInIsSaidAndNothingIsTaken() async throws {
+        await auth.signOut()
+        XCTAssertThrowsError(try auth.adoptWebLoginCookies([signedInCookie("session", "oauth-state")])) { error in
+            XCTAssertEqual((error as? AuthFailure)?.message, "Sign in with X did not finish. Please try again.")
+        }
+        XCTAssertFalse(auth.hasAuthCookies)
+        XCTAssertFalse(vault.hasRecord)
+        XCTAssertFalse(auth.acceptsSignIn, "nothing began")
+    }
+
+    /// An X sign-in into an account in its deletion grace period lands on the
+    /// restore question, which rides in the session cookie alone (#269).
+    func testTheRestoreQuestionIsTakenWithTheSessionAlone() async throws {
+        await auth.signOut()
+        try auth.adoptWebLoginCookies([signedInCookie("session", "restore-question")],
+                                      landing: URL(string: "https://loore.org/account-restore"))
+        XCTAssertTrue(auth.hasAuthCookies)
     }
 
     func testWithoutASignInCookieSignInWithXDidNotFinishAndNothingIsStored() async throws {
