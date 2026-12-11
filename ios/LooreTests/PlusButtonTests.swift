@@ -149,7 +149,7 @@ final class SaveReferenceSheetTests: StubbedAppTestCase {
     func testTheOtherOutcomesOfTheList() throws {
         var items = [try item(3, "Older")]
         func step(_ outcome: SaveLinkOutcome) -> SaveLinkFollowUp { outcome.apply(to: &items) }
-        XCTAssertEqual(step(.saved(nil)), .reload, "no item in the answer")
+        XCTAssertEqual(step(.saved(nil)), .reload(reveal: nil), "no item in the answer")
         let unread = try item(7, "Unread")
         XCTAssertEqual(step(.savedWithoutText(unread, tweet: false)), .reveal(7))
         XCTAssertEqual(items.map(\.id), [7, 3])
@@ -163,7 +163,7 @@ final class SaveReferenceSheetTests: StubbedAppTestCase {
 
     func testTheEmptyScreenSaysHowToAddOne() {
         XCTAssertEqual(ReferencesView.emptyNoteText,
-                       "Nothing saved yet. Tap + at the top to save a link, or add from other sources below.")
+                       "Nothing saved yet. Save a link or a PDF, or add references from the sources below.")
         XCTAssertEqual(SaveReferenceSheet.title, "Save a reference", "also the + button's VoiceOver label")
     }
 }
@@ -510,6 +510,17 @@ final class PlusButtonRenderingTests: StubbedAppTestCase {
                 return .json(200, #"{"configured":true,"connected":true,"revoked":false,"handle":"seowriter"}"#)
             case "/api/external/save-link":
                 return .json(400, refusedJSON)
+            case "/api/import/analyze":
+                let sent = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+                if sent.contains(#"filename="locked.pdf""#) {
+                    return .json(400, #"{"error":"This PDF is protected with a password. Save a copy without one and upload that."}"#)
+                }
+                return .json(200, Self.pdfAnalyzeJSON)
+            case "/api/import/confirm":
+                // Held, so "Saving…" can be drawn.
+                var held = StubResponse.json(201, #"{"created":1,"reference_id":90,"truncated":false}"#)
+                held.chunkDelay = 10
+                return held
             default:
                 return .json(404, #"{"error":"not found"}"#)
             }
@@ -587,6 +598,47 @@ final class PlusButtonRenderingTests: StubbedAppTestCase {
 
     /// Not `async`: while an async test spins the run loop, the views' own tasks
     /// (the list's request) do not run.
+    private static let pdfAnalyzeJSON = """
+    {"files":[{"name":"rivers.pdf","filename_without_ext":"rivers","content":"Rivers cut down through rock.","size":29,
+     "source_format":"pdf","pages":212,"chapters":14,
+     "reference":{"title":"How Rivers Carve Their Valleys","author":"A. Hydrologist","truncated":true,"char_cap":99870}}],
+     "total_files":1,"errors":[]}
+    """
+
+    /// The sheet's PDF part: nothing chosen, a PDF read, saving, an error.
+    func testThePDFPartOfTheSheet() throws {
+        let references = AnyView(NavigationStack { ReferencesView() })
+        func sheet(_ pdf: PdfReferenceModel) -> AnyView {
+            AnyView(SaveReferenceSheet(model: SaveLinkModel(), xConnected: true, onSave: {}, pdf: pdf))
+        }
+        func run(_ work: @escaping @MainActor () async -> Void, for seconds: TimeInterval = 1.5) {
+            Task { await work() }
+            RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pdf-render-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let paper = folder.appendingPathComponent("rivers.pdf")
+        let locked = folder.appendingPathComponent("locked.pdf")
+        try Data("%PDF-1.7\n".utf8).write(to: paper)
+        try Data("%PDF-1.7\n".utf8).write(to: locked)
+
+        try draw("references-pdf-none", page: references, sheet: sheet(PdfReferenceModel()))
+        let chosen = PdfReferenceModel()
+        run { await chosen.analyze(paper, api: self.app.api) }
+        XCTAssertNotNil(chosen.analyzed)
+        try draw("references-pdf-chosen", page: references, sheet: sheet(chosen))
+        let saving = PdfReferenceModel()
+        run { await saving.analyze(paper, api: self.app.api) }
+        run({ _ = await saving.save(api: self.app.api) }, for: 0.3)
+        XCTAssertEqual(saving.stage, .saving)
+        try draw("references-pdf-saving", page: references, sheet: sheet(saving))
+        let refused = PdfReferenceModel()
+        run { await refused.analyze(locked, api: self.app.api) }
+        XCTAssertNotNil(refused.error)
+        try draw("references-pdf-error", page: references, sheet: sheet(refused))
+    }
+
     func testReferencesAndTheSaveAReferenceSheet() throws {
         let references = AnyView(NavigationStack { ReferencesView() })
         try draw("references", page: references)

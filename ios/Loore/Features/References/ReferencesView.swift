@@ -40,6 +40,10 @@ struct ReferencesView: View {
     @State private var deleteTarget: ExternalItem?
     @State private var searching = false
     @State private var saveLink = SaveLinkModel()
+    /// The sheet's second part: a PDF someone else wrote.
+    @State private var pdf = PdfReferenceModel()
+    /// The sheet's "Import page" link: the page opens once the sheet has closed.
+    @State private var importAfterSheet = false
     @State private var xConnected = false
     /// A card to scroll to after a save: a new one just far enough to show it,
     /// one saved before (listed) to the centre.
@@ -131,13 +135,25 @@ struct ReferencesView: View {
         }
         .sheet(isPresented: $saveLink.sheetOpen, onDismiss: {
             if let outcome = saveLink.sheetDismissed() { showSaveOutcome(outcome) }
+            if importAfterSheet {
+                importAfterSheet = false
+                app.open(.importData)
+            }
         }) {
-            SaveReferenceSheet(model: saveLink, xConnected: xConnected) {
+            SaveReferenceSheet(model: saveLink, xConnected: xConnected, onSave: {
                 Task {
                     // Swiped away before Loore answered: shown when it does.
                     if let outcome = await saveLink.saveFromSheet(api: app.api) { showSaveOutcome(outcome) }
                 }
-            }
+            }, pdf: pdf, onSavePdf: {
+                Task {
+                    guard let answer = await pdf.save(api: app.api) else { return }
+                    if let outcome = saveLink.sheetAnswered(answer) { showSaveOutcome(outcome) }
+                }
+            }, onOpenImport: {
+                importAfterSheet = true
+                saveLink.sheetOpen = false
+            })
         }
     }
 
@@ -188,16 +204,26 @@ struct ReferencesView: View {
 
     /// No references yet: where adding one starts, since the field is no
     /// longer on the page.
+    /// As on the web: "Save a link or a PDF" opens the "+" sheet.
     private var emptyNote: some View {
-        Text(Self.emptyNoteText)
+        (Text(Self.emptyNoteLead)
+         + Text("[\(Self.emptyNoteLink)](loore-app://save-reference)").foregroundColor(LooreColor.accent)
+         + Text(Self.emptyNoteTail))
             .font(LooreFont.sans(15.2, .light))
             .foregroundStyle(LooreColor.textMuted)
             .lineSpacing(5)
             .fixedSize(horizontal: false, vertical: true)
+            .environment(\.openURL, OpenURLAction { _ in
+                saveLink.openSheet()
+                return .handled
+            })
             .accessibilityIdentifier("references.empty")
     }
 
-    static let emptyNoteText = "Nothing saved yet. Tap + at the top to save a link, or add from other sources below."
+    static let emptyNoteLead = "Nothing saved yet. "
+    static let emptyNoteLink = "Save a link or a PDF"
+    static let emptyNoteTail = ", or add references from the sources below."
+    static var emptyNoteText: String { emptyNoteLead + emptyNoteLink + emptyNoteTail }
 
     /// What a reference is, and where the person's own writing goes (web
     /// `ReferencesPage`'s intro; the app names the search icon, not a shortcut).
@@ -260,16 +286,22 @@ struct ReferencesView: View {
     /// references", …) on this screen, where it can be seen, and the list's step:
     /// a new reference on top, one saved before scrolled to or opened.
     private func showSaveOutcome(_ outcome: SaveLinkOutcome) {
-        if case .refused(let reason) = outcome {
+        if let refusal = outcome.lateRefusalToast {
             // The sheet was closed before Loore answered: its line under the
             // field is not on screen.
-            app.toasts.show(SaveLinkCopy.notSaved(reason), duration: 6)
+            app.toasts.show(refusal, duration: 6)
             return
         }
         if let toast = outcome.toast { app.toasts.show(toast.text, duration: toast.seconds) }
         switch outcome.apply(to: &items) {
         case .none: break
-        case .reload: Task { await fetch(1) }
+        case .reload(let reveal):
+            Task {
+                await fetch(1)
+                if let reveal, items.contains(where: { $0.id == reveal }) {
+                    scrollTarget = ScrollRequest(id: reveal, centred: false)
+                }
+            }
         case .reveal(let id): scrollTarget = ScrollRequest(id: id, centred: false)
         case .scrollTo(let id): scrollTarget = ScrollRequest(id: id, centred: true)
         case .open(let id): app.open(.reference(id: id))
