@@ -94,14 +94,27 @@ MAX_DAYS = 365
 # the period starts. A failure that cost nothing (an outage, a refusal
 # for an account reason, a 429) never counts.
 MAX_FAILED_REPLIES = 3
-# INTRODUCED HEURISTICS: the uninvited sign-up's first reflection before
-# the start (config SIGNUP_REFLECTION_PROMPT_TOKENS and
-# SIGNUP_REFLECTION_REPLY_TOKENS): a reply's prompt at most this many
-# tokens (a write that would take the thread over it is refused with the
-# limit's reason, as a turn after the limit is), and its output at most
-# this many. A reflection of an evening is a few thousand tokens.
-SIGNUP_PROMPT_TOKENS = 60_000
-SIGNUP_REPLY_TOKENS = 4_000
+# INTRODUCED HEURISTICS: the length cap of every first reflection before
+# the start, invited or not (Peter, 2026-12-11: "the length cap needs to be
+# there for both invited and not invited people"; config
+# FIRST_REFLECTION_CONVERSATION_TOKENS, FIRST_REFLECTION_REPLY_TOKENS,
+# FIRST_REFLECTION_THINKING_TOKENS):
+# - the conversation: the person's writing and Loore's replies in the
+#   thread, by their stored sizes (Node.token_count). The prompt, the
+#   prepared profile and intentions and the letter are not counted: they
+#   are Loore's, differ by account, and must never take the person's room.
+#   A write that would take the conversation over it is refused with the
+#   limit's reason, as a turn after the limit is. Two writes of the
+#   largest size one write may have (100,000 characters, about 25,000
+#   tokens) and their replies stay under it.
+# - a reply's visible text: at most this many tokens, ended at a sentence.
+# - the model's room to think before it: thinking and visible text share
+#   one output ceiling (Opus 5.5 always thinks; OpenAI counts reasoning in
+#   it), and no thinking budget is configured; this keeps the room every
+#   reply has today (32,000 in all), so no reply thinks less than before.
+REFLECTION_CONVERSATION_TOKENS = 60_000
+REFLECTION_REPLY_TOKENS = 4_000
+REFLECTION_THINKING_TOKENS = 28_000
 
 
 def _config():
@@ -197,9 +210,24 @@ def signup_config_warning(config):
             "on.")
 
 
-def signup_caps(config=None):
-    """(prompt tokens, reply tokens) of a reply in the uninvited sign-up's
-    first reflection before the start."""
+class ReflectionCaps:
+    """The length cap of a first reflection before the start: the
+    conversation's tokens, a reply's visible tokens, and the reply call's
+    output ceiling (the room to think plus the visible reply)."""
+
+    def __init__(self, conversation, reply, thinking):
+        self.conversation = conversation
+        self.reply = reply
+        self.thinking = thinking
+
+    @property
+    def output(self):
+        return self.thinking + self.reply
+
+
+def caps_config(config=None):
+    """ReflectionCaps from the settings (unset, 0 or unreadable: the
+    defaults above)."""
     cfg = config if config is not None else _config()
 
     def number(name, default):
@@ -208,8 +236,40 @@ def signup_caps(config=None):
         except (TypeError, ValueError):
             value = 0
         return value if value > 0 else default
-    return (number("SIGNUP_REFLECTION_PROMPT_TOKENS", SIGNUP_PROMPT_TOKENS),
-            number("SIGNUP_REFLECTION_REPLY_TOKENS", SIGNUP_REPLY_TOKENS))
+    return ReflectionCaps(
+        number("FIRST_REFLECTION_CONVERSATION_TOKENS",
+               REFLECTION_CONVERSATION_TOKENS),
+        number("FIRST_REFLECTION_REPLY_TOKENS", REFLECTION_REPLY_TOKENS),
+        number("FIRST_REFLECTION_THINKING_TOKENS",
+               REFLECTION_THINKING_TOKENS))
+
+
+# A sentence's end: . ! ? or … with any closing quotes or brackets, then
+# a space, a line break or the text's end.
+_SENTENCE_END = re.compile(r"[.!?…][\"'”’)\]]*(?=\s|$)")
+
+
+def end_reply_cleanly(text, reply_tokens, truncated=False):
+    """A first-reflection reply as it is kept: at most *reply_tokens*
+    (4 characters a token, as Node.token_count counts), ended at its last
+    complete sentence when it was longer or was cut by the output ceiling
+    (*truncated*), never mid-sentence. A text with no sentence end in it
+    is cut at a word, with an ellipsis. Shorter, complete replies are
+    returned as they are."""
+    if not text:
+        return text
+    limit = max(1, int(reply_tokens)) * 4
+    if len(text) <= limit and not truncated:
+        return text
+    head = text[:limit]
+    ends = list(_SENTENCE_END.finditer(head))
+    if ends:
+        return head[:ends[-1].end()].rstrip()
+    cut = head.rstrip()
+    space = cut.rfind(" ")
+    if space > 0:
+        cut = cut[:space].rstrip()
+    return cut + "…"
 
 
 def terms_accepted(user):
@@ -928,16 +988,16 @@ def failed_replies(rows, user, reply_id=None):
 
 
 def reflection_caps(user_id, node_id):
-    """(prompt tokens, reply tokens) for a reply under *node_id* in the
-    first reflection of the uninvited sign-up before the start
-    (signup_caps), else (None, None)."""
+    """The length cap (ReflectionCaps) for a reply under *node_id* in the
+    first reflection of an account held before its start, whoever offered
+    the period; None for any other reply."""
     user = db.session.get(User, user_id) if user_id else None
-    if user is None or getattr(user, "free_period_source", None) \
-            != SOURCE_SIGNUP or not before_start(user):
-        return None, None
+    if user is None or not getattr(user, "free_period_source", None) \
+            or not before_start(user):
+        return None
     if not in_thread(first_reflection(user), node_id):
-        return None, None
-    return signup_caps()
+        return None
+    return caps_config()
 
 
 def reply_allowed(user, parent_id, reply_id=None):
@@ -1248,12 +1308,22 @@ def _sized(kind, body):
     return kind
 
 
-def _prompt_room(user, parent_id, text):
-    """For the uninvited sign-up's first reflection before the start: the
-    reply after a write of *text* under *parent_id* stays under the
-    prompt cap (signup_caps; the thread's estimate, thread_size, plus the
-    write). A recording's start (no text) needs the thread under it."""
-    from backend.utils.thread_size import chain_for, estimate_reply_size
+def conversation_tokens(parent):
+    """The conversation a reply under *parent* would read, by stored sizes
+    (Node.token_count, 4 characters a token): the person's writing and
+    Loore's replies on the path to it. The thread's prompt node (the
+    prompt, the prepared profile and intentions, the letter) is left out:
+    it is Loore's and differs by account. Ids and sizes only."""
+    from backend.utils.thread_size import _node_units, chain_for
+    chain = chain_for(parent)
+    return sum(_node_units(n) for n in chain.nodes
+               if getattr(n, "parent_id", None) is not None)
+
+
+def _conversation_room(user, parent_id, text):
+    """Before the start, in a first reflection: a write of *text* under
+    *parent_id* keeps the conversation under its cap (caps_config). A
+    recording's start (no text) needs the conversation under it."""
     from backend.utils.tokens import approximate_token_count
     try:
         parent = db.session.get(Node, int(parent_id))
@@ -1261,12 +1331,8 @@ def _prompt_room(user, parent_id, text):
         return True
     if parent is None:
         return True
-    cap, _reply = signup_caps()
-    chain = chain_for(parent)
-    size = estimate_reply_size(chain.nodes, user.id, reads=chain.reads,
-                               user=user)
     added = approximate_token_count(text) if isinstance(text, str) else 0
-    return size.tokens + added < cap
+    return conversation_tokens(parent) + added < caps_config().conversation
 
 
 def _same_id(raw, stored):
@@ -1411,18 +1477,16 @@ def refuse_before_start(user, req):
             db.session.commit()
         if not allowed:
             return not_started_response(LIMIT_REASON, LIMIT_MESSAGE)
-        if user.free_period_source == SOURCE_SIGNUP:
-            # The uninvited first reflection's prompt cap: a write that
-            # would take the thread over it is refused as a turn after
-            # the limit is.
-            body = _body(req)
-            if not _prompt_room(user, body.get("parent_id"),
-                                body.get("content")):
-                record = refl.record
-                if getattr(record, "reflection_limit_at", True) is None:
-                    record.reflection_limit_at = _now()
-                    db.session.commit()
-                return not_started_response(LIMIT_REASON, LIMIT_MESSAGE)
+        # The length cap (any source): a write that would take the
+        # conversation over it is refused as a turn after the limit is.
+        body = _body(req)
+        if not _conversation_room(user, body.get("parent_id"),
+                                  body.get("content")):
+            record = refl.record
+            if getattr(record, "reflection_limit_at", True) is None:
+                record.reflection_limit_at = _now()
+                db.session.commit()
+            return not_started_response(LIMIT_REASON, LIMIT_MESSAGE)
         if kind == "init" and _recording_open(user):
             return _jsonify({"error": ONE_RECORDING_TEXT,
                              "code": "too_many_recordings"}), 429

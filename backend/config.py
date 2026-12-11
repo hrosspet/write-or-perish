@@ -624,15 +624,21 @@ class Config:
     # people is not decided).
     SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD = float_from_env(
         "SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD", 0.0)
-    # HEURISTICS: their first reflection before the start, per reply: the
-    # prompt at most this many tokens (a write that would take the thread
-    # over it is refused as a turn after the limit is) and the reply at
-    # most this many. Unset or not above 0: 60,000 and 4,000
-    # (utils/free_period.signup_caps).
-    SIGNUP_REFLECTION_PROMPT_TOKENS = int(
-        float_from_env("SIGNUP_REFLECTION_PROMPT_TOKENS", 60_000))
-    SIGNUP_REFLECTION_REPLY_TOKENS = int(
-        float_from_env("SIGNUP_REFLECTION_REPLY_TOKENS", 4_000))
+    # HEURISTICS: the length cap of every first reflection before the
+    # start, invited or not (Peter, 2026-12-11; utils/free_period.
+    # caps_config). The conversation (the person's writing and Loore's
+    # replies; the prompt, profile, intentions and letter are not counted)
+    # at most this many tokens: a write that would take it over is refused
+    # as a turn after the limit is. A reply's visible text at most this
+    # many, ended at a sentence. The model's room to think before it (the
+    # reply call's output ceiling is the two together; today's 32,000).
+    # Unset or not above 0: the defaults.
+    FIRST_REFLECTION_CONVERSATION_TOKENS = int(
+        float_from_env("FIRST_REFLECTION_CONVERSATION_TOKENS", 60_000))
+    FIRST_REFLECTION_REPLY_TOKENS = int(
+        float_from_env("FIRST_REFLECTION_REPLY_TOKENS", 4_000))
+    FIRST_REFLECTION_THINKING_TOKENS = int(
+        float_from_env("FIRST_REFLECTION_THINKING_TOKENS", 28_000))
     # Where the letter page's preview cards and their pictures live on the
     # server: previews.json and picture files, never in git (they hold
     # other people's names, posts and pictures), served per letter

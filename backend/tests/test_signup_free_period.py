@@ -609,37 +609,63 @@ def _opened(app):
     return _db.session.get(User, sam.id), qid
 
 
-def test_a_reply_before_the_start_has_the_smaller_prompt_and_reply(app_on):
-    """The uninvited first reflection before the start: a reply's prompt
-    at most SIGNUP_REFLECTION_PROMPT_TOKENS and its output at most
-    SIGNUP_REFLECTION_REPLY_TOKENS (60,000 and 4,000 by default); every
-    other thread, and the same thread after the start, the usual limit."""
+def _caps(caps):
+    return None if caps is None else (caps.conversation, caps.reply,
+                                      caps.thinking, caps.output)
+
+
+def test_a_reply_before_the_start_has_the_length_cap(app_on):
+    """A first reflection before the start: the conversation at most
+    FIRST_REFLECTION_CONVERSATION_TOKENS, the visible reply at most
+    FIRST_REFLECTION_REPLY_TOKENS, after FIRST_REFLECTION_THINKING_TOKENS
+    of room to think (60,000, 4,000 and 28,000 by default); every other
+    thread, and the same thread after the start, no cap."""
     from backend.utils import free_period
-    from backend.utils.thread_size import reply_prompt_limit
     user, qid = _opened(app_on)
-    question = _db.session.get(Node, qid)
-    assert free_period.reflection_caps(user.id, qid) == (60_000, 4_000)
-    assert reply_prompt_limit(question, user.id) == 60_000
-    app_on.config["SIGNUP_REFLECTION_PROMPT_TOKENS"] = 5_000
-    app_on.config["SIGNUP_REFLECTION_REPLY_TOKENS"] = 0   # unset: default
-    assert free_period.reflection_caps(user.id, qid) == (5_000, 4_000)
-    # Elsewhere, and after the start: the usual limit, no cap.
+    assert _caps(free_period.reflection_caps(user.id, qid)) == (
+        60_000, 4_000, 28_000, 32_000)
+    app_on.config["FIRST_REFLECTION_CONVERSATION_TOKENS"] = 5_000
+    app_on.config["FIRST_REFLECTION_REPLY_TOKENS"] = 0   # unset: default
+    app_on.config["FIRST_REFLECTION_THINKING_TOKENS"] = 12_000
+    assert _caps(free_period.reflection_caps(user.id, qid)) == (
+        5_000, 4_000, 12_000, 16_000)
     elsewhere = Node(user_id=user.id, human_owner_id=user.id,
                      node_type="user", privacy_level="private")
     elsewhere.set_content("a thread of its own")
     _db.session.add(elsewhere)
     _db.session.commit()
-    assert free_period.reflection_caps(user.id, elsewhere.id) == (None, None)
-    assert reply_prompt_limit(elsewhere, user.id) == 250_000
+    assert free_period.reflection_caps(user.id, elsewhere.id) is None
     _client(app_on, user).post("/api/free-period/start", json={})
     user = _db.session.get(User, user.id)
-    assert free_period.reflection_caps(user.id, qid) == (None, None)
-    assert reply_prompt_limit(question, user.id) == 250_000
+    assert free_period.reflection_caps(user.id, qid) is None
 
 
-def test_a_write_that_would_take_the_thread_over_the_cap_is_refused(app_on):
+def test_a_reply_is_ended_at_a_sentence():
+    from backend.utils.free_period import end_reply_cleanly
+    short = "A short reply. It stays."
+    assert end_reply_cleanly(short, 4_000) == short
+    long_text = "One. Two sentences here! A third one goes on and on"
+    # 6 tokens = 24 characters: up to the last sentence within them.
+    assert end_reply_cleanly(long_text, 6) == "One. Two sentences here!"
+    # Cut by the output ceiling, even when short: the last full sentence.
+    assert end_reply_cleanly("Yes. And then the", 4_000,
+                             truncated=True) == "Yes."
+    # A closing quote stays with its sentence.
+    assert end_reply_cleanly('He said "go." Then more text', 4) == \
+        'He said "go."'
+    # No sentence end at all: at a word, with an ellipsis.
+    assert end_reply_cleanly("words without any end at all", 4) == \
+        "words without…"
+
+
+def test_a_write_that_would_take_the_conversation_over_the_cap_is_refused(
+        app_on):
+    """Only the conversation counts: the thread's prompt (here alone
+    about 1,000 tokens, over the 400 set below) is not."""
+    from backend.utils import free_period
     user, qid = _opened(app_on)
-    app_on.config["SIGNUP_REFLECTION_PROMPT_TOKENS"] = 400
+    app_on.config["FIRST_REFLECTION_CONVERSATION_TOKENS"] = 400
+    assert free_period.conversation_tokens(_db.session.get(Node, qid)) < 100
     small = _gate(app_on, user, "POST", "/api/nodes/",
                   json={"parent_id": qid, "content": "A short answer."})
     assert small is None
@@ -687,6 +713,30 @@ def test_an_invited_reflection_has_the_same_entry_size(real_app):  # noqa: F811
     assert _gate(real_app, mara, "POST", "/api/nodes/",
                  json={"parent_id": opening.id, "content": "an answer"}) \
         is None
+
+
+def test_an_invited_reflection_has_the_length_cap_with_the_switch_off(
+        real_app):  # noqa: F811
+    """Peter, 2026-12-11: "the length cap needs to be there for both
+    invited and not invited people", also with UNINVITED_FREE_PERIOD
+    off."""
+    from backend.tests.test_free_period_gate import _held
+    from backend.utils import free_period
+    assert not real_app.config.get("UNINVITED_FREE_PERIOD")
+    mara, _root, opening = _held()
+    assert _caps(free_period.reflection_caps(mara.id, opening.id)) == (
+        60_000, 4_000, 28_000, 32_000)
+    real_app.config["FIRST_REFLECTION_CONVERSATION_TOKENS"] = 300
+    assert _gate(real_app, mara, "POST", "/api/nodes/",
+                 json={"parent_id": opening.id,
+                       "content": "An ordinary answer."}) is None
+    body = _gate(real_app, mara, "POST", "/api/nodes/",
+                 json={"parent_id": opening.id, "content": "word " * 400})
+    assert body["reason"] == "first_reflection_limit"
+    # After the start: no cap.
+    _client(real_app, mara).post("/api/free-period/start", json={})
+    mara = _db.session.get(User, mara.id)
+    assert free_period.reflection_caps(mara.id, opening.id) is None
 
 
 def test_recorded_time_counts_from_the_earlier_start(app_on):

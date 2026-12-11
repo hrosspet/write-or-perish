@@ -117,30 +117,51 @@ def test_the_first_reflections_limit_is_the_turns_last_note(
     assert asked == [(alice.id, user_node.id)]
 
 
-def test_an_uninvited_reflection_reply_is_capped(app, monkeypatch):
-    """Before an uninvited person starts their free period, a reply in
-    their first reflection asks for at most the reply cap
-    (free_period.reflection_caps); any other reply asks for the model's
-    default (None)."""
+def test_a_reflection_reply_before_the_start_keeps_its_room_to_think(
+        app, monkeypatch):
+    """Before the start (any source), a reply in the first reflection
+    asks for the output ceiling of the length cap: the model's room to
+    think plus the visible reply (28,000 + 4,000 by default, the 32,000
+    every reply has today), so it never thinks less than before."""
     from backend.utils import free_period
     asked = []
 
     def caps(owner_id, parent_id):
         asked.append((owner_id, parent_id))
-        return 60_000, 4_000
+        return free_period.caps_config()
     monkeypatch.setattr(free_period, "reflection_caps", caps)
     alice, _system, user_node, llm_node = _reflection_chain(
         source_mode="textmode")
     call = _reply(alice, user_node, llm_node, "textmode")
-    assert call["max_tokens"] == 4_000
+    assert call["max_tokens"] == 32_000
     assert asked == [(alice.id, user_node.id)]
+
+
+def test_a_long_reflection_reply_ends_at_a_sentence(app, monkeypatch):
+    """A reply longer than its visible length is kept up to its last
+    complete sentence within it, completed, with no error."""
+    from backend.models import Node
+    from backend.utils import free_period
+    monkeypatch.setattr(free_period, "reflection_caps",
+                        lambda *a: free_period.ReflectionCaps(60_000, 10,
+                                                              28_000))
+    alice, _system, user_node, llm_node = _reflection_chain(
+        source_mode="textmode")
+    _ScriptedProvider.reset([_resp(
+        "Thank you for telling me. That move sounds like it mattered a "
+        "great deal, and I would like to hear more about it")])
+    generate_llm_response(_FakeSelf(), user_node.id, llm_node.id, "gpt-5",
+                          alice.id, source_mode="textmode")
+    _db.session.expire_all()
+    node = _db.session.get(Node, llm_node.id)
+    assert node.llm_task_status == "completed"
+    assert node.get_content() == "Thank you for telling me."
 
 
 def test_a_reflection_reply_without_caps_asks_for_the_default(
         app, monkeypatch):
     from backend.utils import free_period
-    monkeypatch.setattr(free_period, "reflection_caps",
-                        lambda *a: (None, None))
+    monkeypatch.setattr(free_period, "reflection_caps", lambda *a: None)
     alice, _system, user_node, llm_node = _reflection_chain(
         source_mode="textmode")
     assert _reply(alice, user_node, llm_node, "textmode")["max_tokens"] is None
@@ -150,7 +171,7 @@ def test_a_thread_with_tools_is_never_asked_for_the_caps(app, monkeypatch):
     from backend.utils import free_period
     asked = []
     monkeypatch.setattr(free_period, "reflection_caps",
-                        lambda *a: asked.append(a) or (60_000, 4_000))
+                        lambda *a: asked.append(a) or free_period.caps_config())
     alice, _system, user_node, llm_node = _build_chain("voice")
     call = _reply(alice, user_node, llm_node, "voice")
     assert asked == []

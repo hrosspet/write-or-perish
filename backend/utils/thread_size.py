@@ -210,26 +210,11 @@ def prompt_limit(config=None):
         return 0
 
 
-def reply_prompt_limit(node, user_id, config=None):
-    """The prompt limit of a reply under *node* for *user_id*:
-    THREAD_PROMPT_TOKEN_LIMIT, or, in the first reflection of an
-    uninvited person before their free period starts, its smaller cap
-    (utils/free_period.reflection_caps), whichever is lower. 0: off."""
-    limit = prompt_limit(config)
-    if node is None or not user_id:
-        return limit
-    from backend.utils.free_period import reflection_caps
-    cap, _reply = reflection_caps(user_id, getattr(node, "id", None))
-    if cap:
-        return min(limit, cap) if limit else cap
-    return limit
-
-
-def notice_from(config=None, limit=None):
+def notice_from(config=None):
     """The prompt size from which the reply form shows the notice: the
     limit times THREAD_PROMPT_NOTICE_FRACTION (kept within (0, 1])."""
     cfg = config if config is not None else current_app.config
-    limit = prompt_limit(cfg) if limit is None else limit
+    limit = prompt_limit(cfg)
     try:
         fraction = float(cfg.get("THREAD_PROMPT_NOTICE_FRACTION", 0.9))
     except (TypeError, ValueError):
@@ -239,17 +224,16 @@ def notice_from(config=None, limit=None):
     return int(limit * fraction)
 
 
-def length_state(tokens, config=None, certain=True, limit=None):
-    """None under the notice size, NOTICE from it, LIMIT at the limit
-    (*limit*, else THREAD_PROMPT_TOKEN_LIMIT). An uncertain estimate never
-    says LIMIT: at most NOTICE, and the completion task decides with a
-    count."""
-    limit = prompt_limit(config) if limit is None else limit
+def length_state(tokens, config=None, certain=True):
+    """None under the notice size, NOTICE from it, LIMIT at the limit.
+    An uncertain estimate never says LIMIT: at most NOTICE, and the
+    completion task decides with a count."""
+    limit = prompt_limit(config)
     if not limit or tokens is None:
         return None
     if tokens >= limit and certain:
         return LIMIT
-    if tokens >= notice_from(config, limit):
+    if tokens >= notice_from(config):
         return NOTICE
     return None
 
@@ -570,15 +554,13 @@ def chain_for(node):
 
 def thread_size(node, user_id, model_id=None, chain=None, user=None):
     """``(Size, state)`` for a reply under *node*: the estimate and
-    None / NOTICE / LIMIT (reply_prompt_limit). ``(None, None)`` when the
-    limit is off."""
-    limit = reply_prompt_limit(node, user_id) if node is not None else 0
-    if node is None or not limit:
+    None / NOTICE / LIMIT. ``(None, None)`` when the limit is off."""
+    if node is None or not prompt_limit():
         return None, None
     chain = chain or chain_for(node)
     size = estimate_reply_size(chain.nodes, user_id, model_id,
                                reads=chain.reads, user=user)
-    return size, length_state(size.tokens, certain=size.certain, limit=limit)
+    return size, length_state(size.tokens, certain=size.certain)
 
 
 def thread_length(node, user_id, model_id=None, chain=None, user=None):
@@ -608,10 +590,9 @@ def thread_length_refusal(node, user_id, model_id=None, chain=None,
                               user=user)
     if state != LIMIT:
         return None
-    limit = reply_prompt_limit(node, user_id)
     logger.info("Reply under node %s refused: prompt ~%d tokens >= %d (%s)",
-                node.id, size.tokens, limit, size.reason)
-    return ThreadTooLong(size.tokens, limit, size.reason)
+                node.id, size.tokens, prompt_limit(), size.reason)
+    return ThreadTooLong(size.tokens, prompt_limit(), size.reason)
 
 
 # ── In the completion task ───────────────────────────────────────────────
