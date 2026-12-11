@@ -58,24 +58,24 @@ fun versionLine(app: AppState): String {
 
 /**
  * More (`MoreView.swift`), in the web's order: Import data · Admin · Account ·
- * My public page · References · Light mode · Craft mode (+ Write new entry,
- * Export data, Prompts) · About ·
- * Logout. Turning craft mode on asks first.
+ * My public page · References · Light mode · Craft mode (+ Export data,
+ * Prompts) · About · Logout. Turning craft mode on asks first. Write new
+ * entry moved to the Log's plus (Peter, 2026-12-11).
  */
 @Composable
-fun MoreScreen(app: AppState, theme: ThemeManager, models: org.loore.app.state.SessionModels) {
+fun MoreScreen(app: AppState, theme: ThemeManager) {
     val c = Loore.colors
     val scope = rememberCoroutineScope()
     val user by app.user.collectAsState()
     val themeChoice by theme.choice.collectAsState()
     val systemLight = !isSystemInDarkTheme()
-    val caps = app.capabilities
+    // Read with the user here, not only inside a group: a changed user (craft mode turned off)
+    // recomposes every group, so the switch and its rows follow at once.
+    val caps = user.let { app.capabilities }
     // Logout asks; with unsent recorded audio on this phone, in the words that say it goes (#763).
     val logout = org.loore.app.feature.account.rememberSignOutRequest(app)
     var craftDialog by remember { mutableStateOf(false) }
-    var writing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val export = rememberExport(app)
-    if (writing) org.loore.app.feature.write.WriteNewEntrySheet(app, models) { writing = false }
     Column(
         Modifier.fillMaxSize().background(c.bgDeep).verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -110,7 +110,6 @@ fun MoreScreen(app: AppState, theme: ThemeManager, models: org.loore.app.state.S
                     }
                 }
                 if (caps.craftMode) {
-                    MenuRow("Write new entry", "more.writeNewEntry") { writing = true }
                     MenuRow(if (export.running) "Exporting…" else "Export data", "more.export") { export.start() }
                     MenuRow("Prompts", "more.prompts") { app.open(AppRoute.Prompts) }
                 }

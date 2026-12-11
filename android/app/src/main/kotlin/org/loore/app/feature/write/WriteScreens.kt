@@ -38,6 +38,7 @@ import org.loore.app.state.SessionModels
 import org.loore.core.feature.NodeFormConfig
 import org.loore.core.feature.NodeFormResult
 import org.loore.core.feature.TextMode
+import org.loore.core.feature.WriteNewEntry
 import org.loore.core.state.AppState
 
 /**
@@ -120,13 +121,18 @@ fun NodeFormSheet(
     }
 }
 
-/** "Write New Entry" (More, craft mode): the form with Agentic Reply and Auto-generate. */
+/**
+ * "Write New Entry" (the Log's plus; Welcome): the form with Agentic Reply and
+ * Auto-generate. With [craftMode] false (the Log's plus for someone without
+ * craft mode) the selectors and toggles are left out and their prefilled
+ * values are sent ([WriteNewEntry]).
+ */
 @Composable
-fun WriteNewEntrySheet(app: AppState, models: SessionModels, onClose: () -> Unit) {
+fun WriteNewEntrySheet(app: AppState, models: SessionModels, craftMode: Boolean = true, onClose: () -> Unit) {
     NodeFormSheet(
-        title = "Write New Entry",
-        key = "write-new-entry",
-        config = NodeFormConfig(parentId = null, allowAgenticPrompt = true),
+        title = WriteNewEntry.TITLE,
+        key = WriteNewEntry.formKey(craftMode),
+        config = WriteNewEntry.config(craftMode),
         app = app,
         models = models,
         onSuccess = { result ->

@@ -227,9 +227,9 @@ private fun TabRoot(tab: AppTab, container: AppContainer, models: SessionModels)
     when (tab) {
         AppTab.REFLECT -> org.loore.app.feature.home.HomeScreen(app)
         AppTab.ARTIFACTS -> org.loore.app.feature.workspace.WorkspaceScreen(app, models, onLink = { openLink(app, models, it) })
-        AppTab.LOG -> LogScreen(app, models.log, onOpenNode = models::openThread)
+        AppTab.LOG -> LogScreen(app, models.log, models, onOpenNode = models::openThread)
         AppTab.COMMONS -> org.loore.app.feature.share.CommonsScreen(app, models::openThread, onLink = { openLink(app, models, it) })
-        AppTab.MORE -> MoreScreen(app, container.theme, models)
+        AppTab.MORE -> MoreScreen(app, container.theme)
     }
 }
 
@@ -239,7 +239,7 @@ private fun RouteScreen(route: AppRoute, tab: AppTab, index: Int, container: App
     val app = container.app
     when (route) {
         is AppRoute.Account -> AccountRoute(container)
-        AppRoute.Log -> LogScreen(app, models.log, onOpenNode = models::openThread)
+        AppRoute.Log -> LogScreen(app, models.log, models, onOpenNode = models::openThread)
         is AppRoute.Thread -> ThreadScreen(
             models.thread(tab, index, route),
             app = app,

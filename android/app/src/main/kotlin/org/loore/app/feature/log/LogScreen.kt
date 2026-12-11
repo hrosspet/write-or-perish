@@ -39,22 +39,31 @@ import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LoadingLine
 import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreType
+import org.loore.app.designsystem.HeaderPlus
 import org.loore.app.designsystem.PageHeader
+import org.loore.app.feature.write.WriteNewEntrySheet
+import org.loore.app.state.SessionModels
 import org.loore.core.feature.LogModel
+import org.loore.core.feature.WriteNewEntry
 import org.loore.core.state.AppState
 
 /**
  * The Log (`LogView.swift`; web `Log.js`): the person's threads, newest
  * first, paged as the last card appears, pull to refresh. A card opens the
- * thread's newest node.
+ * thread's newest node. The header holds Search and the plus that opens
+ * Write New Entry ([WriteNewEntry]).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LogScreen(app: AppState, model: LogModel, onOpenNode: (Int) -> Unit) {
+fun LogScreen(app: AppState, model: LogModel, models: SessionModels, onOpenNode: (Int) -> Unit) {
     val state by model.state.collectAsState()
     val c = Loore.colors
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var searching by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    // The plus (Peter, 2026-12-11): Write New Entry for everyone, the full form with craft mode on.
+    var writing by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    val user by app.user.collectAsState()
+    val craftMode = user != null && app.capabilities.craftMode
     // Kept for the session: an open dialog and the search survive a rotation (review 3, finding 1).
     var renameTarget by org.loore.app.state.rememberKeptState<org.loore.core.model.LogCard?>("log/rename") { null }
     var deleteTarget by org.loore.app.state.rememberKeptState<org.loore.core.model.LogCard?>("log/delete") { null }
@@ -64,6 +73,7 @@ fun LogScreen(app: AppState, model: LogModel, onOpenNode: (Int) -> Unit) {
         val search = org.loore.app.state.rememberKept("log/search") { s -> org.loore.core.feature.SearchModel(app, s, external = false) }
         org.loore.app.feature.search.SearchSheet(app, search, onOpenNode) { searching = false }
     }
+    if (writing) WriteNewEntrySheet(app, models, craftMode = craftMode) { writing = false }
     renameTarget?.let { card ->
         RenameThreadDialog(card.threadName ?: "", BubblePreviewTitle(card)) { name ->
             if (name == null) {
@@ -109,13 +119,16 @@ fun LogScreen(app: AppState, model: LogModel, onOpenNode: (Int) -> Unit) {
         ) {
             item(key = "header") {
                 PageHeader("Log", Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(bottom = 24.dp), trailing = {
-                    Text(
-                        "⌕",
-                        style = LooreType.sans(22f),
-                        color = c.textMuted,
-                        modifier = Modifier.clickable(role = Role.Button) { searching = true }.padding(8.dp)
-                            .semantics { contentDescription = "Search" }.testTag("log.search"),
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "⌕",
+                            style = LooreType.sans(22f),
+                            color = c.textMuted,
+                            modifier = Modifier.clickable(role = Role.Button) { searching = true }.padding(8.dp)
+                                .semantics { contentDescription = "Search" }.testTag("log.search"),
+                        )
+                        HeaderPlus(WriteNewEntry.ACTION_LABEL, "log.write") { writing = true }
+                    }
                 })
             }
             when {

@@ -75,6 +75,9 @@ object LooreGlyphs {
     /** A magnifier (Search). */
     val search: ImageVector = outline("search", "M10.5 17a6.5 6.5 0 1 0 0-13a6.5 6.5 0 1 0 0 13z", "M15.3 15.3l4.7 4.7")
 
+    /** A plus (the Log's Write new entry): the shape of Material's `Add` icon, drawn here as the app has no icon library. */
+    val plus: ImageVector = filled("plus", "M19 13h-6v6h-2v-6h-6v-2h6v-6h2v6h6z")
+
     /** A chevron pointing back. */
     val back: ImageVector = outline("back", "M15 5l-7 7l7 7", width = 1.8f)
 

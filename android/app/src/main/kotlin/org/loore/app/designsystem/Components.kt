@@ -87,6 +87,26 @@ fun PageHeader(title: String, modifier: Modifier = Modifier, subtitle: String? =
     }
 }
 
+/**
+ * The plus in a page header's trailing slot (the Log's Write new entry):
+ * muted as the header's Search, 22 dp on a 40 dp button with Material's
+ * 48 dp touch target (as `IconButton`).
+ */
+@Composable
+fun HeaderPlus(contentDescription: String, testTag: String, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .minimumInteractiveComponentSize()
+            .size(40.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription }
+            .testTag(testTag),
+        contentAlignment = Alignment.Center,
+    ) {
+        androidx.compose.material3.Icon(LooreGlyphs.plus, contentDescription = null, tint = Loore.colors.textMuted, modifier = Modifier.size(22.dp))
+    }
+}
+
 /** The short accent hairline under page titles (40 × 1, accent at 50%). */
 @Composable
 fun AccentRule(width: Dp = 40.dp) {
