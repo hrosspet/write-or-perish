@@ -2,11 +2,20 @@ import Foundation
 import Observation
 import os
 
-/// The four archive importers (web `ImportData`, map E §7.1).
+/// The four archive importers (web `ImportData`, map E §7.1), and the
+/// person's own tweets from the Community Archive (A.184), which needs no
+/// file: the server reads the account's own X account.
 enum ImportKind: String, CaseIterable, Identifiable, Sendable {
     case claude, chatgpt, markdown, twitter
+    case communityArchive = "community_archive"
 
     var id: String { rawValue }
+
+    /// The importers that open a file picker, in the page's order.
+    static let fileKinds: [ImportKind] = [.claude, .chatgpt, .markdown, .twitter]
+
+    /// Tweets: the X archive's dialog (include replies, one node per tweet).
+    var isTweets: Bool { self == .twitter || self == .communityArchive }
 
     var buttonTitle: String {
         switch self {
@@ -14,6 +23,7 @@ enum ImportKind: String, CaseIterable, Identifiable, Sendable {
         case .chatgpt: return "Import ChatGPT"
         case .markdown: return "Import Markdown (e.g. Obsidian)"
         case .twitter: return "Import Tweets"
+        case .communityArchive: return OwnTweetsText.button
         }
     }
 
@@ -23,6 +33,7 @@ enum ImportKind: String, CaseIterable, Identifiable, Sendable {
         case .chatgpt: return APIPath.importChatGPTAnalyze
         case .markdown: return APIPath.importMarkdownAnalyze
         case .twitter: return APIPath.importTwitterAnalyze
+        case .communityArchive: return APIPath.importCommunityArchiveAnalyze
         }
     }
 
@@ -32,6 +43,7 @@ enum ImportKind: String, CaseIterable, Identifiable, Sendable {
         case .chatgpt: return APIPath.importChatGPTConfirm
         case .markdown: return APIPath.importMarkdownConfirm
         case .twitter: return APIPath.importTwitterConfirm
+        case .communityArchive: return APIPath.importCommunityArchiveConfirm
         }
     }
 
@@ -42,6 +54,7 @@ enum ImportKind: String, CaseIterable, Identifiable, Sendable {
         case .chatgpt: return "Error analyzing ChatGPT export. Please try again."
         case .markdown: return "Error analyzing import file. Please try again."
         case .twitter: return "Error analyzing Twitter export. Please try again."
+        case .communityArchive: return OwnTweetsText.fetchFailed
         }
     }
 
@@ -50,8 +63,61 @@ enum ImportKind: String, CaseIterable, Identifiable, Sendable {
         case .claude: return "Error importing Claude data. Please try again."
         case .chatgpt: return "Error importing ChatGPT data. Please try again."
         case .markdown: return "Error importing data. Please try again."
-        case .twitter: return "Error importing Twitter data. Please try again."
+        case .twitter, .communityArchive: return "Error importing Twitter data. Please try again."
         }
+    }
+}
+
+/// "Your tweets from the Community Archive" (A.184; Peter, 2026-12-11: "we
+/// need to explain the choice"): the web's words (`OwnTweetsCard.js`,
+/// `ImportData.js`, `OwnTweetsChoiceDialog.js`), verbatim.
+enum OwnTweetsText {
+    static let title = "Your tweets from the Community Archive"
+    static let explainedLead = "Bring in your own tweets as entries. Loore treats them as your writing: they shape your profile and intentions, and the AI reads them like anything else you wrote. If you only want to search and quote them, save them as references on the "
+    static let explainedLink = "References page"
+    static let explainedTail = " instead."
+    static func source(_ handle: String) -> String {
+        "Loore reads the tweets of @\(handle), your X account, from the open Community Archive. The archive has only what was uploaded to it, so it may miss your newest tweets. Import Tweets below, with the archive file X lets you download, brings in everything up to the day you downloaded it."
+    }
+    static let button = "Fetch my tweets"
+    /// In the card's place when Loore knows no X account of the person's
+    /// (Peter, 2026-12-11: "yes pls" to one line pointing to Connect X).
+    static let hintLead = "Loore can bring in your tweets as entries once it knows your X account: "
+    static let hintLink = "connect X on your Account page"
+    static let hintTail = "."
+    static let reading = "Reading your tweets…"
+
+    /// What the Import screen shows above the file importers: the card for a
+    /// known X account, else (a signed-in account, on the Import screen, not the
+    /// Welcome sheet) the line pointing to Connect X, else nothing.
+    enum Offer: Equatable { case card(handle: String), hint, nothing }
+
+    static func offer(handle: String?, signedIn: Bool, compact: Bool) -> Offer {
+        guard !compact, signedIn else { return .nothing }
+        if let handle, !handle.isEmpty { return .card(handle: handle) }
+        return .hint
+    }
+    static let fetchFailed = "Could not fetch your tweets. Please try again."
+    static let lost = "Lost track of the fetch. Please try again."
+
+    /// The References card's question when the typed handle is the person's own.
+    static let choiceTitle = "These are your own tweets"
+    static let choiceText = "As references, Loore can search and quote them, and they stay out of your profile. As entries, on the Import page, they also shape your profile and intentions."
+    static let saveAsReferences = "Save as references"
+    static let saveAsReferencesSub = "Loore saves them on this page."
+    static let importAsEntries = "Import as entries"
+    static let importAsEntriesSub = "Opens the Import page, where you confirm the import."
+
+    /// A handle as typed or stored, compared without "@" and case (web `sameHandle`).
+    static func sameHandle(_ a: String?, _ b: String?) -> Bool {
+        func clean(_ s: String?) -> String? {
+            guard let s else { return nil }
+            var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if t.hasPrefix("@") { t.removeFirst() }
+            return t.isEmpty ? nil : t.lowercased()
+        }
+        guard let x = clean(a), let y = clean(b) else { return false }
+        return x == y
     }
 }
 
@@ -78,6 +144,82 @@ struct ImportAnalysis {
     var replyCount: Int { int("reply_count") }
     var skippedRetweets: Int { int("skipped_retweets") }
     var originalTokens: Int { int("original_tokens") }
+    /// Own tweets from the Community Archive (A.184): the X handle read, how
+    /// many tweets are not entries yet (all, originals), and whether the
+    /// archive held more than Loore reads at once.
+    var handle: String { (raw["handle"] as? String) ?? "" }
+    var newCount: Int { int("new_count") }
+    var newOriginalCount: Int { int("new_original_count") }
+    var capped: Bool { (raw["capped"] as? NSNumber)?.boolValue ?? false }
+    var maxTweets: Int { int("max_tweets") }
+    /// How the read ended: "end", "known_page" or "cap".
+    var stopped: String { (raw["stopped"] as? String) ?? "end" }
+    var repliesComplete: Bool { (raw["replies_complete"] as? NSNumber)?.boolValue ?? true }
+    var inLooreCount: Int { int("in_loore_count") }
+    var inLooreOriginalCount: Int { int("in_loore_original_count") }
+    var withheldCount: Int { int("withheld_count") }
+    var heldCount: Int { int("held_count") }
+    var heldOriginalCount: Int { int("held_original_count") }
+
+    /// The first line (web `ownTweetsReadLine`): "Found" at the end of the
+    /// timeline, "Read the N newest" when the read stopped earlier.
+    var readLine: String {
+        let counts = "(\(originalCount) original, \(replyCount) replies)"
+        let n = jsLocaleNumber(totalTweets)
+        if stopped == "end" { return "Found \(n) tweets of @\(handle) in the Community Archive \(counts)" }
+        return "Read the \(n) newest tweets of @\(handle) in the Community Archive \(counts)."
+            + (stopped == "known_page" ? " Older tweets are already in Loore, so the read stopped there." : "")
+    }
+
+    /// How many would be imported now, and the reasons for the rest, each named
+    /// only when its count is above zero (web `ownTweetsNewLine`).
+    func newLine(includeReplies: Bool) -> String {
+        let fresh = includeReplies ? newCount : newOriginalCount
+        let left = includeReplies ? 0 : replyCount
+        let held = includeReplies ? heldCount : heldOriginalCount
+        var line = fresh == 0
+            ? "None of them would be imported now."
+            : "\(jsLocaleNumber(fresh)) of them would be imported now."
+        if left > 0 {
+            line += " \(jsLocaleNumber(left)) \(left == 1 ? "reply is" : "replies are") left out because Include replies is off."
+        }
+        if held > 0 {
+            line += " \(jsLocaleNumber(held)) \(held == 1 ? "is" : "are") already in Loore."
+        }
+        return line
+    }
+
+    /// What the confirm does to tweets already in Loore (web `ownTweetsInLooreLine`); nil: none.
+    func inLooreLine(includeReplies: Bool) -> String? {
+        let m = includeReplies ? inLooreCount : inLooreOriginalCount
+        if m == 0 { return nil }
+        if m == 1 { return "1 tweet already in Loore becomes part of this import and takes the AI usage chosen here." }
+        return "\(jsLocaleNumber(m)) tweets already in Loore become part of this import and take the AI usage chosen here."
+    }
+
+    /// After a no to "Start from your tweets" (web `ownTweetsWithheldLine`); nil: none.
+    var withheldLine: String? {
+        let w = withheldCount
+        if w == 0 { return nil }
+        if w == 1 {
+            return "You said no to “Start from your tweets”, so the AI has not read the tweet Loore prepared for you. After this import it reads it, unless AI usage is None."
+        }
+        return "You said no to “Start from your tweets”, so the AI has not read the \(jsLocaleNumber(w)) tweets Loore prepared for you. After this import it reads them, unless AI usage is None."
+    }
+
+    /// With replies included, when the read stopped before older replies
+    /// could be shown to be in Loore (web `ownTweetsRepliesLine`); nil otherwise.
+    func repliesLine(includeReplies: Bool) -> String? {
+        guard includeReplies, stopped == "known_page", !repliesComplete else { return nil }
+        return "Replies older than the point where this read stopped were not read, so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file."
+    }
+
+    /// Web `ownTweetsCapLine`.
+    var capLine: String {
+        "Loore reads up to your newest \(jsLocaleNumber(maxTweets)) tweets from the archive at once, and this read reached that limit. "
+            + (skippedRetweets > 0 ? "Retweets count toward it but are not imported. " : "")
+            + "For older ones, use Import Tweets with your X archive file."
+    }
 }
 
 /// The rebuild question after a re-import set entries already in Loore to
@@ -257,6 +399,11 @@ final class ImportModel {
     var pollInterval: TimeInterval = 1.5
     var stallLimit: TimeInterval = ImportModel.taskStallLimit
     private var pollGeneration = 0
+    /// "Fetch my tweets" (A.184): under way, the tweets read so far, and the
+    /// sentence the card shows when it fails.
+    private(set) var fetchingOwnTweets = false
+    private(set) var ownTweetsRead = 0
+    var ownTweetsMessage: String?
 
     init(app: AppState) {
         self.app = app
@@ -270,7 +417,13 @@ final class ImportModel {
 
     // MARK: Pick and analyze
 
+    /// The file importers wait while "Fetch my tweets" runs (as on the web):
+    /// a finished fetch must not replace an open dialog, nor its read drop a
+    /// picked archive's stash on the server.
+    var fileImportersEnabled: Bool { !fetchingOwnTweets }
+
     func openPicker(_ kind: ImportKind) {
+        guard fileImportersEnabled else { return }
         picking = kind
         showingPicker = true
     }
@@ -363,6 +516,85 @@ final class ImportModel {
         return error.serverMessage ?? kind.analyzeError
     }
 
+    // MARK: Own tweets from the Community Archive (A.184)
+
+    /// `POST /api/import/community-archive/analyze` (no body: the server reads
+    /// the account's X account), then `GET /api/import/status/<task>` until the
+    /// read ends. Completed, its result opens the X archive's confirm dialog;
+    /// failed, the server's sentence shows on the card.
+    func fetchOwnTweets() async {
+        guard !fetchingOwnTweets, !busy, analysis == nil else { return }
+        fetchingOwnTweets = true
+        ownTweetsRead = 0
+        ownTweetsMessage = nil
+        error = nil
+        defer { fetchingOwnTweets = false }
+        let taskId: String
+        do {
+            let started: [String: JSONValue] = try await app.api.post(APIPath.importCommunityArchiveAnalyze)
+            guard let id = started["task_id"]?.stringValue else {
+                ownTweetsMessage = OwnTweetsText.fetchFailed
+                return
+            }
+            taskId = id
+        } catch let failure as APIError {
+            ownTweetsMessage = failure.serverMessage ?? OwnTweetsText.fetchFailed
+            return
+        } catch {
+            ownTweetsMessage = OwnTweetsText.fetchFailed
+            return
+        }
+        var lastChange = Date()
+        var lastSeen: String?
+        var failures = 0
+        while !Task.isCancelled {
+            do {
+                let status: [String: JSONValue] = try await app.api.get(APIPath.importStatus(taskId), poll: true)
+                failures = 0
+                switch status["status"]?.stringValue {
+                case "completed":
+                    // Another dialog open meanwhile (it cannot be opened from the
+                    // file importers while this runs): it is not replaced.
+                    guard analysis == nil else {
+                        ownTweetsMessage = OwnTweetsText.fetchFailed
+                        return
+                    }
+                    let object = (try? JSONSerialization.jsonObject(
+                        with: JSONEncoder().encode(status["result"] ?? .object([:])))) as? [String: Any] ?? [:]
+                    var raw = object
+                    raw["source"] = ImportKind.communityArchive.rawValue
+                    analysis = ImportAnalysis(kind: .communityArchive, raw: raw)
+                    importType = "separate_nodes"
+                    aiUsage = accountAIUsage
+                    return
+                case "failed":
+                    ownTweetsMessage = status["error"]?.stringValue ?? OwnTweetsText.fetchFailed
+                    return
+                case "running":
+                    ownTweetsRead = status["done"]?.intValue ?? ownTweetsRead
+                default:
+                    break
+                }
+                let seen = "\(status["status"]?.stringValue ?? "")|\(status["done"]?.intValue ?? -1)"
+                if seen != lastSeen {
+                    lastSeen = seen
+                    lastChange = Date()
+                } else if Date().timeIntervalSince(lastChange) >= stallLimit {
+                    ownTweetsMessage = OwnTweetsText.lost
+                    return
+                }
+            } catch {
+                // The web's POLL_MAX_FAILURES: a phone briefly offline keeps the fetch.
+                failures += 1
+                if failures >= 5 {
+                    ownTweetsMessage = OwnTweetsText.lost
+                    return
+                }
+            }
+            try? await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
+        }
+    }
+
     // MARK: Confirm
 
     func cancel() {
@@ -380,7 +612,7 @@ final class ImportModel {
             body["files"] = analysis.raw["files"] ?? []
             body["import_type"] = importType
             body["date_ordering"] = dateOrdering
-        case .twitter:
+        case .twitter, .communityArchive:
             body["import_token"] = analysis.importToken ?? ""
             body["import_type"] = importType
             body["include_replies"] = includeReplies

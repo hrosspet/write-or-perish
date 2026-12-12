@@ -1,6 +1,7 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { Link, Navigate, useLocation } from "react-router-dom";
 import ImportData from "../components/ImportData";
+import { useUser } from "../contexts/UserContext";
 
 /**
  * The Import page: the person's own writing only (Peter, 2026-12-10).
@@ -10,6 +11,17 @@ import ImportData from "../components/ImportData";
  */
 export default function ImportPage() {
   const location = useLocation();
+  const ownTweetsHandle = useUser()?.user?.own_tweets_handle || null;
+  // "Import as entries" on References' Community Archive card comes here
+  // (/import#own-tweets, A.184). React Router doesn't scroll to a hash on
+  // a navigation inside the app, and the card shows once the user is in.
+  const toOwnTweets = location.hash === "#own-tweets";
+  useEffect(() => {
+    if (!toOwnTweets || !ownTweetsHandle) return;
+    const el = document.getElementById("own-tweets");
+    if (el && el.scrollIntoView) el.scrollIntoView({ block: "start" });
+  }, [toOwnTweets, ownTweetsHandle, location.key]);
+
   // The X Bookmarks card was here until 2026-12-10: old "X disconnected"
   // notices link to /import#x-bookmarks, and an X connect started before
   // the deploy comes back to /import?x_connect=…

@@ -201,6 +201,11 @@ enum APIPath {
     static let importChatGPTConfirm = "/api/import/chatgpt/confirm"
     static let importTwitterAnalyze = "/api/import/twitter/analyze"
     static let importTwitterConfirm = "/api/import/twitter/confirm"
+    /// Your own tweets from the Community Archive (A.184): the fetch takes no
+    /// body (the server reads the account's X account); its result comes from
+    /// `importStatus`, and the confirm takes the X archive confirm's body.
+    static let importCommunityArchiveAnalyze = "/api/import/community-archive/analyze"
+    static let importCommunityArchiveConfirm = "/api/import/community-archive/confirm"
     static func importStatus(_ taskId: String) -> String { "/api/import/status/\(escape(taskId))" }
     /// The yes to an import's rebuild question (#625).
     static let importProfileRebuild = "/api/import/profile-rebuild"
