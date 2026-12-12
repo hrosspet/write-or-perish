@@ -47,13 +47,25 @@ struct NodeFormView: View {
 private struct NodeFormBody: View {
     @Bindable var model: NodeFormModel
     @Environment(AppState.self) private var app
+    @Environment(\.pinnedFormActions) private var pinHost
     @FocusState private var focused: Bool
     @State private var pickingFile = false
+    /// The form's dictation, kept here so the Record button can move to the
+    /// pinned row and back without ending it (PinnedFormActions.swift).
+    @State private var slot = DictationSlot()
+    /// The text's frame while it has focus (read when deciding to scroll).
+    @State private var editorGeometry = EditorGeometry()
 
     private var config: NodeFormConfig { model.config }
+    private var editorID: NodeFormEditorID { NodeFormEditorID(form: ObjectIdentifier(model)) }
+    /// The visible part of the scroll view holding the form, while the text has focus.
+    private var focusedViewport: CGRect? { focused ? pinHost?.viewport : nil }
 
     /// Test identifiers: "nodeForm.text.edit", ".inline" (thread) or ".new".
     private var idSuffix: String { config.isEdit ? "edit" : config.compact ? "inline" : "new" }
+
+    /// The action row is above the keyboard (pinned) while the text has focus.
+    private var pinned: Bool { NodeFormActionPlacement.pinned(focused: focused, hostAvailable: pinHost != nil) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -97,18 +109,33 @@ private struct NodeFormBody: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(LooreColor.border))
                 .padding(.top, 8)
             }
-            if let notice = model.hiddenPrivacyNotice {
-                Text(notice)
-                    .font(LooreFont.sans(13.6, .light))
-                    .foregroundStyle(LooreColor.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            // While the text has focus, the notice and the row are drawn above
+            // the keyboard instead (PinnedFormActions.swift).
+            if !pinned {
+                if let notice = model.hiddenPrivacyNotice {
+                    NodeFormPrivacyNotice(text: notice)
+                        .padding(.top, 8)
+                }
+                NodeFormActionRow(model: model, slot: slot, idSuffix: idSuffix, send: send, upload: upload)
                     .padding(.top, 8)
-                    .accessibilityIdentifier("nodeForm.privacyNotice")
             }
-            buttons.padding(.top, 8)
-                // Above the keyboard while the text is typed (KeyboardActions.swift).
-                .modifier(KeepsFormActionsAboveKeyboard(id: NodeFormActionsID(form: ObjectIdentifier(model)),
-                                                        focused: focused))
+        }
+        .onChange(of: pinned) { _, isPinned in
+            if isPinned {
+                pinHost?.pin(PinnedFormRow(owner: ObjectIdentifier(model), model: model, slot: slot, idSuffix: idSuffix,
+                                           send: send, upload: upload))
+            } else {
+                pinHost?.unpin(owner: ObjectIdentifier(model))
+            }
+        }
+        // The keyboard came, went or changed (the visible part changes with it),
+        // or the text gained focus: the text is brought wholly into view.
+        .onChange(of: focusedViewport) { _, _ in keepEditorInView() }
+        .onDisappear { pinHost?.unpin(owner: ObjectIdentifier(model)) }
+        // "Save audio" of a dictation: presented from the form, which stays
+        // while the Record button moves.
+        .sheet(isPresented: $slot.sharing, onDismiss: { slot.removeSharedFile() }) {
+            if let file = slot.sharedFile { ShareSheet(items: [file]) }
         }
         .looreDialog(isPresented: Binding(get: { model.dialog != nil }, set: { if !$0 { model.cancelDialog() } })) {
             switch model.dialog {
@@ -143,25 +170,41 @@ private struct NodeFormBody: View {
                 model.content = new
                 model.contentChanged(from: old, to: new)
             })
+        let usualMinHeight = config.compact ? 90 : min(400, max(120, UIScreen.main.bounds.height * 0.4))
+        // While the text has focus it fits in the visible part of the scroll
+        // view, and scrolls inside itself beyond that (PinnedFormActions.swift).
+        let viewportHeight = focusedViewport?.height
         return TextField("", text: binding,
                          prompt: loorePrompt(config.placeholder ?? "What's present for you right now..."),
                          axis: .vertical)
-            .lineLimit(config.compact ? 3...12 : 6...18)
+            .lineLimit(NodeFormActionPlacement.focusedLines(compact: config.compact, viewportHeight: viewportHeight,
+                                                            lineHeight: NodeFormActionPlacement.editorLineHeight))
             .font(LooreFont.sans(16.8, .light))
             .foregroundStyle(LooreColor.textPrimary)
-            .lineSpacing(5)
+            .lineSpacing(NodeFormActionPlacement.editorLineSpacing)
             .focused($focused)
             // An edit form waits until it has read the entry (#799 review).
             .disabled((!config.isEdit && model.uploadedFile != nil) || !model.ready)
-            .padding(.vertical, 14)
+            .padding(.vertical, NodeFormActionPlacement.editorVerticalPadding / 2)
             .padding(.horizontal, 16)
-            .frame(minHeight: config.compact ? 90 : min(400, max(120, UIScreen.main.bounds.height * 0.4)),
+            .frame(minHeight: NodeFormActionPlacement.focusedMinHeight(usual: usualMinHeight,
+                                                                       viewportHeight: viewportHeight),
                    alignment: .topLeading)
             .background(LooreColor.bgInput, in: RoundedRectangle(cornerRadius: LooreRadius.small))
             .overlay(RoundedRectangle(cornerRadius: LooreRadius.small)
                 .strokeBorder(focused ? LooreColor.accentDim : LooreColor.border))
             .contentShape(Rectangle())
             .onTapGesture { focused = true }
+            .id(editorID)
+            // Its frame, only while it has focus (a scroll redraws nothing).
+            .onGeometryChange(for: CGRect.self, of: { [focused] geometry in
+                focused ? geometry.frame(in: .global) : .zero
+            }, action: { frame in
+                editorGeometry.frame = frame
+            })
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { _ in
+                keepEditorInView()
+            })
             .accessibilityLabel(config.placeholder ?? "What's present for you right now...")
             .accessibilityIdentifier("nodeForm.text.\(idSuffix)")
     }
@@ -244,15 +287,57 @@ private struct NodeFormBody: View {
         .padding(.top, 4)
     }
 
-    /// Send keeps its words; the other actions are icons (#398), so the row fits
-    /// a phone. When it does not (large text, a recording's extra buttons), the
-    /// buttons wrap onto another row instead of squeezing their labels.
-    private var buttons: some View {
+    private func send() {
+        focused = false
+        Task { await model.submit() }
+    }
+
+    /// Scrolls the focused text wholly into the visible part of its scroll
+    /// view when it is not. Asked only when the visible part changes (the
+    /// keyboard), the text gains focus or changes height; a frame later, so
+    /// the text's new frame is in.
+    private func keepEditorInView() {
+        guard focused, let host = pinHost else { return }
+        DispatchQueue.main.async {
+            guard focused, let viewport = host.viewport,
+                  let anchor = NodeFormActionPlacement.editorScroll(editor: editorGeometry.frame, viewport: viewport)
+            else { return }
+            host.scroll?(editorID, anchor)
+        }
+    }
+
+    private func upload() {
+        if model.uploadPressed() { pickingFile = true }
+    }
+}
+
+/// "This entry will be public." just above Send (Peter, 2026-12-11).
+struct NodeFormPrivacyNotice: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(LooreFont.sans(13.6, .light))
+            .foregroundStyle(LooreColor.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("nodeForm.privacyNotice")
+    }
+}
+
+/// The form's actions, in the form or pinned above the keyboard.
+/// Send keeps its words; the other actions are icons (#398), so the row fits
+/// a phone. When it does not (large text, a recording's extra buttons), the
+/// buttons wrap onto another row instead of squeezing their labels.
+struct NodeFormActionRow: View {
+    let model: NodeFormModel
+    let slot: DictationSlot
+    let idSuffix: String
+    let send: () -> Void
+    let upload: () -> Void
+
+    var body: some View {
         FlowLayout(spacing: 8, lineSpacing: 8) {
-            Button {
-                focused = false
-                Task { await model.submit() }
-            } label: {
+            Button(action: send) {
                 Text(model.sendLabel)
             }
             .buttonStyle(.loorePrimary)
@@ -266,12 +351,10 @@ private struct NodeFormBody: View {
                     .accessibilityLabel("Discard draft")
                     .accessibilityIdentifier("nodeForm.discardDraft")
             }
-            if !config.isEdit {
-                DictationButton(model: model)
-                if !config.hideAudioUpload {
-                    Button {
-                        if model.uploadPressed() { pickingFile = true }
-                    } label: {
+            if !model.config.isEdit {
+                DictationButton(model: model, slot: slot)
+                if !model.config.hideAudioUpload {
+                    Button(action: upload) {
                         ButtonIcon(systemName: "paperclip")
                     }
                     .buttonStyle(.looreIcon)
@@ -286,11 +369,13 @@ private struct NodeFormBody: View {
 }
 
 /// Dictation into the writing form (M3): the streaming recorder in
-/// `Features/Voice/StreamingMicButton.swift` drives `model.dictation*`.
+/// `Features/Voice/StreamingMicButton.swift` drives `model.dictation*`; the
+/// dictation itself is the form's (`slot`).
 struct DictationButton: View {
     let model: NodeFormModel
+    let slot: DictationSlot
 
     var body: some View {
-        StreamingMicButton(model: model)
+        StreamingMicButton(model: model, slot: slot)
     }
 }

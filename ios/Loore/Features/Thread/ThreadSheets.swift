@@ -98,6 +98,9 @@ struct NodeFormSheet: View {
         return config
     }
 
+    /// The form's action row above the keyboard while its text has focus.
+    @State private var pinnedActions = PinnedFormActions()
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -107,9 +110,10 @@ struct NodeFormSheet: View {
                 }
                 .padding(LooreSpacing.lg)
             }
-            .revealsNodeFormActions(proxy)
+            .scrollDismissesKeyboard(.interactively)
+            .pinsNodeFormActions(pinnedActions, proxy: proxy, horizontalPadding: LooreSpacing.lg,
+                                 background: LooreColor.bgCard)
         }
-        .scrollDismissesKeyboard(.interactively)
         .background(LooreColor.bgCard.ignoresSafeArea())
         .presentationDragIndicator(.visible)
     }

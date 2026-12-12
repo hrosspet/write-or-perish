@@ -1,170 +1,223 @@
 import SwiftUI
 import UIKit
 
-// The writing form's Send / discard / record / attach row stays above the
-// keyboard (the Beta walk of 2026-12-12: in Write New Entry and a thread's
-// reply form the keyboard covered it; only a few points of the row showed).
+// The writing form while its text has the keyboard (the Beta walk of
+// 2026-12-12: in Write New Entry and a thread's reply form the keyboard
+// covered Send; the review of PR 899: a first version scrolled the row above
+// the keyboard, which in a tall form pushed the line being typed off the top
+// and scrolled back against the person's own scrolling).
 //
-// The scroll view that holds a form (the form sheets, Text mode, a thread)
-// hands the form a way to scroll its row into view
-// (`.revealsNodeFormActions(proxy)`). While the form's text has the keyboard,
-// the form compares the bottom of its row with the top of the keyboard
-// whenever either moves (the keyboard comes up or changes, the text grows by a
-// line, the "Draft saved" line appears) and, when the row is under the
-// keyboard, scrolls it up to sit just above it. The row stays where it is in
-// the form, so a running dictation (whose state lives in its button) is never
-// rebuilt. The keyboard is closed by dragging the text down into it
-// (`.scrollDismissesKeyboard(.interactively)` on the same scroll views).
+// The rule: the caret's line stays visible; the form scrolls by itself only
+// when the keyboard appears or changes, the text gains focus, or the text
+// changes height; the person's own scrolling is never undone; Send is visible.
+//
+// - The action row (Send, discard, record, attach) is pinned under the scroll
+//   view that holds the form (the form sheets, Text mode, a thread) while the
+//   text has focus, so it sits just above the keyboard; the selects and
+//   toggles stay in the scrolling content. When the text loses focus the row
+//   goes back into the form. The row is below the scroll view, not over it, so
+//   it covers none of the scroll view's frame.
+// - While the text has focus it is never taller than the visible part of the
+//   scroll view (`focusedLines`, `focusedMinHeight`): beyond that it scrolls
+//   inside itself, and a text view keeps its own caret in view. (The scroll
+//   view around it does not follow a caret that moves below its frame.)
+// - When the keyboard appears or changes (the visible part changes), the text
+//   gains focus, or the text changes height, and the text is not wholly in the
+//   visible part, the scroll view brings it in (`editorScroll`). Nothing else
+//   moves it, so a scroll of the person's own stays.
+// - The Record button moves between the form and the pinned row in the middle
+//   of a dictation: the dictation is the form's (`DictationSlot`), not the
+//   button's, so it goes on.
 
-/// The arithmetic, in screen points.
-enum FormActionsReveal {
-    /// The space wanted between a moved row and the keyboard. Heuristic.
-    static let space: CGFloat = 10
-    /// How close to the keyboard counts as covered. Heuristic.
-    static let touching: CGFloat = 2
-    /// The first room kept below the row while the keyboard is up; the row
-    /// with it is scrolled to the bottom of what the scroll view counts as
-    /// visible. Heuristic.
-    static let firstStrip: CGFloat = 12
-    /// The tallest strip (a scroll view that cannot go further stops growing it).
-    static let maxStrip: CGFloat = 120
-    /// Scrolls asked for in a row while the row stays covered, before giving up
-    /// until the keyboard or the focus changes. Heuristic.
-    static let maxAttempts = 3
-
-    /// The row needs to move: its bottom reaches the keyboard's top. No
-    /// keyboard (hidden, or a hardware keyboard) means nothing to do.
-    static func needed(actionsBottom: CGFloat, keyboardTop: CGFloat?) -> Bool {
-        guard let keyboardTop, actionsBottom > 0 else { return false }
-        return actionsBottom > keyboardTop - touching
+/// The arithmetic and decisions, in screen points.
+enum NodeFormActionPlacement {
+    /// Pinned above the keyboard while the text has focus, where the scroll
+    /// view holding the form offers it; in the form otherwise.
+    static func pinned(focused: Bool, hostAvailable: Bool) -> Bool {
+        focused && hostAvailable
     }
 
-    /// The strip for the next scroll after one that left the row covered. The
-    /// scroll view's own idea of where the keyboard starts need not be the
-    /// keyboard's drawn top (on iOS 26.3 in the simulator it lay 20 points
-    /// lower), so the strip grows by what was missing.
-    static func nextStrip(current: CGFloat, actionsBottom: CGFloat, keyboardTop: CGFloat) -> CGFloat {
-        let missing = actionsBottom - (keyboardTop - space)
-        return min(maxStrip, max(current, current + missing))
+    /// Room kept free in the visible part around a focused text, so its
+    /// border shows (points). Heuristic.
+    static let viewportMargin: CGFloat = 8
+    /// The text's padding above and below its lines (`NodeFormBody.editor`).
+    static let editorVerticalPadding: CGFloat = 28
+    /// The text's line spacing (`NodeFormBody.editor`).
+    static let editorLineSpacing: CGFloat = 5
+
+    /// The usual lines: 3 to 12 in a thread's reply form, 6 to 18 elsewhere.
+    static func usualLines(compact: Bool) -> ClosedRange<Int> {
+        compact ? 3...12 : 6...18
     }
 
-    /// The keyboard's top from a keyboard notification, nil when it is off
-    /// screen (hidden, or a hardware keyboard's bar below the screen).
-    static func keyboardTop(_ note: Notification, screenHeight: CGFloat) -> CGFloat? {
-        guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
-              frame.height > 0, frame.minY < screenHeight else { return nil }
-        return frame.minY
+    /// The text's lines while it has focus: the usual ones, at most as many as
+    /// fit in the visible part of the scroll view (`viewportHeight`; nil
+    /// without one: the usual).
+    static func focusedLines(compact: Bool, viewportHeight: CGFloat?, lineHeight: CGFloat) -> ClosedRange<Int> {
+        let usual = usualLines(compact: compact)
+        guard let viewportHeight, lineHeight > 0 else { return usual }
+        let room = viewportHeight - 2 * viewportMargin - editorVerticalPadding
+        let fit = max(1, Int((room / lineHeight).rounded(.down)))
+        let upper = min(usual.upperBound, fit)
+        return min(usual.lowerBound, upper)...upper
+    }
+
+    /// The text's least height while it has focus: the usual one, at most the
+    /// visible part less its margins.
+    static func focusedMinHeight(usual: CGFloat, viewportHeight: CGFloat?) -> CGFloat {
+        guard let viewportHeight else { return usual }
+        return max(0, min(usual, viewportHeight - 2 * viewportMargin))
+    }
+
+    /// One line of the text at the current text size: Outfit light 16.8 for
+    /// the body style, and its line spacing.
+    @MainActor static var editorLineHeight: CGFloat {
+        UIFontMetrics(forTextStyle: .body).scaledFont(for: LooreUIFont.sans(16.8, .light)).lineHeight
+            + editorLineSpacing
+    }
+
+    /// Where to scroll a focused text so that it is wholly visible: its bottom
+    /// to the visible part's bottom when it reaches below, its top to the top
+    /// when it starts above (or is taller than the visible part); nil when it
+    /// is in view. Frames in screen points.
+    static func editorScroll(editor: CGRect, viewport: CGRect) -> UnitPoint? {
+        guard editor.height > 0, viewport.height > 0 else { return nil }
+        let tolerance: CGFloat = 1
+        if editor.height > viewport.height { return editor.minY < viewport.minY - tolerance ? .top : nil }
+        if editor.maxY > viewport.maxY + tolerance { return .bottom }
+        if editor.minY < viewport.minY - tolerance { return .top }
+        return nil
     }
 }
 
-/// What a scroll view gives the forms inside it: scroll this id into view, its
-/// bottom at the bottom of what is visible above the keyboard.
-struct RevealNodeFormActions {
-    let reveal: (AnyHashable) -> Void
+/// What a focused form hands to its scroll view: the row's model and actions.
+struct PinnedFormRow {
+    let owner: ObjectIdentifier
+    let model: NodeFormModel
+    let slot: DictationSlot
+    let idSuffix: String
+    let send: () -> Void
+    let upload: () -> Void
 }
 
-private struct RevealNodeFormActionsKey: EnvironmentKey {
-    static let defaultValue: RevealNodeFormActions? = nil
+/// Held by a scroll view that holds a writing form: the row pinned above the
+/// keyboard, if any (one form at a time; a form clears only its own row), the
+/// visible part of the scroll view, and a way to scroll to a view in it.
+@MainActor
+@Observable
+final class PinnedFormActions {
+    private(set) var row: PinnedFormRow?
+    /// The scroll view's frame less its top and bottom safe areas, in screen
+    /// points: it changes when the keyboard comes or goes and on rotation,
+    /// never when the content scrolls.
+    var viewport: CGRect?
+    @ObservationIgnored var scroll: ((AnyHashable, UnitPoint) -> Void)?
+
+    func pin(_ row: PinnedFormRow) {
+        self.row = row
+    }
+
+    func unpin(owner: ObjectIdentifier) {
+        if row?.owner == owner { row = nil }
+    }
+}
+
+private struct PinnedFormActionsKey: EnvironmentKey {
+    static let defaultValue: PinnedFormActions? = nil
 }
 
 extension EnvironmentValues {
-    var revealNodeFormActions: RevealNodeFormActions? {
-        get { self[RevealNodeFormActionsKey.self] }
-        set { self[RevealNodeFormActionsKey.self] = newValue }
+    var pinnedFormActions: PinnedFormActions? {
+        get { self[PinnedFormActionsKey.self] }
+        set { self[PinnedFormActionsKey.self] = newValue }
     }
 }
 
 extension View {
-    /// On a scroll view holding a `NodeFormView`: the form's action row can be
-    /// scrolled above the keyboard through `proxy`.
-    func revealsNodeFormActions(_ proxy: ScrollViewProxy) -> some View {
-        environment(\.revealNodeFormActions, RevealNodeFormActions { id in
-            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .bottom) }
-        })
+    /// On a scroll view holding a `NodeFormView` (inside the `ScrollViewReader`
+    /// whose `proxy` is given): while the form's text has focus, its action row
+    /// is drawn under the scroll view (above the keyboard), on `background`,
+    /// lined up with the form (its side margin and the content's readable
+    /// width, when the content has one).
+    func pinsNodeFormActions(_ host: PinnedFormActions, proxy: ScrollViewProxy, horizontalPadding: CGFloat,
+                             readableWidth: CGFloat? = nil, background: Color) -> some View {
+        modifier(PinsNodeFormActions(host: host, proxy: proxy, horizontalPadding: horizontalPadding,
+                                     readableWidth: readableWidth, background: background))
     }
 }
 
-/// The form's side: tracks the row's bottom and the keyboard's top while the
-/// text is focused, and asks the scroll view to move the row when needed.
-struct KeepsFormActionsAboveKeyboard: ViewModifier {
-    let id: AnyHashable
-    let focused: Bool
-    @Environment(\.revealNodeFormActions) private var reveal
-    @State private var actionsBottom: CGFloat = 0
-    @State private var keyboardTop: CGFloat?
-    @State private var strip = FormActionsReveal.firstStrip
-    /// The next look at the row: changes come in bursts (the keyboard's
-    /// animation, a line of text, the "Draft saved" line, the scroll itself),
-    /// so each one asks for a look a moment later and the last one wins.
-    @State private var check: Task<Void, Never>?
-    /// Scrolls asked for in a row while the row stayed covered.
-    @State private var attempts = 0
-
-    /// Room kept below the row while the keyboard is up: the scroll target
-    /// ends there, so the row stops above the keyboard, and the scroll view
-    /// has the content to get there (a scroll to an id stops at the end of
-    /// the content as the scroll view counts it).
-    private var reserve: CGFloat { focused && keyboardTop != nil ? strip : 0 }
+private struct PinsNodeFormActions: ViewModifier {
+    let host: PinnedFormActions
+    let proxy: ScrollViewProxy
+    let horizontalPadding: CGFloat
+    let readableWidth: CGFloat?
+    let background: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        content
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { bottom in
-                actionsBottom = bottom
-                lookAgain()
-            }
-            .padding(.bottom, reserve)
-            .id(id)
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { note in
-                keyboardChanged(note)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidChangeFrameNotification)) { note in
-                keyboardChanged(note)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-                keyboardTop = nil
-                check?.cancel()
-            }
-            .onChange(of: focused) { _, isFocused in
-                attempts = 0
-                if isFocused { lookAgain() } else { check?.cancel() }
-            }
-            .onDisappear { check?.cancel() }
-    }
-
-    private func keyboardChanged(_ note: Notification) {
-        keyboardTop = FormActionsReveal.keyboardTop(note, screenHeight: UIScreen.main.bounds.height)
-        attempts = 0
-        lookAgain()
-    }
-
-    private func lookAgain(after seconds: Double = 0.15) {
-        check?.cancel()
-        check = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            revealIfNeeded()
+        VStack(spacing: 0) {
+            content
+                .environment(\.pinnedFormActions, host)
+                .onGeometryChange(for: CGRect.self) { geometry in
+                    let frame = geometry.frame(in: .global)
+                    let insets = geometry.safeAreaInsets
+                    return CGRect(x: frame.minX, y: frame.minY + insets.top, width: frame.width,
+                                  height: max(0, frame.height - insets.top - insets.bottom))
+                } action: { visible in
+                    host.viewport = visible
+                }
+            PinnedFormActionsBar(host: host, horizontalPadding: horizontalPadding, readableWidth: readableWidth,
+                                 background: background)
         }
-    }
-
-    private func revealIfNeeded() {
-        guard focused, let reveal, let keyboardTop else { return }
-        guard FormActionsReveal.needed(actionsBottom: actionsBottom, keyboardTop: keyboardTop) else {
-            attempts = 0
-            return
+        .onAppear {
+            let proxy = proxy
+            let reduceMotion = reduceMotion
+            host.scroll = { id, anchor in
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: anchor) }
+            }
         }
-        guard attempts < FormActionsReveal.maxAttempts else { return }
-        if attempts > 0 {
-            strip = FormActionsReveal.nextStrip(current: strip, actionsBottom: actionsBottom, keyboardTop: keyboardTop)
-        }
-        attempts += 1
-        // The strip's new height is laid out before the scroll reads it.
-        DispatchQueue.main.async { reveal.reveal(id) }
-        // The scroll animates: look once more when it is done.
-        lookAgain(after: 0.4)
     }
 }
 
-/// The id of one form's action row inside its scroll view.
-struct NodeFormActionsID: Hashable {
+/// The pinned row: the hidden-privacy line just above Send (as in the form),
+/// then the row.
+struct PinnedFormActionsBar: View {
+    let host: PinnedFormActions
+    let horizontalPadding: CGFloat
+    var readableWidth: CGFloat?
+    let background: Color
+
+    var body: some View {
+        if let row = host.row {
+            VStack(alignment: .leading, spacing: 8) {
+                if let notice = row.model.hiddenPrivacyNotice {
+                    NodeFormPrivacyNotice(text: notice)
+                }
+                NodeFormActionRow(model: row.model, slot: row.slot, idSuffix: row.idSuffix,
+                                  send: row.send, upload: row.upload)
+            }
+            .padding(.horizontal, horizontalPadding)
+            .frame(maxWidth: readableWidth ?? .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(background)
+            .overlay(alignment: .top) {
+                Rectangle().fill(LooreColor.border).frame(height: 1)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("nodeForm.pinnedActions")
+        }
+    }
+}
+
+/// The id of a form's text inside its scroll view.
+struct NodeFormEditorID: Hashable {
     let form: ObjectIdentifier
+}
+
+/// The text's frame in screen points, written while it has focus and read
+/// only when deciding to scroll: kept out of SwiftUI's state, so a scroll of
+/// the content redraws nothing.
+final class EditorGeometry {
+    var frame: CGRect = .zero
 }

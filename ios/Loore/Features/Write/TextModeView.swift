@@ -10,6 +10,8 @@ struct TextModeView: View {
 
     @Environment(AppState.self) private var app
     @State private var formToken = 0
+    /// The form's action row above the keyboard while its text has focus.
+    @State private var pinnedActions = PinnedFormActions()
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -32,9 +34,10 @@ struct TextModeView: View {
                 .padding(.bottom, 40)
                 .looreReadableWidth(1170)
             }
-            .revealsNodeFormActions(proxy)
+            .scrollDismissesKeyboard(.interactively)
+            .pinsNodeFormActions(pinnedActions, proxy: proxy, horizontalPadding: LooreSpacing.gutter,
+                                 readableWidth: 1170, background: LooreColor.bgDeep)
         }
-        .scrollDismissesKeyboard(.interactively)
         .background {
             ZStack {
                 LooreColor.bgDeep
