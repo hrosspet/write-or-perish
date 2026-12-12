@@ -98,15 +98,22 @@ struct NodeFormSheet: View {
         return config
     }
 
+    /// The form's action row above the keyboard while its text has focus.
+    @State private var pinnedActions = PinnedFormActions()
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                SheetTitleBar(title: title, onClose: onClose)
-                NodeFormView(config: sheetConfig, onSuccess: onSuccess)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    SheetTitleBar(title: title, onClose: onClose)
+                    NodeFormView(config: sheetConfig, onSuccess: onSuccess)
+                }
+                .padding(LooreSpacing.lg)
             }
-            .padding(LooreSpacing.lg)
+            .scrollDismissesKeyboard(.interactively)
+            .pinsNodeFormActions(pinnedActions, proxy: proxy, horizontalPadding: LooreSpacing.lg,
+                                 background: LooreColor.bgCard)
         }
-        .scrollDismissesKeyboard(.interactively)
         .background(LooreColor.bgCard.ignoresSafeArea())
         .presentationDragIndicator(.visible)
     }

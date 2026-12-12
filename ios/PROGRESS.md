@@ -1677,3 +1677,87 @@ web's "Import Markdown, Word (.docx) or PDF" (it took only a .zip of Markdown on
   `zip_file`, a .doc, a PDF without `whose_writing`). `ImportDocumentsRenderingTests` draws the Import page, the
   confirm dialog for a PDF and the .doc refusal, light and dark, into `TEST_RUNNER_LOORE_SNAPSHOT_DIR`.
   `ImportDataSection(model:)`: a test can draw a given model.
+
+## The Beta walk as a new person, iPhone (2026-12-12, A.190)
+
+An agent tapped through the app on a simulator as a new person (Loore node 202561); branch `fix/beta-walk-ios`, on
+PR 897. The standing rules: the phone mirrors the web, with the web's sentences; no price, amount or link to pricing in
+the app; nothing changes for people outside the free-period flows. No server change: what the app needed was sent
+already.
+
+- **Send above the keyboard** (`Features/Write/PinnedFormActions.swift`). In Write New Entry and a thread's reply form
+  the keyboard covered the Send / discard / record / attach row. The rule (review of PR 899): the caret's line stays
+  visible; the form scrolls by itself only when the keyboard appears or changes, the text gains focus or changes height;
+  the person's own scrolling is never undone; Send is visible.
+  - While the text has focus the row is pinned under the scroll view that holds the form (`NodeFormSheet`, Text mode,
+    `ThreadView`: `.pinsNodeFormActions(host, proxy:…)`), so it sits just above the keyboard; the selects and toggles
+    stay in the scrolling content; without focus the row is back in the form. Below the scroll view, not in a
+    safe-area inset over it: the text view keeps its caret inside the scroll view's frame, and with an inset the line
+    being typed sat behind the row (seen in the simulator).
+  - While it has focus the text is never taller than the visible part of the scroll view (`focusedLines`,
+    `focusedMinHeight`: the lines that fit, from the body font's line height at the current text size); beyond that it
+    scrolls inside itself and keeps its own caret in view. The scroll view around a vertical `TextField` does not follow
+    a caret that moves below its frame (seen in the simulator: unbounded, the 22nd line was typed under the keyboard).
+  - When the visible part changes (the keyboard; never a scroll of the content), the text gains focus or changes
+    height, and the text is not wholly in view, the scroll view brings it in (`editorScroll`, `scrollTo` the text's id,
+    no animation under Reduce Motion). The text's frame is kept outside SwiftUI's state (`EditorGeometry`) and written
+    only while it has focus, so a scroll of the content redraws nothing and asks for nothing.
+  - The dictation is the form's (`DictationSlot`: controller, its `DictationLifetime`, "Save audio"'s file and sheet),
+    not the Record button's, so the button moves between the form and the pinned row without ending a recording; the
+    form's release still ends it (#753).
+  - Second review: the row is not pinned while VoiceOver runs (it would come after every reply in a thread's reading
+    order, and focus would jump when it moves), nor when pinning it would leave fewer than two lines of the text in
+    view (`NodeFormActionPlacement.pinned`: the height above the keyboard for the scroll view and the row, less the
+    row with its notices, as measured where it is drawn, its 17-point chrome, the margins and the text's padding;
+    large text sizes, "Recording paused…" in landscape): then it stays in the form, as before. When the scroll view
+    goes away its pinned row goes too (`containerDisappeared`): the row's actions hold the form and its dictation.
+  - The visible part (`MeasuredFrame.visible`) takes off only the part of the bottom safe-area inset that overlaps
+    the frame: a view laid out above the keyboard still reported the keyboard's height as its bottom inset (seen in the
+    simulator: 142 points left instead of 477), and the keyboard's notifications arrive after SwiftUI's layout.
+  - Left as it is: the form may scroll the text back into view when a dictation changes the text's height, or when
+    the row's own height changes (a recording notice).
+  - The first version (scroll the row above the keyboard whenever it was covered) pushed the line being typed off the
+    top in a tall form (craft mode's selects, Edit Text, landscape) and scrolled back against the person's own
+    scrolling; it is gone.
+  - Dragging the text down into the keyboard closes it: `.scrollDismissesKeyboard(.interactively)` was there already;
+    the walk's drag stopped about 90 points above the keyboard, where it does nothing.
+  - Checked on iPhone 17 (iOS 26.3) with the software keyboard, craft mode on and off: Write New Entry with the caret on
+    the first line of an empty entry and at the end of a 22-line entry (no jump after a pause), a thread's reply
+    scrolled up by hand with the keyboard open (it stays), Edit Text with the caret near the top of a 40-paragraph
+    entry, Text mode, landscape, and a dictation started in the pinned row that kept running when the keyboard was
+    dragged away and the row went back into the form.
+- **Account's Subscription row** read "Included with your plan (Free)." during the free days (they let the account in
+  as a plan set by hand). `statusText(plan:freePeriod:)` says the web's sentences: running ("Your free period runs until
+  24 December. Before it ends, Loore tells you and offers a subscription. Nothing is charged unless you choose it
+  then."), not started, ended ("Your 14 free days ended on 24 December."). Deviation: the web's "here" and ", so the
+  first payment is due at checkout" are left out; both name a place to buy, which the app does not offer.
+- **The end of the free days.** `FreePeriodNotice` (web's): from `ending_soon` (3 days), one line at the top of each
+  page under its navigation bar, "Your free period ends on 24 December.", a "Subscription" link to Account's row
+  (`/account#subscription`) and × (dismissed for that end date, the web's key `loore:free-period-notice-dismissed`). Not
+  on Voice or a thread (the web's `isConversationPage`; Text mode shows it, as `/textmode` on the web). It is a top inset
+  of each page of `TabStack`, not of the `NavigationStack` (there it covered the back button). After the end,
+  `NoSubscriptionView` says the web subscribe page's "Your free days have ended" and its line; still no price, link or
+  button to subscribe.
+- **Before the start** (`FreePeriodView`): "Open your letter" (outline, under Start) opens the person's own letter in
+  Safari, where the reflection lives: `free_period.paths.letter` on the user (sent before the start, for the account's own
+  live invitation only), else `reflection.letter_path` from `GET /api/free-period`; only an `/invitation/<code>` path on
+  the environment's site opens (`FreePeriodScreenModel.letterURL`). The screen reads `GET /api/free-period` on opening and
+  when the app comes back; with `reflection.usage.limit_reached` it says the web's "Your first reflection is complete for
+  now." and "The rest of it, and of Loore, opens when you start your free period: 14 days of everything, with no card.",
+  and the dialog's note drops its sentence about the reflection continuing.
+- **References** on the iPhone showed the Chrome clipper's install card. In a build with the share extension
+  (`ShareKeychain.buildHasShareExtension()`: the Info.plist key `share-extension.yml` writes) the card is "Save from
+  Safari or another app" with PR 873's account of the share sheet and the clipper card's sentence on what a saved page
+  is; clipper tokens made on a computer are listed there with Revoke, and no token is made on the phone. Account's
+  External references helper says the share sheet and the clipper stop saving when it is off and points to References
+  for the share sheet. A build without the extension keeps the clipper card.
+- **Delete my account**: the sentence above the button follows the dialog's per-case rule ("at once" only without an
+  email address), on the web (Account, the waitlist page: `deleteAccountSectionText`) and here.
+- **Sign-in**: "Terms & privacy" under the About links opens `/terms` in the same sheet; `AppRoute` parses `/terms` and
+  `/privacy` as web pages.
+- **Dates**: `AccountDeletion.formatDate` writes "10 January 2027" (the web's `formatDeletionDate` example).
+- **Not a defect of the app**: the "?" box in Confirm Import's AI-usage selector is the 💬 of "💬 Chat · …" (the web's
+  own label); this simulator runtime draws every emoji as that box, and Safari in the same simulator draws 💬 the same.
+- Unit tests 1,365 (19 new; 5 skip without their inputs): `PinnedFormActionsTests`, `SubscriptionTests.testTheFreePeriodInTheSubscriptionRow`, `FreePeriodTests` (the
+  notice, the ended screen, the letter, the complete reflection), `AccountSwitchesTests.testOnTheIPhoneSavingPagesMeansTheShareSheet`,
+  `AccountDeletionTests` (the date, the section sentence), `AppRouteTests` (the terms link).

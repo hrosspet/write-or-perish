@@ -142,6 +142,12 @@ test('a waitlisted X account is scheduled and goes to the deleted page', async (
   }
 });
 
+test("the waitlist page's deletion sentence follows the account's case", () => {
+  renderPage({ email: 'me@example.com', account_deletion: deletionInfo });
+  expect(screen.getByText(/^Deletes your account once you confirm from the link Loore emails you/)).toBeTruthy();
+  expect(screen.queryByText(/Deletes your account at once/)).toBeNull();
+});
+
 test('without account deletion on the server the page offers none', () => {
   renderPage();
   expect(screen.queryByRole('button', { name: /delete my account/i })).toBeNull();

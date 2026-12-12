@@ -125,6 +125,23 @@ export function deleteAccountRestore(byEmail, date, days) {
 }
 
 /**
+ * The sentence above "Delete my account…" (Account, the waitlist page), by
+ * the dialog's rule: "at once" only for an account without an email address;
+ * one with an address is deleted once it confirms from the emailed link (the
+ * iPhone walk of 2026-12-12 found the section still saying "at once" to it).
+ */
+export function deleteAccountSectionText(byEmail, days) {
+  return byEmail
+    ? "Deletes your account once you confirm from the link Loore emails "
+      + "you, and signs you out everywhere. If you change your mind, you can "
+      + `still restore it by signing in for ${days} days after you confirm; `
+      + "after that it is deleted forever, with everything in it."
+    : "Deletes your account at once and signs you out everywhere. If you "
+      + "change your mind, you can still restore it by signing in within "
+      + `${days} days; after that it is deleted forever, with everything in it.`;
+}
+
+/**
  * Asked before "Delete my account" (#269). Says what happens and when:
  * the account is deleted and signed out at once, can be restored by
  * signing in during the grace period, and is then deleted forever with
