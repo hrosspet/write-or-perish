@@ -160,7 +160,6 @@ struct ImportAnalysis {
     var withheldCount: Int { int("withheld_count") }
     var heldCount: Int { int("held_count") }
     var heldOriginalCount: Int { int("held_original_count") }
-    var skippedRetweets: Int { int("skipped_retweets") }
 
     /// The first line (web `ownTweetsReadLine`): "Found" at the end of the
     /// timeline, "Read the N newest" when the read stopped earlier.
