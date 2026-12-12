@@ -97,6 +97,21 @@ object ReferencesCopy {
     /** The anchors that open "Add from other sources" (web `SOURCE_ANCHORS`). */
     val SOURCE_ANCHORS = setOf("sources", "x-bookmarks", "clipper")
 
+    /**
+     * How this phone saves a web page to References, in place of the Chrome
+     * clipper's install card (the iPhone's "Save from Safari or another app",
+     * the Beta walk of 2026-12-12): Loore in Android's share sheet (the web's
+     * share target, A.162), which opens "Save a reference" with the link filled
+     * in and saves nothing before Save. The iPhone's first and last sentences,
+     * with Chrome for Safari; the middle one says what Android's share does.
+     */
+    const val SHARE_SHEET_TITLE = "Save from Chrome or another app"
+    const val SHARE_SHEET_TEXT = "In Chrome or any app that shares a link, tap Share, then Loore. References opens with " +
+        "“Save a reference” and the link filled in; nothing is saved before you press Save. Saved pages are references, " +
+        "not your writing: they are searchable and quotable, and never enter your profile."
+    /** Tokens made for the Chrome clipper on a computer stay revocable here (the iPhone's label). */
+    const val CLIPPER_TOKENS_LABEL = "Chrome clipper tokens"
+
     /** The Import page's intro (web `ImportPage`, Peter, 2026-12-10): the person's own writing only. */
     const val IMPORT_INTRO_LEAD = "Bring in what you wrote elsewhere: notes, journals, documents you wrote, your tweets and " +
         "your conversations with ChatGPT or Claude. Everything imported here becomes your entries, and Loore treats it as " +

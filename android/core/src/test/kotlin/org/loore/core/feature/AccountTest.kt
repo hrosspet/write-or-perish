@@ -86,9 +86,10 @@ class AccountSettingsTest : StubbedAppTest() {
     }
 
     /**
-     * The web's helper (`AccountPage.js`), word for word; its last "References
-     * page" links to the sources. Peter, 2026-12-11, on "Experimental": "It's
-     * no longer experimental, I've been using it for months".
+     * The web's helper (`AccountPage.js`) with the iPhone's last sentence for
+     * a phone with Loore in the share sheet (the Beta walk of 2026-12-12); its
+     * last "References page" links to the sources. Peter, 2026-12-11, on
+     * "Experimental": "It's no longer experimental, I've been using it for months".
      */
     @Test
     fun externalReferencesHelperIsTheWebs() {
@@ -98,7 +99,7 @@ class AccountSettingsTest : StubbedAppTest() {
                 "during conversations, and quote what it finds. Your own archive is always searchable; this switch " +
                 "only adds references. When it is off, the Chrome clipper does not save pages, and Loore does not " +
                 "index your saved references or read them for its nightly digest; they stay on your References page. " +
-                "Add bookmarks or set up the Chrome clipper on the References page.",
+                "See how to save pages with the share sheet, or add bookmarks, on the References page.",
             setting.helper,
         )
         assertEquals("References page", setting.helperLink)

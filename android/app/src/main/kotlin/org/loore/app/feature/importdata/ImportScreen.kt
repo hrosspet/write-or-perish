@@ -1,7 +1,5 @@
 package org.loore.app.feature.importdata
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -47,12 +45,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.withLink
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -339,8 +333,10 @@ fun ExternalImportSection(
                 }
             }
         }
+        // Rides the Account's "External references" switch, as the clipper's card did. A phone saves
+        // pages with Loore in the share sheet, not the desktop's Chrome clipper (the iPhone's change).
         if (user?.externalContentEnabled == true) {
-            Box(Modifier.onGloballyPositioned { onCardPlaced("clipper", it) }) { ClipperCard(model, s) }
+            Box(Modifier.onGloballyPositioned { onCardPlaced("clipper", it) }) { ShareSheetCard(model, s) }
         }
     }
     s.newToken?.let { token -> NewTokenDialog(token, onClose = model::closeNewToken) }
@@ -352,44 +348,20 @@ fun ExternalImportSection(
     }
 }
 
-/** The Chrome clipper's card: how to install it, the tokens, "Create token". */
+/**
+ * How to save a web page from this phone (the iPhone's share sheet card, the
+ * Beta walk of 2026-12-12): Loore in Android's share sheet, in place of the
+ * Chrome clipper's install steps, which are for a computer. Tokens made for
+ * the clipper on a computer are listed with Revoke; none is made here.
+ */
 @Composable
-private fun ClipperCard(model: ImportReferencesModel, s: ImportReferencesModel.State) {
+private fun ShareSheetCard(model: ImportReferencesModel, s: ImportReferencesModel.State) {
     val c = Loore.colors
-    val context = LocalContext.current
-    var addressCopied by remember { mutableStateOf(false) }
-    LaunchedEffect(addressCopied) {
-        if (addressCopied) {
-            delay(1_500)
-            addressCopied = false
-        }
-    }
-    Card("Chrome clipper", tag = "import.clipperCard") {
-        Help(
-            "Save any open tab into your references with one key press. The extension reads the page in your browser, sends the text to Loore, " +
-                "and closes the tab. Clips are references, not your writing: they are searchable and quotable, and never enter your profile.",
-        )
-        val install = buildAnnotatedString {
-            append("Install: open ")
-            withStyle(SpanStyle(fontFamily = FontFamily.Monospace, color = c.textSecondary)) {
-                withLink(androidx.compose.ui.text.LinkAnnotation.Clickable("address") {
-                    context.applicationContext.getSystemService(ClipboardManager::class.java)
-                        ?.setPrimaryClip(ClipData.newPlainText("chrome://extensions", "chrome://extensions"))
-                    addressCopied = true
-                }) { append("chrome://extensions") }
-            }
-            if (addressCopied) append(" (Copied)")
-            append(", turn on Developer mode, choose “Load unpacked” and pick the ")
-            withStyle(SpanStyle(fontFamily = FontFamily.Monospace, color = c.textSecondary)) { append("extension/") }
-            append(
-                " folder of the Loore repository. Then click the extension’s button and press Connect to Loore: Loore opens, you press " +
-                    "Connect, and the extension gets its own token. Or create a token below and paste it in the extension’s Options " +
-                    "under Advanced. A token can add references and replace one saved before with a fuller copy; it cannot read your " +
-                    "entries or the text of your references.",
-            )
-        }
-        Text(install, style = LooreType.sans(12.8f).copy(lineHeight = 20.sp), color = c.textMuted, modifier = Modifier.padding(bottom = 14.dp))
+    Card(ReferencesCopy.SHARE_SHEET_TITLE, tag = "import.shareSheetCard") {
+        Help(ReferencesCopy.SHARE_SHEET_TEXT, Modifier.testTag("references.shareSheet"))
         if (s.tokens.isNotEmpty()) {
+            Text(ReferencesCopy.CLIPPER_TOKENS_LABEL, style = LooreType.sans(12.8f), color = c.textSecondary,
+                modifier = Modifier.padding(bottom = 8.dp))
             Column(Modifier.padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 s.tokens.forEach { token ->
                     FlowRow(
@@ -407,8 +379,7 @@ private fun ClipperCard(model: ImportReferencesModel, s: ImportReferencesModel.S
                     }
                 }
             }
+            s.tokenMessage?.let { Status(it) }
         }
-        LooreButton("Create token", model::createToken, kind = ButtonKind.FILLED, enabled = !s.busy, modifier = Modifier.testTag("import.createToken"))
-        s.tokenMessage?.let { Status(it) }
     }
 }

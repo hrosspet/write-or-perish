@@ -285,7 +285,11 @@ class AccountModel(private val app: AppState) {
                 "during conversations, and quote what it finds. Your own archive is always searchable; this switch " +
                 "only adds references. When it is off, the Chrome clipper does not save pages, and Loore does not " +
                 "index your saved references or read them for its nightly digest; they stay on your References " +
-                "page. Add bookmarks or set up the Chrome clipper on the References page.",
+                "page. See how to save pages with the share sheet, or add bookmarks, on the References page.",
+            // The last sentence is the iPhone's with its share sheet (the Beta walk of 2026-12-12): References
+            // explains Android's share sheet in place of the clipper's install steps. Android's share saves
+            // with the person's sign-in, so the iPhone's "Loore in the share sheet … do not save pages" is
+            // not said here.
             helperLink = "References page"),
         PUBLIC_SHARING("public_sharing_enabled", "Public sharing",
             "The public side of Loore: publish shares to your public page and the Commons, and respond in " +

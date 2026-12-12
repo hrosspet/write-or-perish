@@ -83,7 +83,7 @@ class ImportScreensTest {
         compose.onNodeWithTag("import.xCard").assertDoesNotExist()
     }
 
-    /** References' "Add from other sources" (#870): the Community Archive, X bookmarks and the clipper. */
+    /** References' "Add from other sources" (#870): the Community Archive, X bookmarks and the share sheet's card. */
     @Test
     fun theSourcesOfferTheReferenceCards() {
         val app = app()
@@ -100,9 +100,9 @@ class ImportScreensTest {
         // No X status (the server is not reached): the JSON import is offered.
         compose.onNodeWithText("Direct sync isn't configured yet. You can still import a bookmarks JSON export:").assertExists()
         compose.onNodeWithTag("import.bookmarksJSON").assertExists()
-        // External references on: the clipper's card.
-        compose.onNodeWithTag("import.clipperCard").assertExists()
-        compose.onNodeWithTag("import.createToken").assertExists()
+        // External references on: how to save a page with the share sheet (in place of the clipper's card, #899).
+        compose.onNodeWithTag("import.shareSheetCard").assertExists()
+        compose.onNodeWithTag("import.clipperCard").assertDoesNotExist()
     }
 
     private fun analysis(kind: ImportKind, raw: String) = ImportAnalysis(kind, LooreJson.parseObject(raw))

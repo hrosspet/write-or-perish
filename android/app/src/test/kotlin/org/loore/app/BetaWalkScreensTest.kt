@@ -1,6 +1,9 @@
 package org.loore.app
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -13,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -26,6 +30,7 @@ import org.loore.app.navigation.FreePeriodNoticeBar
 import org.loore.core.auth.AuthService
 import org.loore.core.auth.CookieVault
 import org.loore.core.auth.InMemorySecureStore
+import org.loore.core.feature.ReferencesCopy
 import org.loore.core.model.CurrentUser
 import org.loore.core.model.FreePeriodState
 import org.loore.core.model.LogCard
@@ -43,8 +48,8 @@ import java.time.Instant
 /**
  * What the Beta walk of 2026-12-12 changed on the web and the iPhone (#897,
  * #899), on Android's screens under Robolectric (structure and texts, not
- * looks): Loore's label, the notice before the free days end and the
- * screen after they ended.
+ * looks): Loore's label, the notice before the free days end, the screen
+ * after they ended and the References card for the share sheet.
  */
 @RunWith(AndroidJUnit4::class)
 class BetaWalkScreensTest {
@@ -132,5 +137,28 @@ class BetaWalkScreensTest {
             .assertExists()
         compose.onNodeWithText("Your account has no active subscription yet.").assertDoesNotExist()
         compose.onNodeWithText("Download your data").assertExists()
+    }
+
+    /** On a phone References explains Loore in the share sheet, not the desktop clipper's install steps (the iPhone's #899). */
+    @Test
+    fun referencesExplainTheShareSheetInPlaceOfTheClipper() {
+        val app = app(CurrentUser(id = 5, approved = true, termsUpToDate = true, externalContentEnabled = true))
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) {
+                Column(Modifier.verticalScroll(rememberScrollState())) { org.loore.app.feature.importdata.ExternalImportSection(app) }
+            }
+        }
+        compose.onNodeWithText(ReferencesCopy.SHARE_SHEET_TITLE).assertExists()
+        compose.onNodeWithTag("references.shareSheet").assertTextContains(
+            "In Chrome or any app that shares a link, tap Share, then Loore. References opens with “Save a reference” and the " +
+                "link filled in; nothing is saved before you press Save. Saved pages are references, not your writing: they " +
+                "are searchable and quotable, and never enter your profile.",
+        )
+        compose.onNodeWithTag("import.clipperCard").assertDoesNotExist()
+        compose.onNodeWithTag("import.createToken").assertDoesNotExist()
+        compose.onNodeWithText("chrome://extensions", substring = true).assertDoesNotExist()
+        // No tokens listed (the server is not reached): no tokens line.
+        compose.onNodeWithText(ReferencesCopy.CLIPPER_TOKENS_LABEL).assertDoesNotExist()
+        assertFalse(ReferencesCopy.SHARE_SHEET_TEXT.contains("Safari"))
     }
 }
