@@ -78,6 +78,61 @@ class ImportDocumentsTest : StubbedAppTest() {
         assertTrue(types.containsAll(listOf("application/zip", "application/pdf", "application/msword",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document")))
         assertFalse("the other importers keep zips", ImportKind.CLAUDE.pickerTypes.contains("application/pdf"))
+        // One Markdown or text file (#897, web `NOTES_IMPORT_ACCEPT` ".zip,.md,.txt,.docx,.doc,.pdf").
+        assertTrue(types.containsAll(listOf("text/markdown", "text/plain")))
+        assertFalse(ImportKind.TWITTER.pickerTypes.contains("text/plain"))
+    }
+
+    private val textAnalysis = """{"files":[{"name":"walk-notes.md","filename_without_ext":"walk-notes","content":"# Walk notes",""" +
+        """"size":214}],"total_files":1,"total_tokens":50,"total_size":214,"errors":[]}"""
+
+    /** The value of a plain form field in a multipart body, or null. */
+    private fun formField(body: String, name: String): String? =
+        Regex("""name="$name"\r\n(?:[^\r\n]+\r\n)*\r\n([^\r\n]*)\r\n""").find(body)?.groupValues?.get(1)
+
+    /**
+     * The Beta walk of 2026-12-12 (#897): one Markdown file goes up on its
+     * own, with its modification time (web `last_modified`, `File.lastModified`),
+     * as a zip holding only it; it is confirmed as a zip's entries are.
+     */
+    @Test
+    fun oneMarkdownFileGoesUpWithItsOwnTime() = test {
+        stub(analyze = { 200 to textAnalysis })
+        val model = model()
+        model.picked({ ByteArrayInputStream("# Walk notes\n\nThe river was high.".toByteArray()) }, "walk-notes.md",
+            ImportKind.MARKDOWN, lastModified = 1_765_450_800_000)
+        assertNull(model.state.value.error)
+        val sent = backend.seen.single { it.call == "POST /api/import/analyze" }
+        assertTrue(sent.body.contains("name=\"zip_file\"; filename=\"walk-notes.md\""))
+        assertTrue(sent.body.contains("Content-Type: text/markdown"))
+        assertTrue(sent.body.contains("The river was high."))
+        assertEquals("1765450800000", formField(sent.body, "last_modified"))
+        model.confirm()
+        assertNull(body("POST /api/import/confirm")?.get("whose_writing"))
+        assertEquals(1, model.state.value.result?.created)
+    }
+
+    @Test
+    fun aTextFileIsPlainTextAndOnlyOneTextFileSendsATime() = test {
+        assertEquals("text/plain", ImportFiles.documentMimeType("Diary.TXT"))
+        assertEquals("text/markdown", ImportFiles.documentMimeType("a.md"))
+        assertTrue(ImportFiles.isSingleTextFile("notes.txt"))
+        assertTrue(ImportFiles.isSingleTextFile("NOTES.MD"))
+        assertFalse(ImportFiles.isSingleTextFile("essay.pdf"))
+        assertFalse(ImportFiles.isSingleTextFile("notes.zip"))
+        stub(analyze = { 200 to textAnalysis.replace("walk-notes.md", "diary.txt") })
+        // A .txt without a time from its provider: no field; the server dates it by the upload.
+        model().picked({ ByteArrayInputStream("Dear diary".toByteArray()) }, "diary.txt", ImportKind.MARKDOWN)
+        val txt = backend.seen.last { it.call == "POST /api/import/analyze" }
+        assertTrue(txt.body.contains("Content-Type: text/plain"))
+        assertNull(formField(txt.body, "last_modified"))
+        // A PDF and a zip go up without it, whatever their time.
+        stub()
+        model().picked({ ByteArrayInputStream("%PDF-1.7".toByteArray()) }, "essay.pdf", ImportKind.MARKDOWN, lastModified = 1_765_450_800_000)
+        assertNull(formField(backend.seen.last { it.call == "POST /api/import/analyze" }.body, "last_modified"))
+        stub(analyze = { 200 to """{"files":[{"name":"a.md","content":"# a"}],"total_files":1,"total_tokens":2,"total_size":3,"errors":[]}""" })
+        model().picked({ ByteArrayInputStream(zipBytes(mapOf("a.md" to "# a"))) }, "notes.zip", ImportKind.MARKDOWN, lastModified = 1_765_450_800_000)
+        assertNull(formField(backend.seen.last { it.call == "POST /api/import/analyze" }.body, "last_modified"))
     }
 
     @Test

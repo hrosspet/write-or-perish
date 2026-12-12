@@ -51,12 +51,13 @@ enum class ImportKind(val raw: String) {
     COMMUNITY_ARCHIVE("community_archive");
 
     /**
-     * What the system picker offers: zips, and for the Markdown importer also a
-     * Word document (.docx, and a .doc to say it can't be imported) and a PDF,
-     * as the web's `accept=".zip,.docx,.doc,.pdf"`.
+     * What the system picker offers: zips, and for the Markdown importer also
+     * one Markdown or text file, a Word document (.docx, and a .doc to say it
+     * can't be imported) and a PDF, as the web's
+     * `accept=".zip,.md,.txt,.docx,.doc,.pdf"` (`NOTES_IMPORT_ACCEPT`).
      */
     val pickerTypes: Array<String>
-        get() = if (this == MARKDOWN) ZIP_TYPES + DOCUMENT_TYPES else ZIP_TYPES
+        get() = if (this == MARKDOWN) ZIP_TYPES + TEXT_TYPES + DOCUMENT_TYPES else ZIP_TYPES
 
     /** Tweets: the X archive's dialog (Include replies, one node per tweet). */
     val isTweets: Boolean get() = this == TWITTER || this == COMMUNITY_ARCHIVE
@@ -65,7 +66,8 @@ enum class ImportKind(val raw: String) {
         get() = when (this) {
             CLAUDE -> "Import Claude"
             CHATGPT -> "Import ChatGPT"
-            // A .zip of Markdown, a Word document or a PDF (web, 2026-12-11).
+            // A .zip of Markdown, one Markdown or text file, a Word document or a
+            // PDF (web, 2026-12-11; one .md or .txt since the Beta walk).
             MARKDOWN -> "Import Markdown, Word (.docx) or PDF"
             TWITTER -> "Import Tweets"
             COMMUNITY_ARCHIVE -> OwnTweets.BUTTON
@@ -122,6 +124,8 @@ enum class ImportKind(val raw: String) {
     companion object {
         /** Zip types (providers name zips in these three ways). */
         val ZIP_TYPES = arrayOf("application/zip", "application/x-zip-compressed", "application/x-zip")
+        /** One Markdown or text file (providers name Markdown in these two ways; a .txt is plain text). */
+        val TEXT_TYPES = arrayOf("text/markdown", "text/x-markdown", "text/plain")
         val DOCUMENT_TYPES = arrayOf(
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "application/msword",
@@ -455,9 +459,10 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
      * The picked file ([open] reads it, [displayName] is its name): copied
      * to the cache, then for Claude and ChatGPT the conversations extracted,
      * then `POST …/analyze` (multipart, 300 s). The work folder goes when
-     * this ends, however it ends.
+     * this ends, however it ends. [lastModified]: the file's modification
+     * time in milliseconds since 1970 UTC, when its provider gives one.
      */
-    suspend fun picked(open: () -> InputStream, displayName: String?, kind: ImportKind) {
+    suspend fun picked(open: () -> InputStream, displayName: String?, kind: ImportKind, lastModified: Long? = null) {
         if (_state.value.busy || !_state.value.fileImportersEnabled) return
         _state.update { it.copy(error = null, stage = Stage.READING) }
         val directory = try {
@@ -467,13 +472,13 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
             return
         }
         try {
-            analyze(open, displayName, kind, directory)
+            analyze(open, displayName, kind, directory, lastModified)
         } finally {
             withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { directory.deleteRecursively() }
         }
     }
 
-    private suspend fun analyze(open: () -> InputStream, displayName: String?, kind: ImportKind, directory: File) {
+    private suspend fun analyze(open: () -> InputStream, displayName: String?, kind: ImportKind, directory: File, lastModified: Long?) {
         val name = ImportFiles.safeName(displayName)
         // A .doc is refused before anything is read or sent (web `localFileError`).
         if (kind == ImportKind.MARKDOWN) {
@@ -496,8 +501,9 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
             fail(if (kind == ImportKind.MARKDOWN) ImportFiles.FILE_READ_MESSAGE else kind.analyzeError)
             return
         }
-        // One file as it is: a .zip of Markdown, a Word document (without its pictures, which the server never
-        // reads; the original when that fails) or a PDF, under its own name and type.
+        // One file as it is: a .zip of Markdown, one Markdown or text file, a Word document (without its
+        // pictures, which the server never reads; the original when that fails) or a PDF, under its own
+        // name and type.
         val upload = if (kind == ImportKind.MARKDOWN && name.lowercase().endsWith(".docx")) {
             withContext(Dispatchers.IO) { ImportFiles.docxWithoutMedia(copy, directory) } ?: copy
         } else {
@@ -506,6 +512,13 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
         var parts: List<Pair<String, File>> = listOf(name to upload)
         var field = "zip_file"
         var mime = if (kind == ImportKind.MARKDOWN) ImportFiles.documentMimeType(name) else "application/zip"
+        // One Markdown or text file goes with its own time (web `last_modified`), as a zip entry's time
+        // dates a file in a zip; the copy in the cache has the time it was made.
+        val fields = if (kind == ImportKind.MARKDOWN && ImportFiles.isSingleTextFile(name) && lastModified != null && lastModified > 0) {
+            listOf("last_modified" to lastModified.toString())
+        } else {
+            emptyList()
+        }
         if (kind.extractsConversations) {
             _state.update { it.copy(stage = Stage.EXTRACTING) }
             val extracted = try {
@@ -534,7 +547,7 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
         }
         _state.update { it.copy(stage = Stage.ANALYZING) }
         try {
-            val body = ImportFiles.multipartBody(field, mime, parts)
+            val body = ImportFiles.multipartBody(field, mime, parts, fields)
             val response = app.api.upload(ApiRequest("POST", kind.analyzePath, timeoutSeconds = ANALYZE_TIMEOUT), body)
             val raw = app.api.decode(response.body, kind.analyzePath) { it }
             opened(ImportAnalysis(kind, raw))

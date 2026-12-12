@@ -213,19 +213,27 @@ object ImportFiles {
 
     /**
      * `multipart/form-data` with one file part per `(filename, file)` under
-     * [field], in the given order (the server concatenates shards). Each part
-     * is read from its file as it is sent.
+     * [field], in the given order (the server concatenates shards), then the
+     * plain form [fields] (name, value), in order. Each file part is read from
+     * its file as it is sent.
      */
-    fun multipartBody(field: String, mimeType: String, parts: List<Pair<String, File>>): MultipartBody {
+    fun multipartBody(
+        field: String,
+        mimeType: String,
+        parts: List<Pair<String, File>>,
+        fields: List<Pair<String, String>> = emptyList(),
+    ): MultipartBody {
         val type = mimeType.toMediaType()
         val builder = MultipartBody.Builder("LooreBoundary-${UUID.randomUUID()}").setType(MultipartBody.FORM)
         parts.forEach { (filename, file) -> builder.addFormDataPart(field, filename, file.asRequestBody(type)) }
+        fields.forEach { (name, value) -> builder.addFormDataPart(name, value) }
         return builder.build()
     }
 
     fun totalSize(files: List<File>): Long = files.sumOf { it.length() }
 
-    // Markdown, Word (.docx) or PDF (web `ImportData`, `utils/docxUpload.js`; the iPhone's #889)
+    // Markdown (a zip, or one .md or .txt file), Word (.docx) or PDF (web `ImportData`,
+    // `utils/docxUpload.js`; the iPhone's #889 and #897)
 
     /** The server's `MSG_OLD_DOC`, said before any upload (web `localFileError`). */
     const val OLD_DOC_MESSAGE =
@@ -243,12 +251,17 @@ object ImportFiles {
 
     fun isPdf(name: String) = extension(name) == "pdf"
 
-    /** The part's type for the uploaded file: a Word document, a PDF, else a zip. */
+    /** The part's type for the uploaded file: a Word document, a PDF, Markdown, text, else a zip. */
     fun documentMimeType(name: String): String = when (extension(name)) {
         "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         "pdf" -> "application/pdf"
+        "md" -> "text/markdown"
+        "txt" -> "text/plain"
         else -> "application/zip"
     }
+
+    /** One Markdown or text file on its own: one document, as a zip holding only it (web `isSingleTextFile`). */
+    fun isSingleTextFile(name: String): Boolean = extension(name) in setOf("md", "txt")
 
     /**
      * A .docx without its `word/media/` pictures, which the server never

@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -81,8 +82,11 @@ import java.io.InputStream
 /** `cacheDir/import`: each import's copied and extracted files, deleted when it ends, at launch and at sign-out. */
 fun importWorkRoot(context: Context): File = File(context.cacheDir, ImportFiles.DIR)
 
-/** What the Storage Access Framework gave: how to read it, and its name. */
-internal class PickedFile(val open: () -> InputStream, val name: String?)
+/**
+ * What the Storage Access Framework gave: how to read it, its name, and its
+ * modification time (milliseconds since 1970 UTC) when the provider has one.
+ */
+internal class PickedFile(val open: () -> InputStream, val name: String?, val lastModified: Long? = null)
 
 internal fun pickedFile(context: Context, uri: Uri): PickedFile {
     val resolver = context.applicationContext.contentResolver
@@ -91,7 +95,13 @@ internal fun pickedFile(context: Context, uri: Uri): PickedFile {
             if (c.moveToFirst()) c.getString(0) else null
         }
     }.getOrNull()
-    return PickedFile({ resolver.openInputStream(uri) ?: throw IOException("the picked file could not be opened") }, name)
+    // Asked on its own: a provider without the column must not lose the name (web `File.lastModified`).
+    val lastModified = runCatching {
+        resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0).takeIf { it > 0 } else null
+        }
+    }.getOrNull()
+    return PickedFile({ resolver.openInputStream(uri) ?: throw IOException("the picked file could not be opened") }, name, lastModified)
 }
 
 
@@ -161,7 +171,7 @@ fun ImportDataSection(app: AppState) {
         pickingKind = null
         if (uri == null || kind == null) return@rememberLauncherForActivityResult
         val file = pickedFile(context, uri)
-        model.launch { picked(file.open, file.name, kind) }
+        model.launch { picked(file.open, file.name, kind, file.lastModified) }
     }
     Column(verticalArrangement = Arrangement.spacedBy(9.6.dp)) {
         s.error?.let {
