@@ -284,7 +284,11 @@ the emulator"). The list for the first device run (the iPhone's list in
   an account with email (no "at once") and the date "8 November 2026".
 - Send above the keyboard: a thread's reply form and Text mode with a
   long entry, Write New Entry with craft mode on, on a small phone and at
-  the largest font; Gboard and Samsung's keyboard; landscape.
+  the largest font; Gboard and Samsung's keyboard; landscape. The pinned
+  row: it appears when the form is taller than the space above the
+  keyboard, goes back when the keyboard closes, stays in the form with
+  TalkBack on; a dictation started from the pinned row goes on when the
+  keyboard closes.
 - Import: pick an archive from the Files app and from Google Drive; a large
   one (over 100 MB) uploads without the app running out of memory; the
   per-batch privacy and AI usage choices. Analyze uploads the picked archive

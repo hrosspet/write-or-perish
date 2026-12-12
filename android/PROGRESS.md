@@ -1346,7 +1346,9 @@ unless said otherwise below.
   nothing). The iPhone pins the row above the keyboard; here it stays in
   the form and is brought into view. With craft mode's selectors on a
   small screen the area can be taller than what is visible: the text's
-  last lines win and Send is one scroll away, above the keyboard.
+  last lines win and Send is one scroll away, above the keyboard. (Later
+  the same day the row was pinned above the keyboard as on the iPhone:
+  next section.)
 - **Not built:** the dialog that starts the free period and its screen
   before the start (the iPhone's `FreePeriodView` from #849), so neither
   "Open your letter" nor the complete-reflection wording on it. Android
@@ -1367,6 +1369,66 @@ unless said otherwise below.
   Log and Account, Account's Subscription row, "Loore" on the prepared
   message, the sign-in screen's "Terms & privacy"; light and dark.
 
+## Pinned Send and the free-period sentences (2026-12-12)
+
+Two changes so that Android matches the iPhone and the web.
+
+- **Send pinned above the keyboard** (the iPhone's `PinnedFormActions`,
+  PR 899). With the caret in the middle of a long entry, Send was not
+  brought into view. Now, while the form's text has focus and the keyboard
+  is open, the form's action row (the notice above Send, a recording's
+  notices, Send, Discard draft, the microphone) is drawn under the
+  scrolling part of the screen, just above the keyboard, with a hairline
+  over it; the selectors and toggles stay in the form. When the keyboard
+  closes or the text loses focus, the row goes back into the form. Built
+  the plain Compose way: each screen that holds a form (Text mode, the
+  sheets Write New Entry, Reply and Edit Text, a thread) is a column that
+  ends at the keyboard (`imePadding`) with the scrolling part and, under
+  it, the pinned row (`PinnedFormActionsHost`); the form hands its row to
+  it (`LocalPinnedFormActions`).
+  - Not pinned while TalkBack (touch exploration) runs, as the iPhone
+    does not pin under VoiceOver: the row would move in the reading order.
+    Read from `AccessibilityManager` and followed while the form shows.
+  - Not pinned when the whole form, row included, fits above the keyboard
+    with 8 dp above and under it: the form is then brought wholly into
+    view, so the row is visible in its place. On the emulator's
+    phone-sized screen that was Text mode without craft mode, even with a
+    long entry (the text scrolls inside itself after 18 lines); with craft
+    mode's selectors, Write New Entry's toggles or a long reply in craft
+    mode, the row was pinned.
+  - Not pinned when the pinned row would leave fewer than two lines of the
+    text in view (the iPhone's guard; landscape, the largest fonts).
+  - The typed line stays visible: when the row is pinned or unpinned, the
+    keyboard changes, the text gains focus, or the text's or the form's
+    height changes (a status line such as "Saving..."), the form asks to
+    show its caret's line (with the caret at the end, the text's last two
+    lines); when the text scrolls inside itself, the whole text if it fits.
+    Moving the caret and the person's own scrolling ask nothing.
+  - The record tap's questions and "Save audio" now belong to the form,
+    not to the button, so a microphone question open while the keyboard
+    closes (and the button moves back into the form) keeps its answer (the
+    iPhone's `DictationSlot`).
+- **The free period's sentence** (#901): Account's Subscription row while
+  the free days run now says the iPhone's new words, "Your free period runs
+  until 24 December. When it ends, Loore offers a subscription. Nothing is
+  charged unless you choose it then." (it said "Before it ends, Loore tells
+  you and offers a subscription"). The line before the end ("Your free
+  period ends on 24 December.") was already the iPhone's. The dialog's
+  "Before the days end, it tells you; when they end, …" has no Android
+  screen yet (the start dialog is not built). No price anywhere.
+- **Tests:** app `PinnedSendTest` (4: a long entry pins the row until the
+  keyboard closes or the text loses focus, a short one does not; TalkBack
+  keeps it in the form; the decision guard by guard; what is kept in view),
+  with the keyboard given to the screen as window insets; core
+  `FreePeriodTest` updated. 974 core and 103 app tests.
+- **On the emulator (2026-12-12),** against the read-only stand-in on
+  127.0.0.1: Text mode with a short entry (row in the form), a 26-line
+  entry without craft mode (the form fits: the whole form in view, Send in
+  place) and with craft mode (pinned), typing in the middle of it (the line
+  stays in view), the keyboard closed (row back in the form); a thread's
+  reply with craft mode at 8 lines (fits) and 14 lines (pinned); Write New
+  Entry (pinned); dark and light.
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |
@@ -1382,7 +1444,7 @@ unless said otherwise below.
 | Shared files (the export) | deleted when the share sheet closes | deleted at the next launch, at sign-out, or by a newer export | Android does not say when the receiving app has read the file (§3.31) |
 | Workspace bubble menu | context menu on a long press | a dropdown on a long press; Edit and Delete also as accessibility actions | platform |
 | References' card for saving pages | "Save from Safari or another app"; the share extension saves by itself | "Save from Chrome or another app"; the share opens Save a reference with the link filled in | Android's share target opens the app (2026-12-12) |
-| Send while typing | the row pinned above the keyboard | the row stays in the form and is brought into view with the text's last two lines | Compose scrolls the form; nothing covers it (2026-12-12) |
+| Send while typing | the row pinned above the keyboard whenever the text has focus | pinned the same way, except when the whole form fits above the keyboard: then the form is brought into view and the row stays in place | asked for on 2026-12-12: no pinning when the row is visible anyway |
 
 ## Shared with the iPhone (left as they are, from the review of PR 876)
 
