@@ -62,13 +62,13 @@ object FreePeriodText {
 
     /**
      * The free days run (web `freePeriodRunningText`, which has no price).
-     * The web's "offers a subscription here" points at its Account page; the
-     * app offers none and names no place to buy, so the sentence ends the
-     * clause without "here" (the iPhone's words).
+     * The subscription is offered when the days end, not before (#901: the
+     * server refuses a checkout while they run). The web's sentence names no
+     * place to buy either; the app names none (the iPhone's words).
      */
     fun accountRunning(endsAt: Instant?, zone: ZoneId = ZoneId.systemDefault()): String {
         val day = endsAt?.let { dayMonth(it, zone) } ?: "its last day"
-        return "Your free period runs until $day. Before it ends, Loore tells you and offers a subscription. " +
+        return "Your free period runs until $day. When it ends, Loore offers a subscription. " +
             "Nothing is charged unless you choose it then."
     }
 

@@ -46,12 +46,12 @@ class FreePeriodTest {
         val byHand = SubscriptionState(state = "set_by_hand", planSetByHand = true)
         val running = FreePeriodState(state = "running", days = 14, endsAt = end, endingSoon = false)
         assertEquals(
-            "Your free period runs until 24 December. Before it ends, Loore tells you and offers a subscription. " +
+            "Your free period runs until 24 December. When it ends, Loore offers a subscription. " +
                 "Nothing is charged unless you choose it then.",
             byHand.statusText("free", running, utc),
         )
         assertEquals(
-            "Your free period runs until its last day. Before it ends, Loore tells you and offers a subscription. " +
+            "Your free period runs until its last day. When it ends, Loore offers a subscription. " +
                 "Nothing is charged unless you choose it then.",
             byHand.statusText("free", running.copy(endsAt = null), utc),
         )
