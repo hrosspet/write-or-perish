@@ -7,7 +7,8 @@ import SwiftUI
 /// export"; the More menu's export, `DataExport`) and "Delete my account"
 /// (every account can delete itself). No price, no link, no button and no
 /// hint where to subscribe. When a subscription starts, the next refresh
-/// (foreground, or a refused call) lets the account in.
+/// (foreground, or a refused call) lets the account in. After the free days
+/// of a letter (#849) it says they have ended, in the web's words.
 struct NoSubscriptionView: View {
     @Environment(AppState.self) private var app
     @State private var deleteModel: DeleteAccountModel?
@@ -18,21 +19,39 @@ struct NoSubscriptionView: View {
     static let message = "Your account has no active subscription yet."
     static let downloadLabel = "Download your data"
 
+    /// The heading, and the line under it after the free days (#849): the web's
+    /// subscribe page says "Your free days have ended" then, with its line
+    /// (no price, no way to buy); any other account reads `message`.
+    static func texts(user: CurrentUser?) -> (title: String, line: String?) {
+        if user?.freePeriod?.state == "ended" { return (FreePeriodText.endedTitle, FreePeriodText.endedLine) }
+        return (message, nil)
+    }
+
     var body: some View {
+        let texts = Self.texts(user: app.user)
         NavigationStack {
             ScrollView {
                 VStack(spacing: 0) {
                     LooreLogo(size: 40)
                         .opacity(0.6)
                         .padding(.bottom, 32)
-                    Text(Self.message)
+                    Text(texts.title)
                         .font(LooreFont.serif(28, .light, relativeTo: .title))
                         .foregroundStyle(LooreColor.textPrimary)
                         .multilineTextAlignment(.center)
                         .lineSpacing(4)
-                        .padding(.bottom, 40)
+                        .padding(.bottom, texts.line == nil ? 40 : 16)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("noSubscription.message")
+                    if let line = texts.line {
+                        Text(line)
+                            .font(LooreFont.body)
+                            .foregroundStyle(LooreColor.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .lineSpacing(5)
+                            .padding(.bottom, 40)
+                            .accessibilityIdentifier("noSubscription.line")
+                    }
                     // "Start from your tweets?" (#697): with payments on, a new
                     // account comes here, not to the waitlist that asked it before.
                     PrefillConsentCard(eyebrow: "Already on X?")

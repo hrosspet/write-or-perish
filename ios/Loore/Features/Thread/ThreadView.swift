@@ -51,6 +51,8 @@ private struct ThreadContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var scrolledToFocal = false
     @State private var formToken = 0
+    /// The reply form's action row above the keyboard while its text has focus.
+    @State private var pinnedActions = PinnedFormActions()
 
     private var craftMode: Bool { app.capabilities.craftMode }
 
@@ -102,6 +104,9 @@ private struct ThreadContent: View {
                     .looreReadableWidth()
                 }
                 .scrollDismissesKeyboard(.interactively)
+                // The reply form sits 12 + 8 points in from the edge (content, focal section).
+                .pinsNodeFormActions(pinnedActions, proxy: proxy, horizontalPadding: 20,
+                                     readableWidth: LooreSpacing.maxContentWidth, background: LooreColor.bgDeep)
                 .task(id: node.id) {
                     // Once per focal node, after the first layout (web: scrollIntoView, block start).
                     guard !scrolledToFocal, !node.ancestors.isEmpty else { return }

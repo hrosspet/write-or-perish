@@ -371,7 +371,7 @@ Release build they are compiled out.
 ```sh
 cd ios && xcodegen
 xcodebuild -project Loore.xcodeproj -scheme Loore \
-  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,346 unit tests (2026-12-12)
+  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,365 unit tests (2026-12-12)
 python3 ios/scripts/check_terms_text.py                          # Terms text == TermsText.js
 ```
 
@@ -539,6 +539,11 @@ xcrun devicectl device copy from --device <device id> \
       stop bookmark sync in between): each time X asks again, and the card shows the
       connection.
 - [ ] Logout, quit and reopen at once: the sign-in screen.
+- [ ] **Send above the keyboard (A.190).** Craft mode on and off: Log → "+" → type many lines: Send and its row stay
+      just above the keyboard and the line being typed stays in view, also after a pause; the same in a thread's reply
+      form (scroll up by hand with the keyboard open: the thread stays where you left it), in Edit Text with the caret
+      near the top of a long entry and in Text mode; drag the text down into the keyboard: it closes. Repeat at a large
+      text size, in landscape, and with a dictation running (it goes on when the keyboard is closed).
 - [ ] Emoji in entries, replies and the Updates sheet render.
 - [ ] VoiceOver: walk Home, Voice, a thread (open a Log card, reply, kebab), Log,
       Profile; every button says what it does.

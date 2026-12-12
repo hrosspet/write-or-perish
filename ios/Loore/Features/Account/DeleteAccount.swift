@@ -46,9 +46,16 @@ final class DeleteAccountModel {
 
     // MARK: Section
 
+    /// The sentence above "Delete my account…" (web `deleteAccountSectionText`),
+    /// by the dialog's rule: "at once" only without an email address (the Beta
+    /// walk of 2026-12-12 found it saying "at once" to every account).
     var sectionText: String {
-        "Deletes your account at once and signs you out everywhere. If you change your mind, you can still "
-            + "restore it by signing in within \(graceDays) days; after that it is deleted forever, with everything in it."
+        confirmsByEmail
+            ? "Deletes your account once you confirm from the link Loore emails you, and signs you out everywhere. "
+                + "If you change your mind, you can still restore it by signing in for \(graceDays) days after you "
+                + "confirm; after that it is deleted forever, with everything in it."
+            : "Deletes your account at once and signs you out everywhere. If you change your mind, you can still "
+                + "restore it by signing in within \(graceDays) days; after that it is deleted forever, with everything in it."
     }
 
     var linkSentText: String {
