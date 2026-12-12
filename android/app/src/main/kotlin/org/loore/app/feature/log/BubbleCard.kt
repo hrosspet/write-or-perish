@@ -51,6 +51,8 @@ data class BubbleData(
     val inaccessible: Boolean = false,
     val username: String = "",
     val llmModel: String? = null,
+    /** A message Loore prepared: labelled "Loore" (`by_loore`). */
+    val byLoore: Boolean = false,
     val humanOwnerUsername: String? = null,
     val origin: String? = null,
     val createdAt: java.time.Instant? = null,
@@ -65,10 +67,10 @@ data class BubbleData(
     val text: String? get() = (content ?: preview)?.let(BubblePreview::stripQuoteMarkers)
     val isPlaceholder: Boolean get() = deleted || inaccessible
 
-    /** Model id for AI replies; "model · via human" on public nodes. */
+    /** Model id for AI replies; "model · via human" on public nodes. A message Loore prepared is "Loore". */
     val displayName: String
         get() {
-            val model = llmModel
+            val model = if (byLoore) "Loore" else llmModel
             if (!model.isNullOrEmpty()) {
                 return if (isPublic && !humanOwnerUsername.isNullOrEmpty()) "$model · via $humanOwnerUsername" else model
             }
@@ -78,7 +80,7 @@ data class BubbleData(
     companion object {
         fun of(card: LogCard) = BubbleData(
             id = card.id, preview = card.preview, threadName = card.threadName, username = card.username,
-            llmModel = card.llmModel, humanOwnerUsername = card.humanOwnerUsername, origin = card.origin,
+            llmModel = card.llmModel, byLoore = card.byLoore, humanOwnerUsername = card.humanOwnerUsername, origin = card.origin,
             createdAt = card.createdAt, childCount = card.childCount, pinned = card.pinnedAt != null,
             promptKey = card.promptKey, hasOriginalAudio = card.hasOriginalAudio,
         )

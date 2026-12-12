@@ -44,6 +44,8 @@ data class LogCard(
     val username: String = "",
     val humanOwnerUsername: String? = null,
     val llmModel: String? = null,
+    /** A message Loore prepared: labelled "Loore", not by its stored model (`by_loore`). */
+    val byLoore: Boolean = false,
     val origin: String? = null,
     val hasOriginalAudio: Boolean = false,
     val promptKey: String? = null,
@@ -65,6 +67,7 @@ data class LogCard(
                 username = o.string("username", ""),
                 humanOwnerUsername = o.string("human_owner_username"),
                 llmModel = o.string("llm_model"),
+                byLoore = o.bool("by_loore", false),
                 origin = o.string("origin"),
                 hasOriginalAudio = o.bool("has_original_audio", false),
                 promptKey = o.string("prompt_key"),

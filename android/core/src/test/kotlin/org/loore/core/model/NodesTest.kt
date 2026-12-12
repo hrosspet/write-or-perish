@@ -157,4 +157,40 @@ class NodesTest {
         assertEquals(ChildRow.MARGIN + ChildRow.RULE + ChildRow.PADDING, ChildRow.indent(rows[0]))
         assertEquals(PrivacyLevel.PRIVATE, rows[0].parentPrivacy)
     }
+
+    /**
+     * The Beta walk of 2026-12-12 (#897): a first reflection's first message,
+     * which Loore prepared and no model wrote, was labelled with a model's
+     * name. The server marks it `by_loore` in the node, its ancestors and
+     * children and the Log; the stored model is unchanged (the thread's next
+     * reply picks it up on the server). Absent, it is false.
+     */
+    @Test
+    fun aMessageLoorePreparedIsMarked() {
+        val node = NodeDetail.parse(
+            """
+            {"id": 22, "content": "An answer.", "node_type": "user", "user": {"id": 5, "username": "ana"},
+             "ancestors": [{"id": 21, "content": "Welcome. Are you ready?", "node_type": "llm", "llm_model": "gpt-6-luna",
+                            "by_loore": true, "username": "gpt-6-luna"}],
+             "children": [{"id": 23, "content": "A reply.", "node_type": "llm", "llm_model": "gpt-6-luna", "username": "gpt-6-luna",
+                           "children": []}]}
+            """.trimIndent(),
+        )
+        assertFalse(node.byLoore)
+        assertTrue(node.ancestors.single().byLoore)
+        assertEquals("gpt-6-luna", node.ancestors.single().llmModel)
+        assertFalse(node.children.single().byLoore)
+        val prepared = NodeDetail.parse(
+            """{"id": 21, "content": "Welcome.", "node_type": "llm", "llm_model": "gpt-6-luna", "by_loore": true,
+               "user": {"id": 3, "username": "gpt-6-luna"}, "children": [{"id": 22, "content": "x", "by_loore": true, "children": []}]}""",
+        )
+        assertTrue(prepared.byLoore)
+        assertEquals("gpt-6-luna", prepared.llmModel)
+        assertTrue(prepared.children.single().byLoore)
+        val card = LogCard.from(org.loore.core.json.LooreJson.parseObject(
+            """{"id": 21, "preview": "Welcome.", "node_type": "llm", "llm_model": "gpt-6-luna", "by_loore": true, "username": "gpt-6-luna"}""",
+        ))
+        assertTrue(card.byLoore)
+        assertFalse(LogCard.from(org.loore.core.json.LooreJson.parseObject("""{"id": 2, "by_loore": null}""")).byLoore)
+    }
 }

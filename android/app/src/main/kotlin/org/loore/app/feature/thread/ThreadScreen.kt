@@ -87,15 +87,22 @@ import org.loore.core.text.LooreDateFormat
 /** What a card shows for an ancestor and a reply (`BubbleData(AncestorNode)`, `BubbleData(TreeNode)`). */
 fun BubbleData.Companion.of(n: AncestorNode) = BubbleData(
     id = n.id, content = n.content, preview = n.preview, deleted = n.deleted, username = n.username ?: "",
-    llmModel = n.llmModel, createdAt = n.createdAt, childCount = n.childCount, promptKey = n.systemPrompt.promptKey,
+    llmModel = n.llmModel, byLoore = n.byLoore, createdAt = n.createdAt, childCount = n.childCount, promptKey = n.systemPrompt.promptKey,
     isPublic = n.privacyLevel == PrivacyLevel.PUBLIC,
 )
 
 fun BubbleData.Companion.of(n: TreeNode) = BubbleData(
     id = n.id, content = n.content, deleted = n.deleted, inaccessible = n.inaccessible, username = n.username ?: "",
-    llmModel = n.llmModel, origin = n.origin, createdAt = n.createdAt, childCount = n.childCount,
+    llmModel = n.llmModel, byLoore = n.byLoore, origin = n.origin, createdAt = n.createdAt, childCount = n.childCount,
     promptKey = n.systemPrompt.promptKey, isPublic = n.privacyLevel == PrivacyLevel.PUBLIC,
 )
+
+/**
+ * The focal card's author: the model for an AI reply, "Loore" for a message
+ * Loore prepared (`by_loore`, web `NodeFooter`'s `byLoore`), else the author.
+ */
+internal fun focalAuthorName(node: org.loore.core.model.NodeDetail): String =
+    (if (node.byLoore) "Loore" else node.llmModel)?.takeIf { it.isNotEmpty() } ?: node.authorUsername
 
 /** Where the page sits: its tab and stack index (its forms are kept under them). */
 data class ThreadPage(val tab: AppTab, val index: Int)
@@ -383,7 +390,7 @@ private fun FocalSection(
         // Author · via · date · replies; then Pin and the private-reply note.
         FlowRow(Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val meta = LooreType.meta
-            val name = node.llmModel?.takeIf { it.isNotEmpty() } ?: node.authorUsername
+            val name = focalAuthorName(node)
             Text(name, style = meta, color = c.textMuted)
             node.origin?.takeIf { it.isNotEmpty() }?.let {
                 Text("·", style = meta, color = c.border)

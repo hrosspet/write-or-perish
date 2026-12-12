@@ -58,6 +58,12 @@ data class AncestorNode(
     val deleted: Boolean = false,
     val username: String? = null,
     val llmModel: String? = null,
+    /**
+     * A message Loore prepared (a first reflection's first message, made
+     * ahead): labelled "Loore", not by its stored model, which no one changes
+     * (`by_loore`).
+     */
+    val byLoore: Boolean = false,
     val content: String? = null,
     val preview: String? = null,
     val nodeType: NodeType = NodeType.USER,
@@ -77,6 +83,7 @@ data class AncestorNode(
             deleted = o.bool("deleted", false),
             username = o.string("username"),
             llmModel = o.string("llm_model"),
+            byLoore = o.bool("by_loore", false),
             content = o.string("content"),
             preview = o.string("preview"),
             nodeType = o.string("node_type")?.let(::NodeType) ?: NodeType.USER,
@@ -108,6 +115,12 @@ class TreeNode(
     val createdAt: Instant? = null,
     val username: String? = null,
     val llmModel: String? = null,
+    /**
+     * A message Loore prepared (a first reflection's first message, made
+     * ahead): labelled "Loore", not by its stored model, which no one changes
+     * (`by_loore`).
+     */
+    val byLoore: Boolean = false,
     val origin: String? = null,
     val descendantCount: Int = 0,
     val userId: Int? = null,
@@ -133,6 +146,7 @@ class TreeNode(
             createdAt = o.instant("created_at"),
             username = o.string("username"),
             llmModel = o.string("llm_model"),
+            byLoore = o.bool("by_loore", false),
             origin = o.string("origin"),
             descendantCount = o.int("descendant_count", 0),
             userId = o.int("user_id"),
@@ -221,6 +235,12 @@ data class NodeDetail(
     val trainRefused: Boolean = false,
     val pinnedAt: Instant? = null,
     val llmModel: String? = null,
+    /**
+     * A message Loore prepared (a first reflection's first message, made
+     * ahead): labelled "Loore", not by its stored model, which no one changes
+     * (`by_loore`).
+     */
+    val byLoore: Boolean = false,
     val origin: String? = null,
     val llmTaskStatus: TaskStatus? = null,
     val llmTaskError: String? = null,
@@ -271,6 +291,7 @@ data class NodeDetail(
             trainRefused = o.bool("train_refused", false),
             pinnedAt = o.instant("pinned_at"),
             llmModel = o.string("llm_model"),
+            byLoore = o.bool("by_loore", false),
             origin = o.string("origin"),
             llmTaskStatus = o.string("llm_task_status")?.let(::TaskStatus),
             llmTaskError = o.string("llm_task_error"),
