@@ -204,7 +204,9 @@ sealed interface AppRoute {
                 first == "confirm-email" && parts.size == 1 -> ConfirmEmail(query("token"))
                 first == "confirm-account-deletion" && parts.size == 1 -> ConfirmAccountDeletion(query("token"))
                 (first == "beta-thank-you" || first == "alpha-thank-you") && parts.size == 1 -> Waitlist
-                first in setOf("landing", "vision", "why-loore", "how-to") && parts.size == 1 -> WebPage("/$first")
+                // The terms and the privacy text are a public web page, as the About pages (the
+                // sign-in screen's "Terms & privacy").
+                first in setOf("landing", "vision", "why-loore", "how-to", "terms", "privacy") && parts.size == 1 -> WebPage("/$first")
                 else -> Home // the web's catch-all redirects to "/"; /login too
             }
         }

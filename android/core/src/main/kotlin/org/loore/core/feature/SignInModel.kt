@@ -137,4 +137,10 @@ class SignInModel(private val app: AppState, private val scope: CoroutineScope) 
             }
         }
     }
+
+    companion object {
+        /** The web login card's "Terms & privacy" (`LoginPage.js`): the public terms and privacy page. */
+        const val TERMS_LABEL = "Terms & privacy"
+        const val TERMS_PATH = "/terms"
+    }
 }

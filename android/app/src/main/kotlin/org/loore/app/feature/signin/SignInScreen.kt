@@ -55,6 +55,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -136,6 +137,17 @@ fun SignInScreen(
                     AboutLink("Vision") { openRoute(AppRoute.WebPage("/vision")) }
                     AboutLink("How To") { openRoute(AppRoute.WebPage("/how-to")) }
                 }
+                // The web login card's "Terms & privacy" (`LoginPage.js`, a link to `/terms`), in the
+                // sheet the About links open.
+                Text(
+                    SignInModel.TERMS_LABEL,
+                    style = LooreType.sans(12.5f).copy(textDecoration = TextDecoration.Underline),
+                    color = c.textMuted,
+                    modifier = Modifier.padding(top = 6.dp)
+                        .clickable(role = Role.Button) { openRoute(AppRoute.WebPage(SignInModel.TERMS_PATH)) }
+                        .padding(vertical = 12.dp)
+                        .testTag("signin.terms"),
+                )
             }
         }
     }

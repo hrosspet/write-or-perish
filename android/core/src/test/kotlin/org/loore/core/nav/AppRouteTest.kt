@@ -51,6 +51,9 @@ class AppRouteTest {
         assertNull(AppRoute.permalink("/@seowriter"))
         assertNull(AppRoute.permalink("/@/a-slug"))
         assertEquals(AppRoute.WebPage("/vision"), AppRoute.parse("/vision", env))
+        // The sign-in screen's "Terms & privacy" (#899): the public terms and privacy page.
+        assertEquals(AppRoute.WebPage("/terms"), AppRoute.parse("/terms", env))
+        assertEquals(AppRoute.WebPage("/privacy"), AppRoute.parse("/privacy", env))
         assertEquals(AppRoute.Waitlist, AppRoute.parse("/beta-thank-you", env))
         assertEquals(AppRoute.Waitlist, AppRoute.parse("/alpha-thank-you", env))
         assertEquals(AppRoute.Home, AppRoute.parse("/somewhere/else", env))

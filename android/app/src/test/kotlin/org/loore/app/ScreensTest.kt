@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CoroutineScope
@@ -78,6 +79,9 @@ class ScreensTest {
 
         compose.onNodeWithText("Vision").performClick()
         assertEquals(listOf<AppRoute>(AppRoute.WebPage("/vision")), opened)
+        // The web login card's "Terms & privacy" (#899): the public terms page, in the About links' sheet.
+        compose.onNodeWithTag("signin.terms").performScrollTo().assertTextContains("Terms & privacy").performClick()
+        assertEquals(AppRoute.WebPage("/terms"), opened.last())
     }
 
     @Test
