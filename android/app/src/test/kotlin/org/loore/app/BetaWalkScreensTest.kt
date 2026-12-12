@@ -161,4 +161,23 @@ class BetaWalkScreensTest {
         compose.onNodeWithText(ReferencesCopy.CLIPPER_TOKENS_LABEL).assertDoesNotExist()
         assertFalse(ReferencesCopy.SHARE_SHEET_TEXT.contains("Safari"))
     }
+
+    /**
+     * Send in view while typing (#899's defect on Android: the keyboard
+     * covered a thread's reply form): the area asked for runs from the text's
+     * last two lines to the row with Send, and never starts above the text.
+     */
+    @Test
+    fun theAreaKeptInViewIsTheLastTwoLinesAndTheRowWithSend() {
+        val editor = androidx.compose.ui.geometry.Rect(0f, 100f, 900f, 1100f)
+        val row = androidx.compose.ui.geometry.Rect(0f, 1130f, 400f, 1250f)
+        val area = org.loore.app.feature.write.SendInView.area(editor, row, width = 900f, textPaddingPx = 37f, lineHeightPx = 55f)
+        assertEquals(androidx.compose.ui.geometry.Rect(0f, 1100f - 37f - 2 * 55f, 900f, 1250f), area)
+        // A text of one line: from the text's top.
+        val short = androidx.compose.ui.geometry.Rect(0f, 100f, 900f, 180f)
+        assertEquals(100f, org.loore.app.feature.write.SendInView.area(short, row, 900f, 37f, 55f).top)
+        assertEquals(2, org.loore.app.feature.write.SendInView.KEPT_LINES)
+        // With the margin under the row.
+        assertEquals(1258f, org.loore.app.feature.write.SendInView.area(editor, row, 900f, 37f, 55f, marginPx = 8f).bottom)
+    }
 }

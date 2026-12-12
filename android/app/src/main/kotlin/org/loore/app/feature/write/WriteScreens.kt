@@ -54,7 +54,9 @@ fun TextModeScreen(app: AppState, models: SessionModels, glean: Boolean) {
     val key = "${SessionModels.TEXT_MODE_FORM}$token/$craft/$glean"
     Box(Modifier.fillMaxSize().background(c.bgDeep), contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.readableWidth(1170.dp).verticalScroll(rememberScrollState()).imePadding()
+            // The scrolling part ends at the keyboard (imePadding before the scroll), so the line being
+            // typed and Send can be brought into view above it (SendInView).
+            Modifier.readableWidth(1170.dp).imePadding().verticalScroll(rememberScrollState())
                 .padding(start = LooreSpacing.gutter, end = LooreSpacing.gutter, top = 60.dp, bottom = 40.dp)
                 .testTag("textMode"),
         ) {

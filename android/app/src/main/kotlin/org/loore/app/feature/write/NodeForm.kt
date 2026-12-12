@@ -1,6 +1,17 @@
 package org.loore.app.feature.write
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -125,8 +136,10 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
     val config = model.config
     val clipboard = rememberCopier()
     val tag = if (config.isEdit) "edit" else if (config.compact) "inline" else "new"
-    Column(modifier.fillMaxWidth()) {
-        Editor(model, s.content, s.ready, tag)
+    val sendInView = remember(model) { SendInView() }
+    KeepSendInView(sendInView)
+    Column(modifier.fillMaxWidth().bringIntoViewRequester(sendInView.requester).onGloballyPositioned { sendInView.form = it }) {
+        Editor(model, s.content, s.ready, tag, sendInView)
         s.olderDraft?.let { older ->
             Column(
                 Modifier.padding(top = 10.dp).fillMaxWidth()
@@ -211,7 +224,7 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
         if (dictation != null) DictationNotices(dictation, online)
         // Send keeps its words; when the row does not fit (a recording's extra buttons), it wraps.
         FlowRow(
-            Modifier.padding(top = 8.dp),
+            Modifier.padding(top = 8.dp).onGloballyPositioned { sendInView.row = it },
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
@@ -233,6 +246,80 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
     FormDialogs(model, s)
 }
 
+/**
+ * Send stays in view while typing (the Beta walk of 2026-12-12: on the
+ * iPhone the keyboard covered Send, #899; on Android it covered a thread's
+ * reply form and a long entry in Text mode). The forms' scrolling containers
+ * end at the keyboard; and when the keyboard opens or changes, the text gains
+ * focus or its height changes, with the caret at the end of the text, the
+ * form asks its container to show the text's last [KEPT_LINES] lines down to
+ * the row with Send. With the caret elsewhere it asks nothing: the text's own
+ * scrolling keeps the caret's line in view, and the person's own scrolling is
+ * never undone. Typing within a line asks nothing either.
+ */
+@Stable
+internal class SendInView {
+    val requester = BringIntoViewRequester()
+    var form: LayoutCoordinates? = null
+    var editor: LayoutCoordinates? = null
+    var row: LayoutCoordinates? = null
+    var lineHeightPx = 0f
+    var focused by mutableStateOf(false)
+    var caretAtEnd by mutableStateOf(true)
+    var editorHeight by mutableIntStateOf(0)
+
+    /** What to show, in the form's coordinates; null before the form is laid out. */
+    fun target(textPaddingPx: Float, marginPx: Float): Rect? {
+        val f = form?.takeIf { it.isAttached } ?: return null
+        val e = editor?.takeIf { it.isAttached } ?: return null
+        val r = row?.takeIf { it.isAttached } ?: return null
+        return area(f.localBoundingBoxOf(e, clipBounds = false), f.localBoundingBoxOf(r, clipBounds = false), f.size.width.toFloat(),
+            textPaddingPx, lineHeightPx, marginPx)
+    }
+
+    companion object {
+        /**
+         * Heuristic: the text's lines kept in view above the row with Send
+         * (the iPhone's `minimumVisibleLines`, 2).
+         */
+        const val KEPT_LINES = 2
+
+        /**
+         * Heuristic: how long the keyboard's size must stay put before the
+         * form asks (its opening animation moves it every frame).
+         */
+        const val SETTLE_MILLIS = 150L
+
+        /** The text's padding inside its border (existing layout, named for the count). */
+        val TEXT_PADDING = 14.dp
+
+        /** Heuristic: room kept free under the row with Send, above the keyboard (the iPhone's `viewportMargin`, 8 points). */
+        val MARGIN = 8.dp
+
+        /**
+         * From the top of the text's last [KEPT_LINES] lines (never above the
+         * text's border) to [marginPx] under the row with Send, full width.
+         */
+        fun area(editor: Rect, row: Rect, width: Float, textPaddingPx: Float, lineHeightPx: Float, marginPx: Float = 0f): Rect {
+            val top = (editor.bottom - textPaddingPx - KEPT_LINES * lineHeightPx).coerceAtLeast(editor.top)
+            return Rect(0f, top, width, maxOf(row.bottom + marginPx, top))
+        }
+    }
+}
+
+/** Asks for [SendInView]'s area once the keyboard has settled (a small scope: the keyboard's size changes every frame). */
+@Composable
+private fun KeepSendInView(sendInView: SendInView) {
+    val density = LocalDensity.current
+    val imeBottom = WindowInsets.ime.getBottom(density)
+    LaunchedEffect(sendInView, sendInView.focused, sendInView.caretAtEnd, sendInView.editorHeight, imeBottom) {
+        if (!sendInView.focused || !sendInView.caretAtEnd || imeBottom == 0) return@LaunchedEffect
+        delay(SendInView.SETTLE_MILLIS)
+        val target = with(density) { sendInView.target(SendInView.TEXT_PADDING.toPx(), SendInView.MARGIN.toPx()) }
+        target?.let { sendInView.requester.bringIntoView(it) }
+    }
+}
+
 /** Copies plain text to the clipboard (the person's own words; nothing is logged). */
 @Composable
 fun rememberCopier(): (String) -> Unit {
@@ -247,7 +334,7 @@ fun rememberCopier(): (String) -> Unit {
 }
 
 @Composable
-private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: String) {
+private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: String, sendInView: SendInView) {
     val c = Loore.colors
     val config = model.config
     val placeholder = config.placeholder ?: "What's present for you right now..."
@@ -258,7 +345,10 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
     // Discard, a refused paste) come in when they are the model's current text.
     var field by remember(model) { mutableStateOf(TextFieldValue(content, TextRange(content.length))) }
     LaunchedEffect(content) {
-        if (content != field.text && content == model.content) field = TextFieldValue(content, TextRange(content.length))
+        if (content != field.text && content == model.content) {
+            field = TextFieldValue(content, TextRange(content.length))
+            sendInView.caretAtEnd = true
+        }
     }
     BasicTextField(
         value = field,
@@ -267,7 +357,9 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
             if (next.text != old) model.contentChanged(old, next.text)
             val now = model.content
             field = if (now == next.text) next else TextFieldValue(now, TextRange(now.length))
+            sendInView.caretAtEnd = field.selection.collapsed && field.selection.end == field.text.length
         },
+        onTextLayout = { layout -> if (layout.lineCount > 0) sendInView.lineHeightPx = layout.getLineBottom(0) - layout.getLineTop(0) },
         // An edit form waits until it has read the entry (#799 review).
         enabled = ready,
         minLines = if (config.compact) 3 else 6,
@@ -279,11 +371,18 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
             .heightIn(min = if (config.compact) 90.dp else 160.dp)
             .background(c.bgInput, shape)
             .border(1.dp, if (focused) c.accent else c.border, shape)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                sendInView.focused = it.isFocused
+            }
+            .onGloballyPositioned {
+                sendInView.editor = it
+                sendInView.editorHeight = it.size.height
+            }
             .semantics { contentDescription = placeholder }
             .testTag("nodeForm.text.$tag"),
         decorationBox = { inner ->
-            Box(Modifier.padding(vertical = 14.dp, horizontal = 16.dp)) {
+            Box(Modifier.padding(vertical = SendInView.TEXT_PADDING, horizontal = 16.dp)) {
                 if (field.text.isEmpty()) Text(placeholder, style = LooreType.sans(16.8f), color = c.textMuted)
                 inner()
             }

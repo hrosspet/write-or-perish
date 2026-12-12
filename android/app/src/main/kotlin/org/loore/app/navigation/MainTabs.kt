@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -118,7 +119,9 @@ fun MainTabs(container: AppContainer, models: SessionModels) {
             )
         }
         androidx.compose.runtime.CompositionLocalProvider(org.loore.app.markdown.LocalMarkdownEnvironment provides markdownEnv) {
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        // The tab bar's space is consumed here, so a screen's imePadding (the writing forms') adds only
+        // the part of the keyboard above the tab bar.
+        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             val top = stack.lastOrNull()
             // Each tab root and each pushed screen keeps its own saved state.
             stateHolder.SaveableStateProvider("${selected.name}/${stack.size}/$top") {
