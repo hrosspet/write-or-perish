@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,6 +26,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -34,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreGlyphs
 import org.loore.app.designsystem.LooreLogo
+import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreType
 import org.loore.app.feature.account.AccountScreen
 import org.loore.app.feature.account.EnvironmentSwitcher
@@ -42,9 +46,12 @@ import org.loore.app.feature.more.MoreScreen
 import org.loore.app.feature.thread.ThreadScreen
 import org.loore.app.state.AppContainer
 import org.loore.app.state.SessionModels
+import org.loore.core.model.FreePeriodNotice
+import org.loore.core.model.FreePeriodText
 import org.loore.core.nav.AppRoute
 import org.loore.core.nav.AppTab
 import org.loore.core.state.AppState
+import org.loore.core.state.PrefKey
 
 /**
  * The tab shell (`MainTabView.swift`): Home, Artifacts, Log, Commons (with
@@ -115,11 +122,17 @@ fun MainTabs(container: AppContainer, models: SessionModels) {
             val top = stack.lastOrNull()
             // Each tab root and each pushed screen keeps its own saved state.
             stateHolder.SaveableStateProvider("${selected.name}/${stack.size}/$top") {
+                // The free days end soon (#849): a line at the top of each page, under its
+                // back arrow; not on Voice or a thread (FreePeriodNotice).
                 if (top == null) {
-                    TabRoot(selected, container, models)
+                    Column(Modifier.fillMaxSize()) {
+                        FreePeriodNoticeBar(app, null)
+                        Box(Modifier.weight(1f)) { TabRoot(selected, container, models) }
+                    }
                 } else {
                     Column(Modifier.fillMaxSize().background(c.bgDeep)) {
                         BackRow(onBack = { router.pop() })
+                        FreePeriodNoticeBar(app, top)
                         Box(Modifier.weight(1f)) { RouteScreen(top, selected, stack.size - 1, container, models) }
                     }
                 }
@@ -201,6 +214,54 @@ internal fun TabLabel(title: String) {
 internal const val TAB_LABEL_MAX_FONT_SCALE = 1.3f
 
 internal fun tabLabelFontScale(system: Float): Float = system.coerceAtMost(TAB_LABEL_MAX_FONT_SCALE)
+
+/**
+ * The free days end soon (first letters, #849; web `FreePeriodNotice`, the
+ * iPhone's `FreePeriodNoticeBar`): one quiet line with the end date, a link
+ * to Account (where the Subscription row says where the days stand) and ×,
+ * which keeps it away for that end date on this phone. [route] is the page's,
+ * null for a tab's first page. No price and no way to buy.
+ */
+@Composable
+internal fun FreePeriodNoticeBar(app: AppState, route: AppRoute?) {
+    val c = Loore.colors
+    val user by app.user.collectAsState()
+    var dismissedFor by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(app.prefs.string(PrefKey.FREE_PERIOD_NOTICE_DISMISSED))
+    }
+    val freePeriod = user?.freePeriod
+    val text = FreePeriodNotice.text(freePeriod, dismissedFor, route) ?: return
+    val border = c.border
+    Row(
+        Modifier.fillMaxWidth().background(c.bgSurface)
+            .drawBehind { drawLine(border, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), 1.dp.toPx()) }
+            .padding(start = LooreSpacing.gutter, end = 4.dp, top = 4.dp, bottom = 4.dp)
+            .testTag("freePeriod.notice"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // The link and × keep their size; the sentence wraps beside them.
+        Text(text, style = LooreType.sans(14f), color = c.textSecondary, modifier = Modifier.weight(1f))
+        Text(
+            FreePeriodText.NOTICE_LINK, style = LooreType.sans(14f), color = c.accent, maxLines = 1,
+            modifier = Modifier.clickable(role = Role.Button) { app.open(AppRoute.Account("subscription")) }
+                .padding(vertical = 12.dp).testTag("freePeriod.notice.subscription"),
+        )
+        Box(
+            Modifier.size(48.dp)
+                .clickable(role = Role.Button) {
+                    val token = FreePeriodNotice.dismissToken(freePeriod) ?: ""
+                    app.prefs.setString(PrefKey.FREE_PERIOD_NOTICE_DISMISSED, token)
+                    dismissedFor = token
+                }
+                .semantics { contentDescription = "Dismiss" }
+                .testTag("freePeriod.notice.dismiss"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("×", style = LooreType.sans(18f), color = c.textMuted)
+        }
+    }
+}
 
 /** The back arrow above a pushed screen (system Back does the same). */
 @Composable

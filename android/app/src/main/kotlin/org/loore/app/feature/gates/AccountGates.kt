@@ -122,12 +122,15 @@ fun AccountDeletedScreen(app: AppState, deleteOn: Instant?) {
 
 /**
  * Payments on, no subscription yet (`NoSubscriptionView`): no price, no
- * link, no way to buy; "Download your data" and account deletion.
+ * link, no way to buy; "Download your data" and account deletion. After the
+ * free days of a letter (#849) it says they have ended, in the web's words.
  */
 @Composable
 fun NoSubscriptionScreen(app: AppState) {
     val scope = rememberCoroutineScope()
-    MessagePage("Your account has no active subscription yet.", "", "noSubscription") {
+    val user by app.user.collectAsState()
+    val (heading, line) = org.loore.core.model.NoSubscriptionText.texts(user)
+    MessagePage(heading, line, "noSubscription") {
         // "Start from your tweets?" (#697): with payments on, a new account comes here.
         Column(Modifier.widthIn(max = 420.dp).padding(bottom = 12.dp)) { PrefillConsentCard(app, eyebrow = "Already on X?") }
         val signOut = org.loore.app.feature.account.rememberSignOutRequest(app)

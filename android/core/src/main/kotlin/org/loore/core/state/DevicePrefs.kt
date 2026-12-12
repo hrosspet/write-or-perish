@@ -44,6 +44,8 @@ object PrefKey {
     const val HOME_REFLECT_MODE = "home.reflectMode"
     const val HOME_GLEAN_MODE = "home.gleanMode"
     const val THINKING_CUE = "loore_thinking_cue"
+    /** The end date whose "free period ends" notice was dismissed (web `loore:free-period-notice-dismissed`). */
+    const val FREE_PERIOD_NOTICE_DISMISSED = "loore:free-period-notice-dismissed"
 }
 
 /**

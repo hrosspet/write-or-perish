@@ -71,6 +71,16 @@ data class CurrentUser(
     val subscription: SubscriptionState? = null,
     /** Payments on (#697): the admin blocked this account; it gets Account not active, not the waitlist. */
     val accountBlocked: Boolean = false,
+    /**
+     * First letters (#849): the free period the person starts; null when it
+     * does not apply (or from a server without it).
+     */
+    val freePeriod: FreePeriodState? = null,
+    /**
+     * The Beta's wording (`beta_wording`, the server's BETA_WORDING): the
+     * Welcome screen says Beta instead of alpha. False from a server without it.
+     */
+    val betaWording: Boolean = false,
 ) {
     /** Payments on and no AI replies on this account (#438). */
     val aiRepliesPaused: Boolean get() = paymentsEnabled && subscription?.aiReplies == false
@@ -126,6 +136,8 @@ data class CurrentUser(
             paymentsEnabled = o.bool("payments_enabled", false),
             subscription = o.obj("subscription")?.let(SubscriptionState::from),
             accountBlocked = o.bool("account_blocked", false),
+            freePeriod = o.obj("free_period")?.let(FreePeriodState::from),
+            betaWording = o.bool("beta_wording", false),
         )
     }
 }

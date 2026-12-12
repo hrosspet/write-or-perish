@@ -211,7 +211,7 @@ class AccountModel(private val app: AppState) {
         get() {
             val u = user ?: return ""
             val subscription = u.subscription
-            if (u.paymentsEnabled && subscription != null) return subscription.statusText(u.plan.raw)
+            if (u.paymentsEnabled && subscription != null) return subscription.statusText(u.plan.raw, u.freePeriod)
             return if (u.plan.raw.isEmpty()) "Free" else u.plan.raw.replaceFirstChar { it.uppercaseChar() }
         }
 

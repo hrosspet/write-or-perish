@@ -5,6 +5,7 @@ import org.loore.core.json.bool
 import org.loore.core.json.instant
 import org.loore.core.json.string
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -40,12 +41,26 @@ data class SubscriptionState(
             else -> null
         }
 
-    /** The Settings row: level, state and date, with nothing about buying. */
-    fun statusText(plan: String): String {
+    /**
+     * The Settings row: level, state and date, with nothing about buying.
+     * [freePeriod] is the user's (#849): its days, before, during and after
+     * them, in the web's Account sentences without a price (the iPhone's).
+     */
+    fun statusText(plan: String, freePeriod: FreePeriodState? = null, zone: ZoneId = ZoneId.systemDefault()): String {
         val live = status in setOf("trialing", "active", "past_due")
         if (alphaTester && freeMonthUpcoming && !live) {
             val from = freeMonthStart?.let(::day) ?: "—"
             return "Free month from $from to ${freeMonthUntil?.let(::day) ?: "—"}."
+        }
+        // First letters (#849): the free days let the account in as a plan set by hand while
+        // they run (the Beta walk of 2026-12-12 read "Included with your plan (Free).").
+        if (freePeriod != null && !live) {
+            when {
+                freePeriod.state == "running" && planSetByHand -> return FreePeriodText.accountRunning(freePeriod.endsAt, zone)
+                freePeriod.state == "not_started" -> return FreePeriodText.accountNotStarted(freePeriod.days)
+                freePeriod.state == "ended" && state == "none" ->
+                    return FreePeriodText.accountEnded(freePeriod.days, freePeriod.endsAt, zone)
+            }
         }
         if (planSetByHand && !live) {
             return "Included with your plan (${capitalized(plan)})."

@@ -147,6 +147,7 @@ private fun StartingPointCard(app: AppState, initial: String, noted: String) {
 fun WelcomeScreen(app: AppState, models: SessionModels) {
     val c = Loore.colors
     var writing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val user by app.user.collectAsState()
     Column(
         Modifier.fillMaxSize().background(c.bgDeep).verticalScroll(rememberScrollState()).testTag("welcome"),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -165,8 +166,9 @@ fun WelcomeScreen(app: AppState, models: SessionModels) {
                 },
                 style = LooreType.serif(32f), color = c.textPrimary, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() },
             )
+            // With the Beta's wording (the user's `beta_wording`, #896) it says Beta instead of alpha.
             Text(
-                "You're one of the first people here. This is an alpha — things are raw, evolving, alive. Your experience and your feedback shape what Loore becomes.",
+                org.loore.core.feature.WelcomeText.intro(user?.betaWording == true),
                 style = LooreType.sans(16f).copy(lineHeight = 26.sp), color = c.textSecondary, textAlign = TextAlign.Center,
             )
             Card("welcome.firstEntry") {

@@ -111,3 +111,17 @@ class StartingPointModel(private val app: AppState, initial: String) {
         }
     }
 }
+
+/** The Welcome page's words that depend on the server (web `WelcomePage`, the iPhone's `WelcomeView`). */
+object WelcomeText {
+    /**
+     * The greeting's sentence (web `welcomeIntro`): with the Beta's wording
+     * (the user's `beta_wording`) it says Beta instead of alpha.
+     */
+    fun intro(betaWording: Boolean): String =
+        if (betaWording) {
+            "You're one of the first people here. Loore is in Beta — still changing. Your experience and your feedback shape what Loore becomes."
+        } else {
+            "You're one of the first people here. This is an alpha — things are raw, evolving, alive. Your experience and your feedback shape what Loore becomes."
+        }
+}
