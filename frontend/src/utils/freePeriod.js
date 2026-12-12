@@ -183,12 +183,17 @@ export const NOT_NOW_NOTE_LETTER = '"Not now" takes you back to your letter. '
 export const START_FAILED = "Couldn't start your free period. Please try again.";
 
 // The Account page's subscription section and the subscribe page, for the
-// free days (#849; no card before or during them, D5).
+// free days (#849; no card before or during them, D5). While they run the
+// section offers nothing to choose (the account counts as a plan set by
+// hand, and Checkout refuses it): the subscription is offered when they
+// end (D5: "when it ends the person is told and offered the
+// subscription"), so the sentence says when, also under the notice's
+// "Subscription" link in their last days.
 export function freePeriodRunningText(fp) {
   const day = endsOnText(fp);
-  return `Your free period runs until ${day || 'its last day'}. Before it `
-    + 'ends, Loore tells you and offers a subscription here. Nothing is '
-    + 'charged unless you choose it then.';
+  return `Your free period runs until ${day || 'its last day'}. When it `
+    + 'ends, Loore offers a subscription. Nothing is charged unless you '
+    + 'choose it then.';
 }
 
 export function freePeriodEndedText(fp) {
