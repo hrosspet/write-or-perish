@@ -112,9 +112,14 @@ class AccountRestoreModel(private val app: AppState) {
     companion object {
         const val RESTORE_FAILED = "Could not restore the account. Please try again."
 
-        /** "November 5, 2026", in the phone's time zone (the web's `formatDeletionDate`). */
+        /**
+         * "5 November 2026", in the phone's time zone: the web's
+         * `formatDeletionDate` ("e.g. 5 November 2026"), day before month as
+         * the free period's dates are written. It said "November 5, 2026"
+         * until the Beta walk of 2026-12-12 (the iPhone's change).
+         */
         fun formatDate(instant: Instant?, zone: ZoneId = ZoneId.systemDefault()): String =
-            instant?.let { DateTimeFormatter.ofPattern("MMMM d, yyyy", Locale.US).withZone(zone).format(it) } ?: ""
+            instant?.let { DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.UK).withZone(zone).format(it) } ?: ""
 
         /** The page after the person's own deletion was scheduled. */
         fun deletedMessage(deleteOn: Instant?): String {

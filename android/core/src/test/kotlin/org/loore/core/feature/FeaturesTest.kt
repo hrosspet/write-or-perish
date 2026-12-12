@@ -142,7 +142,7 @@ class AccountPagesTest {
         val model = AccountRestoreModel(app)
         model.load()
         assertEquals("Restore your account?", model.state.value.heading)
-        assertTrue(model.state.value.message.startsWith("You deleted @ana. You can restore it until December 23, 2026"))
+        assertTrue(model.state.value.message.startsWith("You deleted @ana. You can restore it until 23 December 2026"))
     }
 
     @Test

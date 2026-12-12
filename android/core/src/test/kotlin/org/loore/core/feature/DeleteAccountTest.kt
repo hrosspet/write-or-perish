@@ -84,6 +84,47 @@ class DeleteAccountTest : StubbedAppTest() {
         )
     }
 
+    /**
+     * The Beta walk of 2026-12-12 (web and iPhone, #897 and #899): an account
+     * with an email address was told "deleted at once" and then "Nothing
+     * happens until you open it and confirm there". It hears only what is
+     * true for it, in the dialog and in the sentence above the button.
+     */
+    @Test
+    fun anAccountThatConfirmsByEmailIsNotToldAtOnce() {
+        signIn(
+            mapOf(
+                "email" to JsonPrimitive("seo@example.com"),
+                "account_deletion" to JsonObject(DELETION_INFO + ("confirm_by_email" to JsonPrimitive(true))),
+            ),
+        )
+        val model = model()
+        assertTrue(model.confirmsByEmail)
+        val p = model.dialogParagraphs
+        assertEquals(
+            "Once you confirm from the link Loore emails you, your account is deleted and you are signed out " +
+                "everywhere. Nobody can see your public writing any more.",
+            p[0],
+        )
+        assertTrue(p[1].startsWith("If you change your mind, you can still restore it by signing in for 30 days after you confirm. After that it is deleted forever,"))
+        assertFalse(p.joinToString(" ").contains("at once"))
+        assertEquals("Email me the confirmation link", model.confirmTitle)
+        assertEquals(
+            "Deletes your account once you confirm from the link Loore emails you, and signs you out everywhere. " +
+                "If you change your mind, you can still restore it by signing in for 30 days after you confirm; " +
+                "after that it is deleted forever, with everything in it.",
+            model.sectionText,
+        )
+    }
+
+    /** The deletion date reads "8 November 2026", day before month (the web's `formatDeletionDate`; the iPhone's #899). */
+    @Test
+    fun theDeletionDateIsWrittenDayFirst() {
+        assertEquals("8 November 2026", deleteDate)
+        assertEquals("10 January 2027", AccountRestoreModel.formatDate(Instant.parse("2027-01-10T12:00:00Z"), java.time.ZoneOffset.UTC))
+        assertEquals("", AccountRestoreModel.formatDate(null))
+    }
+
     @Test
     fun aWaitingWritingDeletionAndXAreMentioned() {
         signIn(

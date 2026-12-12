@@ -144,9 +144,20 @@ class DeleteAccountModel(private val app: AppState, private val now: () -> Insta
     val matches: Boolean get() = username.isNotEmpty() && JsText.trim(_state.value.typed).lowercase() == username.lowercase()
     val canConfirm: Boolean get() = matches && !_state.value.busy
 
+    /**
+     * The sentence above "Delete my account…" (web `deleteAccountSectionText`),
+     * by the dialog's rule: "at once" only without an email address (the Beta
+     * walk of 2026-12-12 found it saying "at once" to every account).
+     */
     val sectionText: String
-        get() = "Deletes your account at once and signs you out everywhere. If you change your mind, you can still " +
-            "restore it by signing in within $graceDays days; after that it is deleted forever, with everything in it."
+        get() = if (confirmsByEmail) {
+            "Deletes your account once you confirm from the link Loore emails you, and signs you out everywhere. " +
+                "If you change your mind, you can still restore it by signing in for $graceDays days after you " +
+                "confirm; after that it is deleted forever, with everything in it."
+        } else {
+            "Deletes your account at once and signs you out everywhere. If you change your mind, you can still " +
+                "restore it by signing in within $graceDays days; after that it is deleted forever, with everything in it."
+        }
 
     val linkSentText: String
         get() {
@@ -155,12 +166,30 @@ class DeleteAccountModel(private val app: AppState, private val now: () -> Insta
                 "you open it and confirm there. The link works for $minutes minutes."
         }
 
+    /**
+     * The dialog's paragraphs before the email note and the username field
+     * (web `DeleteAccountDialog`). Per case (the Beta walk of 2026-12-12: it
+     * said "deleted at once" and then "Nothing happens until you open it"): an
+     * account without an email address is deleted at the press, one with an
+     * address once it confirms from the emailed link.
+     */
     val dialogParagraphs: List<String>
         get() {
             val date = deletionDate
+            val lead = if (confirmsByEmail) {
+                "Once you confirm from the link Loore emails you, your account is deleted and you are signed out " +
+                    "everywhere. Nobody can see your public writing any more."
+            } else {
+                "Your account is deleted at once and you are signed out everywhere. Nobody can see your public writing any more."
+            }
+            val restore = if (confirmsByEmail) {
+                "If you change your mind, you can still restore it by signing in for $graceDays days after you confirm."
+            } else {
+                "If you change your mind, you can still restore it by signing in until $date ($graceDays days)."
+            }
             val paragraphs = mutableListOf(
-                "Your account is deleted at once and you are signed out everywhere. Nobody can see your public writing any more.",
-                "If you change your mind, you can still restore it by signing in until $date ($graceDays days). After that it is deleted forever, " +
+                lead,
+                "$restore After that it is deleted forever, " +
                     "with everything in it: your entries and recordings, the AI's replies, your profile, intentions and " +
                     "other documents, your todo list, drafts, shares, saved references, imports, poll answers, settings " +
                     "and sign-in. If other people replied to your entries, their replies stay and your entry shows as " +
