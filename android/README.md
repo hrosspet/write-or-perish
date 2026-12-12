@@ -270,6 +270,21 @@ the emulator"). The list for the first device run (the iPhone's list in
   from Downloads and from Drive (the dialog's pages and chapters, Confirm,
   the entries in the Log); a .doc (the sentence, nothing sent); the PDF
   sentence's "References" (the dialog closes, Save a reference opens).
+  One .md and one .txt from Downloads and from Drive: the picker offers
+  them, "Found 1 document", and the entry in the Log dated by the file's
+  own time (a provider that gives no time: the upload's).
+- The free days (a test account in its free period, payments and letters
+  on): Account's Subscription row while they run, the line at the top of
+  Home, the Log and Account from three days before the end (not on Voice
+  or a thread), its "Subscription" link and ×, gone after a restart;
+  after the end, "Your free days have ended" on the not-let-in screen.
+  Welcome with the server's BETA_WORDING on and off.
+- A first reflection's first message labelled "Loore" in the thread and
+  the Log; "Terms & privacy" on the sign-in screen; Delete my account on
+  an account with email (no "at once") and the date "8 November 2026".
+- Send above the keyboard: a thread's reply form and Text mode with a
+  long entry, Write New Entry with craft mode on, on a small phone and at
+  the largest font; Gboard and Samsung's keyboard; landscape.
 - Import: pick an archive from the Files app and from Google Drive; a large
   one (over 100 MB) uploads without the app running out of memory; the
   per-batch privacy and AI usage choices. Analyze uploads the picked archive

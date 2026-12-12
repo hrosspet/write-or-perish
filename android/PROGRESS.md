@@ -1278,6 +1278,95 @@ mirror the web. No server change.
   pages, chapters and sentence (dark and light), and its "References"
   closing the dialog and opening Save a reference.
 
+## Mirrored from the Beta walk (2026-12-12)
+
+The changes the Beta walk as a new person brought to the web and the
+iPhone (#896, #897, #899), on Android; Peter's rule, the phone apps mirror
+the web. No server change. Every sentence is the web's or the iPhone's
+unless said otherwise below.
+
+- **Import, one Markdown or text file** (#897): the picker of "Import
+  Markdown, Word (.docx) or PDF" also offers `.md` and `.txt`
+  (`text/markdown`, `text/x-markdown`, `text/plain`). The file goes up as
+  it is with `last_modified`, its modification time from its provider
+  (`DocumentsContract.Document.COLUMN_LAST_MODIFIED`, in milliseconds),
+  as the web sends `File.lastModified`; without one, no field (the
+  server uses the upload's time). The server's refusal sentence shows as
+  it comes. "Found 1 document (214 bytes)" had its space already.
+- **Delete my account** (#897, #899): with an email address the dialog
+  says "Once you confirm from the link Loore emails you, …" and "…for 30
+  days after you confirm", and the sentence above the button (Account,
+  the waiting page) "Deletes your account once you confirm from the
+  link …"; without one, as before. Every deletion date reads "8 November
+  2026" (it read "November 5, 2026"). The subscription line's "Renews on
+  November 5, 2026" is unchanged, as on the iPhone.
+- **"Loore"** (#897): a node the server marks `by_loore` (a first
+  reflection's first message, made ahead) is labelled "Loore" in the
+  thread's cards, the focal footer and the Log, where the model's name
+  was. The stored model is read as before.
+- **The free days** (#899, and #896's Welcome): the user's `free_period`
+  (never its price) and `beta_wording` are read as the iPhone reads them.
+  Account's Subscription row says the web's sentences (running, not
+  started, ended) without a price or a place to buy. From `ending_soon`,
+  one line at the top of each page but Voice and a thread ("Your free
+  period ends on 14 December.", "Subscription" opening Account, ×
+  keeping it away for that end date on this phone,
+  `loore:free-period-notice-dismissed`). After the end the not-let-in
+  screen says "Your free days have ended" and the web's line. Welcome
+  says "… Loore is in Beta — still changing. …" when the server's
+  BETA_WORDING is on. Account has no anchors on Android, so the link opens
+  Account at its top; the Subscription row is the fourth.
+- **References** (#899): in place of the Chrome clipper's install card
+  (chrome://extensions, a computer's steps), "Save from Chrome or another
+  app": the iPhone's card with Chrome for Safari, and a middle sentence
+  for what Android's share does ("References opens with “Save a
+  reference” and the link filled in; nothing is saved before you press
+  Save."; the iPhone's share extension saves by itself). Clipper tokens
+  made on a computer are listed with Revoke under "Chrome clipper
+  tokens"; none is made here. Account's External references helper ends
+  with the iPhone's "See how to save pages with the share sheet, or add
+  bookmarks, on the References page." Its "Loore in the share sheet …
+  do not save pages" is not taken: Android's share saves with the
+  person's sign-in, which that switch does not stop.
+- **Sign-in** (#899): "Terms & privacy" under the About links opens
+  `/terms` in the About links' sheet; `/terms` and `/privacy` links open
+  that page instead of Home.
+- **Send above the keyboard** (#899's first defect). Looked at on the
+  emulator first: a thread's inline reply form sat under the keyboard
+  (field and Send, nothing below to scroll it up), and Text mode put the
+  line being typed and Send under it once an entry was long; Write New
+  Entry's sheet was fine. The app draws edge to edge, so nothing shrank
+  for the keyboard. Now the thread's list and Text mode end at the
+  keyboard (`imePadding` outside the scroll; the tab shell consumes the
+  tab bar's space), and `SendInView` asks the scrolling container to
+  show the text's last two lines down to the row with Send, 8 dp above
+  the keyboard, when the keyboard opens or changes, the text gains focus
+  or changes height, and only with the caret at the end of the text
+  (never against the person's own scrolling; typing within a line asks
+  nothing). The iPhone pins the row above the keyboard; here it stays in
+  the form and is brought into view. With craft mode's selectors on a
+  small screen the area can be taller than what is visible: the text's
+  last lines win and Send is one scroll away, above the keyboard.
+- **Not built:** the dialog that starts the free period and its screen
+  before the start (the iPhone's `FreePeriodView` from #849), so neither
+  "Open your letter" nor the complete-reflection wording on it. Android
+  shows an account before its start the not-let-in screen ("Your account
+  has no active subscription yet."). The web-only changes of #897 (the
+  reflection readable after the end, the prepared-account question,
+  `/privacy`'s heading, the "Not now" note) have no Android screen.
+- **Tests:** core `FreePeriodTest` (7), `ImportDocumentsTest` +2,
+  `DeleteAccountTest` +2, `NodesTest` +1, `AppRouteTest`, `AccountTest`,
+  `FeaturesTest`; app `BetaWalkScreensTest` (7: the label, the notice's
+  link and ×, not over a thread, dismissed at the next launch, the ended
+  screen, the share card, the area kept in view), `ImportScreensTest`,
+  `ScreensTest` (Terms & privacy). 974 core and 99 app tests.
+- **On the emulator (2026-12-12),** against a read-only stand-in on
+  127.0.0.1 (canned user and one thread; every write refused; no model):
+  the reply form and Text mode with the keyboard before and after the
+  fix, an edit in the middle of a long text, the notice on Text mode, the
+  Log and Account, Account's Subscription row, "Loore" on the prepared
+  message, the sign-in screen's "Terms & privacy"; light and dark.
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |
@@ -1292,6 +1381,8 @@ mirror the web. No server change.
 | Account deletion's paste instruction | "touch and hold Review and confirm in the email, choose Copy Link" | "… in the email, copy the link" | mail apps on Android name the item differently |
 | Shared files (the export) | deleted when the share sheet closes | deleted at the next launch, at sign-out, or by a newer export | Android does not say when the receiving app has read the file (§3.31) |
 | Workspace bubble menu | context menu on a long press | a dropdown on a long press; Edit and Delete also as accessibility actions | platform |
+| References' card for saving pages | "Save from Safari or another app"; the share extension saves by itself | "Save from Chrome or another app"; the share opens Save a reference with the link filled in | Android's share target opens the app (2026-12-12) |
+| Send while typing | the row pinned above the keyboard | the row stays in the form and is brought into view with the text's last two lines | Compose scrolls the form; nothing covers it (2026-12-12) |
 
 ## Shared with the iPhone (left as they are, from the review of PR 876)
 
