@@ -11,7 +11,7 @@ jest.mock('../api', () => ({
 import React from 'react';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import FirstReflectionClosed, { useFirstReflectionLimit } from './FirstReflectionClosed';
+import FirstReflectionClosed, { FirstReflectionEnded, useFirstReflectionLimit } from './FirstReflectionClosed';
 import { FREE_PERIOD_EVENT, LIMIT_BUTTON, LIMIT_LINE, LIMIT_REASON } from '../utils/freePeriod';
 
 const held = { id: 5, free_period: { state: 'not_started', days: 14 } };
@@ -61,4 +61,13 @@ test('the line and the button that opens the dialog', () => {
   fireEvent.click(screen.getByRole('button', { name: LIMIT_BUTTON }));
   expect(heard).toEqual([LIMIT_REASON]);
   window.removeEventListener(FREE_PERIOD_EVENT, listener);
+});
+
+test('after the free days ended: the subscribe page\'s words and the way to it', () => {
+  render(<MemoryRouter><FirstReflectionEnded /></MemoryRouter>);
+  expect(screen.getByTestId('first-reflection-ended')).toHaveTextContent(
+    'Your free days have ended. Loore opens again as soon as a subscription starts.');
+  expect(screen.getByRole('link', { name: 'Subscribe' })).toHaveAttribute('href', '/');
+  // No button that would ask to start a period that has ended.
+  expect(screen.queryByRole('button', { name: LIMIT_BUTTON })).toBeNull();
 });

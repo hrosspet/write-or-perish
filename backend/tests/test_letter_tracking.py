@@ -514,6 +514,36 @@ def test_the_turns_are_counted_from_the_threads_rows(tapp):
     assert r["thread_gone"] is True and r["turns"] == [] and r["writes"] == 0
 
 
+def test_the_line_counts_turns_as_the_limit_does_and_reads_the_setting(tapp):
+    """The Beta walk of 2026-12-12: the row said "6 turns" beside a limit
+    of 5. It counted every write, the answer to "are you ready?" included,
+    which the limit does not count. The line's turns are the limit's own
+    count, and the limit is the setting's while it applies."""
+    from backend.utils import free_period
+    tapp.config["FIRST_REFLECTION_TURNS"] = 3
+    cid = _cohort(tapp)
+    code = _invite(tapp, cid)
+    _claim(tapp, "mara", code)
+    started = _reflect(tapp)
+    opening = _db.session.get(Node, started["opening_node_id"])
+    opening.llm_task_status = "completed"
+    _db.session.commit()
+    parent = _answer(tapp, "mara", opening.id, "Yes, I am ready.")
+    for text in ("One.", "Two.", "Three."):
+        parent = _answer(tapp, "mara", parent, text)
+    mara = _user("mara")
+    assert mara.free_period_source and mara.free_period_started_at is None
+    assert free_period.reflection_usage(mara).turns == 3
+    s = _timeline(tapp, cid, code)["summary"]
+    assert (s["writes"], s["turns"], s["turn_limit"]) == (4, 3, 3)
+    # Once the period started, the limit no longer applies: no limit.
+    mara.free_period_started_at = datetime.utcnow()
+    mara.free_period_ends_at = datetime.utcnow() + timedelta(days=14)
+    _db.session.commit()
+    s = _timeline(tapp, cid, code)["summary"]
+    assert (s["turns"], s["turn_limit"]) == (3, None)
+
+
 def test_the_days_after_the_reflection_use_the_activity_tabs_measure(tapp):
     from backend.utils.activity import active_days_of, user_day_counts
     cid = _cohort(tapp)

@@ -276,6 +276,9 @@ struct NodeDetail: Decodable, Identifiable, Sendable {
     var trainRefused: Bool
     var pinnedAt: Date?
     var llmModel: String?
+    /// A message Loore prepared (a first reflection's first message, made ahead):
+    /// labelled "Loore", not by its stored model, which no one changes (`by_loore`).
+    var byLoore = false
     /// nil = written in Loore; "twitter" | "chatgpt" | "claude" | "markdown" for imports.
     var origin: String?
     var llmTaskStatus: TaskStatus?
@@ -337,6 +340,7 @@ struct NodeDetail: Decodable, Identifiable, Sendable {
         case trainRefused = "train_refused"
         case pinnedAt = "pinned_at"
         case llmModel = "llm_model"
+        case byLoore = "by_loore"
         case llmTaskStatus = "llm_task_status"
         case llmTaskError = "llm_task_error"
         case hasOriginalAudio = "has_original_audio"
@@ -371,6 +375,7 @@ struct NodeDetail: Decodable, Identifiable, Sendable {
         trainRefused = c.tolerant(.trainRefused, default: false)
         pinnedAt = c.tolerant(.pinnedAt)
         llmModel = c.tolerant(.llmModel)
+        byLoore = c.tolerant(.byLoore, default: false)
         origin = c.tolerant(.origin)
         llmTaskStatus = c.tolerant(.llmTaskStatus)
         llmTaskError = c.tolerant(.llmTaskError)
@@ -409,6 +414,9 @@ struct AncestorNode: Decodable, Identifiable, Hashable, Sendable {
     var deletedAt: Date?
     var username: String?
     var llmModel: String?
+    /// A message Loore prepared (a first reflection's first message, made ahead):
+    /// labelled "Loore", not by its stored model, which no one changes (`by_loore`).
+    var byLoore = false
     var content: String?
     var preview: String?
     var nodeType: NodeType
@@ -427,6 +435,7 @@ struct AncestorNode: Decodable, Identifiable, Hashable, Sendable {
         case id, deleted, username, content, preview
         case deletedAt = "deleted_at"
         case llmModel = "llm_model"
+        case byLoore = "by_loore"
         case nodeType = "node_type"
         case childCount = "child_count"
         case createdAt = "created_at"
@@ -444,6 +453,7 @@ struct AncestorNode: Decodable, Identifiable, Hashable, Sendable {
         deletedAt = c.tolerant(.deletedAt)
         username = c.tolerant(.username)
         llmModel = c.tolerant(.llmModel)
+        byLoore = c.tolerant(.byLoore, default: false)
         content = c.tolerant(.content)
         preview = c.tolerant(.preview)
         nodeType = c.tolerant(.nodeType, default: .user)
@@ -474,6 +484,9 @@ struct TreeNode: Decodable, Identifiable, Hashable, Sendable {
     var updatedAt: Date?
     var username: String?
     var llmModel: String?
+    /// A message Loore prepared (a first reflection's first message, made ahead):
+    /// labelled "Loore", not by its stored model, which no one changes (`by_loore`).
+    var byLoore = false
     var origin: String?
     var descendantCount: Int
     var userId: Int?
@@ -494,6 +507,7 @@ struct TreeNode: Decodable, Identifiable, Hashable, Sendable {
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case llmModel = "llm_model"
+        case byLoore = "by_loore"
         case descendantCount = "descendant_count"
         case userId = "user_id"
         case parentUserId = "parent_user_id"
@@ -516,6 +530,7 @@ struct TreeNode: Decodable, Identifiable, Hashable, Sendable {
         updatedAt = c.tolerant(.updatedAt)
         username = c.tolerant(.username)
         llmModel = c.tolerant(.llmModel)
+        byLoore = c.tolerant(.byLoore, default: false)
         origin = c.tolerant(.origin)
         descendantCount = c.tolerant(.descendantCount, default: 0)
         userId = c.tolerant(.userId)
@@ -810,6 +825,9 @@ struct LogCard: Decodable, Identifiable, Hashable, Sendable {
     var username: String
     var humanOwnerUsername: String?
     var llmModel: String?
+    /// A message Loore prepared (a first reflection's first message, made ahead):
+    /// labelled "Loore", not by its stored model, which no one changes (`by_loore`).
+    var byLoore = false
     var origin: String?
     var hasOriginalAudio: Bool
     var promptKey: String?
@@ -826,6 +844,7 @@ struct LogCard: Decodable, Identifiable, Hashable, Sendable {
         case pinnedAt = "pinned_at"
         case humanOwnerUsername = "human_owner_username"
         case llmModel = "llm_model"
+        case byLoore = "by_loore"
         case hasOriginalAudio = "has_original_audio"
         case promptKey = "prompt_key"
     }
@@ -845,6 +864,7 @@ struct LogCard: Decodable, Identifiable, Hashable, Sendable {
         username = c.tolerant(.username, default: "")
         humanOwnerUsername = c.tolerant(.humanOwnerUsername)
         llmModel = c.tolerant(.llmModel)
+        byLoore = c.tolerant(.byLoore, default: false)
         origin = c.tolerant(.origin)
         hasOriginalAudio = c.tolerant(.hasOriginalAudio, default: false)
         promptKey = c.tolerant(.promptKey)

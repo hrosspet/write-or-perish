@@ -237,8 +237,8 @@ private struct ThreadContent: View {
             .padding(.bottom, 10)
             VStack(alignment: .leading, spacing: 0) {
                 NodeFooterView(username: node.authorUsername, createdAt: node.createdAt, childCount: node.childCount,
-                               humanOwnerUsername: humanOwner(node), llmModel: node.llmModel, origin: node.origin,
-                               isPublic: node.privacyLevel == .public) {
+                               humanOwnerUsername: humanOwner(node), llmModel: node.llmModel, byLoore: node.byLoore,
+                               origin: node.origin, isPublic: node.privacyLevel == .public) {
                     Button(action: model.togglePin) {
                         Image(systemName: node.pinnedAt != nil ? "pin.fill" : "pin")
                             .font(.system(size: 11))

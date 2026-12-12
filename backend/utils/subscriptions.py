@@ -222,6 +222,10 @@ def refuse_not_let_in(user):
     from backend.utils import free_period
     if free_period.before_start(user):
         return free_period.refuse_before_start(user, request)
+    # Its period ended: the letter and the first reflection stay its own,
+    # to read (utils/free_period.reads_reflection_after_end).
+    if free_period.reads_reflection_after_end(user, request):
+        return None
     if finishes_recording_in_progress(user, request):
         return None
     return no_subscription_response()
@@ -867,9 +871,14 @@ def user_payload_fields(user, config=None):
     if not payments_enabled(config):
         return {}
     from backend.utils.referrals import referrals_enabled
+    from backend.utils.prepared_accounts import subscribe_page_asks
     return {
         "payments_enabled": True,
         "subscription": subscription_state(user, config),
         # The invite link on the Account page (#439).
         "referrals_enabled": referrals_enabled(config),
+        # The subscribe page's "Did someone prepare a Loore account for
+        # you?" (#714), only where it can apply (prepared_accounts.
+        # subscribe_page_asks).
+        "prepared_account_question": subscribe_page_asks(user),
     }

@@ -18,6 +18,7 @@ import SwitchAccountPage from "./pages/SwitchAccountPage";
 import { notLetIn } from "./utils/subscription";
 import AdminPanel from "./components/AdminPanel";
 import NodeDetailWrapper from "./components/NodeDetailWrapper";
+import EndedReflectionRoute from "./components/EndedReflectionRoute";
 import NodeOpeningSpinner from "./components/NodeOpeningSpinner";
 import useNodePrefetch from "./hooks/useNodePrefetch";
 import LoginPage from "./components/LoginPage";
@@ -56,6 +57,7 @@ import FreePeriodDialog from "./components/FreePeriodDialog";
 import FreePeriodAccount from "./components/FreePeriodAccount";
 import FreePeriodNotice from "./components/FreePeriodNotice";
 import useFreePeriodGate from "./hooks/useFreePeriodGate";
+import { freePeriodEnded } from "./utils/freePeriod";
 import BothProvidersDialog from "./components/BothProvidersDialog";
 import PromptsPage from "./pages/PromptsPage";
 import PromptDetailPage from "./pages/PromptDetailPage";
@@ -277,6 +279,13 @@ function App() {
           <Route path="/prepared-account" element={<PreparedAccountPage />} />
           {/* A sign-in link opened while signed in to another account (A.153). */}
           <Route path="/switch-account" element={<SwitchAccountPage />} />
+          {/* First letters (#849): after the free period ended, the first
+              reflection's thread stays readable ("Your letter and your
+              first reflection are yours either way"); any other node
+              shows the subscribe page. */}
+          {freePeriodEnded(user) && (
+            <Route path="/node/:id" element={<EndedReflectionRoute />} />
+          )}
           <Route path="*" element={<SubscribePage />} />
         </Routes>
       </>

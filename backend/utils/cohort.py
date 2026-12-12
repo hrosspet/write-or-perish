@@ -1183,6 +1183,40 @@ def made_ahead_node_ids(user):
     return {i for row in rows for i in row if i}
 
 
+# ── Loore's own message in a thread ─────────────────────────────────────
+#
+# A first reflection's first message is made ahead from the founder's text
+# (utils/first_reflection.make_reply): an AI reply in the thread, stored
+# with the model the thread's next reply runs on (llm_model, and that
+# model's account as its author), though no model wrote it when it was
+# shown. Those stay as stored: the thread's next reply is chosen from them
+# (utils/llm_nodes.resolve_chat_model reads the nearest earlier AI reply),
+# so the person's model is never changed. Only the label the clients show
+# is Loore's: they show "Loore" for a node marked ``by_loore``.
+
+def loore_message_ids(owner_id):
+    """The ids of the first messages made ahead in *owner_id*'s first
+    reflections. One query per owner and database session."""
+    cache = _cache().setdefault("loore_messages", {})
+    if owner_id not in cache:
+        cache[owner_id] = {i for (i,) in db.session.query(
+            CohortInvitation.reflection_reply_node_id).filter(
+            CohortInvitation.user_id == owner_id,
+            CohortInvitation.reflection_reply_node_id.isnot(None))}
+    return cache[owner_id]
+
+
+def by_loore_fields(node):
+    """``{"by_loore": True}`` for a message Loore prepared (above), else
+    nothing: the key only where it applies, so every other node's JSON is
+    as it was."""
+    if node is None or node.node_type != "llm" or not node.human_owner_id:
+        return {}
+    if node.id in loore_message_ids(node.human_owner_id):
+        return {"by_loore": True}
+    return {}
+
+
 def _reflection_texts_of(user_id, x_id):
     whose = [CohortInvitation.user_id == user_id]
     if x_id:

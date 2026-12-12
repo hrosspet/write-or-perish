@@ -65,6 +65,23 @@ final class DeleteAccountModelTests: AccountDeletionTestCase {
         XCTAssertEqual(model.sectionText, "Deletes your account at once and signs you out everywhere. If you change your mind, you can still restore it by signing in within 30 days; after that it is deleted forever, with everything in it.")
     }
 
+    /// The Beta walk of 2026-12-12: an account with an email address was told
+    /// "deleted at once" and then "Nothing happens until you open it and
+    /// confirm there". It hears only what is true for it.
+    func testAnAccountThatConfirmsByEmailIsNotToldAtOnce() throws {
+        var info = accountDeletionInfo
+        info["confirm_by_email"] = true
+        try signIn(["email": "seo@example.com", "account_deletion": info])
+        let model = model()
+        XCTAssertTrue(model.confirmsByEmail)
+        XCTAssertEqual(model.dialogParagraphs[0],
+                       "Once you confirm from the link Loore emails you, your account is deleted and you are signed out "
+                        + "everywhere. Nobody can see your public writing any more.")
+        XCTAssertTrue(model.dialogParagraphs[1].hasPrefix("If you change your mind, you can still restore it by signing in for 30 days after you confirm. After that it is deleted forever,"))
+        XCTAssertFalse(model.dialogParagraphs.joined().contains("at once"))
+        XCTAssertEqual(model.confirmTitle, "Email me the confirmation link")
+    }
+
     func testAWaitingWritingDeletionAndXAreMentioned() throws {
         try signIn(["data_deletion": ["status": "scheduled", "purge_at": "2026-10-20T08:00:00Z", "x_connected": true]])
         let paragraphs = model().dialogParagraphs

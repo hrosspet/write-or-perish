@@ -44,7 +44,7 @@ async function uploadPdf() {
   });
   render(<ImportData inline />);
   const input = screen.getByLabelText(/Import Markdown, Word \(\.docx\) or PDF/);
-  expect(input.getAttribute('accept')).toBe('.zip,.docx,.doc,.pdf');
+  expect(input.getAttribute('accept')).toBe('.zip,.md,.txt,.docx,.doc,.pdf');
   const file = new File(['%PDF-1.4'], 'Paper.pdf', { type: 'application/pdf' });
   fireEvent.change(input, { target: { files: [file] } });
   await waitFor(() => expect(screen.getByText('Confirm Import', { selector: 'h3' })).toBeTruthy());

@@ -14,7 +14,9 @@ import { PRICING_PATH } from '../utils/pricing';
 // reflection (App, useFreePeriodGate), and when the server refuses a call
 // with `free_period_not_started` (api.js). "Start the N days" starts it;
 // "Not now", Escape and a click beside the card take the person back to
-// the first reflection (or the letter, before it was opened).
+// the first reflection (or the letter, before it was opened), or, opened by
+// the first reflection's own page, leave them there; *notNowNote* (the
+// gate's) says which.
 //
 // Inline styles and the theme's variables, as the app's other dialogs
 // (cohortUi.ConfirmDialog, CraftModeDialog); the fade is index.css's
@@ -116,7 +118,7 @@ function PricingLink() {
 
 export default function FreePeriodDialog({
   freePeriod, onStart, onNotNow, busy = false, error = null,
-  reflectionOpened = true, now,
+  reflectionOpened = true, notNowNote = null, now,
 }) {
   const { theme } = useTheme();
   const cardRef = useRef(null);
@@ -230,7 +232,7 @@ export default function FreePeriodDialog({
         </div>
         {error && <p role="alert" style={errorStyle}>{error}</p>}
         <div style={smallStyle}>
-          {reflectionOpened ? NOT_NOW_NOTE : NOT_NOW_NOTE_LETTER}
+          {notNowNote || (reflectionOpened ? NOT_NOW_NOTE : NOT_NOW_NOTE_LETTER)}
         </div>
       </div>
     </div>

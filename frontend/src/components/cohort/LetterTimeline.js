@@ -68,8 +68,14 @@ export function summaryLine(s, handle) {
   }
   if (s.reopened) bits.push('Not for me, then reopened by you');
   else if (s.chose) bits.push(s.chose === 'decline' ? 'chose Not for me' : `chose ${s.chose}`);
-  if (s.writes !== null && s.writes !== undefined) {
-    bits.push(`${s.writes} ${s.writes === 1 ? 'turn' : 'turns'}${s.voice ? ` (${s.voice} by voice)` : ''}`);
+  // The turns as the first reflection's limit counts them (the answer to
+  // "are you ready?" is none), against the limit (the server's setting)
+  // while it applies: "5 of 5 turns".
+  const turns = s.turns !== null && s.turns !== undefined ? s.turns : s.writes;
+  if (turns !== null && turns !== undefined) {
+    const of = s.turn_limit ? ` of ${s.turn_limit}` : '';
+    const word = turns === 1 && !of ? 'turn' : 'turns';
+    bits.push(`${turns}${of} ${word}${s.voice ? ` (${s.voice} by voice)` : ''}`);
   }
   return bits.join(' · ');
 }

@@ -43,6 +43,16 @@ test('the line says how it went, in a few words', () => {
   expect(reopened).not.toContain('chose');
 });
 
+// The Beta walk of 2026-12-12: "6 turns" beside a limit of 5. The line
+// shows the turns the limit counts, against the setting while it applies.
+test('the turns are the limit\'s own count, against the setting while it applies', () => {
+  const walk = { ...SUMMARY, writes: 6, voice: 0, turns: 5, turn_limit: 5 };
+  expect(summaryLine(walk, 'mara')).toMatch(/ · 5 of 5 turns$/);
+  expect(summaryLine({ ...walk, turn_limit: null }, 'mara')).toMatch(/ · 5 turns$/);
+  expect(summaryLine({ ...walk, turns: 1, turn_limit: null }, 'mara')).toMatch(/ · 1 turn$/);
+  expect(summaryLine({ ...walk, turns: 0, turn_limit: 5 }, 'mara')).toMatch(/ · 0 of 5 turns$/);
+});
+
 test('each event is a sentence', () => {
   expect(eventLine({ kind: 'signed_in', reader: 'invited' }, 'mara')).toBe('Back from X, signed in as @mara');
   expect(eventLine({ kind: 'signed_in', reader: 'other' }, 'mara')).toBe('Someone else signed in with X from this link');

@@ -981,6 +981,7 @@ def test_zip_of_many_pdfs_says_it_once(client):
 
 
 def test_other_extensions_still_rejected(client):
-    r = _analyze(client, "notes.txt", b"hello")
+    r = _analyze(client, "notes.rtf", b"hello")
     assert r.status_code == 400
-    assert r.get_json()["error"] == "File must be a .zip, .docx or .pdf file"
+    assert r.get_json()["error"] == \
+        "File must be a .zip, .md, .txt, .docx or .pdf file"
