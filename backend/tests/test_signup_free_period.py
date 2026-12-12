@@ -175,6 +175,44 @@ def test_the_first_request_offers_the_period_and_nothing_before_it(app_on):
     assert body["reflection"]["open"] is None
 
 
+def test_the_refusal_before_the_start_names_no_letter_for_the_uninvited(app_on):
+    """The 402 ``free_period_not_started`` an uninvited person gets before
+    the start says nothing of a letter or a first reflection (they have
+    neither): the request gate's, the question's route's and the
+    subscription gate's payload alike. An invited person's sentence is
+    unchanged."""
+    from backend.utils import free_period
+    from backend.utils.subscriptions import subscription_required_payload
+    uninvited = "Start your free period to open Loore."
+    sam = _sam()
+    _me(app_on, sam)
+    sam = _db.session.get(User, sam.id)
+    assert free_period.before_start(sam)
+    c = _client(app_on, sam)
+    for method, path in (("GET", "/api/updates"),
+                         ("POST", "/api/free-period/reflection"),
+                         ("POST", "/api/nodes/")):
+        r = c.open(path, method=method, json={"mode": "text",
+                                              "content": "x"})
+        assert r.status_code == 402, path
+        assert r.get_json() == {"error": "free_period_not_started",
+                                "message": uninvited}, path
+    assert subscription_required_payload(sam)["message"] == uninvited
+
+
+def test_the_refusal_before_the_start_is_unchanged_for_the_invited(real_app):  # noqa: F811
+    from backend.utils import free_period
+    from backend.utils.subscriptions import subscription_required_payload
+    invited = ("Start your free period to open the rest of Loore. Your "
+               "letter and your first reflection stay open.")
+    mara, _root, _opening = _held()
+    assert free_period.before_start(mara)
+    assert _gate(real_app, mara, "GET", "/api/updates") == {
+        "error": "free_period_not_started", "message": invited}
+    assert subscription_required_payload(mara)["message"] == invited
+    assert free_period.not_started_message(None) == invited
+
+
 # ── After the start: the question, once ─────────────────────────────────
 
 def test_after_the_start_the_question_is_pending_once(app_on):

@@ -66,6 +66,10 @@ SOURCES = (SOURCE_COHORT, SOURCE_SIGNUP)
 NOT_STARTED_CODE = "free_period_not_started"
 NOT_STARTED_MESSAGE = ("Start your free period to open the rest of Loore. "
                        "Your letter and your first reflection stay open.")
+# An uninvited person has no letter and no first reflection before the
+# start (the dialog's words for them: "Loore opens when you start your
+# free period").
+NOT_STARTED_MESSAGE_UNINVITED = "Start your free period to open Loore."
 # A write in the first reflection after its limit: the same code (the
 # clients open the dialog), with this reason.
 LIMIT_REASON = "first_reflection_limit"
@@ -1580,12 +1584,21 @@ def refuse_before_start(user, req):
     if kind == "not_private":
         return _jsonify({"error": PRIVATE_TEXT,
                          "code": "first_reflection_private"}), 400
-    return not_started_response()
+    return not_started_response(user=user)
 
 
-def not_started_response(reason=None, message=None):
+def not_started_message(user):
+    """The refusal's sentence before the start: an invited person's names
+    the letter and the first reflection that stay open; an uninvited
+    person (source "signup") has neither."""
+    if getattr(user, "free_period_source", None) == SOURCE_SIGNUP:
+        return NOT_STARTED_MESSAGE_UNINVITED
+    return NOT_STARTED_MESSAGE
+
+
+def not_started_response(reason=None, message=None, user=None):
     body = {"error": NOT_STARTED_CODE,
-            "message": message or NOT_STARTED_MESSAGE}
+            "message": message or not_started_message(user)}
     if reason:
         body["reason"] = reason
     return jsonify(body), 402

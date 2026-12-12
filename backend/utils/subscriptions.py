@@ -495,7 +495,7 @@ def subscription_required_payload(user=None, kind="reply"):
     from backend.utils import free_period
     if user is not None and free_period.before_start(user):
         return {"error": free_period.NOT_STARTED_CODE,
-                "message": free_period.NOT_STARTED_MESSAGE}
+                "message": free_period.not_started_message(user)}
     return {
         "error": "subscription_required",
         "message": subscription_required_message(user, kind),

@@ -129,7 +129,7 @@ def open_signup_reflection():
         return jsonify({"error": "JSON body required"}), 400
     user = current_user._get_current_object()
     if user.free_period_source == fp.SOURCE_SIGNUP and fp.before_start(user):
-        return fp.not_started_response()
+        return fp.not_started_response(user=user)
     if user.free_period_source != fp.SOURCE_SIGNUP or \
             fp.state(user) != "running":
         return jsonify({"error": NONE_MESSAGE,
