@@ -2,12 +2,11 @@ package org.loore.app.feature.write
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -19,6 +18,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,23 +52,32 @@ fun TextModeScreen(app: AppState, models: SessionModels, glean: Boolean) {
     var token by rememberSaveable { mutableIntStateOf(0) }
     val craft = app.capabilities.craftMode
     val key = "${SessionModels.TEXT_MODE_FORM}$token/$craft/$glean"
-    Box(Modifier.fillMaxSize().background(c.bgDeep), contentAlignment = Alignment.TopCenter) {
+    val pinHost = remember { PinnedFormActions() }
+    // The scrolling part ends at the keyboard; while the text has focus, the row with Send is pinned
+    // under it, above the keyboard (PinnedFormActions).
+    PinnedFormActionsHost(
+        pinHost, Modifier.fillMaxSize().background(c.bgDeep), background = c.bgDeep,
+        rowPadding = PaddingValues(horizontal = LooreSpacing.gutter), rowMaxWidth = 1170.dp, centered = true,
+    ) {
         Column(
-            // The scrolling part ends at the keyboard (imePadding before the scroll), so the line being
-            // typed and Send can be brought into view above it (SendInView).
-            Modifier.readableWidth(1170.dp).imePadding().verticalScroll(rememberScrollState())
-                .padding(start = LooreSpacing.gutter, end = LooreSpacing.gutter, top = 60.dp, bottom = 40.dp)
-                .testTag("textMode"),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            Column(
+                Modifier.readableWidth(1170.dp)
+                    .padding(start = LooreSpacing.gutter, end = LooreSpacing.gutter, top = 60.dp, bottom = 40.dp)
+                    .testTag("textMode"),
+            ) {
             Text(
                 TextMode.TITLE, style = LooreType.serif(25.6f), color = c.textPrimary, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 32.dp).semantics { heading() },
             )
-            NodeForm(key, TextMode.config(craft, glean, app), app, models, onSuccess = { result ->
-                models.dropForm(key)
-                token += 1
-                TextMode.destination(result)?.let { models.openThread(it.id, it.awaitLLM) }
-            })
+                NodeForm(key, TextMode.config(craft, glean, app), app, models, onSuccess = { result ->
+                    models.dropForm(key)
+                    token += 1
+                    TextMode.destination(result)?.let { models.openThread(it.id, it.awaitLLM) }
+                })
+            }
         }
     }
 }
@@ -102,23 +111,31 @@ fun NodeFormSheet(
         sheetState = sheetState,
         containerColor = c.bgCard,
     ) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding()
-                .padding(start = 20.dp, end = 20.dp, bottom = 24.dp)
-                .testTag("sheet.$title"),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        val pinHost = remember { PinnedFormActions() }
+        // The sheet's scrolling part ends at the keyboard; while the text has focus, the row with Send is
+        // pinned under it, above the keyboard (PinnedFormActions).
+        PinnedFormActionsHost(
+            pinHost, Modifier.fillMaxWidth().navigationBarsPadding(), background = c.bgCard,
+            rowPadding = PaddingValues(horizontal = 20.dp), fillHeight = false,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, style = LooreType.serif(24f), color = c.textPrimary, modifier = Modifier.weight(1f).semantics { heading() })
-                LooreButton("Close", {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, bottom = 24.dp)
+                    .testTag("sheet.$title"),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, style = LooreType.serif(24f), color = c.textPrimary, modifier = Modifier.weight(1f).semantics { heading() })
+                    LooreButton("Close", {
+                        models.dropForm(key)
+                        onClose()
+                    }, kind = ButtonKind.QUIET)
+                }
+                NodeForm(key, sheetConfig, app, models, onSuccess = { result ->
                     models.dropForm(key)
-                    onClose()
-                }, kind = ButtonKind.QUIET)
+                    onSuccess(result)
+                })
             }
-            NodeForm(key, sheetConfig, app, models, onSuccess = { result ->
-                models.dropForm(key)
-                onSuccess(result)
-            })
         }
     }
 }

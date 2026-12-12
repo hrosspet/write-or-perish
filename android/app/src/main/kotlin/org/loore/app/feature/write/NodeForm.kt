@@ -1,6 +1,16 @@
 package org.loore.app.feature.write
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.TextLayoutResult
+import kotlinx.coroutines.CoroutineScope
+import org.loore.core.audio.DictationPermissions
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -127,6 +137,7 @@ fun NodeForm(
     NodeFormBody(model, app, modifier)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier) {
     val c = Loore.colors
@@ -137,8 +148,47 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
     val clipboard = rememberCopier()
     val tag = if (config.isEdit) "edit" else if (config.compact) "inline" else "new"
     val sendInView = remember(model) { SendInView() }
-    KeepSendInView(sendInView)
-    Column(modifier.fillMaxWidth().bringIntoViewRequester(sendInView.requester).onGloballyPositioned { sendInView.form = it }) {
+    // The row above the keyboard (PinnedFormActions.kt): decided on every change of what it depends on,
+    // read here only when it flips.
+    val host = LocalPinnedFormActions.current
+    val density = LocalDensity.current
+    val keyboardOpen = rememberUpdatedState(WindowInsets.isImeVisible)
+    val touchExploration = rememberUpdatedState(rememberTouchExploration())
+    val pinned by remember(sendInView, host, density) {
+        derivedStateOf {
+            host != null && with(density) {
+                SendInView.pinned(
+                    focused = sendInView.focused, keyboardOpen = keyboardOpen.value, touchExploration = touchExploration.value,
+                    space = host.spacePx.toFloat(),
+                    formHeight = sendInView.formHeight.toFloat() + if (sendInView.rowPinned) sendInView.blockHeight else 0,
+                    blockHeight = sendInView.blockHeight.toFloat(), lineHeight = sendInView.lineHeightPx,
+                    marginPx = SendInView.MARGIN.toPx(), barExtraPx = (SendInView.HAIRLINE + SendInView.BAR_BOTTOM_PADDING).toPx(),
+                    textPaddingPx = SendInView.TEXT_PADDING.toPx(),
+                )
+            }
+        }
+    }
+    // The record tap's questions and "Save audio" belong to the form, not to the button, which moves
+    // between the form and the pinned row (the iPhone's DictationSlot): a question open while the
+    // keyboard closes keeps its answer.
+    val permissions = rememberDictationPermissions()
+    val formScope = rememberCoroutineScope()
+    val actions: @Composable () -> Unit = remember(model, sendInView) {
+        { FormActions(model, app, tag, permissions, formScope, sendInView) }
+    }
+    DisposableEffect(host, pinned) {
+        sendInView.rowPinned = pinned
+        if (pinned) host?.pin(sendInView, actions)
+        onDispose { host?.unpin(sendInView) }
+    }
+    KeepSendInView(sendInView, host, pinned)
+    Column(
+        modifier.fillMaxWidth().bringIntoViewRequester(sendInView.requester)
+            .onGloballyPositioned {
+                sendInView.form = it
+                sendInView.formHeight = it.size.height
+            },
+    ) {
         Editor(model, s.content, s.ready, tag, sendInView)
         s.olderDraft?.let { older ->
             Column(
@@ -213,6 +263,30 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
                     Text("Draft saved ${DraftAutosaver.timeAgo(drafts.lastSaved!!)}", style = LooreType.sans(12.5f), color = c.textMuted)
             }
         }
+        // While the text has focus and the keyboard is open, these are drawn above the keyboard instead.
+        if (!pinned) actions()
+    }
+    FormDialogs(model, s)
+}
+
+/**
+ * The notice above Send, a recording's notices and the row with Send, in the
+ * form or pinned above the keyboard ([PinnedFormActions]); its height goes to
+ * [SendInView.blockHeight] wherever it is drawn.
+ */
+@Composable
+private fun FormActions(
+    model: NodeFormModel,
+    app: AppState,
+    tag: String,
+    permissions: DictationPermissions,
+    scope: CoroutineScope,
+    sendInView: SendInView,
+) {
+    val c = Loore.colors
+    val s by model.state.collectAsState()
+    val online by app.online.collectAsState()
+    Column(Modifier.fillMaxWidth().onSizeChanged { sendInView.blockHeight = it.height }) {
         // Craft mode off: a new entry that will be public says so (Peter, 2026-12-11).
         model.hiddenPrivacyNotice?.let { notice ->
             Text(
@@ -240,22 +314,28 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
                 LooreButton("Discard draft", model::discardDraft, kind = ButtonKind.QUIET, enabled = !s.loading,
                     modifier = Modifier.testTag("nodeForm.discard.$tag"))
             }
-            if (dictation != null) DictationButtons(model, dictation, online)
+            if (dictation != null) DictationButtons(model, dictation, online, permissions, scope)
         }
     }
-    FormDialogs(model, s)
 }
 
 /**
  * Send stays in view while typing (the Beta walk of 2026-12-12: on the
  * iPhone the keyboard covered Send, #899; on Android it covered a thread's
  * reply form and a long entry in Text mode). The forms' scrolling containers
- * end at the keyboard; and when the keyboard opens or changes, the text gains
- * focus or its height changes, with the caret at the end of the text, the
- * form asks its container to show the text's last [KEPT_LINES] lines down to
- * the row with Send. With the caret elsewhere it asks nothing: the text's own
- * scrolling keeps the caret's line in view, and the person's own scrolling is
- * never undone. Typing within a line asks nothing either.
+ * end at the keyboard ([PinnedFormActionsHost]). While the text has focus and
+ * the keyboard is open, the row with Send is pinned above the keyboard
+ * ([pinned]) unless the whole form fits above it or TalkBack runs.
+ *
+ * When the keyboard opens or changes, the text gains focus, the text's or the
+ * form's height changes (a status line), the row is pinned or unpinned, or
+ * the caret moves to the end, the form asks its container to show
+ * ([keepInView]): the whole form when it fits (the row is then in view with
+ * it); with the row pinned, the caret's line (with the caret at the end, the
+ * text's last [KEPT_LINES] lines); otherwise, with the caret at the end, the
+ * last lines down to the row with Send. Moving the caret within the text,
+ * typing within a line and the person's own scrolling ask nothing, so a
+ * scroll of their own stays.
  */
 @Stable
 internal class SendInView {
@@ -263,24 +343,49 @@ internal class SendInView {
     var form: LayoutCoordinates? = null
     var editor: LayoutCoordinates? = null
     var row: LayoutCoordinates? = null
-    var lineHeightPx = 0f
+    /** The text's layout and the caret, read only when deciding what to show. */
+    var layout: TextLayoutResult? = null
+    var caret = 0
+    var lineHeightPx by mutableFloatStateOf(0f)
     var focused by mutableStateOf(false)
     var caretAtEnd by mutableStateOf(true)
     var editorHeight by mutableIntStateOf(0)
+    /** The form's height, without the row while it is pinned. */
+    var formHeight by mutableIntStateOf(0)
+    /** The row with Send and the notices above it ([FormActions]), where it is drawn. */
+    var blockHeight by mutableIntStateOf(0)
+    var rowPinned by mutableStateOf(false)
 
-    /** What to show, in the form's coordinates; null before the form is laid out. */
-    fun target(textPaddingPx: Float, marginPx: Float): Rect? {
+    /** What to show, in the form's coordinates; null for nothing or before the form is laid out. */
+    fun target(pinned: Boolean, spacePx: Int, textPaddingPx: Float, marginPx: Float, barExtraPx: Float): Rect? {
         val f = form?.takeIf { it.isAttached } ?: return null
         val e = editor?.takeIf { it.isAttached } ?: return null
-        val r = row?.takeIf { it.isAttached } ?: return null
-        return area(f.localBoundingBoxOf(e, clipBounds = false), f.localBoundingBoxOf(r, clipBounds = false), f.size.width.toFloat(),
-            textPaddingPx, lineHeightPx, marginPx)
+        val editorRect = f.localBoundingBoxOf(e, clipBounds = false)
+        val rowRect = if (pinned) null else row?.takeIf { it.isAttached }?.let { f.localBoundingBoxOf(it, clipBounds = false) }
+        val height = f.size.height.toFloat() + if (pinned) blockHeight else 0
+        val viewport = spacePx - if (pinned) blockHeight + barExtraPx else 0f
+        return keepInView(
+            pinned = pinned, fits = fits(height, spacePx.toFloat(), marginPx), caretAtEnd = caretAtEnd,
+            editor = editorRect, row = rowRect, formHeight = height, width = f.size.width.toFloat(),
+            caret = caretLine(editorRect, textPaddingPx), viewport = viewport,
+            textPaddingPx = textPaddingPx, lineHeightPx = lineHeightPx, marginPx = marginPx,
+        )
+    }
+
+    /** The caret's line in the form's coordinates; null when the text scrolls inside itself (its own scroll keeps the caret). */
+    private fun caretLine(editorRect: Rect, textPaddingPx: Float): Rect? {
+        val l = layout ?: return null
+        if (l.size.height > editorRect.height - 2 * textPaddingPx + 1f) return null
+        val cursor = l.getCursorRect(caret.coerceIn(0, l.layoutInput.text.length))
+        val top = editorRect.top + textPaddingPx + cursor.top
+        return Rect(editorRect.left, top, editorRect.right, top + cursor.height)
     }
 
     companion object {
         /**
-         * Heuristic: the text's lines kept in view above the row with Send
-         * (the iPhone's `minimumVisibleLines`, 2).
+         * Heuristic: the text's lines kept in view above the row with Send,
+         * and the least a pinned row must leave in view (the iPhone's
+         * `minimumVisibleLines`, 2).
          */
         const val KEPT_LINES = 2
 
@@ -293,8 +398,77 @@ internal class SendInView {
         /** The text's padding inside its border (existing layout, named for the count). */
         val TEXT_PADDING = 14.dp
 
-        /** Heuristic: room kept free under the row with Send, above the keyboard (the iPhone's `viewportMargin`, 8 points). */
+        /** Heuristic: room kept free around what is shown, above the keyboard (the iPhone's `viewportMargin`, 8 points). */
         val MARGIN = 8.dp
+
+        /** The pinned row's hairline above it and its room under it (the iPhone's bar: 8 points under the row). */
+        val HAIRLINE = 1.dp
+        val BAR_BOTTOM_PADDING = 8.dp
+
+        /** The whole form, with its row, fits above the keyboard with [marginPx] above and under it. */
+        fun fits(formHeight: Float, space: Float, marginPx: Float): Boolean = space > 0f && formHeight + 2 * marginPx <= space
+
+        /**
+         * The row is pinned above the keyboard: the text has focus, the
+         * keyboard is open, TalkBack does not run (the row would move in the
+         * reading order), the form with its row does not fit above the
+         * keyboard ([fits]; [formHeight] with the row), and the pinned row
+         * leaves at least [KEPT_LINES] lines of the text in view ([space]: the
+         * height above the keyboard for the scrolling part and the row;
+         * [blockHeight]: the row's own; [barExtraPx]: the bar's hairline and
+         * room). Not before the sizes are measured.
+         */
+        fun pinned(
+            focused: Boolean,
+            keyboardOpen: Boolean,
+            touchExploration: Boolean,
+            space: Float,
+            formHeight: Float,
+            blockHeight: Float,
+            lineHeight: Float,
+            marginPx: Float,
+            barExtraPx: Float,
+            textPaddingPx: Float,
+        ): Boolean {
+            if (!focused || !keyboardOpen || touchExploration) return false
+            if (space <= 0f || formHeight <= 0f || blockHeight <= 0f || lineHeight <= 0f) return false
+            if (fits(formHeight, space, marginPx)) return false
+            val room = space - (blockHeight + barExtraPx) - 2 * marginPx - 2 * textPaddingPx
+            return room >= KEPT_LINES * lineHeight
+        }
+
+        /**
+         * What the form asks its container to show, in the form's coordinates
+         * (the text's top is the form's top), or null for nothing:
+         * - the whole form when it [fits] and the row is in it;
+         * - the row in the form, the form too tall: with the caret at the end,
+         *   the text's last lines down to the row with Send ([area]);
+         * - the row pinned: with the caret at the end, the text's last lines;
+         *   else the caret's line ([caret], null when the text scrolls inside
+         *   itself); else the whole text when it fits in the [viewport] (its
+         *   own scroll keeps the caret in it).
+         */
+        fun keepInView(
+            pinned: Boolean,
+            fits: Boolean,
+            caretAtEnd: Boolean,
+            editor: Rect,
+            row: Rect?,
+            formHeight: Float,
+            width: Float,
+            caret: Rect?,
+            viewport: Float,
+            textPaddingPx: Float,
+            lineHeightPx: Float,
+            marginPx: Float,
+        ): Rect? = when {
+            !pinned && fits -> Rect(0f, -marginPx, width, formHeight + marginPx)
+            !pinned -> if (caretAtEnd && row != null) area(editor, row, width, textPaddingPx, lineHeightPx, marginPx) else null
+            caretAtEnd -> area(editor, editor, width, textPaddingPx, lineHeightPx, marginPx)
+            caret != null -> Rect(0f, caret.top - marginPx, width, caret.bottom + marginPx)
+            editor.height + 2 * marginPx <= viewport -> Rect(0f, editor.top - marginPx, width, editor.bottom + marginPx)
+            else -> null
+        }
 
         /**
          * From the top of the text's last [KEPT_LINES] lines (never above the
@@ -307,15 +481,21 @@ internal class SendInView {
     }
 }
 
-/** Asks for [SendInView]'s area once the keyboard has settled (a small scope: the keyboard's size changes every frame). */
+/** Asks for [SendInView]'s target once the keyboard has settled (a small scope: the keyboard's size changes every frame). */
 @Composable
-private fun KeepSendInView(sendInView: SendInView) {
+private fun KeepSendInView(sendInView: SendInView, host: PinnedFormActions?, pinned: Boolean) {
     val density = LocalDensity.current
     val imeBottom = WindowInsets.ime.getBottom(density)
-    LaunchedEffect(sendInView, sendInView.focused, sendInView.caretAtEnd, sendInView.editorHeight, imeBottom) {
-        if (!sendInView.focused || !sendInView.caretAtEnd || imeBottom == 0) return@LaunchedEffect
+    // The form's height too: a status line ("Saving...") that comes or goes moves the row in the form.
+    LaunchedEffect(sendInView, sendInView.focused, sendInView.caretAtEnd, sendInView.editorHeight, sendInView.formHeight, imeBottom, pinned) {
+        if (!sendInView.focused || imeBottom == 0) return@LaunchedEffect
         delay(SendInView.SETTLE_MILLIS)
-        val target = with(density) { sendInView.target(SendInView.TEXT_PADDING.toPx(), SendInView.MARGIN.toPx()) }
+        val target = with(density) {
+            sendInView.target(
+                pinned, host?.spacePx ?: 0, SendInView.TEXT_PADDING.toPx(), SendInView.MARGIN.toPx(),
+                (SendInView.HAIRLINE + SendInView.BAR_BOTTOM_PADDING).toPx(),
+            )
+        }
         target?.let { sendInView.requester.bringIntoView(it) }
     }
 }
@@ -347,6 +527,7 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
     LaunchedEffect(content) {
         if (content != field.text && content == model.content) {
             field = TextFieldValue(content, TextRange(content.length))
+            sendInView.caret = content.length
             sendInView.caretAtEnd = true
         }
     }
@@ -357,9 +538,13 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
             if (next.text != old) model.contentChanged(old, next.text)
             val now = model.content
             field = if (now == next.text) next else TextFieldValue(now, TextRange(now.length))
+            sendInView.caret = field.selection.end
             sendInView.caretAtEnd = field.selection.collapsed && field.selection.end == field.text.length
         },
-        onTextLayout = { layout -> if (layout.lineCount > 0) sendInView.lineHeightPx = layout.getLineBottom(0) - layout.getLineTop(0) },
+        onTextLayout = { layout ->
+            sendInView.layout = layout
+            if (layout.lineCount > 0) sendInView.lineHeightPx = layout.getLineBottom(0) - layout.getLineTop(0)
+        },
         // An edit form waits until it has read the entry (#799 review).
         enabled = ready,
         minLines = if (config.compact) 3 else 6,

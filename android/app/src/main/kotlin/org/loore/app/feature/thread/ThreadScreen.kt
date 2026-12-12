@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -64,6 +64,8 @@ import org.loore.app.feature.log.BubbleCard
 import org.loore.app.feature.log.BubbleData
 import org.loore.app.feature.log.KebabMenu
 import org.loore.app.feature.write.NodeForm
+import org.loore.app.feature.write.PinnedFormActions
+import org.loore.app.feature.write.PinnedFormActionsHost
 import org.loore.app.feature.write.NodeFormSheet
 import org.loore.app.markdown.MarkdownStyle
 import org.loore.app.markdown.QuotedContent
@@ -190,53 +192,62 @@ private fun ThreadContent(
         delay(600)
         listState.animateScrollToItem(focalIndex)
     }
-    // The list ends at the keyboard, so the inline reply form and its Send are not under it (SendInView).
-    LazyColumn(
-        Modifier.fillMaxSize().imePadding(),
-        state = listState,
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 48.dp),
+    val c = Loore.colors
+    val pinHost = remember { PinnedFormActions() }
+    // The list ends at the keyboard, so the inline reply form is not under it; while its text has focus,
+    // the row with Send is pinned under the list, above the keyboard (PinnedFormActions). The row lines up
+    // with the form: the list's 12 dp and the form's own 8 dp.
+    PinnedFormActionsHost(
+        pinHost, Modifier.fillMaxSize(), background = c.bgDeep,
+        rowPadding = PaddingValues(start = 20.dp, end = 12.dp), rowMaxWidth = 772.dp,
     ) {
-        item(key = "header") { Header(model, node, craftMode, autoGenerate) }
-        itemsIndexed(node.ancestors, key = { _, a -> "a${a.id}" }) { index, ancestor ->
-            Box(Modifier.padding(vertical = 8.dp).widthIn(max = 760.dp)) {
-                BubbleCard(
-                    BubbleData.of(ancestor).copy(privateReplyNote = model.showsPrivateReplyNote(index)),
-                    onOpen = { openNode(ancestor.id) },
-                    actions = actions(model, model.target(ancestor),
-                        model.ownedByMe(ancestor.userId, ancestor.parentUserId, ancestor.nodeType) && !ancestor.deleted,
-                        ancestor.systemPrompt.isSystemPrompt),
-                    severalGleanSources = severalGleanSources,
-                )
-            }
-        }
-        item(key = "approvals") { ToolApprovalsLine(model.approvals) }
-        item(key = "focal") {
-            Column(Modifier.widthIn(max = 760.dp)) {
-                HairlineDivider(Modifier.padding(top = if (node.ancestors.isEmpty()) 0.dp else 2.dp))
-                FocalSection(model, node, state, onLink, app, models)
-                ReplyActions(model, models, node, state, craftMode, autoGenerate)
-                ThreadLengthNotice(model)
-                if (user != null && !model.isLLMPending) {
-                    val key = models.pageFormKey(page.tab, page.index, node.id, "inline/$craftMode")
-                    NodeForm(
-                        key = key,
-                        config = NodeFormConfig(
-                            parentId = node.id, parentPrivacy = node.privacyLevel, parentOwned = model.isOwner,
-                            hidePowerFeatures = !craftMode, compact = true, placeholder = "Type what's on your mind…",
-                        ),
-                        app = app,
-                        models = models,
-                        onSuccess = { result ->
-                            models.dropForm(key)
-                            models.scope.launch { model.inlineReplySent(result) }
-                        },
-                        modifier = Modifier.padding(start = 8.dp, top = 8.dp),
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            state = listState,
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 48.dp),
+        ) {
+            item(key = "header") { Header(model, node, craftMode, autoGenerate) }
+            itemsIndexed(node.ancestors, key = { _, a -> "a${a.id}" }) { index, ancestor ->
+                Box(Modifier.padding(vertical = 8.dp).widthIn(max = 760.dp)) {
+                    BubbleCard(
+                        BubbleData.of(ancestor).copy(privateReplyNote = model.showsPrivateReplyNote(index)),
+                        onOpen = { openNode(ancestor.id) },
+                        actions = actions(model, model.target(ancestor),
+                            model.ownedByMe(ancestor.userId, ancestor.parentUserId, ancestor.nodeType) && !ancestor.deleted,
+                            ancestor.systemPrompt.isSystemPrompt),
+                        severalGleanSources = severalGleanSources,
                     )
                 }
-                HairlineDivider(Modifier.padding(vertical = 8.dp))
             }
+            item(key = "approvals") { ToolApprovalsLine(model.approvals) }
+            item(key = "focal") {
+                Column(Modifier.widthIn(max = 760.dp)) {
+                    HairlineDivider(Modifier.padding(top = if (node.ancestors.isEmpty()) 0.dp else 2.dp))
+                    FocalSection(model, node, state, onLink, app, models)
+                    ReplyActions(model, models, node, state, craftMode, autoGenerate)
+                    ThreadLengthNotice(model)
+                    if (user != null && !model.isLLMPending) {
+                        val key = models.pageFormKey(page.tab, page.index, node.id, "inline/$craftMode")
+                        NodeForm(
+                            key = key,
+                            config = NodeFormConfig(
+                                parentId = node.id, parentPrivacy = node.privacyLevel, parentOwned = model.isOwner,
+                                hidePowerFeatures = !craftMode, compact = true, placeholder = "Type what's on your mind…",
+                            ),
+                            app = app,
+                            models = models,
+                            onSuccess = { result ->
+                                models.dropForm(key)
+                                models.scope.launch { model.inlineReplySent(result) }
+                            },
+                            modifier = Modifier.padding(start = 8.dp, top = 8.dp),
+                        )
+                    }
+                    HairlineDivider(Modifier.padding(vertical = 8.dp))
+                }
+            }
+            itemsIndexed(rows(state), key = { _, r -> r.key }) { _, row -> ReplyRow(model, row, openNode, severalGleanSources) }
         }
-        itemsIndexed(rows(state), key = { _, r -> r.key }) { _, row -> ReplyRow(model, row, openNode, severalGleanSources) }
     }
 }
 

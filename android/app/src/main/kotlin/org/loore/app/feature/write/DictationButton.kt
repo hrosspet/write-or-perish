@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreRadius
@@ -81,13 +82,18 @@ fun DictationNotices(dictation: DictationController, online: Boolean) {
  * the buttons are icons with spoken labels (#398).
  */
 @Composable
-fun DictationButtons(model: NodeFormModel, dictation: DictationController, online: Boolean) {
+fun DictationButtons(
+    model: NodeFormModel,
+    dictation: DictationController,
+    online: Boolean,
+    // The form's, when the button can move between the form and the row pinned above the keyboard.
+    permissions: DictationPermissions = rememberDictationPermissions(),
+    scope: CoroutineScope = rememberCoroutineScope(),
+) {
     val c = Loore.colors
     val d by dictation.snapshot.collectAsState()
     val form by model.state.collectAsState()
     val context = LocalContext.current
-    val permissions = rememberDictationPermissions()
-    val scope = rememberCoroutineScope()
     val state = d.state
     val interrupted = d.isInterrupted && state == DictationController.State.RECORDING
     val idleOffline = !online && state == DictationController.State.IDLE
@@ -167,7 +173,7 @@ fun DictationButtons(model: NodeFormModel, dictation: DictationController, onlin
  * so its dictation never waits for an answer that cannot come.
  */
 @Composable
-private fun rememberDictationPermissions(): DictationPermissions {
+internal fun rememberDictationPermissions(): DictationPermissions {
     val context = LocalContext.current
     val pending = remember { arrayOfNulls<CompletableDeferred<Boolean>>(2) }
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
