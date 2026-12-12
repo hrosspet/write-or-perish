@@ -3765,7 +3765,8 @@ def test_the_reflections_prompt_says_what_the_period_costs(app):
     app.config["FREE_PERIOD_DIALOG_SHOWS_PRICE"] = False
     plain = ch.reflection_prompt_text("Peter", LETTER, QUESTION)
     assert "$" not in plain and "14 days" in plain
-    assert "tells them the price" in plain
+    assert "when they end, it offers a subscription" in plain
+    assert "tells them the price" not in plain
 
 
 # ── A prepared account on "alpha" gets the free period (#849, A.180) ────

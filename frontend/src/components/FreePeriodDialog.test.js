@@ -45,7 +45,7 @@ test('the design\'s words, with the price, the marks and the end date', () => {
   expect(dialog).toHaveTextContent('Today');
   expect(dialog).toHaveTextContent('Ends 24 December');
   expect(dialog).toHaveTextContent(
-    'Before the days end, Loore tells you and offers a subscription, $30 a month '
+    'Before the days end, Loore tells you. When they end, it offers a subscription, $30 a month '
     + 'plus tax where it applies. Nothing is charged unless you choose it then.');
   expect(dialog.querySelectorAll('i')).toHaveLength(14);
   expect(screen.getByRole('button', { name: 'Start the 14 days' })).toBeInTheDocument();

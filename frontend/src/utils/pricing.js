@@ -76,8 +76,8 @@ export const NEW_ACCOUNT_FREE_DAYS_TEXT = "A new account's free days need "
   + 'no card and start when you choose.';
 
 // The free period's promise, as the dialog and the Account page put it.
-export const BEFORE_THEY_END_TEXT = 'Before they end, Loore tells you and '
-  + 'offers a subscription. Nothing is charged unless you choose it then.';
+export const BEFORE_THEY_END_TEXT = 'Before they end, Loore tells you; when '
+  + 'they end, it offers a subscription. Nothing is charged unless you choose it then.';
 
 // The card trial: after the letters' sentence, or alone without letters.
 export const CARD_FREE_DAYS_TEXT = 'Without a letter, the free days start '

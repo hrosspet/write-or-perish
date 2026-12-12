@@ -300,11 +300,11 @@ def price_sentence():
     dialog's own words, O1): the price when the dialog names it."""
     words = price_words()
     if words:
-        return ("Before the days end, Loore tells them and offers a "
-                f"subscription, {words} a month plus tax where it "
-                "applies.")
-    return ("Loore is a paid product: before the days end, it tells them "
-            "the price and offers a subscription.")
+        return ("Before the days end, Loore tells them; when they end, "
+                f"it offers a subscription, {words} a month plus tax "
+                "where it applies.")
+    return ("Loore is a paid product: before the days end, it tells them; "
+            "when they end, it offers a subscription.")
 
 
 # The first reflection's prompt's line on cost while payments are off: the

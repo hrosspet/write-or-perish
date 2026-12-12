@@ -81,7 +81,7 @@ test('signed out: the levels, their amounts from the server, the free days', asy
   expect(free).toHaveTextContent('The first 14 days are free, once per account; with a card, also once per card.');
   expect(free).toHaveTextContent(
     'If you were invited with a letter, your free days need no card and start when you choose. '
-    + 'Before they end, Loore tells you and offers a subscription. Nothing is charged unless you choose it then.');
+    + 'Before they end, Loore tells you; when they end, it offers a subscription. Nothing is charged unless you choose it then.');
   expect(free).toHaveTextContent(
     'Without a letter, the free days start with a subscription: your card is charged when they end, unless you cancel before.');
   const paying = screen.getByRole('region', { name: 'Paying and cancelling' });
@@ -147,7 +147,7 @@ test('a person whose free days are their own sees their days, with no card', asy
   page();
   const free = await screen.findByRole('region', { name: 'Free days' });
   expect(free).toHaveTextContent(
-    'Your 21 free days need no card. Before they end, Loore tells you and offers a subscription. '
+    'Your 21 free days need no card. Before they end, Loore tells you; when they end, it offers a subscription. '
     + 'Nothing is charged unless you choose it then.');
   expect(free).not.toHaveTextContent('Without a letter');
   expect(free).not.toHaveTextContent('14');
@@ -188,7 +188,7 @@ test('new accounts without a letter need no card either (the uninvited sign-up\'
   const free = await screen.findByRole('region', { name: 'Free days' });
   expect(free).toHaveTextContent(
     "A new account's free days need no card and start when you choose. "
-    + 'Before they end, Loore tells you and offers a subscription. Nothing is charged unless you choose it then.');
+    + 'Before they end, Loore tells you; when they end, it offers a subscription. Nothing is charged unless you choose it then.');
   expect(free).not.toHaveTextContent(/letter/i);
   expect(free).not.toHaveTextContent('your card is charged');
 });

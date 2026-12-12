@@ -618,7 +618,8 @@ class Config:
     # defaults:
     # - whether the web dialog names Standard's price
     #   (SUBSCRIPTION_PRICE_CENTS_STANDARD); off, it says that Loore is a
-    #   paid product and tells the price before the days end. The iPhone
+    #   paid product, tells the person before the days end and
+    #   offers a subscription when they end. The iPhone
     #   app never names a price.
     FREE_PERIOD_DIALOG_SHOWS_PRICE = os.environ.get(
         "FREE_PERIOD_DIALOG_SHOWS_PRICE", "true").lower() in (
