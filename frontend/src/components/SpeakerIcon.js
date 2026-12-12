@@ -205,6 +205,24 @@ const SpeakerIcon = ({ nodeId, profileId, itemId, content, isPublic, aiUsage, on
       : "Loore couldn't read this aloud. Tap the speaker to try again.", 6000);
   }, [addToast]);
 
+  // A speech request the server refused is said the same way, never
+  // silently: in the server's own sentence when its refusal carries a code
+  // (the question an uninvited person's thread opens with has one audio
+  // file for everyone; without it, 409 `question_audio_missing`, "This
+  // question has no audio yet."), else in the failure's words. A 402 is
+  // already said by the app's own banner or dialog (api.js).
+  const announceTtsRefused = useCallback((err) => {
+    const res = err && err.response;
+    if (res && res.status === 402) return;
+    const data = res && res.data;
+    if (data && data.code && typeof data.error === 'string' && data.error) {
+      playErrorSound();
+      addToast(data.error, 6000);
+      return;
+    }
+    announceTtsFailure(false);
+  }, [addToast, announceTtsFailure]);
+
   // The server's `error` event: generation failed. Turning the stream off
   // ends the reconnects (the server refuses a failed entry's stream); the
   // chunks already queued keep playing.
@@ -427,7 +445,14 @@ const SpeakerIcon = ({ nodeId, profileId, itemId, content, isPublic, aiUsage, on
         // Start async TTS generation (an earlier failure's announcement
         // no longer applies)
         failureAfterQueueRef.current = null;
-        await api.post(`${baseUrl}/tts`);
+        try {
+          await api.post(`${baseUrl}/tts`);
+        } catch (ttsErr) {
+          console.error('Speech request refused:', ttsErr);
+          setLoading(false);
+          announceTtsRefused(ttsErr);
+          return;
+        }
 
         // Use SSE for streaming playback (nodes and profiles)
         sseChunkCountRef.current = 0;
