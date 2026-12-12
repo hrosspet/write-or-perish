@@ -1728,7 +1728,7 @@ already.
     dragged away and the row went back into the form.
 - **Account's Subscription row** read "Included with your plan (Free)." during the free days (they let the account in
   as a plan set by hand). `statusText(plan:freePeriod:)` says the web's sentences: running ("Your free period runs until
-  24 December. Before it ends, Loore tells you and offers a subscription. Nothing is charged unless you choose it
+  24 December. When it ends, Loore offers a subscription. Nothing is charged unless you choose it
   then."), not started, ended ("Your 14 free days ended on 24 December."). Deviation: the web's "here" and ", so the
   first payment is due at checkout" are left out; both name a place to buy, which the app does not offer.
 - **The end of the free days.** `FreePeriodNotice` (web's): from `ending_soon` (3 days), one line at the top of each
