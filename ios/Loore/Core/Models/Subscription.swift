@@ -92,7 +92,10 @@ struct SubscriptionState: Decodable, Equatable, Sendable {
 
     /// The Settings row: level, state and date, as the web says them, with
     /// nothing about buying (no price, no "subscribe", no "manage").
-    func statusText(plan: String) -> String {
+    /// `freePeriod` is the user's (#849): its days, before, during and after
+    /// them, in the web's Account sentences (`SubscriptionSection`,
+    /// `FreePeriodAccount`) without a price.
+    func statusText(plan: String, freePeriod: FreePeriodState? = nil, timeZone: TimeZone = .current) -> String {
         // A live subscription is shown also on a plan set by hand: it still
         // renews until it is cancelled on the web.
         let live = ["trialing", "active", "past_due"].contains(status)
@@ -101,6 +104,22 @@ struct SubscriptionState: Decodable, Equatable, Sendable {
         if alphaTester && freeMonthUpcoming && !live {
             let from = freeMonthStart.map(Self.day) ?? "—"
             return "Free month from \(from) to \(freeMonthUntil.map(Self.day) ?? "—")."
+        }
+        // First letters (#849): the free days let the account in as a plan set
+        // by hand while they run (the Beta walk of 2026-12-12 read "Included
+        // with your plan (Free)."); the web's sentences for each state.
+        if let freePeriod, !live {
+            switch freePeriod.state {
+            case "running" where planSetByHand:
+                return FreePeriodText.accountRunning(endsAt: freePeriod.endsAt, timeZone: timeZone)
+            case "not_started":
+                return FreePeriodText.accountNotStarted(days: freePeriod.days)
+            case "ended" where state == "none":
+                return FreePeriodText.accountEnded(days: freePeriod.days, endsAt: freePeriod.endsAt,
+                                                   timeZone: timeZone)
+            default:
+                break
+            }
         }
         if planSetByHand && !live {
             return "Included with your plan (\(plan.capitalized))."

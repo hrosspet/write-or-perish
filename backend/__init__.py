@@ -681,6 +681,13 @@ def create_app():
         if is_pricing_request(request.method, request.path):
             return
 
+        # What a page shown before sign-in needs to know about this
+        # server (routes/public_status: the Beta's wording), the same for
+        # everyone; a blocked account has it in approval.BLOCKED_OPEN.
+        from backend.utils.public_status import is_public_status_request
+        if is_public_status_request(request.method, request.path):
+            return
+
         # Deleting the account (#269) is open to every account, waitlisted
         # ones included (Deletion rule; App Store 5.1.1(v)): the request,
         # the emailed link's confirmation, and the restore question. The
@@ -816,6 +823,11 @@ def create_app():
     # to everyone, signed out or in.
     from backend.routes.pricing import pricing_bp
     app.register_blueprint(pricing_bp, url_prefix="/api/pricing")
+
+    # What a page shown before sign-in needs to know about this server
+    # (the Beta's wording); open to everyone, signed out or in.
+    from backend.routes.public_status import public_status_bp
+    app.register_blueprint(public_status_bp, url_prefix="/api/public")
 
     # The invite (#439): 404 unless payments and referrals are on.
     from backend.routes.referrals import referrals_bp

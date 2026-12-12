@@ -16,7 +16,8 @@ from backend.utils.quotes import (
     resolve_quotes, has_quotes, ExportQuoteResolver,
     resolve_quotes_for_export, resolve_ext_quotes, has_ext_quotes,
     ai_blocked_artifact, AI_BLOCKED_ARTIFACT_TEXT,
-    quotes_inside, hold_quotes, release_quotes, reference_title_lines,
+    quotes_inside, hold_ext_quotes, hold_quotes, release_quotes,
+    reference_markers_kept, reference_title_lines,
 )
 from backend.utils.timefmt import iso_utc
 from backend.utils.privacy import effective_ai_usage
@@ -634,10 +635,16 @@ def _format_node_text(node, label, user_id, embedded_quotes,
     # reader of that text can read the quoted node, and a saved
     # reference stays as written (quotes_inside).
     content = node.get_content()
-    inside = only = None
+    inside = only = keep_ext = None
     if user_id and (has_quotes(content) or has_ext_quotes(content)):
         inside = quotes_inside(user_id)
         only = inside(node.id)
+        if filter_ai_usage:
+            # An export that goes to a model: in an account set to None,
+            # the saved-reference markers of an AI reply, this node or
+            # one it quotes, stay as written (reference_markers_kept).
+            # The user's own download (unfiltered) keeps every one.
+            keep_ext = reference_markers_kept(user_id)
     if has_quotes(content):
         if embedded_quotes is not None:
             # Use smart resolution from ExportQuoteResolver
@@ -648,7 +655,7 @@ def _format_node_text(node, label, user_id, embedded_quotes,
                 content, node.id, embedded_quotes, user_id,
                 ai_blocked_ids=ai_blocked_ids,
                 reference=quote_reference,
-                only=only, inside=inside,
+                only=only, inside=inside, keep_ext=keep_ext,
             )
         elif user_id:
             # Fallback to simple resolution (depth 1). The unbudgeted
@@ -657,14 +664,19 @@ def _format_node_text(node, label, user_id, embedded_quotes,
             # nodes marked 'none' like the resolver path does.
             content, quoted_ids = resolve_quotes(
                 content, user_id, for_llm=False, max_depth=1,
-                block_ai_none=filter_ai_usage, only=only, inside=inside)
+                block_ai_none=filter_ai_usage, only=only, inside=inside,
+                keep_ext=keep_ext)
             if licence is not None:
                 licence.note_nodes(quoted_ids, what="archive quoted entry")
     # {quote_ext:ID} (saved references) resolve inline unconditionally —
     # they're small and never nest, so no dedup machinery is needed.
     # Only in the user's own text: they resolve against the user.
     if user_id and only is None and has_ext_quotes(content):
-        if reference_titles:
+        if keep_ext is not None and keep_ext(node.id):
+            # Held, so no later quote pass over the filled text gives
+            # them either; released as written with the rest.
+            content = hold_ext_quotes(content)
+        elif reference_titles:
             # A line without a title carries no words of the reference,
             # only its author and source, so only a title reports
             # (Training licence; as a quote by author and time, #626).

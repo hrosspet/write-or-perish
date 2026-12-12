@@ -594,14 +594,15 @@ def test_a_render_cached_under_the_old_prefix_is_not_read(
         app, alice, fake_redis):  # noqa: F811
     """A render stored before the window named references (v4) still
     carries their text: it is never read, so no call with tools sends it
-    for the rest of its TTL."""
+    for the rest of its TTL. Nor is one from before an account set to
+    None took its names from the person's own entries only (v5)."""
     import backend.utils.prompt_cache as prompt_cache
     system, _entry, _reply = _new_session(alice)
-    prompt_cache.store_render(app.config, system, "A V4 RENDER", "v")
+    prompt_cache.store_render(app.config, system, "AN OLD RENDER", "v")
     (key, blob), = fake_redis.store.items()
     fake_redis.store.clear()
-    fake_redis.store[key.replace(prompt_cache._KEY_PREFIX,
-                                 "wop:sysprompt:v4:")] = blob
+    for old in ("wop:sysprompt:v4:", "wop:sysprompt:v5:"):
+        fake_redis.store[key.replace(prompt_cache._KEY_PREFIX, old)] = blob
 
-    assert prompt_cache._KEY_PREFIX == "wop:sysprompt:v5:"
+    assert prompt_cache._KEY_PREFIX == "wop:sysprompt:v6:"
     assert prompt_cache.get_cached_render(app.config, system, "v") is None

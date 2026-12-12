@@ -39,7 +39,18 @@ jest.mock('./hooks/useSessionUpdates', () => ({
 jest.mock('./hooks/useBothProvidersQuestion', () => ({
   useBothProvidersQuestion: () => [false, () => {}],
 }));
-jest.mock('./hooks/useNodePrefetch', () => () => ({ pending: null, openNode: () => {}, cancel: () => {} }));
+// The node a page fetches before it opens (EndedReflectionRoute): the
+// server's answer for it, 'ok' or 'refused' (402 no_subscription).
+let mockNodeAnswer = null;
+jest.mock('./hooks/useNodePrefetch', () => ({
+  __esModule: true,
+  default: () => ({ pending: null, openNode: () => {}, cancel: () => {} }),
+  peekPrefetchedNode: () => null,
+  prefetchNode: (id, onReady) => { onReady(); return () => {}; },
+  takePrefetchedNode: () => (mockNodeAnswer === 'ok'
+    ? Promise.resolve({ data: { id: 12 } })
+    : Promise.reject({ response: { status: 402, data: { error: 'no_subscription' } } })),
+}));
 // The requests the dialog sends; every other request waits.
 const mockCalls = [];
 let mockStartAnswer = null;
@@ -133,6 +144,7 @@ const dialog = () => screen.queryByRole('dialog', { name: 'Start your 14 free da
 
 beforeEach(() => {
   mockCalls.length = 0;
+  mockNodeAnswer = null;
   mockStartAnswer = null;
   mockDashboardUser = null;
   mockPricing = null;
@@ -143,6 +155,33 @@ beforeEach(() => {
 test('a person whose period has not started is not sent to the subscribe page', () => {
   expect(notLetIn(held())).toBe(false);
   expect(notLetIn(held({ ...NOT_STARTED, state: 'ended' }))).toBe(true);
+});
+
+test('after the free days ended, the first reflection opens; anything else is the subscribe page', async () => {
+  mockUser = held({ ...NOT_STARTED, state: 'ended', paths: undefined });
+  expect(notLetIn(mockUser)).toBe(true);
+  // The server lets the thread through (the first reflection's).
+  mockNodeAnswer = 'ok';
+  let view = renderAt('/node/12');
+  expect(await screen.findByText('thread-page')).toBeInTheDocument();
+  expect(screen.queryByText('subscribe-page')).toBeNull();
+  view.unmount();
+  // Any other node: refused with no_subscription.
+  mockNodeAnswer = 'refused';
+  view = renderAt('/node/99');
+  expect(await screen.findByText('subscribe-page')).toBeInTheDocument();
+  expect(screen.queryByText('thread-page')).toBeNull();
+  view.unmount();
+  // Every other page stays the subscribe page.
+  renderAt('/log');
+  expect(screen.getByText('subscribe-page')).toBeInTheDocument();
+});
+
+test('an account that never had a free period gets the subscribe page for a thread too', () => {
+  mockUser = { ...held(null), free_period: null };
+  mockNodeAnswer = 'ok';
+  renderAt('/node/12');
+  expect(screen.getByText('subscribe-page')).toBeInTheDocument();
 });
 
 test('a page outside: the dialog instead of the page; Not now goes back to the first reflection', () => {
@@ -179,6 +218,34 @@ test('a call the server refuses opens the dialog where the person is; Not now go
     window.dispatchEvent(new CustomEvent(FREE_PERIOD_EVENT, { detail: { reason: null } }));
   });
   expect(dialog()).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+  expect(where()).toBe('/node/12');
+});
+
+// The Beta walk of 2026-12-12: opened from the closed first reflection, the
+// note said "takes you back to your letter" (the user read before the
+// reflection was opened names no reflection), and Not now kept the person
+// on the reflection. The note says what Not now does from where it opened.
+test('opened by the closed first reflection, the note says Not now keeps you here, and it does', () => {
+  mockUser = held({ ...NOT_STARTED, paths: { letter: '/invitation/abc', reflection: null } });
+  renderAt('/node/12');
+  act(() => {
+    window.dispatchEvent(new CustomEvent(FREE_PERIOD_EVENT, {
+      detail: { reason: 'first_reflection_limit' },
+    }));
+  });
+  expect(dialog()).toHaveTextContent('"Not now" keeps you here.');
+  expect(dialog()).not.toHaveTextContent('takes you back');
+  fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+  expect(where()).toBe('/node/12');
+  expect(dialog()).toBeNull();
+});
+
+test('opened elsewhere after the reflection, the note names the reflection Not now goes back to', () => {
+  mockUser = held({ ...NOT_STARTED, paths: { letter: '/invitation/abc', reflection: null } });
+  renderAt('/node/12');
+  fireEvent.click(screen.getByRole('button', { name: 'go-log' }));
+  expect(dialog()).toHaveTextContent('"Not now" takes you back to your first reflection.');
   fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
   expect(where()).toBe('/node/12');
 });
@@ -250,10 +317,10 @@ test('no notice before the last three days', () => {
 
 test('before the start the public terms and privacy pages open; the clipper Connect page does not', () => {
   mockUser = held();
-  for (const path of ['/terms', '/privacy']) {
+  for (const [path, heading] of [['/terms', 'Terms & Conditions'], ['/privacy', 'Privacy']]) {
     const { unmount } = renderAt(path);
     expect(dialog()).toBeNull();
-    expect(screen.getByRole('heading', { level: 1, name: 'Terms & Conditions' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: heading })).toBeInTheDocument();
     unmount();
   }
   renderAt('/clipper/connect');

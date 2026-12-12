@@ -201,7 +201,8 @@ final class AppState {
         #if DEBUG
         if launch.resetState {
             auth.vault.clear()
-            for key in [DefaultsKey.theme, DefaultsKey.craftMode, DefaultsKey.homeReflectMode, DefaultsKey.homeGleanMode] {
+            for key in [DefaultsKey.theme, DefaultsKey.craftMode, DefaultsKey.homeReflectMode, DefaultsKey.homeGleanMode,
+                        DefaultsKey.freePeriodNoticeDismissed] {
                 defaults.removeObject(forKey: key)
             }
             theme.forget()

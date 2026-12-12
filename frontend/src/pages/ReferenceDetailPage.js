@@ -322,6 +322,9 @@ function ReferenceDetailPage() {
               itemId={item.id}
               content={item.title ? `# ${item.title}\n${item.content || ''}` : item.content}
               isPublic={false}
+              // Stored speech plays also while the account's AI usage
+              // is None; new speech is then off (SpeakerIcon).
+              hasTts={!!item.has_tts}
               buttonStyle={listenButtonStyle}
               onTtsGenerated={() => setItem((prev) => (prev ? { ...prev, has_tts: true } : prev))}
             />

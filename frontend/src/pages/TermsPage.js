@@ -34,11 +34,14 @@ export default function TermsPage() {
           fontFamily: 'var(--serif)', fontSize: '1.4rem', fontWeight: 300,
           color: 'var(--accent)', textDecoration: 'none',
         }}>Loore</Link>
+        {/* /privacy has a heading of its own (the Beta walk of 2026-12-12:
+            it was headed "Terms & Conditions"); the text below is the
+            same, opened at its privacy section. */}
         <h1 style={{
           fontFamily: 'var(--serif)', fontWeight: 300, fontSize: '1.9rem',
           marginTop: '1.5rem',
         }}>
-          Terms &amp; Conditions
+          {privacy ? 'Privacy' : 'Terms & Conditions'}
         </h1>
         <TermsText agreeSentence={false} />
       </div>

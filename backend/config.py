@@ -575,6 +575,20 @@ class Config:
         "EXTERNAL_REFERENCES_DEFAULT_ON", "false").lower() in (
         "1", "true", "yes")
 
+    # The Beta's wording (Peter, 2026-11-24, of the places that still say
+    # Alpha: "yes, this should all change with the Beta launch"). On: the
+    # landing, Why Loore and Vision pages' button says "Join the Beta",
+    # the landing and Why Loore pages say in one line that Loore is in
+    # Beta, a paid product with a free period to try it first, Why Loore
+    # names who builds Loore and his X account, and the Welcome page (web
+    # and iPhone) says Beta instead of alpha. Off (the default): every page
+    # reads as before. Pages shown before sign-in read it from GET
+    # /api/public/status, signed-in ones from the user in GET
+    # /api/dashboard (`beta_wording`). It goes on, with a restart, on the
+    # day the Beta opens.
+    BETA_WORDING = os.environ.get(
+        "BETA_WORDING", "false").lower() in ("1", "true", "yes")
+
     # --- The public side of Loore (Share/Commons/public pages, #228) ---
     # Deployed by default; the DARKNESS is per-user (User.
     # public_sharing_enabled, default off — the Account toggle is the

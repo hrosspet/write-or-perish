@@ -646,6 +646,17 @@ def reflection_record(inv, signals=()):
         writes = len(rows["writes"])
         voice = len(rows["voice"])
         replies = len(rows["replies"]) - failed
+    # The turns as the first reflection's limit counts them (the answer to
+    # "are you ready?" is no turn), and the limit while it applies: the
+    # person's free period has not started (the Beta walk of 2026-12-12:
+    # the row said "6 turns", every write, beside a limit of 5).
+    from backend.utils import free_period
+    person = db.session.get(User, inv.user_id) if inv.user_id else None
+    counted = (free_period.turns_on_record(person, inv.reflection_node_id, inv)
+               if rows is not None else 0)
+    limit = (free_period.turn_limit()
+             if person is not None and person.free_period_source
+             and person.free_period_started_at is None else None)
     # Ordered by the real times, shown to the minute.
     turns.sort(key=lambda t: (t["at"] or datetime.min, t["by"]))
     listed = [{**t, "at": iso_utc(_to_minute(t["at"]))}
@@ -658,6 +669,7 @@ def reflection_record(inv, signals=()):
         "thread_gone": rows is None,
         "writes": writes, "voice": voice, "replies": replies,
         "failed_replies": failed,
+        "counted_turns": counted, "turn_limit": limit,
         "turns": listed, "turns_cut": len(turns) > len(listed),
         "next_turn": ({"n": writes + 1, "signals": later}
                       if later and rows is not None else None),
@@ -769,6 +781,10 @@ def summary(inv, events, reflection=None):
         "quotes": quotes,
         "writes": reflection["writes"] if reflection else None,
         "voice": reflection["voice"] if reflection else None,
+        # The turns as the limit counts them, and the limit (the setting,
+        # FIRST_REFLECTION_TURNS) while it applies, else None.
+        "turns": reflection["counted_turns"] if reflection else None,
+        "turn_limit": reflection["turn_limit"] if reflection else None,
     }
 
 

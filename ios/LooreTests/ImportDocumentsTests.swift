@@ -90,6 +90,7 @@ final class ImportDocumentsTests: StubbedAppTestCase {
         XCTAssertTrue(types.contains(UTType.pdf.identifier))
         XCTAssertTrue(types.contains("org.openxmlformats.wordprocessingml.document"))
         XCTAssertTrue(types.contains("com.microsoft.word.doc"), "picked to be told it can't be imported, as the web")
+        XCTAssertTrue(types.contains(UTType.plainText.identifier), "one .txt (and Markdown, which is plain text)")
         XCTAssertEqual(ImportKind.claude.pickerTypes, [.zip])
         XCTAssertEqual(ImportKind.twitter.pickerTypes, [.zip])
     }
@@ -138,6 +139,33 @@ final class ImportDocumentsTests: StubbedAppTestCase {
         } catch let error as APIError {
             XCTAssertEqual(error.serverMessage, "Choose whose writing this is: yours, or someone else's.")
         }
+    }
+
+    /// The Beta walk of 2026-12-12: one Markdown file goes up on its own, with
+    /// its modification time (web `last_modified`), as a zip holding only it.
+    func testOneMarkdownFileGoesUpWithItsOwnTime() async throws {
+        installRoutes(analyze: .json(200, docxAnalyze))
+        let md = try file("walk-notes.md", "# Walk notes\n\nThe river was high.")
+        let time = Date(timeIntervalSince1970: 1_765_450_800)
+        try FileManager.default.setAttributes([.modificationDate: time], ofItemAtPath: md.path)
+        let model = ImportModel(app: app)
+        await model.picked(md, kind: .markdown)
+        XCTAssertNil(model.error)
+        let request = try XCTUnwrap(StubURLProtocol.requests.first)
+        let sent = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+        XCTAssertTrue(sent.contains(#"name="zip_file"; filename="walk-notes.md""#))
+        XCTAssertTrue(sent.contains("Content-Type: text/markdown"))
+        XCTAssertTrue(sent.contains("The river was high."))
+        XCTAssertTrue(sent.contains("Content-Disposition: form-data; name=\"last_modified\"\r\n\r\n1765450800000\r\n"))
+        XCTAssertNil(model.confirmBody(try XCTUnwrap(model.analysis), onDeleted: nil)["whose_writing"])
+    }
+
+    func testATextFileIsPlainTextAndAPDFSendsNoTime() throws {
+        XCTAssertEqual(ImportFiles.mimeType(forExtension: "TXT"), "text/plain")
+        XCTAssertTrue(ImportFiles.isSingleTextFile(extension: "txt"))
+        XCTAssertTrue(ImportFiles.isSingleTextFile(extension: "MD"))
+        XCTAssertFalse(ImportFiles.isSingleTextFile(extension: "pdf"))
+        XCTAssertFalse(ImportFiles.isSingleTextFile(extension: "zip"))
     }
 
     func testAZipOfMarkdownSendsNoWhoseWriting() throws {

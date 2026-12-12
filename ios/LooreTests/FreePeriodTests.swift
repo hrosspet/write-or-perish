@@ -158,4 +158,143 @@ final class FreePeriodTests: StubbedAppTestCase {
         XCTAssertEqual(FreePeriodText.endText(days: 14, from: now, timeZone: utc), "Ends 24 December")
         XCTAssertEqual(FreePeriodText.endText(days: 30, from: now, timeZone: utc), "Ends 9 January")
     }
+
+    // MARK: The plain screen (the Beta walk of 2026-12-12)
+
+    /// The server's answers before the start: the user carries the letter's
+    /// path (`paths.letter`, the account's own live invitation only);
+    /// `GET /api/free-period` says whether the reflection reached its limit.
+    static let notStartedWithLetter = #"""
+    {"state": "not_started", "days": 14, "started_at": null, "ends_at": null, "ending_soon": false,
+     "price": null, "paths": {"letter": "/invitation/PDMiVFbeSD_nfX7W1DdL8LZRtmlm9-75", "reflection": "/node/13"}}
+    """#
+
+    static func freePeriodAnswer(limitReached: Bool) -> String {
+        #"""
+        {"free_period": \#(notStartedWithLetter),
+         "reflection": {"letter_path": "/invitation/PDMiVFbeSD_nfX7W1DdL8LZRtmlm9-75",
+           "open": {"text": "/node/13", "voice": "/voice?resume=13&parent=13"}, "root_id": 1, "started": true,
+           "usage": {"turns": 5, "turn_limit": 5, "turns_left": 0, "audio_minutes": 0.0,
+                     "audio_minute_limit": 120, "limit_reached": \#(limitReached)}}}
+        """#
+    }
+
+    /// It said "Your first reflection continues at the link in your letter."
+    /// with no link: "Open your letter" opens the person's own letter.
+    func testTheScreenOpensThePersonsOwnLetter() throws {
+        let user = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.notStartedWithLetter))
+        XCTAssertEqual(user.freePeriod?.letterPath, "/invitation/PDMiVFbeSD_nfX7W1DdL8LZRtmlm9-75")
+        app.useForTesting(api: app.api, user: user)
+        let screen = FreePeriodScreenModel(app: app)
+        XCTAssertEqual(screen.letterURL, app.environment.frontendURL(path: "/invitation/PDMiVFbeSD_nfX7W1DdL8LZRtmlm9-75"))
+        XCTAssertEqual(FreePeriodScreenModel.letterURL(path: "/invitation/abc", environment: .production)?.absoluteString,
+                       "https://loore.org/invitation/abc")
+        XCTAssertEqual(FreePeriodText.openLetterLabel, "Open your letter")
+        // Only a letter's path on Loore's own site opens.
+        for odd in [nil, "", "/invitation/", "/node/13", "https://example.com/invitation/abc", "//example.com/invitation/a",
+                    "/invitation//example.com", "/invitation/a\\b"] {
+            XCTAssertNil(FreePeriodScreenModel.letterURL(path: odd, environment: .production), odd ?? "nil")
+        }
+        // Without paths (an older server): no button until the server's answer gives one.
+        let without = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.notStarted))
+        app.useForTesting(api: app.api, user: without)
+        XCTAssertNil(FreePeriodScreenModel(app: app).letterURL)
+    }
+
+    /// After the reflection reached its limit it still said "continues": the
+    /// server's `limit_reached` gives the web's words for a complete reflection.
+    func testTheScreenSaysWhenTheReflectionIsComplete() async throws {
+        let user = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.notStarted))
+        app.useForTesting(api: app.api, user: user)
+        StubURLProtocol.install { _ in .json(200, Self.freePeriodAnswer(limitReached: false)) }
+        let screen = FreePeriodScreenModel(app: app)
+        XCTAssertEqual(screen.title, "Your first reflection continues at the link in your letter.")
+        await screen.load()
+        XCTAssertEqual(calls, ["GET /api/free-period"])
+        XCTAssertFalse(screen.reflectionComplete)
+        XCTAssertEqual(screen.title, "Your first reflection continues at the link in your letter.")
+        XCTAssertEqual(screen.letterURL, app.environment.frontendURL(path: "/invitation/PDMiVFbeSD_nfX7W1DdL8LZRtmlm9-75"),
+                       "the server's answer gives the letter when the user did not")
+
+        StubURLProtocol.install { _ in .json(200, Self.freePeriodAnswer(limitReached: true)) }
+        await screen.load()
+        XCTAssertTrue(screen.reflectionComplete)
+        XCTAssertEqual(screen.title, "Your first reflection is complete for now.")
+        XCTAssertEqual(screen.body, "The rest of it, and of Loore, opens when you start your free period: 14 days of "
+                       + "everything, with no card.")
+        XCTAssertEqual(screen.note, "\"Not now\" keeps you here. Loore asks again the next time you open the app.")
+        for text in [screen.title, screen.body, screen.note] {
+            XCTAssertFalse(text.contains("continues"), text)
+        }
+
+        // A failed read keeps what was shown.
+        StubURLProtocol.install { _ in .json(500, #"{"error": "boom"}"#) }
+        await screen.load()
+        XCTAssertTrue(screen.reflectionComplete)
+    }
+
+    // MARK: The end (the Beta walk of 2026-12-12: the app never said it)
+
+    static let endingSoon = #"""
+    {"state": "running", "days": 14, "started_at": "2026-12-10T10:00:00Z",
+     "ends_at": "2026-12-24T10:00:00Z", "ending_soon": true, "price": {"cents": 3000, "currency": "usd"}}
+    """#
+
+    /// The web's FreePeriodNotice: from three days before the end, on every
+    /// page but a conversation, until dismissed for that end date.
+    func testTheNoticeShowsInTheLastDaysOfThePeriod() throws {
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let user = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.endingSoon))
+        let fp = try XCTUnwrap(user.freePeriod)
+        XCTAssertTrue(fp.endingSoon)
+        func text(_ fp: FreePeriodState?, dismissed: String? = nil, top: AppRoute? = nil) -> String? {
+            FreePeriodNotice.text(fp, dismissedFor: dismissed, route: top, timeZone: utc)
+        }
+        XCTAssertEqual(text(fp), "Your free period ends on 24 December.")
+        XCTAssertEqual(text(fp, top: .log), "Your free period ends on 24 December.")
+        XCTAssertEqual(text(fp, top: .account(anchor: nil)), "Your free period ends on 24 December.")
+        XCTAssertEqual(text(fp, top: .textMode(glean: false)), "Your free period ends on 24 December.",
+                       "the web's /textmode is not a conversation page")
+        XCTAssertNil(text(fp, top: .thread(id: 4, awaitLLM: nil)), "never over a thread")
+        XCTAssertNil(text(fp, top: .voice(parentId: nil, resumeLLMId: nil)), "never over Voice")
+        // Dismissed for this end date; a later end shows again.
+        let token = try XCTUnwrap(FreePeriodNotice.dismissToken(fp))
+        XCTAssertNil(text(fp, dismissed: token))
+        var later = fp
+        later.endsAt = fp.endsAt?.addingTimeInterval(86_400)
+        XCTAssertNotNil(text(later, dismissed: token))
+        // Only while it runs with a few days left.
+        var early = fp
+        early.endingSoon = false
+        XCTAssertNil(text(early))
+        XCTAssertNil(text(FreePeriodState(state: "ended", days: 14, endsAt: fp.endsAt, endingSoon: true)))
+        XCTAssertNil(text(FreePeriodState(state: "not_started", days: 14)))
+        XCTAssertNil(text(nil))
+        XCTAssertEqual(text(FreePeriodState(state: "running", days: 14, endingSoon: true)), "Your free period ends soon.")
+        XCTAssertEqual(FreePeriodText.noticeLink, "Subscription")
+        XCTAssertEqual(DefaultsKey.freePeriodNoticeDismissed, "loore:free-period-notice-dismissed")
+    }
+
+    /// After the end, the not-let-in screen says the free days have ended (the
+    /// web's subscribe page), and still offers nothing to buy.
+    func testAfterTheEndTheScreenSaysTheFreeDaysHaveEnded() throws {
+        let ended = try decode(CurrentUser.self, Self.userJSON(freePeriod: #"""
+        {"state": "ended", "days": 14, "started_at": "2026-12-10T10:00:00Z", "ends_at": "2026-12-24T10:00:00Z",
+         "ending_soon": false, "price": {"cents": 3000, "currency": "usd"}}
+        """#))
+        XCTAssertTrue(RootView.showsNoSubscription(user: ended, recordingInProgress: false))
+        let texts = NoSubscriptionView.texts(user: ended)
+        XCTAssertEqual(texts.title, "Your free days have ended")
+        XCTAssertEqual(texts.line, "Loore opens again as soon as a subscription starts. What you wrote is kept, and "
+                       + "you can download it below.")
+        let never = try decode(CurrentUser.self, Self.userJSON(freePeriod: nil))
+        XCTAssertEqual(NoSubscriptionView.texts(user: never).title, "Your account has no active subscription yet.")
+        XCTAssertNil(NoSubscriptionView.texts(user: never).line)
+        for text in [texts.title, texts.line ?? "", FreePeriodText.endingNotice(endsAt: nil), FreePeriodText.noticeLink] {
+            let lower = text.lowercased()
+            for word in ["$", "30", "usd", "price", "http", "loore.org", "stripe", "checkout", "buy", "web"] {
+                XCTAssertFalse(lower.contains(word), "\(text) mentions \(word)")
+            }
+        }
+    }
 }

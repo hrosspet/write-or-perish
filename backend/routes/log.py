@@ -6,6 +6,7 @@ from backend.models import Node, User, Thread, NodeContextArtifact, UserPrompt
 from backend.extensions import db
 from backend.utils.privacy import PrivacyLevel
 from backend.utils.timefmt import iso_utc
+from backend.utils.cohort import by_loore_fields
 from backend.utils.encryption import prefetch_deks
 from backend.utils.thread_tree import (
     thread_root_of, subtree_walk, alive_child_counts,
@@ -425,6 +426,8 @@ def get_log():
             "username": username_of.get(display_node.user_id, "Unknown"),
             "human_owner_username": human_owner_username,
             "llm_model": display_node.llm_model,
+            # A message Loore prepared: labelled Loore's (utils/cohort).
+            **by_loore_fields(display_node),
             "origin": display_node.origin,
             "has_original_audio": bool(display_node.audio_original_url or display_node.streaming_transcription),
             "prompt_key": prompt_key,

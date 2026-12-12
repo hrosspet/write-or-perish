@@ -129,4 +129,7 @@ enum DefaultsKey {
     /// absent = Voice). Each card remembers its own (Peter, 2026-10-13).
     static let homeReflectMode = "home.reflectMode"
     static let homeGleanMode = "home.gleanMode"
+    /// The end date whose "free period ends" notice was dismissed (web
+    /// `loore:free-period-notice-dismissed`): it stays away for that date.
+    static let freePeriodNoticeDismissed = "loore:free-period-notice-dismissed"
 }

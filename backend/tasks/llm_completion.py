@@ -39,7 +39,8 @@ from backend.utils.tokens import (
 from backend.utils.quotes import (
     resolve_quotes, has_quotes,
     resolve_ext_quotes, has_ext_quotes, find_ext_quote_ids,
-    quotes_inside, release_quotes, reference_id_from_name, reference_name,
+    quotes_inside, reference_markers_kept, hold_ext_quotes, release_quotes,
+    reference_id_from_name, reference_name,
     REFERENCE_LINE, REFERENCE_LINE_NAMED, ReferenceLines,
 )
 from backend.utils.node_split import NODE_CHAR_CAP
@@ -999,6 +1000,15 @@ SEARCH_TOOL_ACCOUNT_NONE_ERROR = (
     "Search is off for this user: their Default AI usage is set to None, "
     "so nothing is sent to the search model. Nothing was searched.")
 
+# read_full on a saved reference for a user whose account's Default AI
+# usage is None. A saved reference has no AI usage of its own, so the
+# account's setting decides for it (privacy.account_allows_ai), as for
+# search and for reading it aloud. A reference the window names, because
+# one of the user's entries open to AI quotes it, opens as before.
+READ_REFERENCE_ACCOUNT_NONE_ERROR = (
+    "Saved references are off for this user: their Default AI usage is "
+    "set to None, so no saved reference is opened. Nothing was read.")
+
 # semantic_search for a user who keeps their writing with a provider
 # other than the embedding model's (profile_providers.kept_from_embeddings):
 # the search words would go to that model, so nothing is searched.
@@ -1520,8 +1530,9 @@ def _retrieval_injection_text(tr, user_id, with_labels=False, licence=None):
     """Build the context-injection string for a successful retrieval tool
     result (read_artifact / semantic_search / read_full), re-resolving the
     content fresh from the source row — content is never stored in
-    tool_calls_meta. Re-checks ai_usage so a mid-session opt-out is honored.
-    Returns None if nothing is (still) available.
+    tool_calls_meta. Re-checks ai_usage so a mid-session opt-out is honored,
+    and for a saved reference, which has none of its own, the account's
+    Default AI usage. Returns None if nothing is (still) available.
 
     Everything resolves as *user_id*, the user the reply is for: an
     artifact, a todo list or a saved reference only when it is theirs, an
@@ -1574,6 +1585,12 @@ def _retrieval_injection_text(tr, user_id, with_labels=False, licence=None):
         if ref_id is None:
             return None
         if kind == "external":
+            # The account's setting decides for a saved reference, also
+            # when the read is delivered on a later turn after a switch
+            # to None. One the window named opens as the read did.
+            if (not tr.get("named_by_window")
+                    and not account_allows_ai(User.query.get(user_id))):
+                return None
             q_text, resolved = resolve_ext_quotes(
                 "{quote_ext:%d}" % ref_id, user_id, for_llm=True)
             if licence is not None:
@@ -1637,8 +1654,13 @@ def _retrieval_injection_text(tr, user_id, with_labels=False, licence=None):
         # surfacing history and the user's own read mark as visible
         # metadata — the model weighs repetition itself; there is no
         # hardcoded cooldown. The read mark is set only by the user
-        # (see ExternalItem.read_at), never by surfacing.
-        for m in (tr.get("ext_matches") or []):
+        # (see ExternalItem.read_at), never by surfacing. The account's
+        # setting decides for them, as when the search ran: a search
+        # delivered on a later turn after a switch to None gives none.
+        ext_matches = tr.get("ext_matches") or []
+        if ext_matches and not account_allows_ai(User.query.get(user_id)):
+            ext_matches = []
+        for m in ext_matches:
             item = ExternalItem.query.get(m.get("item_id"))
             if item is None or item.user_id != user_id:
                 continue
@@ -2714,10 +2736,13 @@ def _written_from(licence, llm_node, node_chain, previous=None):
 
 def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                         quote_labels=None, client=None, hold=None,
-                        licence=None, copies=None):
+                        licence=None, copies=None, window_references=None):
     """Execute tool calls and return metadata list. *quote_labels* is the
     turn's label map ({label: ("node"|"external", id)}) so read_full can
     resolve a search-result label; None outside the retrieval loop.
+    *window_references* are the ids of the saved references this call's
+    recent raw window names (the map is seeded from them; reads during
+    the turn add to the map only); None: the window names none.
     *client* is the app the turn was asked from ('ios' / 'web' / None,
     utils/client_platform): an issue apply_github_issue files gets it as
     its platform label.
@@ -3101,28 +3126,43 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                 # A saved reference by the name the recent raw window
                 # gives it ("reference 12", quotes.reference_title_lines),
                 # only one of the user's own. With the "External
-                # references" toggle on, any of them; with it off, only
-                # the ones this call's window names (in the turn's map,
-                # seeded from the window): the user's setting keeps the
-                # rest out, and any other id reads as a missing one. A
+                # references" toggle on, any of them while the account's
+                # Default AI usage allows AI; with it off, only the ones
+                # this call's window names (in the turn's map, seeded
+                # from the window): the user's setting keeps the rest
+                # out, and any other id reads as a missing one. A
                 # reference opened by name joins the map, so the reply
                 # can quote it as {quote:reference N}.
                 named_id = reference_id_from_name(ref)
+                # Whether this call's window names it (an entry of the
+                # user's open to AI quotes it). Only the window's own set
+                # counts: a read earlier this turn puts a name in the map
+                # but not there.
+                in_window = (named_id is not None
+                             and named_id in (window_references or ()))
+                # Any other name, in an account whose Default AI usage is
+                # None, is answered before the reference is looked up:
+                # the same answer whatever the id.
+                closed_name = (named_id is not None and not in_window
+                               and not account_allows_ai(
+                                   User.query.get(user_id)))
                 if named_id is not None:
-                    key = reference_name(named_id).upper()
-                    item = db.session.get(ExternalItem, named_id)
-                    if (item is not None and item.user_id == user_id
-                            and ((quote_labels and key in quote_labels)
-                                 or _external_references_for_user(
-                                     user_id))):
-                        target = ("external", item.id)
-                        if quote_labels is not None:
-                            quote_labels[key] = target
+                    if not closed_name:
+                        key = reference_name(named_id).upper()
+                        item = db.session.get(ExternalItem, named_id)
+                        if (item is not None and item.user_id == user_id
+                                and ((quote_labels and key in quote_labels)
+                                     or _external_references_for_user(
+                                         user_id))):
+                            target = ("external", item.id)
                 elif quote_labels and ref.upper() in quote_labels:
                     target = quote_labels[ref.upper()]
                 elif ref.isdigit():
                     target = ("node", int(ref))
-                if target is None:
+                if closed_name:
+                    result["status"] = "error"
+                    result["error"] = READ_REFERENCE_ACCOUNT_NONE_ERROR
+                elif target is None:
                     result["status"] = "error"
                     result["error"] = (
                         f"Unknown reference {ref!r} — pass a label from "
@@ -3137,10 +3177,25 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                     result["error"] = (
                         "Saved external references are not enabled for "
                         "this user.")
+                elif (target[0] == "external" and named_id is None
+                        and not account_allows_ai(User.query.get(user_id))):
+                    # A saved reference has no AI usage of its own: the
+                    # account's Default AI usage decides, as it does for
+                    # semantic_search, for a label from a search as for
+                    # a name (closed_name above).
+                    result["status"] = "error"
+                    result["error"] = READ_REFERENCE_ACCOUNT_NONE_ERROR
                 else:
+                    if named_id is not None and quote_labels is not None:
+                        quote_labels[key] = target
                     result["status"] = "success"
                     result["kind"], result["ref_id"] = target
                     result["ref"] = ref
+                    if in_window:
+                        # Opened by a name the window gives: a later
+                        # delivery does not ask the account again
+                        # (_retrieval_injection_text).
+                        result["named_by_window"] = True
                     # Who asked, for the record. Injection re-resolves the
                     # content with permission checks as the user of the
                     # reply that delivers it (_retrieval_injection_text).
@@ -4118,6 +4173,32 @@ def _own_system_values(text, system_node, user_id, usage):
     return values
 
 
+# The user's documents a message is filled with: in an account set to None
+# their {quote_ext:ID} markers stay as written (_hold_document_markers).
+_DOCUMENT_PLACEHOLDERS = (
+    USER_PROFILE_PLACEHOLDER, USER_TODO_PLACEHOLDER, USER_RECENT_PLACEHOLDER,
+    USER_AI_PREFERENCES_PLACEHOLDER,
+) + _ARTIFACT_PLACEHOLDERS
+
+
+def _hold_document_markers(values, user_id):
+    """*values* with the {quote_ext:ID} markers in the user's documents
+    (profile, todo list, recent summary, AI preferences, memory,
+    scratchpad, intentions, artifacts index) held, in an account whose
+    Default AI usage is None: a saved reference has no AI usage of its
+    own, and a document is not an entry the person quoted it in, so no
+    later quote pass names or gives it; the caller's release puts the
+    markers back as written. Every other account: *values* unchanged.
+    render_system_message and the generation loop both call this, so the
+    pre-warm and the reply send the same bytes."""
+    if reference_markers_kept(user_id) is None:
+        return values
+    return {key: (hold_ext_quotes(value)
+                  if key in _DOCUMENT_PLACEHOLDERS and isinstance(value, str)
+                  else value)
+            for key, value in values.items()}
+
+
 def _guidance_values(user_id):
     """The flag-conditional guidance placeholders, each resolved when
     it occurs. render_system_message and the generation loop both fill
@@ -4154,7 +4235,8 @@ def render_system_message(system_node, user_id, usage=None):
         system_node.updated_at or system_node.created_at, user_tz)
     text = f"{time_prefix} author {author}: {system_node.get_content()}"
     if node_is_users(system_node, user_id):
-        values = _own_system_values(text, system_node, user_id, usage)
+        values = _hold_document_markers(
+            _own_system_values(text, system_node, user_id, usage), user_id)
     else:
         text = blank_personal_placeholders(text)
         values = {}
@@ -5666,9 +5748,13 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # The saved references this call's recent raw window names
             # ("reference N", fresh or from the cached render): read_full
             # opens them by that name, and {quote:reference N} quotes
-            # them (_canonicalize_quote_labels).
-            for _ref_id in (set(context_usage.named_references)
-                            | set(cached_system_references)):
+            # them (_canonicalize_quote_labels). Kept as a set of their
+            # own as well: reads during the turn add names to the map,
+            # never to this set.
+            window_references = frozenset(
+                set(context_usage.named_references)
+                | set(cached_system_references))
+            for _ref_id in window_references:
                 quote_labels[reference_name(_ref_id).upper()] = (
                     "external", _ref_id)
             streaming_replies = flask_app.config.get(
@@ -5795,6 +5881,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # order — collected here where the content is already
                 # decrypted (no second KMS pass), noted after the loop.
                 quoted_ext_ids = []
+                # The references the person quoted in their own messages
+                # of this thread.
+                persons_ext_ids = set()
                 # How the note names a read reply's picks (author and
                 # text, no number; ca_feed.pick_label), by item id.
                 pick_labels = {}
@@ -6029,6 +6118,12 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 USER_ARTIFACTS_INDEX_PLACEHOLDER: (
                                     user_artifacts_index or "(none)"),
                             })
+                            # As render_system_message (the same bytes).
+                            values = _hold_document_markers(values, user_id)
+                            # References the person quoted in their own
+                            # entries of this thread (_reference_marks_note).
+                            persons_ext_ids.update(
+                                find_ext_quote_ids(node_content))
                         # {share_guidance} / {external_content_guidance}:
                         # flag-conditional, as in render_system_message.
                         values.update(guidance_values)
@@ -6061,7 +6156,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 only=(_quotable_for_thread(node)
                                       if others_text else None),
                                 inside=quotes_inside(
-                                    user_id, _quotable_for_thread))
+                                    user_id, _quotable_for_thread),
+                                # A quoted AI reply's saved-reference
+                                # markers, in an account set to None.
+                                keep_ext=reference_markers_kept(user_id))
                             if resolved_ids:
                                 logger.info(f"Resolved quotes for node IDs: {resolved_ids}")
                                 licence.note_nodes(resolved_ids)
@@ -6188,8 +6286,17 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # close the prompt in their own user turn; a chat turn may
                 # be (a Text-mode conversation under the read reply,
                 # #323), and then they ride with the agentic notes.
+                marked_ids = quoted_ext_ids
+                if reference_markers_kept(user_id) is not None:
+                    # An account set to None: the note names a reference
+                    # (its author, the person's marks) only where the
+                    # person quoted it themselves, in a message of this
+                    # thread or an entry the window names.
+                    marked_ids = [
+                        i for i in quoted_ext_ids
+                        if i in persons_ext_ids or i in window_references]
                 reference_marks = _reference_marks_note(
-                    quoted_ext_ids, user_id, labels=pick_labels,
+                    marked_ids, user_id, labels=pick_labels,
                     intro_verdicts=_intro_verdicts(rendered_read_ids,
                                                    user_id))
                 ca_note = None
@@ -6778,6 +6885,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         quote_labels=quote_labels, client=client,
                         hold=write_hold, licence=licence,
                         copies=artifact_copies,
+                        window_references=window_references,
                     )
                     if f_truncated:
                         for tr in tool_results:
@@ -6972,6 +7080,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         user_id, quote_labels=quote_labels, client=client,
                         hold=write_hold, licence=licence,
                         copies=artifact_copies,
+                        window_references=window_references,
                     )
                     if interim_truncated:
                         for tr in tool_results:

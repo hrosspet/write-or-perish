@@ -4,8 +4,8 @@ import SwiftUI
 /// pasted confirmation link), X, plan, the settings that save on change,
 /// Voice (M3), "Delete my account" (#269), the app version and, in Debug
 /// builds, the hidden environment switcher (long-press the version line).
-/// `anchor` is the web hash (`email`, `x`, `model`, `glean`, `references`, `tweets`,
-/// `craft`, `delete-account`).
+/// `anchor` is the web hash (`email`, `x`, `subscription`, `model`, `glean`, `references`,
+/// `tweets`, `craft`, `delete-account`).
 struct AccountView: View {
     var anchor: String?
 
@@ -129,10 +129,11 @@ private struct AccountForm: View {
                 // Payments on (#438): the state only. No price, no button and
                 // no link: nothing is sold in the app (Peter, 2026-11-12).
                 AccountRow(label: "Subscription") {
-                    Text(subscription.statusText(plan: user.plan.rawString))
+                    Text(subscription.statusText(plan: user.plan.rawString, freePeriod: user.freePeriod))
                         .modifier(AccountFieldStyle(plain: true))
                         .accessibilityIdentifier("account.subscription")
                 }
+                .id("subscription") // the free period notice's link (web `/account#subscription`)
             } else {
                 AccountRow(label: "Plan") {
                     Text(user.plan.rawString.isEmpty ? "Free" : user.plan.rawString.capitalized)
@@ -447,7 +448,7 @@ private struct AccountForm: View {
     }
 
     private var externalHelper: some View {
-        (Text(AccountModel.externalReferencesHelperLead)
+        (Text(AccountModel.externalReferencesHelperLead(shareSheet: ShareKeychain.buildHasShareExtension()))
          + Text("[References page](loore-app://references)").foregroundColor(LooreColor.accent)
          + Text(AccountModel.externalReferencesHelperEnd))
             .helperStyle()
