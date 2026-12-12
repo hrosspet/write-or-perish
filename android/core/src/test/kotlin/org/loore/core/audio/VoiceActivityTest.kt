@@ -1,0 +1,64 @@
+package org.loore.core.audio
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Test
+import org.loore.core.audio.VoiceActivityState.Button
+import org.loore.core.audio.VoiceActivityState.Phase
+
+/** The notification's texts and buttons (the iPhone's Live Activity table, design §3.18). */
+class VoiceActivityTest {
+    @Test
+    fun eachPhaseHasTheLiveActivitysTextsAndButtons() {
+        val recording = VoiceActivityState(Phase.RECORDING, elapsed = 83, clockRunning = true)
+        assertEquals("Recording", recording.title)
+        assertNull("the running clock stands there", recording.detail)
+        assertEquals(listOf(Button.PAUSE, Button.STOP), recording.buttons)
+
+        val paused = VoiceActivityState(Phase.PAUSED, elapsed = 83)
+        assertEquals("Paused", paused.title)
+        assertEquals("1:23", paused.detail)
+        assertEquals(listOf(Button.RESUME, Button.STOP), paused.buttons)
+
+        val interrupted = VoiceActivityState(Phase.INTERRUPTED, elapsed = 5)
+        assertEquals("Recording paused", interrupted.title)
+        assertEquals("0:05 · a call or another app took the microphone", interrupted.detail)
+
+        assertEquals("Starting…", VoiceActivityState(Phase.STARTING).title)
+        assertEquals(emptyList<Button>(), VoiceActivityState(Phase.STARTING).buttons)
+        assertEquals("Sending…", VoiceActivityState(Phase.SENDING).title)
+        assertEquals("Thinking…", VoiceActivityState(Phase.THINKING).title)
+        assertEquals(emptyList<Button>(), VoiceActivityState(Phase.THINKING).buttons)
+
+        val replying = VoiceActivityState(Phase.REPLYING)
+        assertEquals("Loore is replying", replying.title)
+        assertEquals("Loore · Voice", replying.detail)
+        assertEquals(listOf(Button.RECORD), replying.buttons)
+        assertEquals("Record a reply", replying.recordLabel)
+        assertEquals("Reply finished", VoiceActivityState(Phase.FINISHED).title)
+        assertEquals("Record", VoiceActivityState(Phase.READY).recordLabel)
+    }
+
+    @Test
+    fun aChangeWaitingForApprovalTakesRecordAway() {
+        val state = VoiceActivityState(Phase.FINISHED, approvalWaiting = true, glean = VoiceActivityState.GleanButton.READY)
+        assertFalse(state.offersRecord)
+        assertEquals(VoiceActivityState.APPROVAL_WAITING_LINE, state.detail)
+        assertEquals(listOf(Button.GLEAN), state.buttons)
+    }
+
+    @Test
+    fun gleaningHasItsOwnTexts() {
+        assertEquals("Gleaning…", VoiceActivityState(Phase.GLEANING).title)
+        assertEquals("Loore · Glean", VoiceActivityState(Phase.GLEANING).detail)
+        val accepted = VoiceActivityState(Phase.GLEANING, gleanAccepted = true)
+        assertEquals("Gleaning", accepted.title)
+        assertEquals("Open Loore to read it when it's ready", accepted.detail)
+        val ready = VoiceActivityState(Phase.READY, gleaned = true)
+        assertEquals("Gleaning ready", ready.title)
+        assertEquals("Open Loore to read it", ready.detail)
+        assertEquals("the dimmed Glean is not a button", listOf(Button.RECORD),
+            VoiceActivityState(Phase.REPLYING, glean = VoiceActivityState.GleanButton.WAITING).buttons)
+    }
+}

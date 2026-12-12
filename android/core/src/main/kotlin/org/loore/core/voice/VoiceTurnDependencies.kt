@@ -1,0 +1,356 @@
+package org.loore.core.voice
+
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.flow.Flow
+import org.loore.core.audio.ChunkUploader
+import org.loore.core.audio.RecordingLeft
+import org.loore.core.audio.UploadOutcome
+import org.loore.core.feature.ToolApproval
+import org.loore.core.model.GleanSources
+import org.loore.core.model.LLMStatus
+import org.loore.core.net.SseMessage
+
+// What a voice turn needs from the outside world, as interfaces so the turn's
+// state machine is unit-tested with fakes (port of `VoiceTurnDependencies.swift`,
+// design §3.10). Every method is called on the controller's thread (the main
+// thread in the app).
+
+/** The network calls of a voice turn (map C §9; live: [LiveVoiceBackend]). */
+interface VoiceBackend {
+    /** `POST /api/drafts/streaming/init`. */
+    suspend fun startSession(parentId: Int?, aiUsage: String): StreamingInitResponse
+
+    /**
+     * `POST …/claim` before "Continue recording" (#388): this phone becomes the
+     * session's writer, and the device that recorded it before is refused.
+     */
+    suspend fun claimSession(sessionId: String): StreamingClaimResponse
+
+    /** The session's chunk upload address, as a path (`/api/drafts/streaming/<sid>/audio-chunk`). */
+    fun uploadUrl(sessionId: String): String
+
+    /**
+     * `POST …/finalize`. A 400 "not in recording state" (a retried finalize
+     * whose first answer was lost) must be treated as success by the caller.
+     * [entry] "glean": the first recording of a fresh Glean-card session (#435).
+     */
+    suspend fun finalize(sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?)
+
+    /** `GET …/status`. */
+    suspend fun sessionStatus(sessionId: String): StreamingSessionStatus
+
+    /** Legacy `POST /api/voice/` when finalize created no reply node. */
+    suspend fun legacyVoice(
+        content: String,
+        model: String?,
+        aiUsage: String?,
+        parentId: Int?,
+        sessionId: String?,
+        entry: String?,
+    ): VoiceSessionResponse
+
+    /** `GET /api/nodes/<id>/llm-status`. */
+    suspend fun llmStatus(nodeId: Int): LLMStatus
+
+    /**
+     * `POST /api/read/from-node/<id>` with `{}`: a glean under the node, a live
+     * call on the server's default model (the Voice screen has no picker, as on
+     * the web; the default is what `suggested-model?purpose=read` names).
+     * [source] (NEWS_GLEAN_V1) "news" or "world_risks" posts to that source's
+     * route instead; null or "people" is the tweets' route.
+     */
+    suspend fun startGlean(nodeId: Int, source: String?): GleanStartResponse
+
+    /** `POST /api/nodes/<id>/tts`: [TTSTriggerOutcome.Ready] for 200, [TTSTriggerOutcome.Started] for 202. */
+    suspend fun requestTTS(nodeId: Int): TTSTriggerOutcome
+
+    /** `GET /api/nodes/<id>/tts-status`. */
+    suspend fun ttsStatus(nodeId: Int): TTSStatus
+
+    /**
+     * `GET /api/sse/nodes/<id>/tts-stream[?last_chunk=N]`, reconnecting with the
+     * highest chunk seen. Collecting it opens it; cancelling the collector closes it.
+     */
+    fun ttsStream(nodeId: Int, lastChunk: Int?): Flow<SseMessage>
+
+    /** `DELETE …/discard`. Never throws. */
+    suspend fun discard(sessionId: String)
+
+    /**
+     * `POST …/release`: this phone no longer records the session, so the
+     * server offers it for recovery now (the web's pagehide beacon, #320).
+     * Never throws.
+     */
+    suspend fun release(sessionId: String)
+
+    /**
+     * `GET /api/tool-approvals?node=<id>`: the write tool calls waiting for the
+     * person's approval in that node's thread (Peter, 2026-11-12).
+     */
+    suspend fun pendingApprovals(nodeId: Int): List<ToolApproval>
+
+    /**
+     * `GET /api/voice/approval-announcement?node=<id>`: the spoken announcement
+     * to append after the reply's audio while its changes wait.
+     */
+    suspend fun approvalAnnouncement(nodeId: Int): ApprovalAnnouncement
+
+    /** Server clock (`GET /api/voice/timing/clock`, seconds). */
+    suspend fun timingClock(): Double
+
+    /** `POST /api/voice/timing`. Never throws. */
+    suspend fun postTiming(nodeId: Int, marks: Map<String, Double>, offsetMs: Double, rttMs: Double)
+}
+
+/**
+ * The recorder as the turn sees it (live: the app's recorder over the chunk
+ * uploader). The callbacks are set by the controller and called on its thread.
+ */
+interface VoiceRecording {
+    /** Seconds recorded, including an offset for a resumed session. */
+    val elapsed: Double
+
+    /** Debug file source reached its end (acts as "stop and send"). */
+    var onSourceEnded: (() -> Unit)?
+
+    /** An upload failed fatally (`init_parse_failed`): the session is dead. */
+    var onFatal: ((String) -> Unit)?
+
+    /**
+     * The server refused a chunk as past what one recording may hold (the
+     * uploader's limit), with its words: no later chunk is sent; the chunks
+     * before are on the server, so the recording stops and is finalized.
+     */
+    var onLimit: ((String) -> Unit)?
+
+    /**
+     * The microphone stopped and could not be restarted (after a route
+     * change): capture is held, as after an interruption.
+     */
+    var onSourceFailed: (() -> Unit)?
+
+    /** Starts capture; chunks go to [uploadUrl] numbered from [firstChunkIndex]. Throws when the microphone cannot start. */
+    fun start(sessionId: String, uploadUrl: String, firstChunkIndex: Int, elapsedOffset: Double)
+
+    /**
+     * As [start], but the chunks stay on the phone until [releaseHeldChunks]
+     * (#388: a continued recording sends nothing before its claim answered).
+     */
+    fun startHoldingChunks(sessionId: String, uploadUrl: String, firstChunkIndex: Int, elapsedOffset: Double)
+
+    /**
+     * The claim answered: the held chunks and every later one go to the server,
+     * numbered from [firstChunkIndex] (the index the claim named).
+     */
+    fun releaseHeldChunks(firstChunkIndex: Int)
+
+    /** Person's pause: flushes the current segment; capture keeps the session alive. */
+    fun pause()
+
+    /** Throws when the microphone does not restart. */
+    fun resume()
+
+    /** System interruption: flush what was captured and hold. */
+    fun interrupt()
+
+    /**
+     * Stops capture, uploads everything, reports what the server stored. The
+     * controller calls it in a non-cancellable context: the uploads finish
+     * even when the turn is left meanwhile.
+     */
+    suspend fun stop(): UploadOutcome
+
+    /**
+     * Abandons the recording (uploads already stored stay on the server; the
+     * segment not yet cut is dropped).
+     */
+    fun cancel()
+
+    /**
+     * Leaving mid-recording (#753): capture stops, the unfinished segment is
+     * queued with the others, nothing is finalized. Free for a new recording at
+     * once; the result says what became of the session. When its uploads have
+     * settled, and only if no recorder on this phone opened the session again
+     * meanwhile, its upload state is forgotten and [discard] (nothing worth
+     * keeping) or [release] (the server has every piece) is called.
+     */
+    fun leave(release: suspend (String) -> Unit, discard: suspend (String) -> Unit): Deferred<RecordingLeft>
+
+    /** The session is finished: forget its local upload state. */
+    fun forget(sessionId: String)
+}
+
+/** The queue player as the turn sees it (live: the app's chunk queue player). */
+interface VoiceQueue {
+    val hasAudio: Boolean
+    val entryCount: Int
+
+    /** The person wants audio to play (false after a pause). */
+    val isPlaying: Boolean
+
+    /** The queue ran out and waits for more chunks. */
+    val waitingForChunks: Boolean
+
+    /** More audio is still being generated for this queue (the time line's dot). */
+    var generatingTTS: Boolean
+
+    /** Replaces the queue with its first chunk and plays it; [onPlaying] when audio starts. */
+    fun loadFirst(url: String, duration: Double?, chapterTitle: String?, onPlaying: () -> Unit)
+
+    /** Appends a chunk (deduplicated by URL); false when it was already queued. */
+    fun append(url: String, duration: Double?, chapterTitle: String?): Boolean
+
+    /** Renames the chapter that starts at chunk [index]. */
+    fun renameChapter(chunkIndex: Int, title: String)
+
+    /** Stops playing; the queue stays loaded (replayable). */
+    fun stop()
+
+    /** Unloads the queue. */
+    fun close()
+}
+
+/** Audio routing, cue and chimes as the turn sees them (live: the app's audio center). */
+interface VoiceAudio {
+    val queue: VoiceQueue
+
+    /** Routes and focuses audio for recording; throws when it cannot. */
+    fun activateForRecording()
+
+    /** Routes audio for a reply (a resumed reply, nothing recorded). */
+    fun activateForReply()
+
+    /** Activates again after an interruption (Resume); throws when it cannot. */
+    fun reactivate()
+
+    /** Stop: the routing switches from recording to playback. */
+    fun switchToPlayback()
+
+    /** The turn is over: audio focus and routing are released. */
+    fun deactivate()
+
+    /** The thinking cue (looping); calling it again while it plays re-asserts it. */
+    fun startCue()
+    fun stopCue()
+    fun playErrorSound()
+
+    /**
+     * Says a refused turn's sentence aloud (#651, #648): its clip in the replies'
+     * voice, else the device's own speech ([RefusalVoice]). Returns when it is
+     * said, or when [stopSpeaking] stops it.
+     */
+    suspend fun speak(refusal: SpokenRefusal)
+
+    /** Stops that sentence at once (a new recording starts); [speak] returns. */
+    fun stopSpeaking()
+    fun playInterruptionAlert()
+    fun playLongRecordingWarning()
+
+    /** Something the lock screen shows changed. */
+    fun refreshNowPlaying()
+
+    /** The conversation is over (the Voice screen closed): its lock-screen controls go. */
+    fun voiceConversationEnded()
+
+    /**
+     * The approval announcement of reply [nodeId] joined the end of the queue:
+     * it leaves the queue once none of that reply's changes waits.
+     */
+    fun announcementQueued(nodeId: Int, url: String)
+}
+
+/** Person-facing side effects: toasts and local notifications. */
+interface VoiceNotices {
+    /** Shows a toast for [duration] seconds; returns its id. */
+    fun toast(text: String, duration: Double): Int
+
+    /** A message that stays until the person dismisses it (#736). */
+    fun lastingToast(text: String)
+    fun dismissToast(id: Int)
+
+    /** [body]: the notification's text, else the notice's own. */
+    fun notify(notice: LocalNotice, body: String? = null)
+    fun withdraw(notice: LocalNotice)
+
+    /** The monthly spend cap was reached: the app's banner. */
+    fun spendCapped()
+}
+
+/** The local notifications of a voice turn (§3.19), by their fixed identifiers. */
+enum class LocalNotice(val id: String) {
+    RECORDING_PAUSED("org.loore.voice.recording-paused"),
+    LONG_RECORDING("org.loore.voice.long-recording"),
+
+    /** The server took no more of the recording, which stopped (#736; the server's words go in the body). */
+    RECORDING_STOPPED("org.loore.voice.recording-stopped"),
+    RESUME_FAILED("org.loore.voice.resume-failed"),
+
+    /** A lock-screen Record that could not start (the reason goes in the body). */
+    RECORD_FAILED("org.loore.voice.record-failed"),
+
+    /** A lock-screen Glean that could not start (#475; the reason goes in the body). */
+    GLEAN_FAILED("org.loore.voice.glean-failed"),
+
+    /**
+     * A lock-screen Glean of News or World risks (NEWS_GLEAN_V1) refused because
+     * the source has nothing (more) to read; the server's sentence is the body.
+     */
+    GLEAN_NOTHING_NEW("org.loore.voice.glean-nothing-new");
+
+    val title: String
+        get() = when (this) {
+            RECORDING_PAUSED -> "Recording paused — tap to resume"
+            LONG_RECORDING -> RecordingLimits.LONG_RECORDING_TITLE
+            RECORDING_STOPPED -> "Your recording has stopped"
+            RESUME_FAILED -> "The recording could not resume"
+            RECORD_FAILED -> "Loore could not start recording"
+            GLEAN_FAILED -> "Loore could not start the glean"
+            GLEAN_NOTHING_NEW -> "Nothing new to glean"
+        }
+
+    val body: String
+        get() = when (this) {
+            RECORDING_PAUSED ->
+                "The microphone stopped (a call, or another app or device took it). Everything up to the interruption is saved."
+            LONG_RECORDING -> RecordingLimits.LONG_RECORDING_ADVICE
+            RECORDING_STOPPED -> ChunkUploader.LONGEST_RECORDING_MESSAGE
+            RESUME_FAILED -> "The microphone did not restart. Open Loore and press Resume; everything up to the pause is saved."
+            RECORD_FAILED, GLEAN_FAILED -> "Open Loore and try again."
+            GLEAN_NOTHING_NEW -> GleanSources.NOTHING_NEW_TEXT
+        }
+}
+
+/**
+ * The server's limits on one recording as Voice says them (port of
+ * `RecordingLimits.swift`; `backend/utils/recording_limits.py`, web
+ * `utils/recordingLimits.js`). The four-hour words are
+ * [ChunkUploader.LONGEST_RECORDING_MESSAGE].
+ *
+ * Past the length one recording may have transcribed (two hours; Peter,
+ * 2026-11-21), the server keeps the rest of a recording as audio without
+ * turning it into text. Not a failure: no error sound, one message per
+ * recording.
+ */
+object RecordingLimits {
+    const val TOO_LONG_CODE = "recording_too_long"
+
+    /**
+     * The most audio of one recording that is turned into text, in seconds
+     * (backend `MAX_TRANSCRIBED_SECONDS`). Voice, which does not read the
+     * transcription stream, says [TOO_LONG_MESSAGE] once its recording has
+     * this much audio (#736).
+     */
+    const val TRANSCRIBED_SECONDS: Double = 2.0 * 60 * 60
+
+    const val TOO_LONG_MESSAGE =
+        "This recording is longer than two hours. The rest of it is saved as audio, but not turned into text."
+
+    /** The 59-minute warning (#127). Nothing ends a recording at an hour: it names the two-hour transcription limit. */
+    const val LONG_RECORDING_TITLE = "You’ve been recording for 59 minutes"
+    const val LONG_RECORDING_ADVICE =
+        "One recording is turned into text up to two hours; for longer, continue in a new recording."
+    const val LONG_RECORDING_WARNING = "$LONG_RECORDING_TITLE. $LONG_RECORDING_ADVICE"
+
+    /** The message for a `chunk_error` code, or null for a failure. */
+    fun untranscribedMessage(code: String?): String? = if (code == TOO_LONG_CODE) TOO_LONG_MESSAGE else null
+}

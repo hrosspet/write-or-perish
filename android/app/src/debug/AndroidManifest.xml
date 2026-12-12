@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Debug builds only: the local backend (10.0.2.2 from the emulator, the Mac's
+         LAN address from a phone) is a local-network address, which Android 17
+         reaches only with this runtime permission. Release builds talk to
+         loore.org and do not ask for it. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+
+    <application android:networkSecurityConfig="@xml/network_security_config" />
+</manifest>

@@ -1,0 +1,3 @@
+# The wrapper scripts exactly as Gradle writes them (CI compares them).
+gradlew text eol=lf
+gradlew.bat text eol=crlf

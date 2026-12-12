@@ -1,0 +1,122 @@
+name: Android
+
+# Builds the native Android app and runs its unit tests (JVM, and Robolectric
+# for Android-bound code) and lint, for pull requests that touch android/**,
+# the files it shares with the iPhone app, or the web's Terms text.
+# Independent of ci.yml and the deploy workflows, like ios.yml. No emulator:
+# UI flows run locally against the local backend (android/README.md).
+on:
+  pull_request:
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+      - "ios/LooreTests/Fixtures/**"
+      - "ios/Loore/Resources/Fonts/**"
+      - "frontend/src/components/TermsModal.js"
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build, unit tests and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Terms text matches the web
+        run: python3 android/scripts/check_terms_text.py
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # One place pins Gradle: android/gradle/wrapper/gradle-wrapper.properties.
+      - name: Read the pinned Gradle version
+        id: pinned
+        run: |
+          props=android/gradle/wrapper/gradle-wrapper.properties
+          url=$(sed -n 's/^distributionUrl=//p' "$props" | sed 's/\\:/:/')
+          version=$(echo "$url" | sed -E 's#.*/gradle-([0-9.]+)-bin\.zip$#\1#')
+          sha=$(sed -n 's/^distributionSha256Sum=//p' "$props")
+          echo "$url" | grep -Eq '^https://services\.gradle\.org/distributions/gradle-[0-9.]+-bin\.zip$'
+          echo "$version" | grep -Eq '^[0-9]+(\.[0-9]+)+$'
+          echo "$sha" | grep -Eq '^[0-9a-f]{64}$'
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Gradle $version"
+
+      # The Gradle that writes the wrapper jar is the pinned distribution,
+      # checked against the pinned SHA-256 before it runs (setup-gradle's own
+      # download is not checked).
+      - name: Gradle, checked against the pinned checksum
+        env:
+          URL: ${{ steps.pinned.outputs.url }}
+          V: ${{ steps.pinned.outputs.version }}
+          SHA: ${{ steps.pinned.outputs.sha }}
+        run: |
+          dir="$RUNNER_TEMP/gradle-dist"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/gradle.zip" "$URL"
+          echo "$SHA  $dir/gradle.zip" | sha256sum -c -
+          unzip -q "$dir/gradle.zip" -d "$dir"
+          test -x "$dir/gradle-$V/bin/gradle"
+          echo "PINNED_GRADLE=$dir/gradle-$V/bin/gradle" >> "$GITHUB_ENV"
+
+      # The open-source cache provider, for the build below. This workflow
+      # runs only on pull requests, so the cache is written there too
+      # (scoped to the PR).
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-provider: basic
+          cache-read-only: false
+
+      # gradle-wrapper.jar is not in the repository (it could not be made
+      # where the project was written). The checked Gradle writes the wrapper
+      # here; the scripts and properties in android/ must be exactly what it
+      # writes, and the build then runs through ./gradlew.
+      - name: Gradle wrapper
+        env:
+          V: ${{ steps.pinned.outputs.version }}
+          SHA: ${{ steps.pinned.outputs.sha }}
+        run: |
+          tmp=$(mktemp -d)
+          touch "$tmp/settings.gradle.kts"
+          (cd "$tmp" && "$PINNED_GRADLE" --no-daemon --quiet wrapper --gradle-version "$V" \
+            --gradle-distribution-sha256-sum "$SHA" --distribution-type bin)
+          status=0
+          for f in gradlew gradlew.bat gradle/wrapper/gradle-wrapper.properties; do
+            if ! diff -u "android/$f" "$tmp/$f"; then
+              echo "::error file=android/$f::differs from what Gradle $V writes"
+              status=1
+            fi
+          done
+          cp "$tmp/gradle/wrapper/gradle-wrapper.jar" android/gradle/wrapper/
+          exit $status
+
+      - name: Build, unit tests and lint
+        working-directory: android
+        run: ./gradlew --no-daemon --stacktrace :core:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+
+      - name: Upload reports
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-reports
+          path: |
+            android/core/build/reports/
+            android/core/build/test-results/
+            android/app/build/reports/
+            android/app/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
