@@ -1,6 +1,19 @@
 package org.loore.app
 
 import android.content.Context
+import android.os.Looper
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.test.onAllNodesWithText
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import android.view.View
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.foundation.focusable
@@ -100,30 +113,53 @@ class PinnedSendTest {
         override fun dictationInProgress(dictation: DictationController, inProgress: Boolean) = Unit
     }
 
+    /** Draft saves wait here until a test lets them answer (500); every other request answers 404 at once. */
+    private val savesHeld = CountDownLatch(1)
+
+    /** No network: the requests are answered in the client itself. */
+    private val answeringClient = OkHttpClient.Builder().addInterceptor { chain ->
+        val request = chain.request()
+        val save = request.method == "POST" && request.url.encodedPath.startsWith("/api/drafts")
+        if (save) savesHeld.await(10, TimeUnit.SECONDS)
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+            .code(if (save) 500 else 404).message("stand-in")
+            .body("{}".toResponseBody("application/json".toMediaType())).build()
+    }.build()
+
     private fun app(): AppState {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-        // Pointed at a closed port: nothing here reaches a server.
-        val api = ApiClient(AppEnvironment.PRODUCTION, originOverride = "http://127.0.0.1:9")
+        // Pointed at a closed port, and answered by the client itself: nothing here reaches a server.
+        val api = ApiClient(AppEnvironment.PRODUCTION, baseClient = answeringClient, originOverride = "http://127.0.0.1:9")
         return AppState(api, AuthService(api, CookieVault(InMemorySecureStore(), AppEnvironment.PRODUCTION)), InMemoryPrefs(), scope).apply {
             useForTesting(CurrentUser(id = 5, approved = true, termsUpToDate = true, craftMode = false, defaultAIUsage = AIUsage.CHAT))
         }
     }
 
-    /** Write New Entry's form without craft mode in a screen that offers the pinned row (as Text mode). */
-    private fun show(app: AppState, models: SessionModels) {
+    private lateinit var scroll: ScrollState
+
+    /**
+     * Write New Entry's form without craft mode in a screen that offers the
+     * pinned row (as Text mode), under [above] of other content.
+     */
+    private fun show(app: AppState, models: SessionModels, above: Int = 0) {
         compose.setContent {
             view = LocalView.current
             LooreTheme(ThemeChoice.DARK) {
                 val host = remember { PinnedFormActions() }
                 PinnedFormActionsHost(host, Modifier.fillMaxSize(), background = Color.Black, rowPadding = PaddingValues(horizontal = 20.dp)) {
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    scroll = rememberScrollState()
+                    Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
                         Box(Modifier.size(40.dp).focusable().testTag("elsewhere"))
-                        NodeForm("pinned", NodeFormConfig(hidePowerFeatures = true), app, models, onSuccess = {})
+                        Spacer(Modifier.height(above.dp))
+                        NodeForm("pinned", NodeFormConfig(hidePowerFeatures = true), app, models, onSuccess = {},
+                            modifier = Modifier.testTag("form"))
                     }
                 }
             }
         }
     }
+
+    private fun formHeight() = compose.onNodeWithTag("form").fetchSemanticsNode().size.height
 
     /** The keyboard, [heightDp] high (0: closed), as the system gives it to the screen. */
     private fun keyboard(heightDp: Int) {
@@ -148,6 +184,48 @@ class PinnedSendTest {
     @After
     fun touchExplorationOff() {
         accessibility().setTouchExplorationEnabled(false)
+        savesHeld.countDown()
+    }
+
+    /**
+     * Review of the pinned row: "Saving..." comes and goes with each save
+     * (every 3 s while saves fail). It keeps its line either way, so the form
+     * keeps its height: the row neither moves in nor out of the pin, and the
+     * person's own scroll stays where they left it.
+     */
+    @Test
+    fun theDraftStatusLineNeitherScrollsTheFormNorMovesTheRow() {
+        val app = app()
+        val models = SessionModels(app) { NoDevice }
+        show(app, models, above = 600)
+        val text = compose.onNodeWithTag("nodeForm.text.new")
+        text.requestFocus()
+        keyboard(500)
+        text.performTextReplacement((1..40).joinToString("\n") { "Line $it of a long entry." })
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNode(sendPinned).assertExists()
+        // The person scrolls up, away from the text.
+        compose.runOnIdle { scroll.dispatchRawDelta(-scroll.value.toFloat()) }
+        compose.waitForIdle()
+        assertEquals(0, scroll.value)
+        val height = formHeight()
+
+        // The autosave starts (1 s after typing): "Saving..." shows while the server takes its time.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1_100))
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Saving...").fetchSemanticsNodes().isNotEmpty() }
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(height, formHeight())
+        assertEquals("the person's own scroll stays", 0, scroll.value)
+        compose.onNode(sendPinned).assertExists()
+
+        // The save fails: the line empties again.
+        savesHeld.countDown()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Saving...").fetchSemanticsNodes().isEmpty() }
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(height, formHeight())
+        assertEquals(0, scroll.value)
+        compose.onNode(sendPinned).assertExists()
+        models.close()
     }
 
     @Test

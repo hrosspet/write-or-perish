@@ -62,6 +62,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -257,11 +259,20 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
                     })
                 }
             }
-            when {
-                drafts.isSaving -> Text("Saving...", style = LooreType.sans(12.5f), color = c.accent)
-                s.hasDraft && drafts.lastSaved != null ->
-                    Text("Draft saved ${DraftAutosaver.timeAgo(drafts.lastSaved!!)}", style = LooreType.sans(12.5f), color = c.textMuted)
+            // "Saving..." / "Draft saved …" keep one line whether or not they show: while saves fail they
+            // come and go every few seconds, and a form whose height changed with them moved its row in
+            // and out of the pin above the keyboard (review of the pinned row, PR 876).
+            val draftStatus = when {
+                drafts.isSaving -> "Saving..." to c.accent
+                s.hasDraft && drafts.lastSaved != null -> "Draft saved ${DraftAutosaver.timeAgo(drafts.lastSaved!!)}" to c.textMuted
+                else -> null
             }
+            Text(
+                draftStatus?.first ?: "", style = LooreType.sans(12.5f), color = draftStatus?.second ?: c.textMuted,
+                minLines = 1, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("nodeForm.draftStatus")
+                    .then(if (draftStatus == null) Modifier.clearAndSetSemantics {} else Modifier),
+            )
         }
         // While the text has focus and the keyboard is open, these are drawn above the keyboard instead.
         if (!pinned) actions()
@@ -327,9 +338,9 @@ private fun FormActions(
  * the keyboard is open, the row with Send is pinned above the keyboard
  * ([pinned]) unless the whole form fits above it or TalkBack runs.
  *
- * When the keyboard opens or changes, the text gains focus, the text's or the
- * form's height changes (a status line), the row is pinned or unpinned, or
- * the caret moves to the end, the form asks its container to show
+ * When the keyboard opens or changes, the text gains focus or its height
+ * changes, the row is pinned or unpinned, or the caret moves to the end (never
+ * when only a status line comes or goes), the form asks its container to show
  * ([keepInView]): the whole form when it fits (the row is then in view with
  * it); with the row pinned, the caret's line (with the caret at the end, the
  * text's last [KEPT_LINES] lines); otherwise, with the caret at the end, the
@@ -486,8 +497,9 @@ internal class SendInView {
 private fun KeepSendInView(sendInView: SendInView, host: PinnedFormActions?, pinned: Boolean) {
     val density = LocalDensity.current
     val imeBottom = WindowInsets.ime.getBottom(density)
-    // The form's height too: a status line ("Saving...") that comes or goes moves the row in the form.
-    LaunchedEffect(sendInView, sendInView.focused, sendInView.caretAtEnd, sendInView.editorHeight, sendInView.formHeight, imeBottom, pinned) {
+    // Not the form's height: a status line that comes or goes must not undo the person's own scrolling
+    // (the iPhone's rule: the keyboard, focus, the text's height).
+    LaunchedEffect(sendInView, sendInView.focused, sendInView.caretAtEnd, sendInView.editorHeight, imeBottom, pinned) {
         if (!sendInView.focused || imeBottom == 0) return@LaunchedEffect
         delay(SendInView.SETTLE_MILLIS)
         val target = with(density) {

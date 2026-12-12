@@ -196,10 +196,10 @@ private fun ThreadContent(
     val pinHost = remember { PinnedFormActions() }
     // The list ends at the keyboard, so the inline reply form is not under it; while its text has focus,
     // the row with Send is pinned under the list, above the keyboard (PinnedFormActions). The row lines up
-    // with the form: the list's 12 dp and the form's own 8 dp.
+    // with the form: the list's 12 dp on each side of the focal column (at most 760 dp), and the form's own 8 dp.
     PinnedFormActionsHost(
         pinHost, Modifier.fillMaxSize(), background = c.bgDeep,
-        rowPadding = PaddingValues(start = 20.dp, end = 12.dp), rowMaxWidth = 772.dp,
+        rowPadding = PaddingValues(start = 20.dp, end = 12.dp), rowMaxWidth = 784.dp,
     ) {
         LazyColumn(
             Modifier.fillMaxSize(),

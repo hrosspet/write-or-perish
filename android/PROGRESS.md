@@ -1399,11 +1399,17 @@ Two changes so that Android matches the iPhone and the web.
   - Not pinned when the pinned row would leave fewer than two lines of the
     text in view (the iPhone's guard; landscape, the largest fonts).
   - The typed line stays visible: when the row is pinned or unpinned, the
-    keyboard changes, the text gains focus, or the text's or the form's
-    height changes (a status line such as "Saving..."), the form asks to
-    show its caret's line (with the caret at the end, the text's last two
-    lines); when the text scrolls inside itself, the whole text if it fits.
-    Moving the caret and the person's own scrolling ask nothing.
+    keyboard changes, the text gains focus or its height changes, the form
+    asks to show its caret's line (with the caret at the end, the text's
+    last two lines); when the text scrolls inside itself, the whole text if
+    it fits. Moving the caret and the person's own scrolling ask nothing.
+  - From the review: "Saving..." / "Draft saved …" keep one line whether
+    or not they show. They come and go with each save (every 3 s while
+    saves fail); before, the form's height changed with them, which undid
+    the person's own scroll and, near the "fits" limit, moved the row in
+    and out of the pin. The form's height no longer starts a scroll. In a
+    thread the pinned row is as wide as the form on wide windows (784 dp:
+    the focal column's 760 dp and the list's 12 dp on each side).
   - The record tap's questions and "Save audio" now belong to the form,
     not to the button, so a microphone question open while the keyboard
     closes (and the button moves back into the form) keeps its answer (the
@@ -1416,11 +1422,13 @@ Two changes so that Android matches the iPhone and the web.
   period ends on 24 December.") was already the iPhone's. The dialog's
   "Before the days end, it tells you; when they end, …" has no Android
   screen yet (the start dialog is not built). No price anywhere.
-- **Tests:** app `PinnedSendTest` (4: a long entry pins the row until the
+- **Tests:** app `PinnedSendTest` (5: a long entry pins the row until the
   keyboard closes or the text loses focus, a short one does not; TalkBack
-  keeps it in the form; the decision guard by guard; what is kept in view),
-  with the keyboard given to the screen as window insets; core
-  `FreePeriodTest` updated. 974 core and 103 app tests.
+  keeps it in the form; the decision guard by guard; what is kept in view;
+  "Saving..." coming and going moves neither the person's scroll nor the
+  row, with a draft save held by the test's client), with the keyboard
+  given to the screen as window insets; core `FreePeriodTest` updated. 974
+  core and 104 app tests.
 - **On the emulator (2026-12-12),** against the read-only stand-in on
   127.0.0.1: Text mode with a short entry (row in the form), a 26-line
   entry without craft mode (the form fits: the whole form in view, Send in
