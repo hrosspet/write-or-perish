@@ -275,6 +275,10 @@ def summarize(rows, retweets, key_index, deleted_keys=(), copies=None):
       read and replies left out).
     - ``prefill_count``: those pre-fill copies (the same for both
       answers).
+    - ``held_count``: of the tweets read, those already alive entries
+      (not new, not deleted); ``held_original_count``: the originals
+      among them. The dialog names them as the reason tweets read are not
+      imported now, apart from replies left out.
 
     *deleted_keys*: keys whose entry is deleted (the confirm asks about
     them first). *copies*: prefill_copies of the account."""
@@ -310,6 +314,8 @@ def summarize(rows, retweets, key_index, deleted_keys=(), copies=None):
     summary.update({
         "in_loore_count": len(held_all | taken),
         "in_loore_original_count": len(held_originals | taken),
+        "held_count": len(held_all),
+        "held_original_count": len(held_originals),
         "prefill_count": len(taken),
     })
     return summary

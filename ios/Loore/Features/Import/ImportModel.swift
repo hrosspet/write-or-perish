@@ -158,6 +158,9 @@ struct ImportAnalysis {
     var inLooreCount: Int { int("in_loore_count") }
     var inLooreOriginalCount: Int { int("in_loore_original_count") }
     var withheldCount: Int { int("withheld_count") }
+    var heldCount: Int { int("held_count") }
+    var heldOriginalCount: Int { int("held_original_count") }
+    var skippedRetweets: Int { int("skipped_retweets") }
 
     /// The first line (web `ownTweetsReadLine`): "Found" at the end of the
     /// timeline, "Read the N newest" when the read stopped earlier.
@@ -166,14 +169,25 @@ struct ImportAnalysis {
         let n = jsLocaleNumber(totalTweets)
         if stopped == "end" { return "Found \(n) tweets of @\(handle) in the Community Archive \(counts)" }
         return "Read the \(n) newest tweets of @\(handle) in the Community Archive \(counts)."
-            + (stopped == "known_page" ? " The older ones are already in Loore." : "")
+            + (stopped == "known_page" ? " Older tweets are already in Loore, so the read stopped there." : "")
     }
 
-    /// "N of them are not in Loore yet." for the replies choice (web `ownTweetsNewLine`).
+    /// How many would be imported now, and the reasons for the rest, each named
+    /// only when its count is above zero (web `ownTweetsNewLine`).
     func newLine(includeReplies: Bool) -> String {
         let fresh = includeReplies ? newCount : newOriginalCount
-        if fresh == 0 { return "None of them are new to Loore." }
-        return "\(jsLocaleNumber(fresh)) of them \(fresh == 1 ? "is" : "are") not in Loore yet."
+        let left = includeReplies ? 0 : replyCount
+        let held = includeReplies ? heldCount : heldOriginalCount
+        var line = fresh == 0
+            ? "None of them would be imported now."
+            : "\(jsLocaleNumber(fresh)) of them would be imported now."
+        if left > 0 {
+            line += " \(jsLocaleNumber(left)) \(left == 1 ? "reply is" : "replies are") left out because Include replies is off."
+        }
+        if held > 0 {
+            line += " \(jsLocaleNumber(held)) \(held == 1 ? "is" : "are") already in Loore."
+        }
+        return line
     }
 
     /// What the confirm does to tweets already in Loore (web `ownTweetsInLooreLine`); nil: none.
@@ -198,12 +212,14 @@ struct ImportAnalysis {
     /// could be shown to be in Loore (web `ownTweetsRepliesLine`); nil otherwise.
     func repliesLine(includeReplies: Bool) -> String? {
         guard includeReplies, stopped == "known_page", !repliesComplete else { return nil }
-        return "Loore did not read older pages, so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file."
+        return "Replies older than the point where this read stopped were not read, so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file."
     }
 
     /// Web `ownTweetsCapLine`.
     var capLine: String {
-        "These are your newest \(jsLocaleNumber(maxTweets)) tweets, the most Loore reads from the archive at once. For older ones, use Import Tweets with your X archive file."
+        "Loore reads up to your newest \(jsLocaleNumber(maxTweets)) tweets from the archive at once, and this read reached that limit. "
+            + (skippedRetweets > 0 ? "Retweets count toward it but are not imported. " : "")
+            + "For older ones, use Import Tweets with your X archive file."
     }
 }
 

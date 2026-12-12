@@ -329,6 +329,10 @@ def test_the_read_stops_at_a_page_the_account_already_holds(
     assert result["total_tweets"] == 6
     assert result["new_count"] == 3
     assert result["stopped"] == "known_page"
+    # The dialog names "already in Loore" from these, apart from the replies
+    # it leaves out.
+    assert (result["held_count"], result["held_original_count"]) == (3, 3)
+    assert result["reply_count"] == 0
 
 
 def _reply(i):

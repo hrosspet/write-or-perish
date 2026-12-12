@@ -69,16 +69,16 @@ final class OwnTweetsImportTests: StubbedAppTestCase {
         let data = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(fetched.utf8)) as? [String: Any])
         let analysis = ImportAnalysis(kind: .communityArchive, raw: data)
         XCTAssertEqual(analysis.handle, "alice_x")
-        XCTAssertEqual(analysis.newLine(includeReplies: false), "2 of them are not in Loore yet.")
-        XCTAssertEqual(analysis.newLine(includeReplies: true), "3 of them are not in Loore yet.")
+        XCTAssertEqual(analysis.newLine(includeReplies: false), "2 of them would be imported now. 1 reply is left out because Include replies is off.")
+        XCTAssertEqual(analysis.newLine(includeReplies: true), "3 of them would be imported now.")
         let none = ImportAnalysis(kind: .communityArchive, raw: ["new_count": 0, "new_original_count": 0])
-        XCTAssertEqual(none.newLine(includeReplies: true), "None of them are new to Loore.")
+        XCTAssertEqual(none.newLine(includeReplies: true), "None of them would be imported now.")
         let one = ImportAnalysis(kind: .communityArchive, raw: ["new_count": 1, "new_original_count": 1])
-        XCTAssertEqual(one.newLine(includeReplies: false), "1 of them is not in Loore yet.")
+        XCTAssertEqual(one.newLine(includeReplies: false), "1 of them would be imported now.")
         let capped = ImportAnalysis(kind: .communityArchive, raw: ["capped": true, "max_tweets": 10000])
         XCTAssertTrue(capped.capped)
         XCTAssertEqual(capped.capLine,
-                       "These are your newest 10,000 tweets, the most Loore reads from the archive at once. For older ones, use Import Tweets with your X archive file.")
+                       "Loore reads up to your newest 10,000 tweets from the archive at once, and this read reached that limit. For older ones, use Import Tweets with your X archive file.")
     }
 
     // The review of #890: the dialog says how far the read went and what
@@ -91,7 +91,7 @@ final class OwnTweetsImportTests: StubbedAppTestCase {
         XCTAssertEqual(analysis(["stopped": "end"]).readLine,
                        "Found 200 tweets of @alice_x in the Community Archive (180 original, 20 replies)")
         XCTAssertEqual(analysis(["stopped": "known_page"]).readLine,
-                       "Read the 200 newest tweets of @alice_x in the Community Archive (180 original, 20 replies). The older ones are already in Loore.")
+                       "Read the 200 newest tweets of @alice_x in the Community Archive (180 original, 20 replies). Older tweets are already in Loore, so the read stopped there.")
         XCTAssertEqual(analysis(["stopped": "cap"]).readLine,
                        "Read the 200 newest tweets of @alice_x in the Community Archive (180 original, 20 replies).")
         let held = analysis(["in_loore_count": 450, "in_loore_original_count": 400, "withheld_count": 450])
@@ -108,7 +108,7 @@ final class OwnTweetsImportTests: StubbedAppTestCase {
         let partial = analysis(["stopped": "known_page", "replies_complete": false])
         XCTAssertNil(partial.repliesLine(includeReplies: false))
         XCTAssertEqual(partial.repliesLine(includeReplies: true),
-                       "Loore did not read older pages, so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file.")
+                       "Replies older than the point where this read stopped were not read, so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file.")
         XCTAssertNil(analysis(["stopped": "known_page", "replies_complete": true]).repliesLine(includeReplies: true))
         XCTAssertNil(analysis(["stopped": "end"]).repliesLine(includeReplies: true))
     }

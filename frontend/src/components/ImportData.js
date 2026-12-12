@@ -106,14 +106,26 @@ export function ownTweetsReadLine(data) {
     return `Found ${n} tweets of @${data.handle} in the Community Archive ${counts}`;
   }
   return `Read the ${n} newest tweets of @${data.handle} in the Community Archive ${counts}.`
-    + (data.stopped === "known_page" ? " The older ones are already in Loore." : "");
+    + (data.stopped === "known_page" ? " Older tweets are already in Loore, so the read stopped there." : "");
 }
 
-// How many of them are not entries yet, for the replies choice the dialog shows.
+// What becomes of the tweets read, for the replies choice the dialog shows:
+// how many would be imported now, and the reasons for the rest, each named
+// only when its count is above zero.
 export function ownTweetsNewLine(data, includeReplies) {
-  const fresh = includeReplies ? data.new_count : data.new_original_count;
-  if (!fresh) return "None of them are new to Loore.";
-  return `${fresh.toLocaleString()} of them ${fresh === 1 ? "is" : "are"} not in Loore yet.`;
+  const fresh = (includeReplies ? data.new_count : data.new_original_count) || 0;
+  const left = includeReplies ? 0 : (data.reply_count || 0);
+  const held = (includeReplies ? data.held_count : data.held_original_count) || 0;
+  let line = fresh
+    ? `${fresh.toLocaleString()} of them would be imported now.`
+    : "None of them would be imported now.";
+  if (left) {
+    line += ` ${left.toLocaleString()} ${left === 1 ? "reply is" : "replies are"} left out because Include replies is off.`;
+  }
+  if (held) {
+    line += ` ${held.toLocaleString()} ${held === 1 ? "is" : "are"} already in Loore.`;
+  }
+  return line;
 }
 
 // What the confirm does to entries already in Loore (the review of #890):
@@ -140,14 +152,15 @@ export function ownTweetsWithheldLine(data) {
 // be shown to be in Loore. Null otherwise.
 export function ownTweetsRepliesLine(data, includeReplies) {
   if (!includeReplies || data.stopped !== "known_page" || data.replies_complete) return null;
-  return "Loore did not read older pages, so older replies may be missing. "
-    + "To bring in all your replies, use Import Tweets with your X archive file.";
+  return "Replies older than the point where this read stopped were not read, "
+    + "so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file.";
 }
 
 export function ownTweetsCapLine(data) {
-  return `These are your newest ${(data.max_tweets || 0).toLocaleString()} `
-    + "tweets, the most Loore reads from the archive at once. For older ones, "
-    + "use Import Tweets with your X archive file.";
+  return `Loore reads up to your newest ${(data.max_tweets || 0).toLocaleString()} `
+    + "tweets from the archive at once, and this read reached that limit. "
+    + (data.skipped_retweets ? "Retweets count toward it but are not imported. " : "")
+    + "For older ones, use Import Tweets with your X archive file.";
 }
 // A second confirm of a ChatGPT/Claude import answers with the running job,
 // so the user can pick it up again from the same dialog.

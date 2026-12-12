@@ -155,9 +155,10 @@ test('the fetch names no handle and opens the X archive dialog with the new twee
   expect(screen.getByTestId('own-tweets-read')).toHaveTextContent(
     'Found 4 tweets of @alice_x in the Community Archive (3 original, 1 replies)');
   // Replies are off by default, as for the archive file: 2 new originals.
-  expect(screen.getByTestId('own-tweets-new')).toHaveTextContent('2 of them are not in Loore yet.');
+  expect(screen.getByTestId('own-tweets-new')).toHaveTextContent(
+    '2 of them would be imported now. 1 reply is left out because Include replies is off.');
   fireEvent.click(screen.getByLabelText('Include replies (1)'));
-  expect(screen.getByTestId('own-tweets-new')).toHaveTextContent('3 of them are not in Loore yet.');
+  expect(screen.getByTestId('own-tweets-new')).toHaveTextContent('3 of them would be imported now.');
   expect(screen.queryByTestId('own-tweets-capped')).toBeNull();
   expect(screen.getByText('Skipped 1 retweets')).toBeInTheDocument();
 });
@@ -195,7 +196,7 @@ test('nothing new: the dialog says so', async () => {
   renderImport();
   fireEvent.click(within(card()).getByRole('button', { name: 'Fetch my tweets' }));
   expect(await screen.findByTestId('own-tweets-new'))
-    .toHaveTextContent('None of them are new to Loore.');
+    .toHaveTextContent('None of them would be imported now.');
 });
 
 test('a large account is told the dialog holds its newest tweets', async () => {
@@ -204,7 +205,8 @@ test('a large account is told the dialog holds its newest tweets', async () => {
   renderImport();
   fireEvent.click(within(card()).getByRole('button', { name: 'Fetch my tweets' }));
   expect(await screen.findByTestId('own-tweets-capped')).toHaveTextContent(
-    'These are your newest 10,000 tweets, the most Loore reads from the archive at once. '
+    'Loore reads up to your newest 10,000 tweets from the archive at once, and this read reached that limit. '
+    + 'Retweets count toward it but are not imported. '
     + 'For older ones, use Import Tweets with your X archive file.');
 });
 
@@ -247,11 +249,25 @@ test('a refused fetch shows the server\'s sentence', async () => {
 
 test('the new-tweets line counts the way the replies choice says', () => {
   expect(ownTweetsNewLine({ new_count: 1, new_original_count: 1 }, false))
-    .toBe('1 of them is not in Loore yet.');
+    .toBe('1 of them would be imported now.');
   expect(ownTweetsNewLine({ new_count: 1200, new_original_count: 0 }, false))
-    .toBe('None of them are new to Loore.');
+    .toBe('None of them would be imported now.');
   expect(ownTweetsNewLine({ new_count: 1200, new_original_count: 0 }, true))
-    .toBe('1,200 of them are not in Loore yet.');
+    .toBe('1,200 of them would be imported now.');
+});
+
+test('the new-tweets line names a reason for the rest only when its count is above zero', () => {
+  const data = { new_count: 2241, new_original_count: 2241, reply_count: 6952,
+                 held_count: 0, held_original_count: 0 };
+  expect(ownTweetsNewLine(data, false)).toBe(
+    '2,241 of them would be imported now. 6,952 replies are left out because Include replies is off.');
+  expect(ownTweetsNewLine({ ...data, new_count: 9193 }, true))
+    .toBe('9,193 of them would be imported now.');
+  expect(ownTweetsNewLine({ ...data, reply_count: 1, held_count: 5, held_original_count: 1 }, false)).toBe(
+    '2,241 of them would be imported now. 1 reply is left out because Include replies is off. '
+    + '1 is already in Loore.');
+  expect(ownTweetsNewLine({ ...data, reply_count: 0, held_count: 5, held_original_count: 1 }, true))
+    .toBe('2,241 of them would be imported now. 5 are already in Loore.');
 });
 
 // The review of #890: the dialog says what happens to tweets already in
@@ -262,7 +278,7 @@ test('the first line says whether the read reached the end', () => {
     'Found 200 tweets of @alice_x in the Community Archive (180 original, 20 replies)');
   expect(ownTweetsReadLine({ ...base, stopped: 'known_page' })).toBe(
     'Read the 200 newest tweets of @alice_x in the Community Archive (180 original, 20 replies). '
-    + 'The older ones are already in Loore.');
+    + 'Older tweets are already in Loore, so the read stopped there.');
   expect(ownTweetsReadLine({ ...base, stopped: 'cap' })).toBe(
     'Read the 200 newest tweets of @alice_x in the Community Archive (180 original, 20 replies).');
 });
@@ -298,8 +314,8 @@ test('the dialog of a pre-filled account after a no, as the person sees it', asy
   fireEvent.click(within(card()).getByRole('button', { name: 'Fetch my tweets' }));
   expect(await screen.findByTestId('own-tweets-read')).toHaveTextContent(
     'Read the 200 newest tweets of @alice_x in the Community Archive (180 original, 20 replies). '
-    + 'The older ones are already in Loore.');
-  expect(screen.getByTestId('own-tweets-new')).toHaveTextContent('None of them are new to Loore.');
+    + 'Older tweets are already in Loore, so the read stopped there.');
+  expect(screen.getByTestId('own-tweets-new')).toHaveTextContent('None of them would be imported now.');
   expect(screen.getByTestId('own-tweets-in-loore')).toHaveTextContent(
     '450 tweets already in Loore become part of this import and take the AI usage chosen here.');
   expect(screen.getByTestId('own-tweets-withheld')).toHaveTextContent(
@@ -317,7 +333,7 @@ test('older replies: said only when replies are included and the read stopped be
   expect(screen.queryByTestId('own-tweets-replies')).toBeNull();
   fireEvent.click(screen.getByLabelText('Include replies (1)'));
   expect(screen.getByTestId('own-tweets-replies')).toHaveTextContent(
-    'Loore did not read older pages, so older replies may be missing. '
+    'Replies older than the point where this read stopped were not read, so older replies may be missing. '
     + 'To bring in all your replies, use Import Tweets with your X archive file.');
   expect(ownTweetsRepliesLine({ stopped: 'end', replies_complete: true }, true)).toBeNull();
   expect(ownTweetsRepliesLine({ stopped: 'known_page', replies_complete: true }, true)).toBeNull();
