@@ -1685,19 +1685,36 @@ PR 897. The standing rules: the phone mirrors the web, with the web's sentences;
 the app; nothing changes for people outside the free-period flows. No server change: what the app needed was sent
 already.
 
-- **Send above the keyboard** (`Features/Write/KeyboardActions.swift`). In Write New Entry and a thread's reply form the
-  keyboard covered the Send / discard / record / attach row. The scroll view holding a form (`NodeFormSheet`, Text mode,
-  `ThreadView`) passes `.revealsNodeFormActions(proxy)`; the form's `KeepsFormActionsAboveKeyboard` compares the row's
-  bottom with the keyboard's top (from the keyboard notifications) whenever either moves and scrolls the row about 10
-  points above the keyboard, keeping that room below the row while the keyboard is up. Found in the simulator: a
-  `scrollTo(id, anchor: .bottom)` stopped about 20 points short of the keyboard's drawn top, and room under the row in an
-  overlay (not in the layout) did not let it go further; so the room is real padding, grown by what was missing
-  (`FormActionsReveal.nextStrip`), at most three scrolls in a row. Looks are debounced (the keyboard's animation, a new
-  line, the "Draft saved" line and the scroll itself come in bursts). The row is not moved out of the form (a pinned bar
-  would rebuild the dictation button and end a running dictation). Dragging the text down into the keyboard closes it:
-  `.scrollDismissesKeyboard(.interactively)` was there already; the walk's drag stopped about 90 points above the
-  keyboard, where it does nothing. Checked on iPhone 17 (iOS 26.3) with the software keyboard: Write New Entry, a
-  thread's reply, Text mode.
+- **Send above the keyboard** (`Features/Write/PinnedFormActions.swift`). In Write New Entry and a thread's reply form
+  the keyboard covered the Send / discard / record / attach row. The rule (review of PR 899): the caret's line stays
+  visible; the form scrolls by itself only when the keyboard appears or changes, the text gains focus or changes height;
+  the person's own scrolling is never undone; Send is visible.
+  - While the text has focus the row is pinned under the scroll view that holds the form (`NodeFormSheet`, Text mode,
+    `ThreadView`: `.pinsNodeFormActions(host, proxy:…)`), so it sits just above the keyboard; the selects and toggles
+    stay in the scrolling content; without focus the row is back in the form. Below the scroll view, not in a
+    safe-area inset over it: the text view keeps its caret inside the scroll view's frame, and with an inset the line
+    being typed sat behind the row (seen in the simulator).
+  - While it has focus the text is never taller than the visible part of the scroll view (`focusedLines`,
+    `focusedMinHeight`: the lines that fit, from the body font's line height at the current text size); beyond that it
+    scrolls inside itself and keeps its own caret in view. The scroll view around a vertical `TextField` does not follow
+    a caret that moves below its frame (seen in the simulator: unbounded, the 22nd line was typed under the keyboard).
+  - When the visible part changes (the keyboard; never a scroll of the content), the text gains focus or changes
+    height, and the text is not wholly in view, the scroll view brings it in (`editorScroll`, `scrollTo` the text's id,
+    no animation under Reduce Motion). The text's frame is kept outside SwiftUI's state (`EditorGeometry`) and written
+    only while it has focus, so a scroll of the content redraws nothing and asks for nothing.
+  - The dictation is the form's (`DictationSlot`: controller, its `DictationLifetime`, "Save audio"'s file and sheet),
+    not the Record button's, so the button moves between the form and the pinned row without ending a recording; the
+    form's release still ends it (#753).
+  - The first version (scroll the row above the keyboard whenever it was covered) pushed the line being typed off the
+    top in a tall form (craft mode's selects, Edit Text, landscape) and scrolled back against the person's own
+    scrolling; it is gone.
+  - Dragging the text down into the keyboard closes it: `.scrollDismissesKeyboard(.interactively)` was there already;
+    the walk's drag stopped about 90 points above the keyboard, where it does nothing.
+  - Checked on iPhone 17 (iOS 26.3) with the software keyboard, craft mode on and off: Write New Entry with the caret on
+    the first line of an empty entry and at the end of a 22-line entry (no jump after a pause), a thread's reply
+    scrolled up by hand with the keyboard open (it stays), Edit Text with the caret near the top of a 40-paragraph
+    entry, Text mode, landscape, and a dictation started in the pinned row that kept running when the keyboard was
+    dragged away and the row went back into the form.
 - **Account's Subscription row** read "Included with your plan (Free)." during the free days (they let the account in
   as a plan set by hand). `statusText(plan:freePeriod:)` says the web's sentences: running ("Your free period runs until
   24 December. Before it ends, Loore tells you and offers a subscription. Nothing is charged unless you choose it
@@ -1730,6 +1747,6 @@ already.
 - **Dates**: `AccountDeletion.formatDate` writes "10 January 2027" (the web's `formatDeletionDate` example).
 - **Not a defect of the app**: the "?" box in Confirm Import's AI-usage selector is the 💬 of "💬 Chat · …" (the web's
   own label); this simulator runtime draws every emoji as that box, and Safari in the same simulator draws 💬 the same.
-- Unit tests 1,359 (13 new; 5 skip without their inputs): `FormActionsKeyboardTests`, `SubscriptionTests.testTheFreePeriodInTheSubscriptionRow`, `FreePeriodTests` (the
+- Unit tests 1,361 (15 new; 5 skip without their inputs): `PinnedFormActionsTests`, `SubscriptionTests.testTheFreePeriodInTheSubscriptionRow`, `FreePeriodTests` (the
   notice, the ended screen, the letter, the complete reflection), `AccountSwitchesTests.testOnTheIPhoneSavingPagesMeansTheShareSheet`,
   `AccountDeletionTests` (the date, the section sentence), `AppRouteTests` (the terms link).
