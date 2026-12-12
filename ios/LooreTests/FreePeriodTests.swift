@@ -149,6 +149,215 @@ final class FreePeriodTests: StubbedAppTestCase {
         }
     }
 
+    // MARK: An uninvited person (Peter, 2026-12-11)
+
+    static let question = "What brought you here, at this point in your life? Take a moment to look back "
+        + "at the choices you made, and at the lucky and unlucky events without which you would not be here now."
+    static func uninvited(state: String = "not_started", pending: Bool = false, audio: String = "null",
+                          nodeId: String = "null") -> String {
+        #"""
+        {"state": "\#(state)", "days": 14, "started_at": null, "ends_at": null, "ending_soon": false,
+         "price": {"cents": 3000, "currency": "usd"}, "source": "signup",
+         "question": {"text": "\#(question)", "audio": \#(audio), "node_id": \#(nodeId), "pending": \#(pending)},
+         "paths": {"letter": null, "start": null, "reflection": null}}
+        """#
+    }
+
+    /// The account's who-am-I as the server answers it: the terms not yet
+    /// accepted, so no free period offered yet.
+    /// `running`: inside the period the server counts the account as let in
+    /// (`subscription.state` "set_by_hand", as for any free period).
+    static func newAccountJSON(terms: Bool, freePeriod: String?, running: Bool = false) -> String {
+        let field = freePeriod.map { #", "free_period": \#($0)"# } ?? ""
+        let state = running ? "set_by_hand" : "none"
+        return #"""
+        {"id": 5, "username": "sam", "plan": "free", "approved": true, "terms_up_to_date": \#(terms),
+         "voice_mode_enabled": true, "payments_enabled": true,
+         "subscription": {"state": "\#(state)", "status": "none", "ai_replies": \#(running)}\#(field)}
+        """#
+    }
+
+    func testANewAccountGetsTheDialogRightAfterTheTerms() async throws {
+        // The first who-am-I: terms not accepted, nothing offered yet (the
+        // server offers the period once they are): the no-subscription screen
+        // under the terms.
+        StubURLProtocol.install { request in
+            let path = request.url?.path(percentEncoded: true) ?? ""
+            if path == "/api/terms/accept" { return .json(200, #"{"message": "ok"}"#) }
+            let accepted = StubURLProtocol.requests.contains { $0.url?.path == "/api/terms/accept" }
+            let user = accepted
+                ? Self.newAccountJSON(terms: true, freePeriod: Self.uninvited())
+                : Self.newAccountJSON(terms: false, freePeriod: nil)
+            return .json(200, #"{"user": \#(user)}"#)
+        }
+        await app.loadUser()
+        XCTAssertTrue(app.needsTerms)
+        XCTAssertTrue(RootView.showsNoSubscription(user: app.user, recordingInProgress: false))
+        XCTAssertFalse(RootView.showsFreePeriodStart(user: app.user))
+        try await app.acceptTerms()
+        // Read again after the terms: the dialog, not the no-subscription screen.
+        XCTAssertEqual(calls.filter { $0 == "GET /api/dashboard/" }.count, 2)
+        XCTAssertFalse(app.needsTerms)
+        XCTAssertTrue(RootView.showsFreePeriodStart(user: app.user))
+        XCTAssertTrue(app.user?.freePeriod?.uninvited == true)
+    }
+
+    func testOnceStartedTheQuestionComesFirstUntilAnsweredOrSkipped() throws {
+        func user(_ freePeriod: String) throws -> CurrentUser {
+            try decode(CurrentUser.self, Self.userJSON(freePeriod: freePeriod))
+        }
+        let pending = try user(Self.uninvited(state: "running", pending: true,
+                                              audio: #""/api/free-period/question.mp3?v=abc""#))
+        XCTAssertFalse(RootView.showsFreePeriodStart(user: pending))
+        XCTAssertTrue(RootView.showsFirstQuestion(user: pending))
+        XCTAssertEqual(pending.freePeriod?.question?.hasAudio, true)
+        // Answered or skipped (the server's pending false), No AI (the same),
+        // not started, ended, or an invited person: no question screen.
+        XCTAssertFalse(RootView.showsFirstQuestion(user: try user(Self.uninvited(state: "running"))))
+        XCTAssertFalse(RootView.showsFirstQuestion(user: try user(Self.uninvited(pending: true))))
+        XCTAssertFalse(RootView.showsFirstQuestion(user: try user(Self.uninvited(state: "ended", pending: true))))
+        XCTAssertFalse(RootView.showsFirstQuestion(user: try user(Self.running)))
+        XCTAssertFalse(RootView.showsFirstQuestion(user: nil))
+        // The welcome card asks the same question.
+        XCTAssertEqual(WelcomeView.firstEntryPrompt(pending.freePeriod), Self.question)
+        XCTAssertEqual(WelcomeView.firstEntryPrompt(nil), WelcomeView.welcomeQuestion)
+        XCTAssertEqual(WelcomeView.firstEntryPrompt(FreePeriodState(state: "running", source: "cohort")),
+                       WelcomeView.welcomeQuestion)
+    }
+
+    private func serveQuestion() {
+        let answered = Self.uninvited(state: "running", nodeId: "12")
+        let skipped = Self.uninvited(state: "running")
+        StubURLProtocol.install { request in
+            switch (request.httpMethod, request.url?.path(percentEncoded: true)) {
+            case ("POST", "/api/free-period/reflection"):
+                return .json(201, #"""
+                {"created": true, "reflection_node_id": 11, "question_node_id": 12, "mode": "voice",
+                 "open": {"text": "/node/12", "voice": "/voice?parent=12"}, "free_period": \#(answered)}
+                """#)
+            case ("POST", "/api/free-period/question/dismiss"):
+                return .json(200, #"{"free_period": \#(skipped)}"#)
+            default:
+                return .json(500, #"{"error": "unexpected"}"#)
+            }
+        }
+    }
+
+    /// The requests the question's screen made (the app's own timezone sync on
+    /// a user without one is left out).
+    private var questionCalls: [String] { calls.filter { !$0.hasSuffix("/api/dashboard/timezone") } }
+
+    private func pendingUser() throws -> CurrentUser {
+        let user = try decode(CurrentUser.self, Self.newAccountJSON(
+            terms: true, freePeriod: Self.uninvited(state: "running", pending: true), running: true))
+        // RootView's order: let in, so the question's screen and not the
+        // no-subscription one.
+        XCTAssertFalse(RootView.showsNoSubscription(user: user, recordingInProgress: false))
+        XCTAssertTrue(RootView.showsFirstQuestion(user: user))
+        return user
+    }
+
+    func testAnsweringByVoiceMakesTheThreadAndOpensVoiceUnderTheQuestion() async throws {
+        app.useForTesting(api: makeStubbedClient(environment: .local), user: try pendingUser())
+        serveQuestion()
+        try await app.answerFirstQuestion(byVoice: true)
+        XCTAssertEqual(questionCalls, ["POST /api/free-period/reflection"])
+        XCTAssertEqual(body(of: "POST /api/free-period/reflection")?["mode"] as? String, "voice")
+        XCTAssertFalse(RootView.showsFirstQuestion(user: app.user))
+        XCTAssertEqual(app.user?.freePeriod?.question?.nodeId, 12)
+        XCTAssertEqual(app.router.path(for: app.router.selectedTab).last,
+                       .voice(parentId: 12, resumeLLMId: nil))
+        // Voice under the question shows it; anywhere else, the everyday words.
+        XCTAssertEqual(VoiceView.prompt(question: app.user?.freePeriod?.question, threadId: 12), Self.question)
+        XCTAssertEqual(VoiceView.prompt(question: app.user?.freePeriod?.question, threadId: 40),
+                       "What's on your mind?")
+        XCTAssertEqual(VoiceView.prompt(question: nil, threadId: nil), "What's on your mind?")
+    }
+
+    func testAnsweringInTextOpensTheThreadAtTheQuestion() async throws {
+        app.useForTesting(api: makeStubbedClient(environment: .local), user: try pendingUser())
+        serveQuestion()
+        try await app.answerFirstQuestion(byVoice: false)
+        XCTAssertEqual(body(of: "POST /api/free-period/reflection")?["mode"] as? String, "text")
+        XCTAssertEqual(app.router.path(for: app.router.selectedTab).last, .thread(id: 12, awaitLLM: nil))
+        XCTAssertFalse(RootView.showsFirstQuestion(user: app.user))
+    }
+
+    func testNotNowSkipsTheQuestionAndOpensTheApp() async throws {
+        app.useForTesting(api: makeStubbedClient(environment: .local), user: try pendingUser())
+        serveQuestion()
+        try await app.skipFirstQuestion()
+        XCTAssertEqual(questionCalls, ["POST /api/free-period/question/dismiss"])
+        let post = try XCTUnwrap(StubURLProtocol.requests.last {
+            $0.url?.path == "/api/free-period/question/dismiss"
+        })
+        XCTAssertEqual(post.value(forHTTPHeaderField: "Content-Type"), "application/json")
+        XCTAssertFalse(RootView.showsFirstQuestion(user: app.user))
+        XCTAssertTrue(app.router.path(for: app.router.selectedTab).isEmpty)
+    }
+
+    func testARefusalIsSaidOnTheScreen() async throws {
+        app.useForTesting(api: makeStubbedClient(environment: .local), user: try pendingUser())
+        StubURLProtocol.install { _ in
+            .json(403, #"{"error": "Your account is set to No AI, so Loore can't hold this conversation.", "code": "ai_usage_none"}"#)
+        }
+        do {
+            try await app.answerFirstQuestion(byVoice: false)
+            XCTFail("expected the refusal")
+        } catch {
+            XCTAssertEqual(FirstQuestionView.refusal(error),
+                           "Your account is set to No AI, so Loore can't hold this conversation.")
+        }
+        XCTAssertTrue(RootView.showsFirstQuestion(user: app.user))
+        XCTAssertEqual(FirstQuestionView.refusal(URLError(.timedOut)), FirstQuestionText.openFailed)
+    }
+
+    func testTheQuestionScreensWordsAreTheWebsAndNameNoBrowserOrPrice() {
+        XCTAssertEqual(FirstQuestionText.answerByVoice, "Answer by voice")
+        XCTAssertEqual(FirstQuestionText.answerInText, "Answer in text")
+        XCTAssertEqual(FirstQuestionText.privateNote, "It is private unless you share it.")
+        XCTAssertEqual(FirstQuestionText.notNow, "Not now")
+        XCTAssertEqual(FirstQuestionText.listen, "Listen to the question")
+        for text in FirstQuestionText.all {
+            let lower = text.lowercased()
+            for word in ["$", "usd", "http", "loore.org", "browser", "subscribe", "price", "card"] {
+                XCTAssertFalse(lower.contains(word), "\(text) mentions \(word)")
+            }
+        }
+    }
+
+    func testAnUninvitedPersonGetsTheDialogRightAway() throws {
+        let user = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.uninvited()))
+        let period = try XCTUnwrap(user.freePeriod)
+        XCTAssertTrue(period.uninvited)
+        XCTAssertTrue(user.freePeriodNotStarted)
+        XCTAssertEqual(period.question?.text, Self.question)
+        XCTAssertTrue(RootView.showsFreePeriodStart(user: user))
+        // An invited person's period has no source from older servers, and no question.
+        let invited = try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.notStarted))
+        XCTAssertFalse(invited.freePeriod?.uninvited ?? true)
+        XCTAssertNil(invited.freePeriod?.question)
+        // An odd question never fails the user.
+        let odd = try decode(CurrentUser.self, Self.userJSON(
+            freePeriod: #"{"state": "not_started", "days": 14, "source": "signup", "question": 7}"#))
+        XCTAssertTrue(odd.freePeriod?.uninvited ?? false)
+        XCTAssertNil(odd.freePeriod?.question)
+    }
+
+    func testAnUninvitedPersonsWordsNameNoLetterAndNoFirstReflection() {
+        for text in [FreePeriodText.introLead(uninvited: true), FreePeriodText.notNowNote(uninvited: true),
+                     FreePeriodText.screenMessage(uninvited: true),
+                     FreePeriodText.screenBody(days: 14, uninvited: true)] {
+            XCTAssertFalse(text.lowercased().contains("letter"), text)
+            XCTAssertFalse(text.lowercased().contains("first reflection"), text)
+            XCTAssertFalse(text.lowercased().contains("browser"), text)
+        }
+        XCTAssertEqual(FreePeriodText.introLead(uninvited: false), FreePeriodText.introLead)
+        XCTAssertEqual(FreePeriodText.notNowNote(uninvited: false), FreePeriodText.notNowNote)
+        XCTAssertEqual(FreePeriodText.screenMessage(uninvited: false), FreePeriodText.screenMessage)
+        XCTAssertEqual(FreePeriodText.screenBody(days: 14, uninvited: false), FreePeriodText.screenBody(days: 14))
+    }
+
     func testTheEndDateIsTheLocalDayPlusTheDays() throws {
         let prague = try XCTUnwrap(TimeZone(identifier: "Europe/Prague"))
         // 23:30 UTC on 10 December is already the 11th in Prague.

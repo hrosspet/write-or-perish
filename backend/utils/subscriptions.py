@@ -205,6 +205,12 @@ def refuse_not_let_in(user):
     from flask import request
     if user is None or not getattr(user, "approved", False):
         return None
+    # An account that signed up uninvited is offered the free period that
+    # starts in the dialog, in place of the subscribe page's trial with a
+    # card (Peter, 2026-12-11; UNINVITED_FREE_PERIOD, off by default: then
+    # nothing here runs and no query is made).
+    from backend.utils.free_period import offer_to_uninvited
+    offer_to_uninvited(user)
     if open_without_subscription(request.method, request.path):
         return None
     if access_state(user) != "none":
@@ -489,7 +495,7 @@ def subscription_required_payload(user=None, kind="reply"):
     from backend.utils import free_period
     if user is not None and free_period.before_start(user):
         return {"error": free_period.NOT_STARTED_CODE,
-                "message": free_period.NOT_STARTED_MESSAGE}
+                "message": free_period.not_started_message(user)}
     return {
         "error": "subscription_required",
         "message": subscription_required_message(user, kind),
@@ -799,8 +805,8 @@ def public_prices(config=None):
     gives, so the page says only what is true here: ``letters`` (COHORT_V1:
     an invited person's free days need no card) and ``uninvited_without_
     card`` (a new account without a letter needs no card either; utils/
-    free_period.uninvited_free_days_without_card, False until the
-    uninvited sign-up's period is built).
+    free_period.uninvited_free_days_without_card, True exactly while the
+    uninvited sign-up's offer runs).
     The same answer for everyone: nothing of any account. The discounted
     level is left out: its price is opened by a code and shown nowhere
     (Peter, 2026-11-12)."""

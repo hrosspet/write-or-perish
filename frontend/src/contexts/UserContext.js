@@ -78,6 +78,21 @@ export const UserProvider = ({ children }) => {
       : prev));
   }, []);
 
+  // Read the user again: after the terms are accepted, the server may
+  // offer what it could not before (an uninvited account's free period is
+  // offered only once the current terms are accepted, so the first
+  // who-am-I had none and the subscribe page would stay).
+  const reloadUser = useCallback(() => (
+    api.get("/dashboard", { params: { profile: 0 } })
+      .then((res) => {
+        if (res?.data?.user) {
+          rememberSubscription(res.data.user);
+          setUser(res.data.user);
+        }
+      })
+      .catch(() => {})
+  ), []);
+
   // Payments on (#438): the server says the account is not let in (its
   // first payment failed, say): read the user again, so the app shows
   // the subscribe page. Nothing sends this event while payments are off.
@@ -119,7 +134,7 @@ export const UserProvider = ({ children }) => {
   }, []);
 
   return (
-    <UserContext.Provider value={{ user, loading, error, setUser, markHasOwnEntries }}>
+    <UserContext.Provider value={{ user, loading, error, setUser, markHasOwnEntries, reloadUser }}>
       {children}
     </UserContext.Provider>
   );

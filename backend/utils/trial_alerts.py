@@ -267,6 +267,15 @@ def check_trials_started(config, now=None, send_email=None):
         return {"status": "off"}
     now = now or datetime.utcnow()
     since = now - TRIALS_STARTED_WINDOW
+    from backend.utils.free_period import signup_enabled
+    if signup_enabled(config):
+        # The uninvited sign-up's free period (Peter, 2026-12-11: "an
+        # email to you above 10 new uninvited accounts a day"): such an
+        # account starts no trial at Stripe (its free period starts at its
+        # own Start, and nothing costs before it), so the email counts the
+        # new accounts let in, the places the waiting list counts: an upper
+        # bound of the periods that can start.
+        return _check_new_accounts(config, now, since, above, send_email)
     count = outside_trials_started_since(since)
     summary = {"status": "ok", "trials": count,
                "alert_above": above, "alerted": False}
@@ -297,6 +306,48 @@ def check_trials_started(config, now=None, send_email=None):
         db.session.commit()
     except IntegrityError:
         # Another run recorded the day a moment ago.
+        db.session.rollback()
+    summary["alerted"] = True
+    return summary
+
+
+def _check_new_accounts(config, now, since, above, send_email=None):
+    """check_trials_started while the uninvited sign-up's free period is
+    on (UNINVITED_FREE_PERIOD): more than OUTSIDE_TRIALS_EMAIL_PER_DAY
+    places taken in the last 24 hours (outside_places_since: accounts not
+    prepared in advance let in, or that started a trial) send the admin
+    one email that day, the same day's record as the trials' email.
+    Counts only."""
+    from backend.models import TrialAlert
+    count = outside_places_since(since)
+    summary = {"status": "ok", "accounts": count, "alert_above": above,
+               "alerted": False}
+    if count <= above:
+        return summary
+    day = now.strftime("%Y-%m-%d")
+    if TrialAlert.query.filter_by(
+            day=day, kind=KIND_TRIALS).first() is not None:
+        summary["status"] = "already_alerted"
+        return summary
+    if send_email is None:
+        from backend.utils.email import send_new_accounts_email
+        send_email = send_new_accounts_email
+    from backend.utils.spend import signup_limit_usd
+    try:
+        send_email(
+            to_email=config.get("SPEND_ALERT_EMAIL") or "signup@loore.org",
+            accounts=count, alert_above=above, hold_from=hold_from(config),
+            free_days=int(config.get("SUBSCRIPTION_TRIAL_DAYS") or 14),
+            limit_usd=signup_limit_usd(config),
+            trials=outside_trials_started_since(since))
+    except Exception:
+        logger.exception("Failed to send the new-accounts email")
+        summary["status"] = "email_failed"
+        return summary
+    db.session.add(TrialAlert(day=day, kind=KIND_TRIALS, trials=count))
+    try:
+        db.session.commit()
+    except IntegrityError:
         db.session.rollback()
     summary["alerted"] = True
     return summary

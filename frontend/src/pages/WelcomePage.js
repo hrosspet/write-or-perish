@@ -4,7 +4,8 @@ import Fade from "../utils/Fade";
 import ImportData from "../components/ImportData";
 import CtaButton from "../components/CtaButton";
 import PrefillConsentCard from "../components/PrefillConsentCard";
-import { WELCOME_QUESTION } from "../utils/entryPrompt";
+import { welcomeQuestion } from "../utils/entryPrompt";
+import { useUser } from "../contexts/UserContext";
 
 const importButtonStyle = {
   display: "inline-flex", alignItems: "center", gap: "0.4rem",
@@ -20,6 +21,7 @@ const importButtonHoverStyle = {
 };
 
 export default function WelcomePage() {
+  const { user } = useUser();
   return (
     <div style={{ padding: "0 2rem" }}>
       {/* Hero welcome. Natural height, not a vh-tall centred box: the page
@@ -123,7 +125,7 @@ export default function WelcomePage() {
               color: "var(--text-primary)", maxWidth: 440, margin: "0 auto 1.8rem",
               position: "relative",
             }}>
-              {WELCOME_QUESTION}
+              {welcomeQuestion(user)}
             </p>
             {/* The homepage's voice / text modes are the first-entry
                 experience; the full entry editor is too much at this point. */}

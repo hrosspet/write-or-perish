@@ -4111,6 +4111,29 @@ class CohortInvitation(db.Model):
         return self._get("first_message")
 
 
+class SignupReflection(db.Model):
+    """The first question of a person who signed up uninvited (Peter,
+    2026-12-11; utils/signup_reflection.py): after they start their free
+    period, a thread of their own that opens with the question Loore
+    prepares for everyone, made when they answer it, with no model call;
+    or their dismissal of it. Ids and times only, no foreign keys to nodes
+    (an id that no longer resolves reads as none); nothing anyone wrote."""
+    __tablename__ = "signup_reflection"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, unique=True, index=True)
+    # The thread's prompt node, and Loore's first message under it, which
+    # is the prepared question.
+    reflection_node_id = db.Column(db.Integer, nullable=True)
+    reflection_question_node_id = db.Column(db.Integer, nullable=True,
+                                            index=True)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    # The person chose not to answer it now: the page is not shown again.
+    dismissed_at = db.Column(db.DateTime, nullable=True)
+
+
 class FirstMessageDraft(db.Model):
     """One request for the first message of an invited person's first
     reflection, asked for by the founder ("Draft it" in Admin -> Cohorts

@@ -1370,6 +1370,22 @@ TOOLLESS_MODE_NOTES = {
 }
 
 
+def _first_reflection_caps(owner_id, parent_node_id):
+    """utils/free_period.reflection_caps for the reply's owner: the length
+    cap in a first reflection before the start, else None. A failure to
+    read it is logged and the reply goes on with the cap's settings
+    (a thread without tools is a first reflection)."""
+    try:
+        from backend.utils.free_period import reflection_caps
+        return reflection_caps(owner_id, parent_node_id)
+    except Exception:  # noqa: BLE001 - the reply matters more
+        logger.exception("First reflection caps failed for user %s",
+                         owner_id)
+        db.session.rollback()
+        from backend.utils.free_period import caps_config
+        return caps_config()
+
+
 def _first_reflection_note(owner_id, parent_node_id):
     """utils/free_period.reflection_note, never in the way of a reply: a
     failure is logged and the reply goes on without the note."""
@@ -5130,6 +5146,18 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # like an agentic one, and told the mode (TOOLLESS_MODE_NOTES).
             toolless_session = (not is_agentic
                                 and chain_has_toolless_prompt(node_chain))
+            # A first reflection before the free period starts, invited or
+            # not: the reply's output ceiling (the model's room to think
+            # plus the visible reply) and its visible length, ended at a
+            # sentence (utils/free_period.reflection_caps); None otherwise.
+            reflection_caps = (
+                _first_reflection_caps(llm_node.human_owner_id or user_id,
+                                       parent_node_id)
+                if toolless_session else None)
+            reflection_output_cap = (reflection_caps.output
+                                     if reflection_caps else None)
+            reflection_reply_cap = (reflection_caps.reply
+                                    if reflection_caps else None)
             # A reply others can read, in someone else's thread: no tool,
             # no earlier tool result delivered again, no proposal (#483).
             in_others_thread = _reply_in_others_thread(
@@ -6610,6 +6638,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 cache_comparison_response_id=baseline_id,
                                 listener=listener,
                                 user_id=user_id,
+                                max_tokens=reflection_output_cap,
                             )),
                         stream=feed_schema is None)
                     if needs_ca:
@@ -6716,6 +6745,21 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         "output_tokens=%s", model_id, target_node.id,
                         resp.get("output_tokens"))
                     raise EmptyTruncatedReplyError()
+
+                # A first reflection before the start: the reply is kept
+                # within its visible length and ends at a sentence, also
+                # when the output ceiling cut it (never mid-sentence, never
+                # an error).
+                if reflection_reply_cap and f_llm_text.strip():
+                    from backend.utils.free_period import end_reply_cleanly
+                    kept = end_reply_cleanly(f_llm_text, reflection_reply_cap,
+                                             truncated=f_truncated)
+                    if kept != f_llm_text:
+                        logger.info(
+                            "First reflection reply ended at a sentence: "
+                            "node=%s %d -> %d chars", target_node.id,
+                            len(f_llm_text), len(kept))
+                        f_llm_text = kept
 
                 # Step 5: Update the placeholder LLM node with the response
                 self.update_state(state='PROGRESS', meta={

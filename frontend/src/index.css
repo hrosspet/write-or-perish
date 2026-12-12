@@ -757,10 +757,21 @@ code {
 .loore-choice-quiet .loore-choice-icon {
   color: var(--text-secondary);
 }
+/* As many columns as cards (the uninvited question's page: two, or one
+   without Voice mode), so the row stays centred under the question. */
+.loore-choice-row.loore-choice-row-fit {
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 9.25rem);
+}
 @media (max-width: 600px) {
   .loore-choice-row {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 14px;
+  }
+  .loore-choice-row.loore-choice-row-fit {
+    grid-template-columns: none;
+    grid-auto-columns: minmax(0, 9.25rem);
   }
   .loore-choice-card {
     gap: 0.4rem;
