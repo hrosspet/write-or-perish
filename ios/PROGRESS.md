@@ -1705,6 +1705,17 @@ already.
   - The dictation is the form's (`DictationSlot`: controller, its `DictationLifetime`, "Save audio"'s file and sheet),
     not the Record button's, so the button moves between the form and the pinned row without ending a recording; the
     form's release still ends it (#753).
+  - Second review: the row is not pinned while VoiceOver runs (it would come after every reply in a thread's reading
+    order, and focus would jump when it moves), nor when pinning it would leave fewer than two lines of the text in
+    view (`NodeFormActionPlacement.pinned`: the height above the keyboard for the scroll view and the row, less the
+    row with its notices, as measured where it is drawn, its 17-point chrome, the margins and the text's padding;
+    large text sizes, "Recording paused…" in landscape): then it stays in the form, as before. When the scroll view
+    goes away its pinned row goes too (`containerDisappeared`): the row's actions hold the form and its dictation.
+  - The visible part (`MeasuredFrame.visible`) takes off only the part of the bottom safe-area inset that overlaps
+    the frame: a view laid out above the keyboard still reported the keyboard's height as its bottom inset (seen in the
+    simulator: 142 points left instead of 477), and the keyboard's notifications arrive after SwiftUI's layout.
+  - Left as it is: the form may scroll the text back into view when a dictation changes the text's height, or when
+    the row's own height changes (a recording notice).
   - The first version (scroll the row above the keyboard whenever it was covered) pushed the line being typed off the
     top in a tall form (craft mode's selects, Edit Text, landscape) and scrolled back against the person's own
     scrolling; it is gone.
@@ -1747,6 +1758,6 @@ already.
 - **Dates**: `AccountDeletion.formatDate` writes "10 January 2027" (the web's `formatDeletionDate` example).
 - **Not a defect of the app**: the "?" box in Confirm Import's AI-usage selector is the 💬 of "💬 Chat · …" (the web's
   own label); this simulator runtime draws every emoji as that box, and Safari in the same simulator draws 💬 the same.
-- Unit tests 1,361 (15 new; 5 skip without their inputs): `PinnedFormActionsTests`, `SubscriptionTests.testTheFreePeriodInTheSubscriptionRow`, `FreePeriodTests` (the
+- Unit tests 1,365 (19 new; 5 skip without their inputs): `PinnedFormActionsTests`, `SubscriptionTests.testTheFreePeriodInTheSubscriptionRow`, `FreePeriodTests` (the
   notice, the ended screen, the letter, the complete reflection), `AccountSwitchesTests.testOnTheIPhoneSavingPagesMeansTheShareSheet`,
   `AccountDeletionTests` (the date, the section sentence), `AppRouteTests` (the terms link).
