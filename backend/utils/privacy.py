@@ -515,17 +515,35 @@ def speech_allowed(entity) -> bool:
       generated where AI may not read (llm_nodes.reply_refusal), so a
       reply marked 'none' was imported that way or set by its owner, and
       is not spoken either.
-    - Rows without an ai_usage (saved references) may be spoken.
+    - Rows without an ai_usage (saved references) have no setting of
+      their own: the owner's account decides (``account_allows_ai``), so
+      a reference of an account whose Default AI usage is None is not
+      spoken. ``speech_refused_message`` gives the matching sentence.
 
     Speech that already exists is not affected: callers check this only
     before generating new speech."""
     if not hasattr(entity, "ai_usage"):
-        return True
+        return account_allows_ai(getattr(entity, "user", None))
     return entity.ai_usage in AI_ALLOWED
 
 
 SPEECH_REFUSED_MESSAGE = (
     "AI usage is set to none here, so no speech can be generated.")
+# A saved reference has no AI usage of its own: the account's Default AI
+# usage refused it. The clients turn the speaker off as for an entry set
+# to None, and show their own copy of this text where a tap would still
+# ask for new speech (web SpeakerIcon, iOS ListenFailure).
+SPEECH_REFUSED_ACCOUNT_MESSAGE = (
+    "Your Default AI usage is set to None, so no speech can be generated. "
+    "You can change it in Account settings.")
+
+
+def speech_refused_message(entity) -> str:
+    """The sentence for a refused ``speech_allowed(entity)``: the row's
+    own setting, or for a saved reference the account's."""
+    if not hasattr(entity, "ai_usage"):
+        return SPEECH_REFUSED_ACCOUNT_MESSAGE
+    return SPEECH_REFUSED_MESSAGE
 
 
 def account_allows_ai(user) -> bool:
