@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 @testable import Loore
 
 /// The Beta walk of 2026-12-12: in Write New Entry and a thread's reply form
@@ -10,11 +11,79 @@ import XCTest
 /// and off, portrait and landscape.
 @MainActor
 final class PinnedFormActionsTests: StubbedAppTestCase {
+    /// Portrait with the keyboard up: 479 points above it for the scroll view
+    /// and the row, a 38-point row, 26.5-point lines.
+    private func pinned(focused: Bool = true, host: Bool = true, voiceOver: Bool = false, space: CGFloat? = 479,
+                        rowHeight: CGFloat = 38, lineHeight: CGFloat = 26.5) -> Bool {
+        NodeFormActionPlacement.pinned(focused: focused, hostAvailable: host, voiceOver: voiceOver, space: space,
+                                       rowHeight: rowHeight, lineHeight: lineHeight)
+    }
+
     func testTheRowIsPinnedOnlyWhileTheTextHasFocusWhereTheScrollViewOffersIt() {
-        XCTAssertTrue(NodeFormActionPlacement.pinned(focused: true, hostAvailable: true))
-        XCTAssertFalse(NodeFormActionPlacement.pinned(focused: false, hostAvailable: true), "in the form otherwise")
-        XCTAssertFalse(NodeFormActionPlacement.pinned(focused: true, hostAvailable: false),
-                       "a form in a container without the pinned row keeps its row")
+        XCTAssertTrue(pinned())
+        XCTAssertFalse(pinned(focused: false), "in the form otherwise")
+        XCTAssertFalse(pinned(host: false), "a form in a container without the pinned row keeps its row")
+        XCTAssertFalse(pinned(space: nil), "not before the space is measured")
+        XCTAssertFalse(pinned(rowHeight: 0), "not before the row is measured")
+    }
+
+    /// Second review of PR 899: a row taller than the space above the keyboard
+    /// (large text, a recording notice in landscape) left no text, no × and
+    /// Send under the keyboard. It is pinned only while two lines of the text
+    /// stay in view: 2 × 26.5 = 53 points after the row (+ 17), the margins
+    /// (16) and the text's padding (28).
+    func testTheRowIsPinnedOnlyWhileTwoLinesOfTheTextStayInView() {
+        XCTAssertEqual(NodeFormActionPlacement.minimumVisibleLines, 2)
+        // Exactly two lines: 38 + 17 + 16 + 28 + 53 = 152.
+        XCTAssertTrue(pinned(space: 152))
+        XCTAssertFalse(pinned(space: 151))
+        // Landscape with "Recording paused — another app took the microphone…" over the buttons.
+        XCTAssertFalse(pinned(space: 160, rowHeight: 110), "the row stays in the form")
+        // An accessibility text size: tall lines and a tall row.
+        XCTAssertFalse(pinned(space: 400, rowHeight: 260, lineHeight: 70), "400 - 277 - 44 = 79 < 140")
+        XCTAssertTrue(pinned(space: 700, rowHeight: 260, lineHeight: 70))
+    }
+
+    /// The visible part, from what the simulator reported (screen 874 points
+    /// tall): the sheet's content laid out from 60 to the keyboard's top at 539,
+    /// yet reporting the keyboard's 337 points as its bottom inset; only the 2
+    /// points of that inset that overlap the frame are taken off, not all 337.
+    /// Without the keyboard the inset under the frame (the home indicator, a
+    /// tab bar) is taken off.
+    func testTheVisiblePartEndsAtTheKeyboard() {
+        let typing = MeasuredFrame(frame: CGRect(x: 0, y: 60, width: 402, height: 479), topInset: 0, bottomInset: 337)
+        XCTAssertEqual(typing.visible(screenHeight: 874), CGRect(x: 0, y: 60, width: 402, height: 477))
+        let sheet = MeasuredFrame(frame: CGRect(x: 0, y: 60, width: 402, height: 814), topInset: 0, bottomInset: 34)
+        XCTAssertEqual(sheet.visible(screenHeight: 874).height, 780, "above the home indicator")
+        let thread = MeasuredFrame(frame: CGRect(x: 0, y: 0, width: 402, height: 874), topInset: 100, bottomInset: 90)
+        XCTAssertEqual(thread.visible(screenHeight: 874).height, 684, "under the top bar and above the tab bar")
+        let pinnedScroll = MeasuredFrame(frame: CGRect(x: 0, y: 60, width: 402, height: 424), topInset: 0, bottomInset: 0)
+        XCTAssertEqual(pinnedScroll.visible(screenHeight: 874).height, 424, "above the pinned row: nothing covers it")
+        let landscape = MeasuredFrame(frame: CGRect(x: 0, y: 0, width: 874, height: 190), topInset: 20, bottomInset: 212)
+        XCTAssertEqual(landscape.visible(screenHeight: 402).height, 170)
+        let covered = MeasuredFrame(frame: CGRect(x: 0, y: 0, width: 402, height: 100), topInset: 120, bottomInset: 0)
+        XCTAssertEqual(covered.visible(screenHeight: 874).height, 0, "never negative")
+    }
+
+    /// Second review of PR 899: with VoiceOver the pinned row would come after
+    /// everything else in a thread's reading order, and focus would jump when
+    /// it moves; the row stays in the form.
+    func testTheRowIsNotPinnedWhileVoiceOverRuns() {
+        XCTAssertFalse(pinned(voiceOver: true))
+        XCTAssertFalse(pinned(voiceOver: true, space: 900))
+    }
+
+    /// Second review of PR 899: the pinned row's actions hold the form and its
+    /// dictation. When the scroll view goes away its row goes with it, so a
+    /// form that never unpinned cannot keep a dictation running with no control.
+    func testTheRowGoesWithItsScrollView() {
+        let host = PinnedFormActions()
+        let model = NodeFormModel(config: NodeFormConfig(parentId: nil), app: app, defaults: defaults)
+        host.pin(row(model))
+        host.scroll = { _, _ in }
+        host.containerDisappeared()
+        XCTAssertNil(host.row)
+        XCTAssertNil(host.scroll)
     }
 
     typealias Placement = NodeFormActionPlacement

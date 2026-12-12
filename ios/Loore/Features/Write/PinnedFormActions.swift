@@ -16,7 +16,11 @@ import UIKit
 //   text has focus, so it sits just above the keyboard; the selects and
 //   toggles stay in the scrolling content. When the text loses focus the row
 //   goes back into the form. The row is below the scroll view, not over it, so
-//   it covers none of the scroll view's frame.
+//   it covers none of the scroll view's frame. It is not pinned while VoiceOver
+//   runs, nor when pinning it would leave fewer than two lines of the text in
+//   view (large text sizes, a recording notice in landscape): then it stays in
+//   the form, as before. When the scroll view goes away, so does its pinned
+//   row (whose actions hold the form and its dictation).
 // - While the text has focus it is never taller than the visible part of the
 //   scroll view (`focusedLines`, `focusedMinHeight`): beyond that it scrolls
 //   inside itself, and a text view keeps its own caret in view. (The scroll
@@ -31,10 +35,27 @@ import UIKit
 
 /// The arithmetic and decisions, in screen points.
 enum NodeFormActionPlacement {
+    /// Lines of the text that must stay visible above a pinned row; with less
+    /// room the row stays in the form, as before (second review of PR 899).
+    /// Heuristic.
+    static let minimumVisibleLines = 2
+    /// The pinned row's padding above and below, and its hairline
+    /// (`PinnedFormActionsBar`).
+    static let barChrome: CGFloat = 17
+
     /// Pinned above the keyboard while the text has focus, where the scroll
-    /// view holding the form offers it; in the form otherwise.
-    static func pinned(focused: Bool, hostAvailable: Bool) -> Bool {
-        focused && hostAvailable
+    /// view holding the form offers it, VoiceOver is off (the row would come
+    /// after everything else in the reading order and focus would jump when
+    /// it moves), and pinning it leaves at least `minimumVisibleLines` of the
+    /// text in view (`space`: the height above the keyboard for the scroll
+    /// view and the row; `rowHeight`: the row's own, with its notices, at the
+    /// current text size). In the form otherwise, also before either is
+    /// measured.
+    static func pinned(focused: Bool, hostAvailable: Bool, voiceOver: Bool = false, space: CGFloat?,
+                       rowHeight: CGFloat, lineHeight: CGFloat) -> Bool {
+        guard focused, hostAvailable, !voiceOver, let space, rowHeight > 0, lineHeight > 0 else { return false }
+        let room = space - (rowHeight + barChrome) - 2 * viewportMargin - editorVerticalPadding
+        return room >= CGFloat(minimumVisibleLines) * lineHeight
     }
 
     /// Room kept free in the visible part around a focused text, so its
@@ -107,10 +128,21 @@ struct PinnedFormRow {
 @Observable
 final class PinnedFormActions {
     private(set) var row: PinnedFormRow?
-    /// The scroll view's frame less its top and bottom safe areas, in screen
-    /// points: it changes when the keyboard comes or goes and on rotation,
-    /// never when the content scrolls.
-    var viewport: CGRect?
+    /// The scroll view's frame, and the frame of the scroll view and the row
+    /// together, with their safe areas, in screen points: they change when the
+    /// keyboard comes or goes and on rotation, never when the content scrolls.
+    var scrollFrame: MeasuredFrame?
+    var containerFrame: MeasuredFrame?
+    /// The form's row with its notices, measured where it is drawn (in the
+    /// form or pinned): the same views at the same width.
+    var rowHeight: CGFloat = 0
+    @ObservationIgnored var screenHeight: CGFloat = UIScreen.main.bounds.height
+
+    /// The visible part of the scroll view.
+    var viewport: CGRect? { scrollFrame.map { $0.visible(screenHeight: screenHeight) } }
+    /// The height for the scroll view and the pinned row together (above the
+    /// keyboard while it is up), whether or not a row is pinned.
+    var space: CGFloat? { containerFrame.map { $0.visible(screenHeight: screenHeight).height } }
     @ObservationIgnored var scroll: ((AnyHashable, UnitPoint) -> Void)?
 
     func pin(_ row: PinnedFormRow) {
@@ -119,6 +151,14 @@ final class PinnedFormActions {
 
     func unpin(owner: ObjectIdentifier) {
         if row?.owner == owner { row = nil }
+    }
+
+    /// The scroll view goes away: whatever row is pinned goes with it. The
+    /// row's actions hold the form (and its dictation); without this a form
+    /// that never unpinned would keep a dictation running with no control.
+    func containerDisappeared() {
+        row = nil
+        scroll = nil
     }
 }
 
@@ -158,16 +198,16 @@ private struct PinsNodeFormActions: ViewModifier {
         VStack(spacing: 0) {
             content
                 .environment(\.pinnedFormActions, host)
-                .onGeometryChange(for: CGRect.self) { geometry in
-                    let frame = geometry.frame(in: .global)
-                    let insets = geometry.safeAreaInsets
-                    return CGRect(x: frame.minX, y: frame.minY + insets.top, width: frame.width,
-                                  height: max(0, frame.height - insets.top - insets.bottom))
-                } action: { visible in
-                    host.viewport = visible
+                .onGeometryChange(for: MeasuredFrame.self) { MeasuredFrame($0) } action: { measured in
+                    host.scrollFrame = measured
                 }
             PinnedFormActionsBar(host: host, horizontalPadding: horizontalPadding, readableWidth: readableWidth,
                                  background: background)
+        }
+        .onGeometryChange(for: MeasuredFrame.self) { MeasuredFrame($0) } action: { measured in
+            // The screen's height turns with the phone (it is read with each frame).
+            host.screenHeight = UIScreen.main.bounds.height
+            host.containerFrame = measured
         }
         .onAppear {
             let proxy = proxy
@@ -176,6 +216,7 @@ private struct PinsNodeFormActions: ViewModifier {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: anchor) }
             }
         }
+        .onDisappear { host.containerDisappeared() }
     }
 }
 
@@ -189,13 +230,8 @@ struct PinnedFormActionsBar: View {
 
     var body: some View {
         if let row = host.row {
-            VStack(alignment: .leading, spacing: 8) {
-                if let notice = row.model.hiddenPrivacyNotice {
-                    NodeFormPrivacyNotice(text: notice)
-                }
-                NodeFormActionRow(model: row.model, slot: row.slot, idSuffix: row.idSuffix,
-                                  send: row.send, upload: row.upload)
-            }
+            NodeFormActionBlock(model: row.model, slot: row.slot, idSuffix: row.idSuffix,
+                                send: row.send, upload: row.upload, host: host)
             .padding(.horizontal, horizontalPadding)
             .frame(maxWidth: readableWidth ?? .infinity, alignment: .leading)
             .frame(maxWidth: .infinity)
@@ -207,6 +243,61 @@ struct PinnedFormActionsBar: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("nodeForm.pinnedActions")
         }
+    }
+}
+
+/// The hidden-privacy line (just above Send, as in the form) and the action
+/// row, in the form or pinned; it reports its height to the scroll view's
+/// host, which decides whether pinning leaves room for the text.
+struct NodeFormActionBlock: View {
+    let model: NodeFormModel
+    let slot: DictationSlot
+    let idSuffix: String
+    let send: () -> Void
+    let upload: () -> Void
+    let host: PinnedFormActions?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let notice = model.hiddenPrivacyNotice {
+                NodeFormPrivacyNotice(text: notice)
+            }
+            NodeFormActionRow(model: model, slot: slot, idSuffix: idSuffix, send: send, upload: upload)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            host?.rowHeight = height
+        }
+    }
+}
+
+/// A view's frame in screen points and its top and bottom safe-area insets.
+struct MeasuredFrame: Equatable {
+    var frame: CGRect
+    var topInset: CGFloat
+    var bottomInset: CGFloat
+
+    init(frame: CGRect, topInset: CGFloat, bottomInset: CGFloat) {
+        self.frame = frame
+        self.topInset = topInset
+        self.bottomInset = bottomInset
+    }
+
+    init(_ geometry: GeometryProxy) {
+        self.init(frame: geometry.frame(in: .global), topInset: geometry.safeAreaInsets.top,
+                  bottomInset: geometry.safeAreaInsets.bottom)
+    }
+
+    /// The part not under the top bar, the keyboard or the bottom bars. The
+    /// bottom inset is counted from the screen's bottom, and only the part of
+    /// it that overlaps the frame is taken off: a view already laid out above
+    /// the keyboard still reports the keyboard's height as its bottom inset
+    /// (seen in the simulator), and taking all of it off counted the keyboard
+    /// twice.
+    func visible(screenHeight: CGFloat) -> CGRect {
+        let top = frame.minY + topInset
+        let covered = max(0, frame.maxY - (screenHeight - bottomInset))
+        let bottom = frame.maxY - covered
+        return CGRect(x: frame.minX, y: top, width: frame.width, height: max(0, bottom - top))
     }
 }
 

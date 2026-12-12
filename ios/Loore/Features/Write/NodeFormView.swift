@@ -48,6 +48,7 @@ private struct NodeFormBody: View {
     @Bindable var model: NodeFormModel
     @Environment(AppState.self) private var app
     @Environment(\.pinnedFormActions) private var pinHost
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @FocusState private var focused: Bool
     @State private var pickingFile = false
     /// The form's dictation, kept here so the Record button can move to the
@@ -65,7 +66,11 @@ private struct NodeFormBody: View {
     private var idSuffix: String { config.isEdit ? "edit" : config.compact ? "inline" : "new" }
 
     /// The action row is above the keyboard (pinned) while the text has focus.
-    private var pinned: Bool { NodeFormActionPlacement.pinned(focused: focused, hostAvailable: pinHost != nil) }
+    private var pinned: Bool {
+        NodeFormActionPlacement.pinned(focused: focused, hostAvailable: pinHost != nil, voiceOver: voiceOver,
+                                       space: pinHost?.space, rowHeight: pinHost?.rowHeight ?? 0,
+                                       lineHeight: NodeFormActionPlacement.editorLineHeight)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -112,11 +117,8 @@ private struct NodeFormBody: View {
             // While the text has focus, the notice and the row are drawn above
             // the keyboard instead (PinnedFormActions.swift).
             if !pinned {
-                if let notice = model.hiddenPrivacyNotice {
-                    NodeFormPrivacyNotice(text: notice)
-                        .padding(.top, 8)
-                }
-                NodeFormActionRow(model: model, slot: slot, idSuffix: idSuffix, send: send, upload: upload)
+                NodeFormActionBlock(model: model, slot: slot, idSuffix: idSuffix, send: send, upload: upload,
+                                    host: pinHost)
                     .padding(.top, 8)
             }
         }
