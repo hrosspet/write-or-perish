@@ -2,6 +2,7 @@ import React, { useRef } from "react";
 import Fade from "../utils/Fade";
 import useOnScreen from "../utils/useOnScreen";
 import CtaButton from "../components/CtaButton";
+import useBetaWording from "../hooks/useBetaWording";
 
 function FeatureStep({ number, title, accent, body, detail, soon }) {
   return (
@@ -143,6 +144,7 @@ function FlywheelDiagram() {
 }
 
 export default function VisionPage() {
+  const beta = useBetaWording();
   return (
     <div style={{ padding: "0 2rem" }}>
       {/* Hero */}
@@ -250,7 +252,9 @@ export default function VisionPage() {
           </p>
         </Fade>
         <Fade delay={0.32}>
-          <CtaButton to="/login?returnUrl=%2F">Join the Alpha</CtaButton>
+          <CtaButton to="/login?returnUrl=%2F">
+            {beta ? "Join the Beta" : "Join the Alpha"}
+          </CtaButton>
         </Fade>
       </div>
     </div>

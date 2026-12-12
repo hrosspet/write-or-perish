@@ -89,6 +89,8 @@ services:
       - SEMANTIC_SEARCH_AGENTIC=${SEMANTIC_SEARCH_AGENTIC:-false}
       # New accounts start with External references on (off by default).
       - EXTERNAL_REFERENCES_DEFAULT_ON=${EXTERNAL_REFERENCES_DEFAULT_ON:-false}
+      # The pages say Beta instead of Alpha (off by default).
+      - BETA_WORDING=${BETA_WORDING:-false}
       - X_CLIENT_ID=${X_CLIENT_ID:-}
       - X_CLIENT_SECRET=${X_CLIENT_SECRET:-}
       - X_REDIRECT_URI=${X_REDIRECT_URI:-}
@@ -176,6 +178,8 @@ services:
       - SEMANTIC_SEARCH_AGENTIC=${SEMANTIC_SEARCH_AGENTIC:-false}
       # New accounts start with External references on (off by default).
       - EXTERNAL_REFERENCES_DEFAULT_ON=${EXTERNAL_REFERENCES_DEFAULT_ON:-false}
+      # The pages say Beta instead of Alpha (off by default).
+      - BETA_WORDING=${BETA_WORDING:-false}
       - X_CLIENT_ID=${X_CLIENT_ID:-}
       - X_CLIENT_SECRET=${X_CLIENT_SECRET:-}
       - X_REDIRECT_URI=${X_REDIRECT_URI:-}

@@ -72,6 +72,9 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     /// First letters (#849): the free period the person starts in a dialog;
     /// nil when it does not apply (or from a server without it).
     var freePeriod: FreePeriodState?
+    /// The Beta's wording (`beta_wording`, the server's BETA_WORDING): the
+    /// Welcome screen says Beta instead of alpha. False from a server without it.
+    var betaWording: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, username, email, plan, timezone
@@ -113,6 +116,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case subscription
         case accountBlocked = "account_blocked"
         case freePeriod = "free_period"
+        case betaWording = "beta_wording"
     }
 
     init(from decoder: Decoder) throws {
@@ -160,6 +164,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         subscription = c.tolerant(.subscription)
         accountBlocked = c.tolerant(.accountBlocked, default: false)
         freePeriod = c.tolerant(.freePeriod)
+        betaWording = c.tolerant(.betaWording, default: false)
     }
 
     /// Payments on and no AI replies on this account (#438): Voice refuses a
