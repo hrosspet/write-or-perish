@@ -15,6 +15,8 @@ object ApiPath {
     const val MAGIC_LINK_SEND = "/auth/magic-link/send"
     const val MAGIC_LINK_VERIFY = "/auth/magic-link/verify"
     const val LOGOUT = "/auth/logout"
+    /** Every sign-in of the account ends, this phone's too (A.153): a JSON POST. */
+    const val SIGN_OUT_EVERYWHERE = "/auth/sign-out-everywhere"
     const val X_LOGIN = "/auth/login"
     const val X_CONNECT = "/auth/x/connect"
     const val INVITE_CHOICE_CONTINUE = "/auth/invite-choice/continue"

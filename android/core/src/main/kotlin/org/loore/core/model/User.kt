@@ -62,6 +62,14 @@ data class CurrentUser(
     /** Deleting the account (#269); kept as the server sent it until Account is built (M8). */
     val accountDeletion: JsonObject? = null,
     val dataDeletion: JsonObject? = null,
+    /**
+     * The answer to the both-providers question (#599): true (Anthropic and
+     * OpenAI), false (the default model's provider only), null (never
+     * answered: "we don't know", not "no"). Account's "Background tasks".
+     */
+    val profileBothProviders: Boolean? = null,
+    /** The provider of the default model, "anthropic" or "openai": the one a no keeps the writing with. */
+    val profileProvider: String? = null,
     val gleanAvailable: Boolean = false,
     val gleanEnabled: Boolean = false,
     val gleanSources: List<GleanSourceRow>? = null,
@@ -131,6 +139,8 @@ data class CurrentUser(
             externalContentEnabled = o.bool("external_content_enabled", false),
             accountDeletion = o.obj("account_deletion"),
             dataDeletion = o.obj("data_deletion"),
+            profileBothProviders = o.bool("profile_both_providers"),
+            profileProvider = o.string("profile_provider"),
             gleanAvailable = o.bool("glean_available", false),
             gleanEnabled = o.bool("glean_enabled", false),
             gleanSources = o.array("glean_sources")?.let { _ -> o.objects("glean_sources").map(GleanSourceRow::from) },

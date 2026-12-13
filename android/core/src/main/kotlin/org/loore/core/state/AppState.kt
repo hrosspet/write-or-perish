@@ -489,6 +489,22 @@ class AppState(
         resetSessionState()
     }
 
+    /**
+     * Sign out everywhere (A.153) was answered: the server ended every sign-in
+     * of the account, this phone's too. The app forgets its session as a
+     * Logout does and shows the sign-in screen; the phase changes before
+     * anything waits, so answers still in flight (401s) start no second
+     * sign-out. Recorded audio not yet on the server stays and is sent when
+     * the same account signs in again, as after any sign-in the server ended
+     * (the iPhone's `signedOutEverywhere`).
+     */
+    suspend fun signedOutEverywhere() {
+        recordingHooks?.signedOutBySystem(null)
+        resetSessionState()
+        auth.clearLocalSession()
+        clearPlatformSession()
+    }
+
     /** Forget everything local without calling the server (a 401, or leaving the restore question). */
     suspend fun signOutLocally(deleted: DeletedAccount? = null) {
         recordingHooks?.signedOutBySystem(deleted)

@@ -72,6 +72,12 @@ class AccountModel(private val app: AppState) {
         val connectingX: Boolean = false,
         /** Disconnect X's question for an account whose X bookmarks also sync to Loore. */
         val disconnectXAsked: Boolean = false,
+        /** Sign out everywhere's question (web `SignOutEverywhereDialog`), its request, and the server's refusal. */
+        val signOutEverywhereAsked: Boolean = false,
+        val signOutEverywhereBusy: Boolean = false,
+        val signOutEverywhereError: String? = null,
+        /** Set when a Background tasks change did not save: a no that did not reach the server must not look given. */
+        val backgroundTasksError: String? = null,
     )
 
     private val _state = MutableStateFlow(State(username = app.user.value?.username.orEmpty()))
@@ -346,6 +352,64 @@ class AccountModel(private val app: AppState) {
             return u.twitterLogin || u.prefilledHandle != null || u.prefillConsent != null
         }
 
+    // Sign out everywhere (A.153, web AccountPage `#sign-out-everywhere`)
+
+    fun askSignOutEverywhere() = _state.update { it.copy(signOutEverywhereAsked = true, signOutEverywhereError = null) }
+
+    /** Cancel, or a tap outside: nothing is sent and nothing changes. */
+    fun closeSignOutEverywhere() = _state.update { it.copy(signOutEverywhereAsked = false, signOutEverywhereError = null) }
+
+    /**
+     * `POST /auth/sign-out-everywhere` with `{}` as JSON, as the web sends it.
+     * Only a 2xx answer signs this phone out ([AppState.signedOutEverywhere]):
+     * the server answers JSON, never a redirect, so a redirect is a failure
+     * too. A failure keeps the question open with the server's words, else the
+     * web's line, and the account as it was; a 401 signs out as anywhere.
+     */
+    suspend fun signOutEverywhere() {
+        if (_state.value.signOutEverywhereBusy) return
+        _state.update { it.copy(signOutEverywhereBusy = true, signOutEverywhereError = null) }
+        val error = try {
+            val answer = app.api.execute(ApiRequest.json("POST", ApiPath.SIGN_OUT_EVERYWHERE, buildJsonObject { }))
+            if (answer.status !in 200..299) SIGN_OUT_EVERYWHERE_FAILED else null
+        } catch (e: ApiError) {
+            e.userMessage(SIGN_OUT_EVERYWHERE_FAILED)
+        }
+        if (error == null) {
+            _state.update { it.copy(signOutEverywhereBusy = false, signOutEverywhereAsked = false) }
+            app.signedOutEverywhere()
+            return
+        }
+        _state.update { it.copy(signOutEverywhereBusy = false, signOutEverywhereError = error) }
+    }
+
+    // Background tasks (#599, web AccountPage `#background-tasks`)
+
+    /** The select's value: "both", "one", or "" before an answer, when nothing is selected (no answer is not a no). */
+    val backgroundTasksChoice: String
+        get() = when (user?.profileBothProviders) {
+            true -> "both"
+            false -> "one"
+            null -> ""
+        }
+
+    /** The web's two options. */
+    val backgroundTasksOptions: List<Pair<String, String>>
+        get() = listOf("both" to "Anthropic and OpenAI", "one" to "${ownProviderName(user)} only")
+
+    /** `PUT /api/dashboard/user {profile_both_providers: true|false}`; a failure says so and keeps the saved answer. */
+    suspend fun saveBackgroundTasks(both: Boolean) {
+        if ("profile_both_providers" in _state.value.savingFields) return
+        _state.update { it.copy(savingFields = it.savingFields + "profile_both_providers", backgroundTasksError = null) }
+        val error = try {
+            app.updateUser(buildJsonObject { put("profile_both_providers", both) })
+            null
+        } catch (e: ApiError) {
+            ANSWER_SAVE_FAILED
+        }
+        _state.update { it.copy(savingFields = it.savingFields - "profile_both_providers", backgroundTasksError = error) }
+    }
+
     /** `PUT /api/dashboard/user {prefill_consent: "yes" | "no"}`. */
     suspend fun saveTweetSeed(answer: PrefillConsent) {
         _state.update { it.copy(savingFields = it.savingFields + "prefill_consent", tweetSeedError = null) }
@@ -360,6 +424,43 @@ class AccountModel(private val app: AppState) {
 
     companion object {
         const val SAVE_FAILED = "Couldn't save your choice. Please try again."
+
+        /**
+         * Sign out everywhere's helper: the web's first sentence; the second
+         * names the phone's Logout, in More, where the web's names the
+         * browser's menu (the iPhone's words).
+         */
+        const val SIGN_OUT_EVERYWHERE_HELPER = "Signs you out on every browser and phone, this one too. " +
+            "Logout in More signs out only this phone."
+
+        /** The web's line when the server gives no words. */
+        const val SIGN_OUT_EVERYWHERE_FAILED = "Could not sign out everywhere. Please try again."
+
+        /** The question before it (web `SignOutEverywhereDialog`). */
+        const val SIGN_OUT_EVERYWHERE_TITLE = "Sign out everywhere?"
+        val SIGN_OUT_EVERYWHERE_PARAGRAPHS = listOf(
+            "Every browser and phone signed in to this account is signed out, this one too. To use Loore there again, " +
+                "sign in again.",
+            "The Chrome clipper's token keeps working. You can revoke it on the References page.",
+        )
+
+        const val ANSWER_SAVE_FAILED = "Couldn't save your answer. Please try again."
+
+        /** The web's `PROVIDER_NAMES`. */
+        val PROVIDER_NAMES = mapOf("anthropic" to "Anthropic", "openai" to "OpenAI")
+
+        /** The provider of the user's default model (web `ownProviderName`). */
+        fun ownProviderName(user: CurrentUser?): String =
+            user?.profileProvider?.let { PROVIDER_NAMES[it] } ?: "your default model's provider"
+
+        /** The web's helper under Background tasks. */
+        fun backgroundTasksHelper(user: CurrentUser?): String {
+            val own = ownProviderName(user)
+            return "Loore does some work in the background, such as building your profile from your writing. " +
+                "In our tests, using both gave the best results. With both, your writing can be read by OpenAI's " +
+                "and Anthropic's models. With $own only, all of it stays with $own" +
+                (if (user?.profileBothProviders == null) ", as it does until you answer." else ".")
+        }
 
         /** `?x_login=<outcome>` after Connect X (#311), and "prepared" (#714). */
         val X_LOGIN_MESSAGES: Map<String, Message> = mapOf(

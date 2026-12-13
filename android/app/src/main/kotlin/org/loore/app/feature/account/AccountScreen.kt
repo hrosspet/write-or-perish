@@ -163,6 +163,12 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                     }
                 }
             }
+            // "Signed-in devices" (A.153, web `#sign-out-everywhere`): the button asks first; confirmed, every
+            // sign-in of the account ends and this phone shows the sign-in screen.
+            AccountRow("Signed-in devices", helper = AccountModel.SIGN_OUT_EVERYWHERE_HELPER) {
+                LooreButton("Sign out everywhere…", onClick = model::askSignOutEverywhere, kind = ButtonKind.OUTLINE,
+                    modifier = Modifier.testTag("account.signOutEverywhere"))
+            }
             AccountRow(model.planLabel) { PlainField(model.planText) }
 
             Text("Settings", style = LooreType.serif(18.4f), color = c.textPrimary, modifier = Modifier.padding(top = 12.dp, bottom = 20.dp).semantics { heading() })
@@ -190,6 +196,25 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                     onPick = ::pick,
                     enabled = "preferred_model" !in state.savingFields,
                 )
+            }
+            // "Background tasks" (#599, web `#background-tasks`): the answer to the both-providers question, changed
+            // both ways. Until the user answers nothing is selected (no answer is not a no); the helper says what
+            // each choice does before it is made, as on the web.
+            AccountRow(
+                "Background tasks", helper = AccountModel.backgroundTasksHelper(u),
+                message = state.backgroundTasksError?.let { AccountModel.Message(AccountModel.Kind.ERROR, it) },
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val current = model.backgroundTasksChoice
+                    if (current.isEmpty()) Text("Not answered yet", style = helperStyle(), color = c.textMuted)
+                    Choices(
+                        options = model.backgroundTasksOptions,
+                        selected = current,
+                        enabled = "profile_both_providers" !in state.savingFields,
+                        tagPrefix = "account.backgroundTasks",
+                        stacked = true,
+                    ) { choice -> if (choice != current) scope.launch { model.saveBackgroundTasks(both = choice == "both") } }
+                }
             }
             AccountRow("Default privacy", helper = "Default visibility for new entries.") {
                 Choices(
@@ -271,6 +296,23 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                     )
                     .testTag("account.version"),
             )
+        }
+    }
+    if (state.signOutEverywhereAsked) {
+        // Web `SignOutEverywhereDialog`: Cancel and a tap outside change nothing.
+        org.loore.app.designsystem.LooreDialog(AccountModel.SIGN_OUT_EVERYWHERE_TITLE, onDismiss = model::closeSignOutEverywhere,
+            tag = "signOutEverywhere") {
+            AccountModel.SIGN_OUT_EVERYWHERE_PARAGRAPHS.forEach { org.loore.app.designsystem.DialogBodyText(it) }
+            state.signOutEverywhereError?.let {
+                Text(it, style = LooreType.body, color = c.error, modifier = Modifier.testTag("signOutEverywhere.error"))
+            }
+            Column(Modifier.testTag("signOutEverywhere.confirm")) {
+                org.loore.app.designsystem.ChoiceButton(
+                    if (state.signOutEverywhereBusy) "One moment…" else "Sign out everywhere", accent = true,
+                    enabled = !state.signOutEverywhereBusy,
+                ) { scope.launch { model.signOutEverywhere() } }
+            }
+            org.loore.app.designsystem.ChoiceButton("Cancel", onClick = model::closeSignOutEverywhere)
         }
     }
     if (state.disconnectXAsked) {
@@ -425,11 +467,18 @@ private fun Choices(
     selected: String,
     enabled: Boolean,
     tagPrefix: String? = null,
+    /** One under the other (long labels). */
+    stacked: Boolean = false,
     onSelect: (String) -> Unit,
 ) {
     val c = Loore.colors
     val shape = RoundedCornerShape(LooreRadius.control)
-    Row(Modifier.alpha(if (enabled) 1f else 0.5f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    androidx.compose.foundation.layout.FlowRow(
+        Modifier.alpha(if (enabled) 1f else 0.5f),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        maxItemsInEachRow = if (stacked) 1 else Int.MAX_VALUE,
+    ) {
         options.forEach { (value, title) ->
             val isSelected = value == selected
             Text(
