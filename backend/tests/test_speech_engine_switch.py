@@ -477,8 +477,14 @@ def _settings(**over):
     return config
 
 
-def test_the_default_settings_boot():
+def test_the_default_settings_boot(monkeypatch):
+    import importlib.util
     from backend import validate_tts_settings
+    real = importlib.util.find_spec   # the package is not in every test env
+    monkeypatch.setattr(
+        importlib.util, "find_spec",
+        lambda name, *a, **k: object() if name == "websockets"
+        else real(name, *a, **k))
     validate_tts_settings(_settings())
     validate_tts_settings(_settings(TTS_ENGINE="realtime",
                                     TTS_REALTIME_MODEL="gpt-realtime-2.1",
@@ -496,6 +502,22 @@ def test_a_wrong_setting_refuses_to_boot(over, named):
     with pytest.raises(RuntimeError) as e:
         validate_tts_settings(_settings(**over))
     assert named in str(e.value)
+
+
+def test_realtime_engine_without_websockets_refuses_to_boot(monkeypatch):
+    """A missing package is a boot error naming it, not every speech job
+    failing with "could not connect"; the speech engine does not need it."""
+    import importlib.util
+    from backend import validate_tts_settings
+    real = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util, "find_spec",
+        lambda name, *a, **k: None if name == "websockets"
+        else real(name, *a, **k))
+    with pytest.raises(RuntimeError) as e:
+        validate_tts_settings(_settings(TTS_ENGINE="realtime"))
+    assert "websockets" in str(e.value)
+    validate_tts_settings(_settings(TTS_ENGINE="speech"))
 
 
 def test_the_config_defaults_are_the_checks_defaults(app, tts):

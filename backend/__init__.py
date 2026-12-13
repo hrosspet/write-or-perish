@@ -144,6 +144,15 @@ def validate_tts_settings(config):
         raise RuntimeError(
             f"TTS_REALTIME_MODEL={model!r} has no REALTIME_SPEECH_PRICING "
             f"row (priced: {', '.join(sorted(prices))}).")
+    if engine == "realtime":
+        # The package is imported only when the first reading connects
+        # (utils/realtime_speech), so a missing one would show as every
+        # speech job failing with "could not connect". Name it here.
+        import importlib.util
+        if importlib.util.find_spec("websockets") is None:
+            raise RuntimeError(
+                "TTS_ENGINE='realtime' needs the 'websockets' package "
+                "(backend/requirements.txt), which is not installed.")
     retries = config.get("TTS_READ_CHECK_RETRIES")
     if retries is not None and int(retries) < 0:
         raise RuntimeError(
