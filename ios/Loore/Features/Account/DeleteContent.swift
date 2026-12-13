@@ -12,15 +12,36 @@ enum ContentDeletion {
     /// `POST /api/account/data/restore` (web `restoreWriting`): the server shows
     /// again exactly what the request hid. Then the user is read again and the
     /// screens that keep a list read it again, so every page shows the content.
+    /// A refused restore (the deletion started, or nothing waits any more) reads
+    /// the state again, so the section and the status bar show what the server
+    /// has; the error is passed on for its words (`failureText`).
     @MainActor
     static func restore(_ app: AppState) async throws {
-        let status: DataDeletionStatus = try await app.api.post(APIPath.accountDataRestore)
+        let status: DataDeletionStatus
+        do {
+            status = try await app.api.post(APIPath.accountDataRestore)
+        } catch {
+            if case APIError.unauthorized = error { throw error }
+            await app.refreshDataDeletion()
+            throw error
+        }
         app.applyDataDeletion(status)
         await app.reloadUser()
         app.contentChanged()
     }
 
     static let restoreFailed = "Could not restore your content. Please try again."
+    /// The server's words for a restore with no deletion waiting (`not_scheduled`).
+    static let nothingToRestore = "There is nothing to restore."
+
+    /// A failed restore's line: the server's words (the web's
+    /// `e.response.data.error`), else "nothing to restore" for its code, else
+    /// the web's line.
+    static func failureText(_ error: Error) -> String {
+        guard let failure = error as? APIError else { return restoreFailed }
+        if let message = failure.serverMessage { return message }
+        return failure.code == "not_scheduled" ? nothingToRestore : restoreFailed
+    }
 }
 
 /// The Account page's section and dialog.
@@ -72,10 +93,14 @@ final class DeleteContentModel {
         case other
     }
 
+    /// Once a waiting deletion's date has come it is due: the section says it is
+    /// being deleted and offers no restore, until the server's state, read again
+    /// when Account opens, says more.
     var section: Section {
         guard let deletion else { return .available }
         switch deletion.status {
         case "scheduled"?:
+            if deletion.isDue(at: now()) { return .running }
             return deletion.writingRestorable
                 ? .restorable(until: deletion.purgeAt, newWriting: deletion.newWriting)
                 : .scheduled(on: deletion.purgeAt)
@@ -130,7 +155,7 @@ final class DeleteContentModel {
     /// The date of a deletion that waits now (the web's `waitingUntil`): asking
     /// again also deletes what was written since, and everything is deleted on
     /// one new date (Peter, 2026-10-15).
-    var waitingUntil: Date? { deletion?.writingRestorable == true ? deletion?.purgeAt : nil }
+    var waitingUntil: Date? { deletion?.restorable(at: now()) == true ? deletion?.purgeAt : nil }
     var again: Bool { waitingUntil != nil }
 
     /// The day the content is deleted forever if the user confirms now.
@@ -196,8 +221,7 @@ final class DeleteContentModel {
     /// was read when the app loaded, so whether something was written since a
     /// deletion (`new_writing`) may be stale. A failure keeps the loaded state.
     func refresh() async {
-        guard let status: DataDeletionStatus = try? await app.api.get(APIPath.accountData) else { return }
-        app.applyDataDeletion(status)
+        await app.refreshDataDeletion()
     }
 
     /// `DELETE /api/account/data {"confirm": "<username>"}` (the server refuses
@@ -238,7 +262,9 @@ final class DeleteContentModel {
         return false
     }
 
-    /// "Restore my content" (web `restoreDeletedWriting`).
+    /// "Restore my content" (web `restoreDeletedWriting`). A refused restore has
+    /// read the state again, so the section shows what the server has, with the
+    /// server's words under it.
     func restore() async {
         guard !restoring else { return }
         restoring = true
@@ -247,10 +273,8 @@ final class DeleteContentModel {
         do {
             try await ContentDeletion.restore(app)
             message = Message(kind: .success, text: Self.restoredText)
-        } catch let failure as APIError {
-            message = Message(kind: .error, text: failure.userMessage(fallback: ContentDeletion.restoreFailed))
         } catch {
-            message = Message(kind: .error, text: ContentDeletion.restoreFailed)
+            message = Message(kind: .error, text: ContentDeletion.failureText(error))
         }
     }
 }
@@ -431,12 +455,28 @@ enum DataDeletionNotice {
         return true
     }
 
-    static func label(_ deletion: DataDeletionStatus) -> String {
-        deletion.status == "running" ? "DELETING YOUR CONTENT" : "CONTENT DELETED"
+    /// Running, or waiting past its date (due: the server starts it): the bar
+    /// says it is being deleted and offers no restore.
+    static func isDeleting(_ deletion: DataDeletionStatus, now: Date) -> Bool {
+        deletion.status == "running" || deletion.isDue(at: now)
     }
 
-    static func text(_ deletion: DataDeletionStatus) -> String {
-        if deletion.status == "running" { return "Your content is being deleted forever now." }
+    /// When the bar shows a deletion that is due or running, the state is read
+    /// again: it may have finished, or the server may say otherwise.
+    static func readsAgain(_ deletion: DataDeletionStatus, now: Date) -> Bool {
+        isDeleting(deletion, now: now)
+    }
+
+    static func offersRestore(_ deletion: DataDeletionStatus, now: Date) -> Bool {
+        deletion.restorable(at: now)
+    }
+
+    static func label(_ deletion: DataDeletionStatus, now: Date = Date()) -> String {
+        isDeleting(deletion, now: now) ? "DELETING YOUR CONTENT" : "CONTENT DELETED"
+    }
+
+    static func text(_ deletion: DataDeletionStatus, now: Date = Date()) -> String {
+        if isDeleting(deletion, now: now) { return "Your content is being deleted forever now." }
         let date = AccountDeletion.formatDate(deletion.purgeAt)
         if deletion.writingRestorable {
             return "You can restore your content safely until \(date). After that it is deleted forever."
@@ -455,20 +495,21 @@ struct DataDeletionNoticeBar: View {
 
     var body: some View {
         let deletion = app.user?.dataDeletion
+        let now = Date()
         if let deletion, DataDeletionNotice.shows(deletion, route: route) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(DataDeletionNotice.label(deletion))
+                Text(DataDeletionNotice.label(deletion, now: now))
                     .font(LooreFont.eyebrow)
                     .tracking(1.3)
                     .foregroundStyle(LooreColor.accent)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(DataDeletionNotice.text(deletion))
+                Text(DataDeletionNotice.text(deletion, now: now))
                     .font(LooreFont.sans(14, .light))
                     .foregroundStyle(LooreColor.textSecondary)
                     .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if deletion.writingRestorable {
+                if DataDeletionNotice.offersRestore(deletion, now: now) {
                     Button(busy ? "Restoring…" : "Restore my content") { restore() }
                         .buttonStyle(.loorePrimary)
                         .disabled(busy)
@@ -494,10 +535,15 @@ struct DataDeletionNoticeBar: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Content deleted")
             .accessibilityIdentifier("dataDeletion.notice")
+            .task {
+                if DataDeletionNotice.readsAgain(deletion, now: Date()) { await app.refreshDataDeletion() }
+            }
         }
     }
 
-    /// The web's `restore`: a failure says why under the sentence.
+    /// The web's `restore`: a failure says why under the sentence. A refused
+    /// restore has read the state again; when that ends the bar (nothing waits
+    /// any more), the server's words are said in a toast instead.
     private func restore() {
         guard !busy else { return }
         busy = true
@@ -505,10 +551,10 @@ struct DataDeletionNoticeBar: View {
         Task {
             do {
                 try await ContentDeletion.restore(app)
-            } catch let failure as APIError {
-                error = failure.userMessage(fallback: ContentDeletion.restoreFailed)
             } catch {
-                self.error = ContentDeletion.restoreFailed
+                let text = ContentDeletion.failureText(error)
+                self.error = text
+                if !DataDeletionNotice.shows(app.user?.dataDeletion, route: route) { app.toasts.show(text) }
             }
             busy = false
         }

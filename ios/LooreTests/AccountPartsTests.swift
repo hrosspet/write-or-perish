@@ -504,6 +504,7 @@ final class DeleteContentTests: AccountPartsTestCase {
         XCTAssertEqual(model.message, AccountModel.Message(
             kind: .error, text: "Your content is being deleted now and can no longer be restored."))
         XCTAssertEqual(app.user?.dataDeletion?.status, "scheduled")
+        XCTAssertEqual(calls, [Self.restore, Self.read], "a refused restore reads the state again")
         StubURLProtocol.install { _ in StubResponse(status: 200, failWith: URLError(.timedOut)) }
         await model.restore()
         XCTAssertEqual(model.message?.text, "Could not restore your content. Please try again.")
@@ -542,17 +543,108 @@ final class DeleteContentTests: AccountPartsTestCase {
         XCTAssertFalse(DataDeletionNotice.shows(try decode(DataDeletionStatus.self, jsonText(Self.none)), route: nil))
         XCTAssertFalse(DataDeletionNotice.shows(nil, route: nil))
 
-        XCTAssertEqual(DataDeletionNotice.label(waiting), "CONTENT DELETED")
-        XCTAssertEqual(DataDeletionNotice.text(waiting),
+        XCTAssertEqual(DataDeletionNotice.label(waiting, now: partsNow), "CONTENT DELETED")
+        XCTAssertEqual(DataDeletionNotice.text(waiting, now: partsNow),
                        "You can restore your content safely until \(date("2026-10-20T08:00:00Z")). After that it is "
                         + "deleted forever.")
         var notRestorable = Self.waiting
         notRestorable["restorable"] = false
-        XCTAssertEqual(DataDeletionNotice.text(try decode(DataDeletionStatus.self, jsonText(notRestorable))),
+        XCTAssertEqual(DataDeletionNotice.text(try decode(DataDeletionStatus.self, jsonText(notRestorable)), now: partsNow),
                        "Your content will be deleted forever on \(date("2026-10-20T08:00:00Z")).")
         let running = try decode(DataDeletionStatus.self, #"{"status":"running"}"#)
         XCTAssertTrue(DataDeletionNotice.shows(running, route: nil))
-        XCTAssertEqual(DataDeletionNotice.label(running), "DELETING YOUR CONTENT")
-        XCTAssertEqual(DataDeletionNotice.text(running), "Your content is being deleted forever now.")
+        XCTAssertEqual(DataDeletionNotice.label(running, now: partsNow), "DELETING YOUR CONTENT")
+        XCTAssertEqual(DataDeletionNotice.text(running, now: partsNow), "Your content is being deleted forever now.")
+        XCTAssertTrue(DataDeletionNotice.readsAgain(running, now: partsNow), "it may have finished")
+        XCTAssertFalse(DataDeletionNotice.readsAgain(waiting, now: partsNow))
+    }
+
+    // MARK: Review of PR 904: the date, a refused restore, open threads
+
+    /// After the deletion's date neither the bar nor the section offers a restore,
+    /// even if the app read the state before the date and stayed in memory.
+    func testPastItsDateNoRestoreIsOffered() throws {
+        let waiting = try decode(DataDeletionStatus.self, jsonText(Self.waiting))
+        let before = LooreDate.parse("2026-10-20T07:59:00Z")!
+        let after = LooreDate.parse("2026-10-20T08:00:00Z")!
+        XCTAssertTrue(waiting.restorable(at: before))
+        XCTAssertFalse(waiting.isDue(at: before))
+        XCTAssertFalse(waiting.restorable(at: after), "from the date on, never")
+        XCTAssertTrue(waiting.isDue(at: after))
+
+        XCTAssertTrue(DataDeletionNotice.offersRestore(waiting, now: before))
+        XCTAssertFalse(DataDeletionNotice.offersRestore(waiting, now: after))
+        XCTAssertEqual(DataDeletionNotice.label(waiting, now: after), "DELETING YOUR CONTENT")
+        XCTAssertEqual(DataDeletionNotice.text(waiting, now: after), "Your content is being deleted forever now.")
+        XCTAssertTrue(DataDeletionNotice.readsAgain(waiting, now: after), "the bar reads the state again when it shows")
+        XCTAssertTrue(DataDeletionNotice.shows(waiting, route: nil), "still pending until the server says more")
+
+        var since = Self.waiting
+        since["new_writing"] = true
+        try signIn(["data_deletion": since])
+        let model = model()
+        model.now = { after }
+        XCTAssertEqual(model.section, .running, "no Restore, and no second Delete, past the date")
+        XCTAssertFalse(model.again)
+        model.now = { before }
+        XCTAssertEqual(model.section, .restorable(until: after, newWriting: true))
+    }
+
+    func testARefusedRestoreReadsTheStateAgainAndSaysThereIsNothingToRestore() async throws {
+        try signIn(["data_deletion": Self.waiting])
+        installServer(restoreStatus: 404, restoreAnswer: ["error": "There is nothing to restore.", "code": "not_scheduled"],
+                      after: ["status": "done", "finished_at": "2026-10-20T09:00:00Z", "x_connected": false])
+        let model = model()
+        await model.restore()
+        XCTAssertEqual(calls, [Self.restore, Self.read], "the state is read again, nothing else")
+        XCTAssertEqual(model.message, AccountModel.Message(kind: .error, text: "There is nothing to restore."))
+        XCTAssertEqual(model.section, .available, "the section shows what the server has")
+        XCTAssertNotNil(model.doneText)
+        XCTAssertFalse(DataDeletionNotice.shows(app.user?.dataDeletion, route: nil), "and the bar is gone")
+
+        // The web's words for each case when the server sends none.
+        XCTAssertEqual(ContentDeletion.failureText(APIError.server(status: 404, body: ServerErrorBody(code: "not_scheduled"))),
+                       "There is nothing to restore.")
+        XCTAssertEqual(ContentDeletion.failureText(APIError.server(status: 500, body: nil)),
+                       "Could not restore your content. Please try again.")
+        XCTAssertEqual(ContentDeletion.failureText(URLError(.timedOut)),
+                       "Could not restore your content. Please try again.")
+    }
+
+    func testComingBackReadsAPendingDeletionAgain() async throws {
+        try signIn(["data_deletion": Self.waiting])
+        installServer(after: ["status": "running", "grace_days": 30, "x_connected": false])
+        await app.refreshDataDeletionIfPending()
+        XCTAssertEqual(calls, [Self.read])
+        XCTAssertEqual(app.user?.dataDeletion?.status, "running")
+
+        try signIn(["data_deletion": Self.none])
+        installServer()
+        await app.refreshDataDeletionIfPending()
+        XCTAssertTrue(calls.isEmpty, "nothing pending: nothing is read")
+    }
+
+    /// No signal reloads a thread page: thread and reference pages left open in
+    /// the tabs close after a deletion or a restore; the page in front stays.
+    func testThreadPagesOpenInOtherTabsCloseAfterADeletionOrARestore() throws {
+        try signIn(["data_deletion": Self.none])
+        let router = app.router
+        router.paths = [
+            .log: [.thread(id: 1, awaitLLM: nil)],
+            .reflect: [.thread(id: 2, awaitLLM: nil), .reference(id: 3)],
+            .more: [.references(anchor: nil), .thread(id: 4, awaitLLM: nil), .account(anchor: nil)],
+        ]
+        router.selectedTab = .more
+        app.contentChanged()
+        XCTAssertEqual(router.path(for: .log), [])
+        XCTAssertEqual(router.path(for: .reflect), [])
+        XCTAssertEqual(router.path(for: .more), [.references(anchor: nil), .account(anchor: nil)],
+                       "other pages stay, and Account in front")
+
+        router.paths = [.log: [.thread(id: 5, awaitLLM: nil)], .reflect: [.thread(id: 6, awaitLLM: nil)]]
+        router.selectedTab = .log
+        app.contentChanged()
+        XCTAssertEqual(router.path(for: .log), [.thread(id: 5, awaitLLM: nil)], "the page whose bar restored stays")
+        XCTAssertEqual(router.path(for: .reflect), [])
     }
 }

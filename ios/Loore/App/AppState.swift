@@ -358,6 +358,34 @@ final class AppState {
         user?.dataDeletion = status
     }
 
+    /// `GET /api/account/data` (#268): the deletion's state as the server has it
+    /// now. Read when Account opens, when a page's status bar shows a deletion that
+    /// is due or running, when the app comes back while one waits or runs, and
+    /// after a refused restore. One request at a time; a failure keeps the state.
+    func refreshDataDeletion() async {
+        if let running = dataDeletionRefresh {
+            await running.value
+            return
+        }
+        guard phase == .signedIn, let account = user?.id else { return }
+        let api = api
+        let task = Task { [weak self] in
+            let status: DataDeletionStatus? = try? await api.get(APIPath.accountData)
+            guard let self, let status, self.phase == .signedIn, self.user?.id == account else { return }
+            self.applyDataDeletion(status)
+        }
+        dataDeletionRefresh = task
+        await task.value
+        dataDeletionRefresh = nil
+    }
+
+    /// The app came back to the foreground: a deletion that waits or runs may
+    /// have moved on meanwhile (its date came, it finished).
+    func refreshDataDeletionIfPending() async {
+        guard user?.dataDeletion?.isPending == true else { return }
+        await refreshDataDeletion()
+    }
+
     /// The web's `reloadUser` (`utils/dataDeletion.js`): after the content was
     /// hidden or restored, fields of the user that describe it change too, so
     /// the user is read again. A failure keeps the user as it is (the deletion
@@ -379,6 +407,24 @@ final class AppState {
         signals.post(.artifactsChanged)
         signals.post(.todoChanged)
         signals.post(.referencesChanged)
+        closeContentPages()
+    }
+
+    /// Thread and saved-reference pages open in the tabs' stacks still show what
+    /// they loaded, and no signal reloads them: they close (a web page loads anew
+    /// when it opens), so a deleted entry is not left on screen in another tab.
+    /// The page in front stays (Account after a deletion; the page whose status
+    /// bar restored). Nothing closes while a recording runs.
+    private func closeContentPages() {
+        guard !audio.recordingInProgress else { return }
+        for tab in AppTab.allCases {
+            let path = router.path(for: tab)
+            let front = tab == router.selectedTab ? path.count - 1 : -1
+            let kept = path.enumerated()
+                .filter { $0.offset == front || !$0.element.showsSavedContent }
+                .map { $0.element }
+            if kept.count != path.count { router.setPath(kept, for: tab) }
+        }
     }
 
     /// After `DELETE /api/dashboard/x` (the web's `setUser({twitter_login:false, twitter_handle:null})`
@@ -498,6 +544,8 @@ final class AppState {
     /// `lastWaiting`). Nil until the first answer; a list never waits for it.
     private(set) var gleanWaiting: [String: String]?
     @ObservationIgnored private var gleanWaitingTask: Task<Void, Never>?
+    /// The `GET /api/account/data` under way (`refreshDataDeletion`).
+    @ObservationIgnored private var dataDeletionRefresh: Task<Void, Never>?
 
     /// Asks for the lines again (when a Glean control with a choice appears, and
     /// when its list opens). One request at a time; a failed one keeps the last answer.
@@ -763,5 +811,16 @@ final class AppState {
     func notifySubscriptionRequired(_ message: String? = nil) {
         subscriptionRequired = true
         subscriptionBannerMessage = message ?? subscriptionBannerMessage ?? APIError.defaultSubscriptionMessage
+    }
+}
+
+extension AppRoute {
+    /// A page that shows the account's entries or saved references as it loaded
+    /// them (a thread, a reference): closed after the content is deleted or restored.
+    var showsSavedContent: Bool {
+        switch self {
+        case .thread, .reference: return true
+        default: return false
+        }
     }
 }

@@ -1820,6 +1820,15 @@ there (`POST /auth/sign-out-everywhere`, `GET`/`DELETE /api/account/data`, `POST
   `account.signOutEverywhere`, `signOutEverywhere.confirm` / `.cancel` / `.error`, `account.backgroundTasks`,
   `deleteContent.open` / `.confirmField` / `.confirm` / `.keep` / `.restore` / `.error` / `.message`,
   `dataDeletion.notice` / `.restore` / `.error`.
+- Review of PR 904: an app kept in memory past the deletion's date offered a restore that no longer exists. Now
+  neither the bar nor the section offers "Restore my content" from the server's `purge_at` on
+  (`DataDeletionStatus.restorable(at:)`, `isDue(at:)`); past it both say the web's "being deleted forever now". The
+  state is read again (`AppState.refreshDataDeletion`, one request at a time) when Account opens, when a bar shows a
+  deletion that is due or running, when the app returns to the foreground while one waits or runs, and after any
+  refused restore, whose line is the server's words ("There is nothing to restore." for `not_scheduled`); when that
+  read ends the bar, the words come as a toast. After a deletion or a restore, thread and saved-reference pages left
+  open in the tabs close (`AppState.contentChanged`; no signal reloads a thread page), except the page in front, and
+  nothing closes while a recording runs. Four tests more in `DeleteContentTests` (22), run alone.
 - Tests: `AccountPartsTests.swift`, 29 new (`SignOutEverywhereTests` 6, `BackgroundTasksTests` 5,
   `DeleteContentTests` 18: every state and sentence, the confirmation gate, the requests, success, failures, 401),
   against stubbed answers. Unit tests 1,399 (5 skip without their inputs), all passing on an iPhone 17 simulator

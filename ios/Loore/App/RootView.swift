@@ -42,6 +42,8 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 Task { await app.refreshPayments() }
+                // A deletion of the content may have reached its date or finished (#268).
+                Task { await app.refreshDataDeletionIfPending() }
                 // The share sheet may have found its token refused (A.171).
                 app.keepShareSignIn()
             }

@@ -135,6 +135,20 @@ struct DataDeletionStatus: Decodable, Equatable, Sendable {
     /// `deletionPending`): every page but Account says so.
     var isPending: Bool { status == "scheduled" || status == "running" }
 
+    /// A waiting deletion whose date (the server's `purge_at`) has come: it is
+    /// due, and the server starts it. The app may have read the state before
+    /// the date and stayed in memory since (review of PR 904).
+    func isDue(at now: Date) -> Bool {
+        guard status == "scheduled", let purgeAt else { return false }
+        return purgeAt <= now
+    }
+
+    /// "Restore my content" is offered: the web's `writingRestorable`, and never
+    /// once the deletion's date has come.
+    func restorable(at now: Date) -> Bool {
+        writingRestorable && !isDue(at: now)
+    }
+
     /// The web's `grace_days || 30`.
     var days: Int { graceDays.flatMap { $0 > 0 ? $0 : nil } ?? 30 }
 }
