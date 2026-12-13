@@ -59,7 +59,11 @@ payment, its subscription runs on to a next payment and was paid at
 least once (pays_now; the friend qualifies by that very payment). Any
 other side (no subscription, cancelled, a failed payment, a free period,
 access without a subscription, a card trial not paid yet) gets nothing:
-no week kept for later, no credit instead, no notice. "credit", the
+no week kept for later, no credit instead, no notice. As the credit path
+caps the inviter's credit by what the friend paid, the inviter's week
+needs the friend's first payment to be worth at least that credit
+(inviter_week_earned); the friend's own week, like the friend's credit,
+has no such bound. "credit", the
 default, is the customer credit above, unchanged.
 
 A code is random and turns into a referral only at a sign-up of the named
@@ -767,6 +771,25 @@ WEEK_SECONDS = WEEK_DAYS * 24 * 3600
 WEEK_MARK_PREFIX = "loore_free_week_"
 _WEEK_MARK_RE = re.compile(r"^loore_free_week_(\d+)_(inviter|friend)$")
 NOT_PAYING = "skipped_not_paying"
+# The inviter's week needs a first payment of the friend worth at least
+# what the credit would have been (referral_credit: REFERRAL_CREDIT_
+# FRACTION of the Standard price before tax, 7.50 USD), in the prices'
+# currency: the credit path's cap (inviter_cap) as a threshold, so a
+# first payment of nothing or nearly nothing (a deep discount code)
+# earns the inviter nothing.
+LOW_PAYMENT = "skipped_low_payment"
+
+
+def inviter_week_earned(invoice, config=None):
+    """The friend's first *invoice* earns the inviter a week: what it
+    paid (``amount_paid``, tax included, as inviter_cap reads it) is at
+    least referral_credit's amount, in its currency. A payment in another
+    currency cannot be compared and earns nothing (never the case while
+    every price is in SUBSCRIPTION_CURRENCY)."""
+    cents, currency = referral_credit(config)
+    paid = inviter_cap(invoice or {}, currency)
+    return paid is not None and paid >= cents
+
 
 WEEK_NOTICES = {
     "inviter": ("A free week, with thanks",
@@ -890,12 +913,17 @@ def _move_next_payment(gateway, sub, referral, side, now=None):
     return _ts(new_end), updated
 
 
-def _grant_week(gateway, referral, side, user, config=None, lock=False):
+def _grant_week(gateway, referral, side, user, config=None, lock=False,
+                invoice=None):
     """Give *user* (the inviter or the friend) its free week, once: its
     next payment one week later. Only a paying side gets it (pays_now, and
     Stripe agreeing now); any other is recorded NOT_PAYING and gets
-    nothing. *lock*: take the account's row first (the inviter's; the
-    friend's event holds the friend's). The moved date is written on the
+    nothing. The inviter's needs the friend's first payment (*invoice*)
+    to be worth the credit (inviter_week_earned); otherwise LOW_PAYMENT,
+    nothing, and nothing later. The friend's own week has no such
+    threshold, as the friend's credit has no cap: any first payment above
+    zero earns it. *lock*: take the account's row first (the inviter's;
+    the friend's event holds the friend's). The moved date is written on the
     account at once (apply_subscription). A refusal Stripe would repeat,
     and a subscription a change of level waits on (its schedule sets the
     period's end), is recorded "failed" and logged, so the friend's event
@@ -908,6 +936,10 @@ def _grant_week(gateway, referral, side, user, config=None, lock=False):
         return None
     if user.deleted_at is not None:
         setattr(referral, f"{side}_reward", "skipped_deleted")
+        return None
+    if (side == "inviter" and invoice is not None
+            and not inviter_week_earned(invoice, config)):
+        setattr(referral, f"{side}_reward", LOW_PAYMENT)
         return None
     if lock:
         _lock_inviter(user.id)
@@ -940,7 +972,8 @@ def _grant_week(gateway, referral, side, user, config=None, lock=False):
 def give_week_again(gateway, referral, side, config=None):
     """`flask referral-week --apply`: a week recorded "failed", given
     again under the same rules as at the friend's first payment (paying
-    now, once). Never a trial added in the Dashboard: without the marks
+    now, once; a failed side had passed inviter_week_earned before Stripe
+    was asked). Never a trial added in the Dashboard: without the marks
     Loore takes that for a trial. Returns the day the payment moved to,
     or None (the side's state says why). Does not commit."""
     user_id = getattr(referral, f"{side}_id")
@@ -979,7 +1012,7 @@ def grant_on_first_payment(gateway, friend, invoice, config=None):
     if reward_kind(config) == WEEK:
         for side, user in (("friend", friend), ("inviter", inviter)):
             until = _grant_week(gateway, referral, side, user, config,
-                                lock=side == "inviter")
+                                lock=side == "inviter", invoice=invoice)
             if until is not None:
                 _notify(user.id, _week_notice(side, until))
         logger.info("Referral %s rewarded with weeks: friend %s, inviter %s",

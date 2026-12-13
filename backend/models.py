@@ -3763,7 +3763,9 @@ class Referral(db.Model):
     # Per side: "granted", "failed" (Stripe refused; give it by hand),
     # "skipped_not_paying" (REFERRAL_REWARD "week": no subscription paid
     # at least once that runs on to a next payment, when the friend first
-    # paid), "skipped_deleted", "skipped_no_account" or "skipped_self";
+    # paid), "skipped_low_payment" (the inviter's week, when the friend's
+    # first payment was worth less than the credit would have been),
+    # "skipped_deleted", "skipped_no_account" or "skipped_self";
     # NULL before the reward. The credit as Stripe made it, or, for a
     # week, the day the side's next payment moved to (*_week_until).
     inviter_reward = db.Column(db.String(32), nullable=True)

@@ -389,6 +389,79 @@ def test_a_friend_who_cancelled_at_once_gets_nothing(app, gateway):
     assert gateway.moves("sub_f") == []
 
 
+# ── The inviter's week needs a payment worth the credit ──────────────────
+# The threshold is referral_credit's amount: a quarter of Standard's 30.00
+# USD before tax, 7.50 USD (750 cents), what the credit path caps the
+# inviter's credit with.
+
+def _pay_amount(app, amount, event_id="evt_1", currency="usd",
+                invoice_id="in_1"):
+    return _post_event(app, _event("invoice.paid", {
+        **_invoice(invoice_id, amount=amount), "currency": currency},
+        event_id=event_id))
+
+
+def test_the_threshold_is_the_credit(app):
+    assert referrals.referral_credit(app.config) == (750, "usd")
+
+
+def test_a_first_invoice_of_zero_gives_no_one_anything(app, gateway):
+    """Control (unchanged): a first invoice of 0.00 (a 100 % code) is not
+    a payment: no week for either side, nothing recorded."""
+    _setup(gateway)
+    assert _pay_amount(app, 0).status_code == 200
+    assert gateway.moves("sub_f") == gateway.moves("sub_i") == []
+    assert tr._referral().rewarded_at is None
+
+
+@pytest.mark.parametrize("amount,inviter", [
+    (1, "skipped_low_payment"),
+    (749, "skipped_low_payment"),
+    (750, "granted"),
+    (3570, "granted"),
+])
+def test_the_inviters_week_needs_the_credits_worth(
+        app, gateway, amount, inviter):
+    """Below 7.50 the inviter gets nothing (no move, no notice); the
+    friend, who paid, gets its week whatever the amount, as its credit
+    has no cap."""
+    inviter_user, friend = _setup(gateway)
+    assert _pay_amount(app, amount).status_code == 200
+    ref = tr._referral()
+    assert (ref.friend_reward, ref.inviter_reward) == ("granted", inviter)
+    assert len(gateway.moves("sub_f")) == 1
+    moved = inviter == "granted"
+    assert len(gateway.moves("sub_i")) == (1 if moved else 0)
+    noticed = {n.user_id for n in UserNotification.query.all()}
+    assert noticed == ({friend.id, inviter_user.id} if moved
+                       else {friend.id})
+
+
+def test_another_currency_cannot_be_compared(app, gateway):
+    _setup(gateway)
+    _pay_amount(app, 3570, currency="eur")
+    ref = tr._referral()
+    assert (ref.friend_reward, ref.inviter_reward) == (
+        "granted", "skipped_low_payment")
+
+
+def test_a_side_skipped_for_a_low_payment_is_not_retried(app, gateway):
+    """A resent event, a later payment above the threshold and the command
+    all leave it as it is."""
+    from backend.billing_cli import referral_week_command
+    _setup(gateway)
+    _pay_amount(app, 500, event_id="evt_a")
+    _pay_amount(app, 500, event_id="evt_a")      # resent
+    _pay_amount(app, 3570, event_id="evt_b", invoice_id="in_2")
+    ref = tr._referral()
+    assert ref.inviter_reward == "skipped_low_payment"
+    assert gateway.moves("sub_i") == []
+    out = app.test_cli_runner().invoke(referral_week_command, [
+        "--referral", str(ref.id), "--side", "inviter", "--apply"])
+    assert out.exit_code != 0
+    assert gateway.moves("sub_i") == []
+
+
 # ── Never a trial in Loore ───────────────────────────────────────────────
 
 class TestNotATrial:
