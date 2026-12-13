@@ -63,10 +63,13 @@ const inputStyle = {
 };
 
 // What a free week does for this account now (REFERRAL_REWARD "week"; the
-// server's week_effect): a subscription or a card trial, a free period, or
-// nothing running.
+// server's week_effect): a subscription or a card trial; a payment that is
+// not through yet; a subscription set to end; a free period; nothing
+// running.
 const WEEK_EFFECTS = {
   payment: " Your next payment moves one week later.",
+  payment_due: " Your week is added once your current payment goes through.",
+  cancelling: " Your week is kept and added if you continue your subscription or subscribe again.",
   free_period: " Your free period gets one week longer.",
   kept: " Your week is kept and added when you subscribe.",
 };

@@ -73,6 +73,8 @@ const WEEK = { invite: null, can_invite: true, next_invite_on: null, credit: nul
 
 test.each([
   ['payment', 'Your next payment moves one week later.'],
+  ['payment_due', 'Your week is added once your current payment goes through.'],
+  ['cancelling', 'Your week is kept and added if you continue your subscription or subscribe again.'],
   ['free_period', 'Your free period gets one week longer.'],
   ['kept', 'Your week is kept and added when you subscribe.'],
 ])('under week (%s): a free week, what it does here, no amount', async (effect, sentence) => {

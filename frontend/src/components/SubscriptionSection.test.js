@@ -146,6 +146,19 @@ test('a live subscription shows its state and the manage link', async () => {
   await waitFor(() => expect(assign).toHaveBeenCalledWith('https://billing.stripe.test/p'));
 });
 
+test('a period a referral week made longer: the level can change after it ends', async () => {
+  renderSection(sub({
+    level: 'standard', status: 'active', current_period_end: '2027-01-16T10:00:00Z',
+    level_change_after: '2027-01-16T10:00:00Z',
+    ai_replies: true, has_customer: true, trial_available: false,
+  }));
+  expect(await screen.findByText(/Standard\. Next payment on January 16, 2027\./)).toBeInTheDocument();
+  expect(screen.getByText(
+    "Change your card, see invoices or cancel on Stripe's page. You can change your level after January 16, 2027.",
+  )).toBeInTheDocument();
+  expect(screen.queryByText(/Switch between Standard and Supporter/)).toBeNull();
+});
+
 test('a live subscription on an account later set by hand can still be cancelled', async () => {
   mockPost.mockResolvedValue({ data: { url: 'https://billing.stripe.test/p' } });
   renderSection(sub({
