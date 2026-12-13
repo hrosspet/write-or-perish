@@ -206,7 +206,8 @@ class StripeGateway:
         return plain(self.client.v1.customers.balance_transactions.create(
             customer_id, params=params, options=options))
 
-    # Subscriptions
+    # Subscriptions (update_subscription also moves the next payment for
+    # a referral's free week: utils/referrals)
     def retrieve_subscription(self, subscription_id):
         return plain(self.client.v1.subscriptions.retrieve(subscription_id))
 
@@ -894,6 +895,89 @@ def _first_item(sub):
     return items[0] if items else {}
 
 
+# ── A referral's free week on the subscription (REFERRAL_REWARD "week") ──
+# The week moves the next payment: utils/referrals sets the subscription's
+# trial_end to its period end plus 7 days, without proration (Stripe's
+# documented way to move a billing date). Stripe then reports the
+# subscription as "trialing" from that moment, with a new trial start and
+# a period from the update to the new date. For Loore it is a paid period
+# one week longer: the update writes, in the subscription's metadata, the
+# date the weeks run to, where the paid period they extend began, and the
+# subscription's own trial before any week (the trial fields Stripe
+# overwrites). Every subscription read from Stripe goes through
+# free_weeks_as_paid before anything reads its status or trial: as
+# "active", with its own trial and the paid period's start. A trial added
+# any other way (in the Dashboard, without these keys) stays a trial.
+
+FREE_WEEK_UNTIL_KEY = "loore_free_week_until"
+FREE_WEEK_FROM_KEY = "loore_free_week_from"
+OWN_TRIAL_KEY = "loore_own_trial"
+NO_TRIAL = "none"
+
+
+def _int_or_none(value):
+    try:
+        return int(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def own_trial_value(sub):
+    """What OWN_TRIAL_KEY holds for *sub*'s trial: "start:end" (Unix
+    seconds, either part empty when Stripe has none), or NO_TRIAL. A
+    metadata value cannot be empty: Stripe deletes a key set to ""."""
+    start, end = sub.get("trial_start"), sub.get("trial_end")
+    if not start and not end:
+        return NO_TRIAL
+    return f"{start or ''}:{end or ''}"
+
+
+def _own_trial(value):
+    if not value or value == NO_TRIAL or ":" not in value:
+        return None, None
+    start, end = value.split(":", 1)
+    return _int_or_none(start), _int_or_none(end)
+
+
+def in_free_week(sub):
+    """*sub* (as Stripe gives it) runs on a referral's free week now: its
+    trial is the one the week set (its end is FREE_WEEK_UNTIL_KEY)."""
+    until = _int_or_none((sub.get("metadata") or {}).get(FREE_WEEK_UNTIL_KEY))
+    return (sub.get("status") == "trialing" and until is not None
+            and _int_or_none(sub.get("trial_end")) == until)
+
+
+def free_weeks_as_paid(sub):
+    """*sub* as Loore records it. A subscription whose trial end is the
+    date its free weeks run to (FREE_WEEK_UNTIL_KEY): "trialing" becomes
+    "active", its trial fields are its own trial's from before the weeks
+    (none, for one that never had a trial), and while its current period
+    ends on that date the period starts where the paid period the weeks
+    extend began (FREE_WEEK_FROM_KEY). Anything else, and a subscription
+    already seen this way, comes back as it is. Never changes *sub*."""
+    meta = sub.get("metadata") or {}
+    until = _int_or_none(meta.get(FREE_WEEK_UNTIL_KEY))
+    if until is None or _int_or_none(sub.get("trial_end")) != until:
+        return sub
+    seen = dict(sub)
+    seen["trial_start"], seen["trial_end"] = _own_trial(
+        meta.get(OWN_TRIAL_KEY))
+    if sub.get("status") == "trialing":
+        seen["status"] = "active"
+    start = _int_or_none(meta.get(FREE_WEEK_FROM_KEY))
+    item = _first_item(sub)
+    end = _int_or_none(item.get("current_period_end")
+                       or sub.get("current_period_end"))
+    if start is not None and end == until:
+        if sub.get("current_period_start") is not None:
+            seen["current_period_start"] = start
+        items = (sub.get("items") or {}).get("data") or []
+        if items:
+            seen["items"] = {**sub["items"], "data": [
+                {**items[0], "current_period_start": start}, *items[1:]]}
+    return seen
+
+
 def _apply_payment_state(user, sub, status):
     """The columns that belong to one subscription start again with a new
     one; why it ended, and whether its owner ended it (kept for good);
@@ -945,6 +1029,9 @@ def apply_subscription(sub, config=None):
         carry_into_next_period, ceiling_period_start,
         get_user_spend_limit_usd, reconcile_user_spend_block)
     cfg = _config(config)
+    # A referral's free week is a paid period one week longer, never a
+    # trial: its status, trial and period start as Loore records them.
+    sub = free_weeks_as_paid(sub)
     user = _user_for_subscription(sub)
     if user is None:
         logger.warning("Stripe subscription %s belongs to no account",
@@ -1130,8 +1217,13 @@ def settle_subscription(gateway, sub, config=None, lock=True):
     The account row is locked first (*lock*), so two events of one
     account are settled one after the other, never side by side.
 
+    A subscription on a referral's free week is read as the paid
+    subscription it is (free_weeks_as_paid): no second-trial or trial-card
+    rule applies to it.
+
     Returns the account (None when the subscription belongs to none).
     Does not commit."""
+    sub = free_weeks_as_paid(sub)
     user = _user_for_subscription(sub)
     if user is None:
         logger.warning("Stripe subscription %s belongs to no account",

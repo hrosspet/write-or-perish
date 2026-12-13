@@ -17,6 +17,11 @@
                                   the account, the id and what Stripe says
                                   of it; --apply clears it, so the next
                                   checkout makes a new customer.
+    flask referral-week --referral ID --side inviter|friend
+                                  a referral's free week (REFERRAL_REWARD
+                                  "week") that Stripe refused: shows its
+                                  state; --apply gives it again, under the
+                                  same rules.
 
 The amounts, currency, tax behaviour and tax code come from the settings
 (SUBSCRIPTION_PRICE_CENTS_*, SUBSCRIPTION_CURRENCY,
@@ -304,3 +309,45 @@ def stripe_forget_customer_command(user_id, apply_):
         click.echo("The subscription is recorded as ended.")
     click.echo("Done: the stored id is cleared; the account's next checkout "
                "makes a new customer.")
+
+
+@click.command("referral-week")
+@click.option("--referral", "referral_id", type=int, required=True,
+              help="The referral id (the error in the log names it).")
+@click.option("--side", type=click.Choice(["inviter", "friend"]),
+              required=True)
+@click.option("--apply", "apply_", is_flag=True,
+              help="Give the week; without it, only show the side's state.")
+@with_appcontext
+def referral_week_command(referral_id, side, apply_):
+    """Give a referral's free week (REFERRAL_REWARD "week") that Stripe
+    refused, once what refused it is resolved (a change of level that
+    waited for the period end has happened, say). The same rules as at the
+    friend's first payment: only to a side that pays now, once (a week
+    already moved is found by its mark). Not a trial added in the
+    Dashboard: without the marks this command writes, Loore takes that
+    for a trial (its usage ceiling, and the rule that cancels a second
+    trial)."""
+    from backend.extensions import db
+    from backend.models import Referral
+    from backend.utils import referrals
+    referral = db.session.get(Referral, referral_id)
+    if referral is None:
+        raise click.ClickException(f"No referral {referral_id}.")
+    state = getattr(referral, f"{side}_reward")
+    click.echo(f"Referral {referral.id}, {side} (account "
+               f"{getattr(referral, f'{side}_id') or 'deleted'}): "
+               f"{state or 'not rewarded yet'}")
+    if state != "failed":
+        raise click.ClickException("Only a week recorded as failed is given "
+                                   "here. Nothing changed.")
+    if not apply_:
+        click.echo("Run again with --apply to give it. Nothing changed.")
+        return
+    until = referrals.give_week_again(stripe_billing.get_gateway(), referral,
+                                      side)
+    db.session.commit()
+    if until is None:
+        click.echo(f"Not given: {getattr(referral, f'{side}_reward')}.")
+        return
+    click.echo(f"Done: the next payment moved to {until:%Y-%m-%d}.")

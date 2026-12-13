@@ -360,7 +360,8 @@ def _end_trial(user, config=None):
         return False
     gateway = stripe_billing.get_gateway(config)
     sub = gateway.retrieve_subscription(user.stripe_subscription_id)
-    status = sub.get("status")
+    # A referral's free week is a paid period, never a trial to end.
+    status = stripe_billing.free_weeks_as_paid(sub).get("status")
     if status == "trialing":
         sub = stripe_billing.cancel_duplicate(gateway, sub)
     else:

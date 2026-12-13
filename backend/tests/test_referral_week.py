@@ -1,0 +1,623 @@
+"""Referrals under REFERRAL_REWARD "week" (the owner, 2026-12-13: the
+reward is time, not money; only paying users get it): each paying side's
+next payment moves one week later, once, and Loore records the moved
+subscription as a paid period one week longer, never as a trial.
+
+The harness is test_referrals.py's (the payments test app, Stripe replaced
+by a stub). WeekGateway adds what Stripe does to a subscription whose
+trial_end is set (Stripe's documentation, and the sandbox, 2026-11-12):
+"trialing" at once, a new trial start, a period from the update to the
+new trial end; metadata merged, a key set to "" deleted.
+"""
+import copy
+import os
+from datetime import datetime, timedelta
+
+import pytest
+
+from backend.extensions import db as _db
+from backend.models import (
+    APICostLog, Referral, TrialCard, User, UserNotification)
+from backend.tests import test_referrals as tr
+from backend.tests.test_payments import (
+    NOW, _client, _event, _post_event, _user)
+from backend.utils import referrals, spend, stripe_billing, trial_cards
+
+DAY = 86400
+WEEK = 7 * DAY
+# The friend: a card trial of 14 days that ended 2 days ago with the
+# first payment; the inviter: paying, in a period that began 10 days ago.
+F_TRIAL = (NOW - 16 * DAY, NOW - 2 * DAY)
+F_PERIOD = (NOW - 2 * DAY, NOW + 28 * DAY)
+I_PERIOD = (NOW - 10 * DAY, NOW + 20 * DAY)
+
+
+def _dt(ts):
+    return stripe_billing._ts(ts)
+
+
+def _sub(sub_id, customer, period, trial=None, status="active", **kw):
+    sub = {
+        "id": sub_id, "object": "subscription", "customer": customer,
+        "status": status, "created": NOW - 40 * DAY, "latest_invoice": None,
+        "cancel_at_period_end": False, "cancel_at": None,
+        "trial_start": trial[0] if trial else None,
+        "trial_end": trial[1] if trial else None,
+        "metadata": {},
+        "items": {"data": [{
+            "current_period_start": period[0],
+            "current_period_end": period[1],
+            "price": {"id": "price_standard",
+                      "lookup_key": stripe_billing.PRICE_LOOKUP_KEYS[
+                          "standard"]},
+        }]},
+    }
+    sub.update(kw)
+    return sub
+
+
+class WeekGateway(tr.ReferralGateway):
+    def __init__(self):
+        super().__init__()
+        self.now = NOW
+        self.refuse_update = False
+        self.fail_update = 0        # this many updates raise (Stripe down)
+        self.fail_after_update = 0  # made at Stripe, then the answer is lost
+
+    def update_subscription(self, sub_id, params):
+        self._call("update_subscription", sub_id, params)
+        if self.refuse_update:
+            raise tr.StripeRefused("refused")
+        if self.fail_update:
+            self.fail_update -= 1
+            raise RuntimeError("stripe down")
+        sub = self.subscriptions[sub_id]
+        params = dict(params)
+        meta = {**(sub.get("metadata") or {}), **params.pop("metadata", {})}
+        sub["metadata"] = {k: v for k, v in meta.items() if v != ""}
+        if "trial_end" in params:
+            end = params.pop("trial_end")
+            assert params.pop("proration_behavior") == "none"
+            sub.update(status="trialing", trial_start=self.now, trial_end=end)
+            sub["items"]["data"][0].update(current_period_start=self.now,
+                                           current_period_end=end)
+        sub.update(params)
+        if self.fail_after_update:
+            self.fail_after_update -= 1
+            raise RuntimeError("connection reset after the write")
+        return sub
+
+    def renew(self, sub_id):
+        """The week ends: Stripe charges and starts the next period; the
+        trial fields stay as the week left them."""
+        sub = self.subscriptions[sub_id]
+        start = sub["items"]["data"][0]["current_period_end"]
+        sub["status"] = "active"
+        sub["items"]["data"][0].update(current_period_start=start,
+                                       current_period_end=start + 30 * DAY)
+        return sub
+
+    def moves(self, sub_id):
+        return [c for c in self.calls if c[0] == "update_subscription"
+                and c[1] == sub_id and "trial_end" in c[2]]
+
+
+@pytest.fixture
+def gateway(monkeypatch):
+    gw = WeekGateway()
+    monkeypatch.setattr(stripe_billing, "get_gateway", lambda *a, **k: gw)
+    stripe_billing._price_cache.clear()
+    return gw
+
+
+@pytest.fixture
+def app(gateway):
+    for app in tr._app(True):
+        app.config["REFERRAL_REWARD"] = "week"
+        yield app
+
+
+@pytest.fixture
+def app_credit(gateway):
+    yield from tr._app(True)
+
+
+def _setup(gateway, inviter_kw=None, inviter_sub=None, friend_sub=None):
+    """A paying inviter and a friend whose first payment just went
+    through; the Stripe side of both."""
+    inviter, friend = tr._pair(
+        inviter_kw={"subscription_ever_paid": True,
+                    **(inviter_kw or {})})
+    gateway.subscriptions["sub_i"] = inviter_sub or _sub(
+        "sub_i", "cus_i", I_PERIOD)
+    gateway.subscriptions["sub_f"] = friend_sub or _sub(
+        "sub_f", "cus_f", F_PERIOD, trial=F_TRIAL)
+    return inviter, friend
+
+
+def _invoice(invoice_id="in_1", amount=3570):
+    return {"id": invoice_id, "object": "invoice", "customer": "cus_f",
+            "subscription": "sub_f", "amount_paid": amount, "total": amount,
+            "currency": "usd", "status": "paid"}
+
+
+def _pay(app, event_id="evt_1", invoice_id="in_1"):
+    return _post_event(app, _event("invoice.paid", _invoice(invoice_id),
+                                   event_id=event_id))
+
+
+def _fresh(user_id):
+    _db.session.expire_all()
+    return _db.session.get(User, user_id)
+
+
+# ── The setting ──────────────────────────────────────────────────────────
+
+def test_the_default_is_credit():
+    from backend.config import Config
+    if os.environ.get("REFERRAL_REWARD"):
+        pytest.skip("REFERRAL_REWARD is set in this environment")
+    assert Config.REFERRAL_REWARD == "credit"
+    assert referrals.reward_kind({}) == "credit"
+    assert referrals.reward_kind({"REFERRAL_REWARD": " Week "}) == "week"
+    assert referrals.reward_kind({"REFERRAL_REWARD": "weeks"}) == "credit"
+
+
+def test_credit_moves_no_payment(app_credit, gateway):
+    """Control: under "credit" the friend's first payment gives credit,
+    as on the base, and no subscription is changed."""
+    _setup(gateway)
+    assert _pay(app_credit).status_code == 200
+    assert sorted(t["customer"] for t in gateway.credits()) == [
+        "cus_f", "cus_i"]
+    assert gateway.moves("sub_i") == gateway.moves("sub_f") == []
+
+
+# ── The week ─────────────────────────────────────────────────────────────
+
+class TestGrant:
+    def test_each_paying_side_pays_a_week_later(self, app, gateway):
+        inviter, friend = _setup(gateway)
+        r = _pay(app)
+        assert r.status_code == 200, r.get_data(as_text=True)
+        # At Stripe: the period's end plus 7 days, nothing charged or
+        # credited (proration "none", asserted by the stub; no balance).
+        for sub_id, period in (("sub_f", F_PERIOD), ("sub_i", I_PERIOD)):
+            sub = gateway.subscriptions[sub_id]
+            assert sub["trial_end"] == period[1] + WEEK
+            assert len(gateway.moves(sub_id)) == 1
+        assert gateway.credits() == []
+        assert "create_customer" not in gateway.names()
+        ref = tr._referral()
+        assert (ref.friend_reward, ref.inviter_reward) == ("granted",
+                                                           "granted")
+        assert ref.friend_week_until == _dt(F_PERIOD[1] + WEEK)
+        assert ref.inviter_week_until == _dt(I_PERIOD[1] + WEEK)
+        assert ref.friend_credit_cents is None
+        assert ref.inviter_credit_cents is None
+        # In Loore: a paid period one week longer, never a trial.
+        f, i = _fresh(friend.id), _fresh(inviter.id)
+        assert f.subscription_status == i.subscription_status == "active"
+        assert f.subscription_period_end == _dt(F_PERIOD[1] + WEEK)
+        assert f.subscription_period_start == _dt(F_PERIOD[0])
+        assert i.subscription_period_start == _dt(I_PERIOD[0])
+        assert (f.subscription_trial_start, f.subscription_trial_end) == (
+            _dt(F_TRIAL[0]), _dt(F_TRIAL[1]))
+        assert i.subscription_trial_start is None
+        assert i.subscription_trial_end is None
+        assert i.subscription_trial_used is False
+
+    def test_the_notices_say_the_new_date_and_no_amount(self, app, gateway):
+        inviter, friend = _setup(gateway)
+        _pay(app)
+        notes = {n.user_id: n for n in UserNotification.query.all()}
+        assert set(notes) == {inviter.id, friend.id}
+        until = _dt(I_PERIOD[1] + WEEK)
+        day = f"{until.day} {until.strftime('%B %Y')}"
+        assert notes[inviter.id].title == "A free week, with thanks"
+        assert notes[inviter.id].body == (
+            "Thank you for inviting a friend to Loore. You get a free week: "
+            f"your next payment moves one week later, to {day}.")
+        assert notes[friend.id].body.startswith(
+            "You joined Loore through an invitation, so you get a free "
+            "week: your next payment moves one week later, to ")
+        for n in notes.values():
+            text = f"{n.title} {n.body}".lower()
+            assert n.type == "referral_reward"
+            assert "$" not in text and "credit" not in text
+            assert "trial" not in text and "subscri" not in text
+            assert "fred" not in text and "ines" not in text
+
+    def test_a_retry_after_a_lost_answer_moves_nothing_again(
+            self, app, gateway):
+        """Stripe moved the friend's payment but the answer was lost: the
+        event answers 503 and records nothing; the resent event finds the
+        move by its mark."""
+        inviter, friend = _setup(gateway)
+        gateway.fail_after_update = 1
+        assert _pay(app).status_code == 503
+        assert tr._referral().rewarded_at is None
+        assert _pay(app).status_code == 200
+        assert gateway.subscriptions["sub_f"]["trial_end"] == \
+            F_PERIOD[1] + WEEK
+        assert len(gateway.moves("sub_f")) == 1
+        assert len(gateway.moves("sub_i")) == 1
+        assert _fresh(friend.id).subscription_period_end == \
+            _dt(F_PERIOD[1] + WEEK)
+        assert tr._referral().friend_week_until == _dt(F_PERIOD[1] + WEEK)
+
+    def test_a_retry_after_stripe_failed_part_way(self, app, gateway):
+        _setup(gateway)
+        real = gateway.update_subscription
+
+        def inviter_down(sub_id, params):
+            if sub_id == "sub_i" and gateway.fail_update == 0 \
+                    and not gateway.moves("sub_i"):
+                gateway.fail_update = 1
+            return real(sub_id, params)
+        gateway.update_subscription = inviter_down
+        assert _pay(app).status_code == 503
+        assert _pay(app).status_code == 200
+        assert len(gateway.moves("sub_f")) == 1
+        assert gateway.subscriptions["sub_i"]["trial_end"] == \
+            I_PERIOD[1] + WEEK
+        assert tr._referral().inviter_reward == "granted"
+
+    def test_replays_and_both_payment_events_give_it_once(self, app, gateway):
+        _setup(gateway)
+        _pay(app, event_id="evt_a")
+        assert _pay(app, event_id="evt_a").get_json()["status"] == \
+            "duplicate"
+        _post_event(app, _event("invoice.payment_succeeded", _invoice(),
+                                event_id="evt_b"))
+        _pay(app, event_id="evt_c", invoice_id="in_2")   # a later payment
+        assert len(gateway.moves("sub_f")) == len(gateway.moves("sub_i")) == 1
+        assert gateway.subscriptions["sub_i"]["trial_end"] == \
+            I_PERIOD[1] + WEEK
+        assert UserNotification.query.count() == 2
+
+    def test_two_weeks_in_one_period_add_up(self, app, gateway):
+        """Two friends of one inviter pay in the same period: 14 days, one
+        paid period from where it began."""
+        inviter, _friend = _setup(gateway)
+        second = _user("gil", stripe_customer_id="cus_g",
+                       stripe_subscription_id="sub_g",
+                       subscription_status="trialing",
+                       subscription_level="standard")
+        _db.session.add(Referral(inviter_id=inviter.id, friend_id=second.id))
+        _db.session.commit()
+        gateway.subscriptions["sub_g"] = _sub("sub_g", "cus_g", F_PERIOD,
+                                              trial=F_TRIAL)
+        _pay(app)
+        _post_event(app, _event("invoice.paid", {
+            **_invoice("in_g"), "customer": "cus_g", "subscription": "sub_g"},
+            event_id="evt_g"))
+        sub = gateway.subscriptions["sub_i"]
+        assert sub["trial_end"] == I_PERIOD[1] + 2 * WEEK
+        assert sub["metadata"][stripe_billing.FREE_WEEK_FROM_KEY] == \
+            str(I_PERIOD[0])
+        # The subscription's own trial (none) is kept from the first week,
+        # not taken from the trial the first week made.
+        assert sub["metadata"][stripe_billing.OWN_TRIAL_KEY] == "none"
+        i = _fresh(inviter.id)
+        assert i.subscription_status == "active"
+        assert i.subscription_period_end == _dt(I_PERIOD[1] + 2 * WEEK)
+        assert i.subscription_trial_start is None
+        assert i.subscription_trial_end is None
+        assert spend.ceiling_period_start(i) == _dt(I_PERIOD[0])
+
+    def test_a_change_of_level_waiting_is_recorded_failed(self, app, gateway):
+        """A downgrade waits for the period end in a subscription schedule,
+        whose phases set the dates: no move, "failed", for the command."""
+        _setup(gateway, inviter_sub=_sub("sub_i", "cus_i", I_PERIOD,
+                                         schedule="sub_sched_1"))
+        assert _pay(app).status_code == 200
+        assert gateway.moves("sub_i") == []
+        assert tr._referral().inviter_reward == "failed"
+        assert tr._referral().friend_reward == "granted"
+
+    def test_a_refusal_does_not_hold_the_event(self, app, gateway):
+        _setup(gateway)
+        gateway.refuse_update = True
+        assert _pay(app).status_code == 200
+        ref = tr._referral()
+        assert (ref.friend_reward, ref.inviter_reward) == ("failed", "failed")
+        assert UserNotification.query.count() == 0
+
+
+# ── Only paying users ────────────────────────────────────────────────────
+
+NOT_PAYING = {
+    "no subscription": ({"stripe_customer_id": None,
+                         "stripe_subscription_id": None,
+                         "subscription_status": "none",
+                         "subscription_level": None,
+                         "subscription_ever_paid": False}, None),
+    "access set by hand": ({"plan": "alpha",
+                            "stripe_subscription_id": None,
+                            "subscription_status": "none",
+                            "subscription_ever_paid": False}, None),
+    "cancelled": ({"subscription_cancel_at_period_end": True},
+                  _sub("sub_i", "cus_i", I_PERIOD,
+                       cancel_at_period_end=True, cancel_at=I_PERIOD[1])),
+    "card trial not paid yet": (
+        {"subscription_status": "trialing",
+         "subscription_ever_paid": False},
+        _sub("sub_i", "cus_i", (NOW, NOW + 14 * DAY), status="trialing",
+             trial=(NOW, NOW + 14 * DAY))),
+    "first payment not charged yet": (
+        {"subscription_ever_paid": False},
+        _sub("sub_i", "cus_i", (NOW, NOW + 30 * DAY),
+             trial=(NOW - 14 * DAY, NOW))),
+    "failed payment": ({"subscription_status": "past_due"},
+                       _sub("sub_i", "cus_i", I_PERIOD, status="past_due")),
+    "cancelled at Stripe, not yet here": (
+        {}, _sub("sub_i", "cus_i", I_PERIOD, cancel_at_period_end=True,
+                 cancel_at=I_PERIOD[1])),
+}
+
+
+@pytest.mark.parametrize("case", sorted(NOT_PAYING))
+def test_a_side_that_does_not_pay_gets_nothing(app, gateway, case):
+    inviter_kw, inviter_sub = copy.deepcopy(NOT_PAYING[case])
+    inviter, friend = _setup(gateway, inviter_kw=inviter_kw,
+                             inviter_sub=inviter_sub)
+    if inviter_sub is None:
+        del gateway.subscriptions["sub_i"]
+    assert _pay(app).status_code == 200
+    ref = tr._referral()
+    assert ref.inviter_reward == "skipped_not_paying"
+    assert ref.inviter_week_until is None
+    assert ref.friend_reward == "granted"
+    assert gateway.moves("sub_i") == []
+    assert gateway.credits() == []
+    assert "create_customer" not in gateway.names()
+    # No notice to the side that gets nothing, nothing kept for later.
+    assert [n.user_id for n in UserNotification.query.all()] == [friend.id]
+
+
+def test_a_friend_who_cancelled_at_once_gets_nothing(app, gateway):
+    """The friend qualifies by the first payment, but a subscription
+    cancelled at the period end has no next payment to move."""
+    _setup(gateway, friend_sub=_sub("sub_f", "cus_f", F_PERIOD,
+                                    trial=F_TRIAL, cancel_at_period_end=True,
+                                    cancel_at=F_PERIOD[1]))
+    assert _pay(app).status_code == 200
+    ref = tr._referral()
+    assert (ref.friend_reward, ref.inviter_reward) == (
+        "skipped_not_paying", "granted")
+    assert gateway.moves("sub_f") == []
+
+
+# ── Never a trial in Loore ───────────────────────────────────────────────
+
+class TestNotATrial:
+    def test_later_events_keep_it_a_paid_period(self, app, gateway):
+        """customer.subscription.updated and trial_will_end about the moved
+        subscription: active, its own trial, no notice."""
+        inviter, _friend = _setup(gateway)
+        _pay(app)
+        raw = gateway.subscriptions["sub_i"]
+        assert raw["status"] == "trialing"
+        for n, etype in enumerate(("customer.subscription.updated",
+                                   "customer.subscription.trial_will_end")):
+            r = _post_event(app, _event(etype, raw, event_id=f"evt_s{n}"))
+            assert r.status_code == 200
+        i = _fresh(inviter.id)
+        assert i.subscription_status == "active"
+        assert i.subscription_trial_start is None
+        assert i.subscription_trial_used is False
+        assert UserNotification.query.filter_by(
+            user_id=inviter.id).count() == 1
+        state = _client(app, i).get(
+            "/api/dashboard/?profile=0").get_json()["user"]["subscription"]
+        assert state["status"] == "active"
+        assert state["trial_end"] is None
+        assert state["current_period_end"].startswith(
+            _dt(I_PERIOD[1] + WEEK).strftime("%Y-%m-%d"))
+
+    def test_no_second_trial_cancellation(self, app, gateway):
+        """An account whose trial was used on an earlier subscription: the
+        moved one is not cancelled and refunded as a second trial."""
+        inviter, _friend = _setup(gateway, inviter_kw={
+            "subscription_trial_used": True,
+            "subscription_trial_sub_id": "sub_old"})
+        _pay(app)
+        _post_event(app, _event("customer.subscription.updated",
+                                gateway.subscriptions["sub_i"],
+                                event_id="evt_u"))
+        assert "cancel_subscription" not in gateway.names()
+        assert _fresh(inviter.id).subscription_status == "active"
+
+    def test_no_trial_card_check(self, app, gateway):
+        """A card that had a trial on another account: without the reading
+        as paid, the moved subscription would be cancelled as a trial."""
+        inviter, _friend = _setup(gateway)
+        app.config["TRIAL_CARD_HASH_KEY"] = "k"
+        other = _user("olga")
+        _db.session.add(TrialCard(card_hash=trial_cards.card_hash("fp", {
+            "TRIAL_CARD_HASH_KEY": "k"}), user_id=other.id,
+            created_at=datetime.utcnow()))
+        _db.session.commit()
+        gateway.subscriptions["sub_i"]["default_payment_method"] = {
+            "type": "card", "card": {"fingerprint": "fp"}}
+        _pay(app)
+        raw = gateway.subscriptions["sub_i"]
+        assert trial_cards.trial_card_refused(gateway, _fresh(inviter.id),
+                                              raw) is True   # the hazard
+        _post_event(app, _event("customer.subscription.updated", raw,
+                                event_id="evt_u"))
+        assert "cancel_subscription" not in gateway.names()
+        assert _fresh(inviter.id).subscription_status == "active"
+
+    def test_a_trial_added_in_the_dashboard_stays_a_trial(self):
+        sub = _sub("sub_x", "cus_x", (NOW, NOW + 9 * DAY), status="trialing",
+                   trial=(NOW, NOW + 9 * DAY))
+        assert stripe_billing.free_weeks_as_paid(sub) is sub
+        # One added after a week ended: the keys name another end.
+        sub["metadata"] = {stripe_billing.FREE_WEEK_UNTIL_KEY: str(NOW),
+                           stripe_billing.OWN_TRIAL_KEY: "none"}
+        assert stripe_billing.free_weeks_as_paid(sub)["status"] == "trialing"
+
+    def test_the_reading_is_stable_and_copies(self):
+        sub = _sub("sub_x", "cus_x", (NOW, NOW + 9 * DAY), status="trialing",
+                   trial=(NOW, NOW + 9 * DAY))
+        sub["metadata"] = {
+            stripe_billing.FREE_WEEK_UNTIL_KEY: str(NOW + 9 * DAY),
+            stripe_billing.FREE_WEEK_FROM_KEY: str(NOW - 23 * DAY),
+            stripe_billing.OWN_TRIAL_KEY: f"{NOW - 40 * DAY}:"
+                                          f"{NOW - 26 * DAY}"}
+        seen = stripe_billing.free_weeks_as_paid(sub)
+        assert seen["status"] == "active"
+        assert (seen["trial_start"], seen["trial_end"]) == (
+            NOW - 40 * DAY, NOW - 26 * DAY)
+        assert seen["items"]["data"][0]["current_period_start"] == \
+            NOW - 23 * DAY
+        assert stripe_billing.free_weeks_as_paid(seen) == seen
+        assert sub["status"] == "trialing"
+        assert sub["items"]["data"][0]["current_period_start"] == NOW
+
+    def test_the_period_reread_and_the_prepared_account_move(
+            self, app, gateway):
+        from backend.utils import period_reread, prepared_accounts
+        inviter, _friend = _setup(gateway)
+        _pay(app)
+        raw = gateway.subscriptions["sub_i"]
+        i = _fresh(inviter.id)
+        i.subscription_ever_paid = False
+        assert period_reread._payment_unrecorded(i, raw) is True
+        # The database a moment behind (it still says trialing): the move
+        # of a prepared account does not end the week as a trial.
+        i.subscription_status = "trialing"
+        with pytest.raises(prepared_accounts.MoveRefused):
+            prepared_accounts._end_trial(i)
+        assert "cancel_subscription" not in gateway.names()
+
+
+# ── The usage limit across the longer period ─────────────────────────────
+
+class TestUsageLimit:
+    def test_one_ceiling_over_the_longer_period(self, app, gateway):
+        inviter, friend = _setup(gateway)
+        app.config["SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD"] = 30.0
+        _db.session.add(APICostLog(
+            user_id=inviter.id, model_id="m", request_type="reply",
+            input_tokens=0, output_tokens=0, cost_microdollars=5_000_000,
+            created_at=_dt(I_PERIOD[0] + DAY)))
+        _db.session.commit()
+        _pay(app)
+        i, f = _fresh(inviter.id), _fresh(friend.id)
+        for user in (i, f):
+            assert spend.under_trial_ceiling(user) is False
+            assert spend.trial_limit_usd(user, app.config) == 0
+        # The paid period from where it began, to the new date: the spend
+        # before the week still counts, no second allowance.
+        assert spend.ceiling_period_start(i) == _dt(I_PERIOD[0])
+        assert spend.counted_spend_microdollars(i, app.config) >= 5_000_000
+        # The friend's first paid period counts from the trial's start, as
+        # before the week.
+        assert spend.ceiling_period_start(f) == _dt(F_TRIAL[0])
+
+    def test_the_next_period_starts_on_the_new_date(self, app, gateway):
+        inviter, _friend = _setup(gateway)
+        _pay(app)
+        renewed = gateway.renew("sub_i")
+        _post_event(app, _event("customer.subscription.updated", renewed,
+                                event_id="evt_r"))
+        i = _fresh(inviter.id)
+        assert i.subscription_status == "active"
+        assert i.subscription_period_start == _dt(I_PERIOD[1] + WEEK)
+        assert i.subscription_period_end == _dt(I_PERIOD[1] + WEEK
+                                                + 30 * DAY)
+        assert i.subscription_trial_end is None
+        assert spend.ceiling_period_start(i) == _dt(I_PERIOD[1] + WEEK)
+
+
+# ── Marks ────────────────────────────────────────────────────────────────
+
+def test_marks_of_weeks_over_and_recorded_are_dropped(app, gateway):
+    inviter, _friend = _setup(gateway)
+    old = Referral(inviter_id=inviter.id, friend_id=None,
+                   inviter_reward="granted")
+    open_ = Referral(inviter_id=inviter.id, friend_id=None,
+                     inviter_reward=None)
+    _db.session.add_all([old, open_])
+    _db.session.commit()
+    past = str(NOW - 30 * DAY)
+    gateway.subscriptions["sub_i"]["metadata"] = {
+        f"loore_free_week_{old.id}_inviter": past,
+        f"loore_free_week_{open_.id}_inviter": past,
+        "loore_user_id": "1"}
+    _pay(app)
+    meta = gateway.subscriptions["sub_i"]["metadata"]
+    assert f"loore_free_week_{old.id}_inviter" not in meta
+    assert f"loore_free_week_{open_.id}_inviter" in meta
+    ref = Referral.query.filter_by(friend_id=_friend.id).one()
+    assert meta[f"loore_free_week_{ref.id}_inviter"] == \
+        str(I_PERIOD[1] + WEEK)
+    assert meta["loore_user_id"] == "1"
+
+
+# ── Account and admin ────────────────────────────────────────────────────
+
+def test_the_invite_state_names_no_amount(app, gateway):
+    inviter, friend = _setup(gateway)
+    state = _client(app, inviter).get("/api/referrals/invite").get_json()
+    assert state["reward"] == "week"
+    assert state["credit"] is None
+    assert state["pays"] is True
+    unpaid = _user("una")
+    state = _client(app, unpaid).get("/api/referrals/invite").get_json()
+    assert state["pays"] is False
+
+
+def test_the_invite_state_under_credit_is_as_before(app_credit, gateway):
+    inviter, _friend = _setup(gateway)
+    state = _client(app_credit, inviter).get(
+        "/api/referrals/invite").get_json()
+    assert state["credit"] == {"cents": 750, "currency": "usd"}
+    assert "reward" not in state and "pays" not in state
+
+
+def test_the_admin_list(app, gateway):
+    _setup(gateway)
+    _pay(app)
+    admin = _user("root", is_admin=True)
+    data = _client(app, admin).get("/api/admin/referrals").get_json()
+    assert data["reward"] == "week" and data["credit"] is None
+    row = [r for r in data["referrals"] if r["friend"] == "fred"][0]
+    assert row["inviter_reward"] == "granted"
+    assert row["inviter_week_until"].startswith(
+        _dt(I_PERIOD[1] + WEEK).strftime("%Y-%m-%d"))
+    assert row["inviter_credit_cents"] is None
+
+
+def test_the_command_gives_a_failed_week_again(app, gateway):
+    from backend.billing_cli import referral_week_command
+    inviter, _friend = _setup(gateway)
+    gateway.refuse_update = True
+    _pay(app)
+    ref = tr._referral()
+    assert ref.inviter_reward == "failed"
+    runner = app.test_cli_runner()
+    shown = runner.invoke(referral_week_command, [
+        "--referral", str(ref.id), "--side", "inviter"])
+    assert shown.exit_code == 0 and "failed" in shown.output
+    assert gateway.subscriptions["sub_i"]["trial_end"] is None
+    gateway.refuse_update = False
+    done = runner.invoke(referral_week_command, [
+        "--referral", str(ref.id), "--side", "inviter", "--apply"])
+    assert done.exit_code == 0, done.output
+    assert gateway.subscriptions["sub_i"]["trial_end"] == I_PERIOD[1] + WEEK
+    assert tr._referral().inviter_reward == "granted"
+    assert UserNotification.query.filter_by(user_id=inviter.id).count() == 1
+    again = runner.invoke(referral_week_command, [
+        "--referral", str(ref.id), "--side", "inviter", "--apply"])
+    assert again.exit_code != 0
+    # The refused call and the one that moved it; nothing after.
+    assert len(gateway.moves("sub_i")) == 2
+    assert gateway.subscriptions["sub_i"]["trial_end"] == I_PERIOD[1] + WEEK
+
+
+def test_no_timedelta_drift():
+    assert referrals.WEEK_SECONDS == timedelta(days=7).total_seconds()

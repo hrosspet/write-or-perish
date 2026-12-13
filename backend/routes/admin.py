@@ -1951,13 +1951,22 @@ def list_referrals():
                     "inviter_credit_currency", "friend_reward",
                     "friend_credit_cents", "friend_credit_currency"):
             out[key] = getattr(r, key) if r else None
+        # A week (REFERRAL_REWARD "week"): the day the side's next
+        # payment moved to.
+        for key in ("inviter_week_until", "friend_week_until"):
+            out[key] = iso_utc(getattr(r, key)) if r else None
         return out
 
     rows = [row(i, by_invite.get(i.id)) for i in invites]
     rows += [row(None, r) for r in referrals if not r.invite_id]
-    # What each side gets now (utils/referrals.referral_credit): the table
-    # says it, and it is the amount to give by hand for a "failed" one.
-    from backend.utils.referrals import referral_credit
+    # What each side gets now (utils/referrals.reward_kind): under
+    # "credit", the amount (utils/referrals.referral_credit), which the
+    # table says and which is given by hand for a "failed" one; under
+    # "week", no amount.
+    from backend.utils.referrals import WEEK, referral_credit, reward_kind
+    if reward_kind() == WEEK:
+        return jsonify({"referrals": rows, "reward": WEEK,
+                        "credit": None}), 200
     cents, currency = referral_credit()
     return jsonify({"referrals": rows,
                     "credit": {"cents": cents, "currency": currency}}), 200

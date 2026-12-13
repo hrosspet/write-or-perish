@@ -44,6 +44,24 @@ live subscription. Stripe takes customer credit off an invoice's total,
 after tax, so a taxed subscriber's tax is unchanged and the credit comes
 off what they pay.
 
+REFERRAL_REWARD "week" (the owner, 2026-12-13: the reward is time, not
+money, and nothing anywhere names an amount) gives the free week as
+time instead: each side's next payment moves one week later. The
+subscription's trial_end is set to its period end plus 7 days, without
+proration (Stripe's way to move a billing date), once per referral and
+side: a mark in the subscription's metadata, written in the same call,
+is looked up first, so a resent event finds the week given. Two weeks in
+one period add up to 14 days. Stripe then reports the subscription as
+"trialing"; Loore records it as the paid period it is, one week longer
+(stripe_billing.free_weeks_as_paid). Only paying users get it (the
+owner, 2026-12-13): a side gets the week only when, at the friend's first
+payment, its subscription runs on to a next payment and was paid at
+least once (pays_now; the friend qualifies by that very payment). Any
+other side (no subscription, cancelled, a failed payment, a free period,
+access without a subscription, a card trial not paid yet) gets nothing:
+no week kept for later, no credit instead, no notice. "credit", the
+default, is the customer credit above, unchanged.
+
 A code is random and turns into a referral only at a sign-up of the named
 person; no answer anywhere says whether a code exists, or for whom.
 Everything here is off unless PAYMENTS_ENABLED and REFERRALS_ENABLED.
@@ -88,6 +106,17 @@ def referrals_enabled(config=None):
     cfg = _config(config)
     return bool(cfg.get("PAYMENTS_ENABLED")) and \
         bool(cfg.get("REFERRALS_ENABLED", True))
+
+
+CREDIT, WEEK = "credit", "week"
+
+
+def reward_kind(config=None):
+    """What the free week is (REFERRAL_REWARD): WEEK, the next payment
+    one week later, or CREDIT, customer credit (the default, and any
+    value other than "week")."""
+    value = str(_config(config).get("REFERRAL_REWARD") or CREDIT)
+    return WEEK if value.strip().lower() == WEEK else CREDIT
 
 
 def clean_code(raw):
@@ -314,13 +343,21 @@ def invite_url(invite, config=None):
 def invite_state(user, now=None, config=None):
     """What the Account page shows: the open invite (its link, who it is
     for, until when), or whether one may be made now, or the day the next
-    month's invite comes. No counts and no past invites."""
+    month's invite comes. No counts and no past invites. Under CREDIT,
+    ``credit`` is the credit's amount, exactly as before (the page names
+    none). Under WEEK (reward_kind), ``reward`` is "week", ``credit`` is
+    None, and ``pays`` says whether the account would get the week now
+    (pays_now), so the page can say that it goes to paying subscribers."""
     now = now or datetime.utcnow()
     expire_due(now, inviter_id=user.id)
     current = open_invite(user.id)
-    cents, currency = referral_credit(config)
     state = {"invite": None, "can_invite": False, "next_invite_on": None,
-             "credit": {"cents": cents, "currency": currency}}
+             "credit": None}
+    if reward_kind(config) == WEEK:
+        state.update(reward=WEEK, pays=pays_now(user))
+    else:
+        cents, currency = referral_credit(config)
+        state["credit"] = {"cents": cents, "currency": currency}
     if current is not None:
         state["invite"] = {
             "url": invite_url(current, config), "kind": current.kind,
@@ -715,13 +752,215 @@ def _notify(user_id, notice):
         user_id=user_id, type="referral_reward", title=title, body=body))
 
 
+# ── The week (REFERRAL_REWARD "week") ───────────────────────────────────
+# Time, not money: the side's next payment moves one week later. Only a
+# paying side gets it (the owner, 2026-12-13). How the move looks at
+# Stripe, and why Loore never takes it for a trial: stripe_billing,
+# "A referral's free week on the subscription".
+
+WEEK_DAYS = 7
+WEEK_SECONDS = WEEK_DAYS * 24 * 3600
+# The mark of one referral's week for one side, on the subscription it
+# moved: "loore_free_week_<referral id>_<side>" = the Unix time the
+# payment moved to. Written in the same call as the move, so a resent
+# event finds it and moves nothing again.
+WEEK_MARK_PREFIX = "loore_free_week_"
+_WEEK_MARK_RE = re.compile(r"^loore_free_week_(\d+)_(inviter|friend)$")
+NOT_PAYING = "skipped_not_paying"
+
+WEEK_NOTICES = {
+    "inviter": ("A free week, with thanks",
+                "Thank you for inviting a friend to Loore. You get a free "
+                "week: your next payment moves one week later, to {day}."),
+    "friend": ("A free week",
+               "You joined Loore through an invitation, so you get a free "
+               "week: your next payment moves one week later, to {day}."),
+}
+
+
+def _day(value):
+    """5 January 2027 (UTC), as utils/account_deletion.format_day."""
+    return f"{value.day} {value.strftime('%B %Y')}"
+
+
+def _week_notice(side, until):
+    title, body = WEEK_NOTICES[side]
+    return title, body.format(day=_day(until))
+
+
+def _week_mark(referral, side):
+    return f"{WEEK_MARK_PREFIX}{referral.id}_{side}"
+
+
+def pays_now(user):
+    """*user* would get the week now: a subscription that runs on to a
+    next payment and was paid at least once. As Loore records it: active
+    (a free week included: stripe_billing.free_weeks_as_paid) at a known
+    level, not withdrawn, not cancelled at the period end, and a payment
+    recorded on the account (User.subscription_ever_paid; a second
+    subscription of an account has no trial, so one that is active was
+    paid). Not: no subscription, a card trial or a first payment not
+    charged yet, a failed payment, a cancelled or ended subscription, a
+    free period, access without a subscription (a plan set by hand, an
+    alpha tester's free month)."""
+    return bool(user is not None and user.stripe_subscription_id
+                and user.subscription_grants_access
+                and user.subscription_status == "active"
+                and not user.subscription_cancel_at_period_end
+                and user.subscription_ever_paid)
+
+
+def _paying_subscription(gateway, user):
+    """The account's subscription as Stripe has it now, when the week goes
+    to it: pays_now, and at Stripe active (a free week counts), not ending
+    and not paused. None otherwise: the side gets nothing."""
+    from backend.utils.stripe_billing import free_weeks_as_paid
+    if not pays_now(user):
+        return None
+    sub = gateway.retrieve_subscription(user.stripe_subscription_id) or {}
+    if (free_weeks_as_paid(sub).get("status") != "active"
+            or sub.get("cancel_at_period_end") or sub.get("cancel_at")
+            or sub.get("pause_collection")):
+        return None
+    return sub
+
+
+def _ended_marks(meta, now=None, keep=None):
+    """The marks in *meta* of weeks that are over and that the database
+    records as given, each set to "" (Stripe deletes a key set so): a
+    subscription's metadata holds at most 50 keys, and a mark is needed
+    only until its week is recorded here. A week given in this
+    transaction has not ended, so its mark is never among them."""
+    from datetime import timezone
+    now_ts = int((now or datetime.utcnow()).replace(
+        tzinfo=timezone.utc).timestamp())
+    gone = {}
+    for key, value in meta.items():
+        found = _WEEK_MARK_RE.match(key)
+        try:
+            until = int(value)
+        except (TypeError, ValueError):
+            continue
+        if found is None or key == keep or until >= now_ts:
+            continue
+        referral = db.session.get(Referral, int(found.group(1)))
+        if referral is not None and \
+                getattr(referral, f"{found.group(2)}_reward") == "granted":
+            gone[key] = ""
+    return gone
+
+
+def _move_next_payment(gateway, sub, referral, side, now=None):
+    """Move the next payment of *sub* (as Stripe has it) one week later
+    for *referral*'s *side*, once. Returns (the day it moved to, the
+    subscription as Stripe has it after). A move an earlier delivery made
+    (its mark on the subscription) is found, not made again.
+
+    One call: trial_end = the current period's end + 7 days, proration
+    "none" (nothing charged or credited for the days already paid), and
+    in the metadata the mark, the date the weeks run to, where the paid
+    period they extend began (kept from the first of two weeks in one
+    period) and the subscription's own trial before any week (kept from
+    the first week ever)."""
+    from backend.utils.stripe_billing import (
+        FREE_WEEK_FROM_KEY, FREE_WEEK_UNTIL_KEY, OWN_TRIAL_KEY, _first_item,
+        _int_or_none, _ts, in_free_week, own_trial_value)
+    meta = sub.get("metadata") or {}
+    mark = _week_mark(referral, side)
+    done = _int_or_none(meta.get(mark))
+    if done is not None:
+        return _ts(done), sub
+    item = _first_item(sub)
+    end = _int_or_none(item.get("current_period_end")
+                       or sub.get("current_period_end"))
+    if end is None:
+        raise RewardRefused("the subscription has no period end")
+    new_end = end + WEEK_SECONDS
+    changes = {mark: str(new_end), FREE_WEEK_UNTIL_KEY: str(new_end)}
+    if not in_free_week(sub):
+        start = _int_or_none(item.get("current_period_start")
+                             or sub.get("current_period_start"))
+        changes[FREE_WEEK_FROM_KEY] = "" if start is None else str(start)
+    if OWN_TRIAL_KEY not in meta:
+        changes[OWN_TRIAL_KEY] = own_trial_value(sub)
+    changes.update(_ended_marks(meta, now, keep=mark))
+    updated = gateway.update_subscription(
+        sub["id"], {"trial_end": new_end, "proration_behavior": "none",
+                    "metadata": changes})
+    return _ts(new_end), updated
+
+
+def _grant_week(gateway, referral, side, user, config=None, lock=False):
+    """Give *user* (the inviter or the friend) its free week, once: its
+    next payment one week later. Only a paying side gets it (pays_now, and
+    Stripe agreeing now); any other is recorded NOT_PAYING and gets
+    nothing. *lock*: take the account's row first (the inviter's; the
+    friend's event holds the friend's). The moved date is written on the
+    account at once (apply_subscription). A refusal Stripe would repeat,
+    and a subscription a change of level waits on (its schedule sets the
+    period's end), is recorded "failed" and logged, so the friend's event
+    still applies; anything else raises, and the event is sent again.
+    Returns the day the next payment moved to, or None. Does not
+    commit."""
+    from backend.utils.stripe_billing import apply_subscription
+    if user is None:
+        setattr(referral, f"{side}_reward", "skipped_no_account")
+        return None
+    if user.deleted_at is not None:
+        setattr(referral, f"{side}_reward", "skipped_deleted")
+        return None
+    if lock:
+        _lock_inviter(user.id)
+        db.session.refresh(user)
+    try:
+        sub = _paying_subscription(gateway, user)
+        if sub is None:
+            setattr(referral, f"{side}_reward", NOT_PAYING)
+            return None
+        if sub.get("schedule"):
+            raise RewardRefused("a change of level waits for the period "
+                                "end")
+        until, moved = _move_next_payment(gateway, sub, referral, side)
+    except Exception as e:  # noqa: BLE001
+        if not _permanent(e):
+            raise
+        why = str(e) if isinstance(e, RewardRefused) else type(e).__name__
+        logger.error("Referral %s: the %s's free week was refused (%s); "
+                     "give it with `flask referral-week --referral %s "
+                     "--side %s --apply` once that is resolved",
+                     referral.id, side, why, referral.id, side)
+        setattr(referral, f"{side}_reward", "failed")
+        return None
+    apply_subscription(moved, config)
+    setattr(referral, f"{side}_reward", "granted")
+    setattr(referral, f"{side}_week_until", until)
+    return until
+
+
+def give_week_again(gateway, referral, side, config=None):
+    """`flask referral-week --apply`: a week recorded "failed", given
+    again under the same rules as at the friend's first payment (paying
+    now, once). Never a trial added in the Dashboard: without the marks
+    Loore takes that for a trial. Returns the day the payment moved to,
+    or None (the side's state says why). Does not commit."""
+    user_id = getattr(referral, f"{side}_id")
+    user = db.session.get(User, user_id) if user_id else None
+    until = _grant_week(gateway, referral, side, user, lock=True,
+                        config=config)
+    if until is not None:
+        _notify(user.id, _week_notice(side, until))
+    return until
+
+
 def grant_on_first_payment(gateway, friend, invoice, config=None):
     """The friend's paid *invoice* (an invoice.paid event of its current
     subscription): on its first payment above zero, a free week for the
-    friend and for whoever invited them, once. Webhook retries, replays
-    and both payment events of one invoice find the referral rewarded
-    already; the referral row is locked, so two deliveries at once give it
-    once. A refund or a dispute later takes nothing back (#439). Does not
+    friend and for whoever invited them, once: customer credit, or under
+    REFERRAL_REWARD "week" the next payment one week later for each side
+    that pays (_grant_week). Webhook retries, replays and both payment
+    events of one invoice find the referral rewarded already; the
+    referral row is locked, so two deliveries at once give it once. A
+    refund or a dispute later takes nothing back (#439). Does not
     commit. Returns True when this call gave the reward."""
     if friend is None or (invoice.get("amount_paid") or 0) <= 0:
         return False
@@ -737,6 +976,16 @@ def grant_on_first_payment(gateway, friend, invoice, config=None):
     referral.reward_invoice_id = (invoice.get("id") or "")[:255] or None
     inviter = (db.session.get(User, referral.inviter_id)
                if referral.inviter_id else None)
+    if reward_kind(config) == WEEK:
+        for side, user in (("friend", friend), ("inviter", inviter)):
+            until = _grant_week(gateway, referral, side, user, config,
+                                lock=side == "inviter")
+            if until is not None:
+                _notify(user.id, _week_notice(side, until))
+        logger.info("Referral %s rewarded with weeks: friend %s, inviter %s",
+                    referral.id, referral.friend_reward,
+                    referral.inviter_reward)
+        return True
     if _grant_side(gateway, referral, "friend", friend, config):
         _notify(friend.id, FRIEND_NOTICE)
     if _grant_side(gateway, referral, "inviter", inviter, config,

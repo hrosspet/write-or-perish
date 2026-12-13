@@ -3761,8 +3761,11 @@ class Referral(db.Model):
     rewarded_at = db.Column(db.DateTime, nullable=True)
     reward_invoice_id = db.Column(db.String(255), nullable=True)
     # Per side: "granted", "failed" (Stripe refused; give it by hand),
-    # "skipped_deleted", "skipped_no_account" or "skipped_self"; NULL
-    # before the reward. The credit as Stripe made it.
+    # "skipped_not_paying" (REFERRAL_REWARD "week": no subscription paid
+    # at least once that runs on to a next payment, when the friend first
+    # paid), "skipped_deleted", "skipped_no_account" or "skipped_self";
+    # NULL before the reward. The credit as Stripe made it, or, for a
+    # week, the day the side's next payment moved to (*_week_until).
     inviter_reward = db.Column(db.String(32), nullable=True)
     inviter_credit_cents = db.Column(db.Integer, nullable=True)
     inviter_credit_currency = db.Column(db.String(8), nullable=True)
@@ -3771,6 +3774,8 @@ class Referral(db.Model):
     friend_credit_cents = db.Column(db.Integer, nullable=True)
     friend_credit_currency = db.Column(db.String(8), nullable=True)
     friend_credit_txn = db.Column(db.String(255), nullable=True)
+    inviter_week_until = db.Column(db.DateTime, nullable=True)
+    friend_week_until = db.Column(db.DateTime, nullable=True)
 
 
 class DiscountCodeAttempt(db.Model):
