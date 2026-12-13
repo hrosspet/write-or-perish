@@ -27,6 +27,13 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     /// Search by meaning is off because the account keeps its writing with this
     /// provider and the search model is another one's (web `search_kept_to_provider`).
     var searchKeptToProvider: String?
+    /// The answer to the both-providers question (#599): true (Anthropic and
+    /// OpenAI), false (the provider of the default model only), nil (never
+    /// answered: "we don't know", not "no"). Account's "Background tasks".
+    var profileBothProviders: Bool?
+    /// The provider of the user's default model, "anthropic" or "openai": the
+    /// one a no keeps their writing with (web `ownProviderName`).
+    var profileProvider: String?
     var twitterLogin: Bool
     var twitterHandle: String?
     var pendingEmail: String?
@@ -91,6 +98,8 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case defaultPrivacyLevel = "default_privacy_level"
         case defaultAIUsage = "default_ai_usage"
         case searchKeptToProvider = "search_kept_to_provider"
+        case profileBothProviders = "profile_both_providers"
+        case profileProvider = "profile_provider"
         case twitterLogin = "twitter_login"
         case twitterHandle = "twitter_handle"
         case pendingEmail = "pending_email"
@@ -138,6 +147,8 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         defaultPrivacyLevel = c.tolerant(.defaultPrivacyLevel, default: .private)
         defaultAIUsage = c.tolerant(.defaultAIUsage, default: .chat)
         searchKeptToProvider = c.tolerant(.searchKeptToProvider)
+        profileBothProviders = c.tolerant(.profileBothProviders)
+        profileProvider = c.tolerant(.profileProvider)
         twitterLogin = c.tolerant(.twitterLogin, default: false)
         twitterHandle = c.tolerant(.twitterHandle)
         pendingEmail = c.tolerant(.pendingEmail)

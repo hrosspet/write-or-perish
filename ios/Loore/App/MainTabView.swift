@@ -51,17 +51,31 @@ struct TabStack<Root: View>: View {
             get: { app.router.path(for: tab) },
             set: { app.router.setPath($0, for: tab) }
         )
-        // The free days end soon (#849): a line at the top of each page, under
-        // its navigation bar as the web's under its own; not on Voice or a thread.
+        // At the top of each page, under its navigation bar as the web's under
+        // its own: a deletion of the content that waits or runs (#268), on every
+        // page but Account; the free days end soon (#849), not on Voice or a thread.
         NavigationStack(path: path) {
             root()
-                .safeAreaInset(edge: .top, spacing: 0) { FreePeriodNoticeBar(route: nil) }
+                .safeAreaInset(edge: .top, spacing: 0) { PageTopNotices(route: nil) }
                 .navigationDestination(for: AppRoute.self) { route in
                     RouteDestination(route: route)
-                        .safeAreaInset(edge: .top, spacing: 0) { FreePeriodNoticeBar(route: route) }
+                        .safeAreaInset(edge: .top, spacing: 0) { PageTopNotices(route: route) }
                 }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { MiniPlayerView() }
+    }
+}
+
+/// The notices at the top of a page, in the web's order (`App.js`): the
+/// content deletion's status bar, then the free period's line.
+private struct PageTopNotices: View {
+    let route: AppRoute?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            DataDeletionNoticeBar(route: route)
+            FreePeriodNoticeBar(route: route)
+        }
     }
 }
 

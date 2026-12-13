@@ -269,6 +269,117 @@ final class AccountModel {
         return parts.joined(separator: " ")
     }
 
+    // MARK: Sign out everywhere (A.153)
+
+    /// The row's helper (web `AccountPage`): the web's first sentence; the second
+    /// names the phone's Logout, which is in More, where the web's names the
+    /// browser's menu.
+    static let signOutEverywhereHelper = "Signs you out on every browser and phone, this one too. "
+        + "Logout in More signs out only this phone."
+
+    /// The web's line when the server gives no words.
+    static let signOutEverywhereFailed = "Could not sign out everywhere. Please try again."
+
+    /// The question before it (web `SignOutEverywhereDialog`): it ends every
+    /// sign-in of the account, this phone's too.
+    var signOutEverywhereAsked = false
+    private(set) var signOutEverywhereBusy = false
+    /// Why the server refused, shown in the question.
+    private(set) var signOutEverywhereError: String?
+
+    func askSignOutEverywhere() {
+        signOutEverywhereError = nil
+        signOutEverywhereAsked = true
+    }
+
+    /// Cancel, or a tap outside: nothing is sent and nothing changes.
+    func closeSignOutEverywhere() {
+        signOutEverywhereAsked = false
+        signOutEverywhereError = nil
+    }
+
+    /// `POST /auth/sign-out-everywhere` with `{}` as JSON, as the web sends it (the
+    /// server refuses any other body). Only a 2xx answer signs this phone out
+    /// (`AppState.signedOutEverywhere`): the server answers JSON, never a redirect,
+    /// so a redirect is a failure too. A failure keeps the question open with
+    /// the server's words, else the web's line, and the account as it was; a 401
+    /// signs out as anywhere in the app.
+    func signOutEverywhere() async {
+        guard !signOutEverywhereBusy else { return }
+        signOutEverywhereBusy = true
+        signOutEverywhereError = nil
+        do {
+            let (_, response) = try await app.api.data(
+                for: APIRequest.json(.post, APIPath.signOutEverywhere, .object([:])))
+            guard (200..<300).contains(response.statusCode) else {
+                throw APIError.server(status: response.statusCode, body: nil)
+            }
+            signOutEverywhereBusy = false
+            signOutEverywhereAsked = false
+            await app.signedOutEverywhere()
+            return
+        } catch let error as APIError {
+            signOutEverywhereError = error.userMessage(fallback: Self.signOutEverywhereFailed)
+        } catch {
+            signOutEverywhereError = Self.signOutEverywhereFailed
+        }
+        signOutEverywhereBusy = false
+    }
+
+    // MARK: Background tasks (#599, web AccountPage `#background-tasks`)
+
+    /// The web's `PROVIDER_NAMES`.
+    static let providerNames = ["anthropic": "Anthropic", "openai": "OpenAI"]
+
+    /// The provider of the user's default model (web `ownProviderName`).
+    static func ownProviderName(_ user: CurrentUser?) -> String {
+        user?.profileProvider.flatMap { providerNames[$0] } ?? "your default model's provider"
+    }
+
+    /// The select's value: "both", "one", or "" before an answer, when no option
+    /// is selected ("Not answered yet": no answer is not a no).
+    var backgroundTasksChoice: String {
+        switch user?.profileBothProviders {
+        case true?: return "both"
+        case false?: return "one"
+        case nil: return ""
+        }
+    }
+
+    /// The web's two options.
+    var backgroundTasksOptions: [(String, String)] {
+        [("both", "Anthropic and OpenAI"), ("one", "\(Self.ownProviderName(user)) only")]
+    }
+
+    /// The web's helper under the row.
+    static func backgroundTasksHelper(_ user: CurrentUser?) -> String {
+        let own = ownProviderName(user)
+        return "Loore does some work in the background, such as building your profile from your writing. "
+            + "In our tests, using both gave the best results. With both, your writing can be read by OpenAI's "
+            + "and Anthropic's models. With \(own) only, all of it stays with \(own)"
+            + (user?.profileBothProviders == nil ? ", as it does until you answer." : ".")
+    }
+
+    /// Set when a change did not save: a no that did not reach the server must
+    /// not look given (web `providersError`).
+    var backgroundTasksError: String?
+
+    static let answerSaveFailed = "Couldn't save your answer. Please try again."
+
+    /// `PUT /api/dashboard/user {profile_both_providers: true|false}`; the answer
+    /// replaces the user. A failure says so and the select keeps the saved answer.
+    func saveBackgroundTasks(both: Bool) async {
+        guard !isSaving("profile_both_providers") else { return }
+        savingFields.insert("profile_both_providers")
+        backgroundTasksError = nil
+        defer { savingFields.remove("profile_both_providers") }
+        do {
+            _ = try await app.updateUser(["profile_both_providers": .bool(both)])
+        } catch {
+            backgroundTasksError = Self.answerSaveFailed
+        }
+    }
+
     // MARK: Settings
 
     /// `PUT /api/dashboard/user {field: value}`; errors are silent (web).

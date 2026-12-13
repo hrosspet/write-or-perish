@@ -11,6 +11,8 @@ enum APIPath {
     static let magicLinkSend = "/auth/magic-link/send"
     static let magicLinkVerify = "/auth/magic-link/verify"
     static let logout = "/auth/logout"
+    /// Every sign-in of the account ends, this phone's too (A.153): a JSON POST.
+    static let signOutEverywhere = "/auth/sign-out-everywhere"
     static let xLogin = "/auth/login"
     static let xConnect = "/auth/x/connect"
     /// A sign-in held because the invite it came with names someone else (#439).
@@ -38,8 +40,11 @@ enum APIPath {
     static let accountDeleteConfirm = "/api/account/delete/confirm"
     static let accountRestore = "/api/account/restore"
     static let accountRestoreDecline = "/api/account/restore/decline"
-    /// `user.data_deletion` on its own (the web's Account page reads it again on open).
+    /// `user.data_deletion` on its own (the web's Account page reads it again on open);
+    /// DELETE with `{"confirm": "<username>"}` is "Delete all my content" (#268).
     static let accountData = "/api/account/data"
+    /// "Restore my content": the waiting deletion is cancelled.
+    static let accountDataRestore = "/api/account/data/restore"
 
     // MARK: Updates channel
     static let updates = "/api/updates"

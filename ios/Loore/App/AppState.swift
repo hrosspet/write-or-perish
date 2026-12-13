@@ -358,6 +358,29 @@ final class AppState {
         user?.dataDeletion = status
     }
 
+    /// The web's `reloadUser` (`utils/dataDeletion.js`): after the content was
+    /// hidden or restored, fields of the user that describe it change too, so
+    /// the user is read again. A failure keeps the user as it is (the deletion
+    /// state is set already); a 401 signs out as anywhere.
+    func reloadUser() async {
+        guard phase == .signedIn,
+              let dashboard: DashboardResponse = try? await api.get(
+                APIPath.dashboard, query: [URLQueryItem(name: "profile", value: "0")]),
+              phase == .signedIn, dashboard.user.id == user?.id else { return }
+        replaceUser(dashboard.user)
+    }
+
+    /// The account's content was hidden or came back ("Delete all my content",
+    /// "Restore my content"): the screens that keep a list read it again, as
+    /// every page of the web does when it opens (the web's status bar reloads
+    /// the page after a restore).
+    func contentChanged() {
+        signals.post(.logChanged)
+        signals.post(.artifactsChanged)
+        signals.post(.todoChanged)
+        signals.post(.referencesChanged)
+    }
+
     /// After `DELETE /api/dashboard/x` (the web's `setUser({twitter_login:false, twitter_handle:null})`
     /// and its `reloadUser`, for the fields the Account page reads): the account no longer signs
     /// in with X, and it has an X bookmarks connection only when that was kept (#494). The
@@ -590,6 +613,20 @@ final class AppState {
         await shareSignIn.end(api: api)
         await auth.signOut()
         resetSessionState(unsentAudio: .delete(account: account))
+    }
+
+    /// Sign out everywhere (A.153) was answered: the server ended every sign-in
+    /// of the account, this phone's too, and the share sheet's tokens with them.
+    /// The app forgets its session as a Logout does and shows the sign-in
+    /// screen. The phase changes before anything waits, so answers still in
+    /// flight (401s) do not start a second sign-out. Recorded audio not yet on
+    /// the server stays on the phone and is sent when the same account signs in
+    /// again, as after any sign-in the server ended (`signOutLocally`): the
+    /// question was about other devices, not about that audio.
+    func signedOutEverywhere() async {
+        resetSessionState(unsentAudio: .keep)
+        shareSignIn.forget()
+        await auth.clearLocalSession()
     }
 
     /// Forget everything local without calling the server: the server refused

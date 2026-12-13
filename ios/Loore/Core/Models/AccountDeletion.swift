@@ -62,30 +62,50 @@ struct AccountDeletionInfo: Decodable, Equatable, Sendable {
     }
 }
 
-/// `user.data_deletion`: the user's "Delete all my content" request (#268),
+/// `user.data_deletion` and the answers of `/api/account/data` (backend
+/// `deletion_status`): the user's "Delete all my content" request (#268),
 /// which the account deletion replaces, and whether X is connected. The
 /// request hides the content at once; until `purge_at` it can be restored
-/// (`restorable`, sent since the 2026-10-09 rework).
+/// (`restorable`, sent since the 2026-10-09 rework). `status` is nil (never
+/// asked), "scheduled", "running", "done" or "failed".
 struct DataDeletionStatus: Decodable, Equatable, Sendable {
     var status: String?
     var purgeAt: Date?
     var xConnected: Bool
     var restorable: Bool?
     var source: String?
+    /// The grace period in days (nil from servers before it was sent).
+    var graceDays: Int?
+    /// When a finished deletion ended (status "done").
+    var finishedAt: Date?
+    /// Written or saved since a waiting deletion: "Delete all my content"
+    /// is offered again, and adds it to that deletion.
+    var newWriting: Bool
+    /// The finished deletion removed the X bookmarks connection.
+    var xConnectionRemoved: Bool
 
     enum CodingKeys: String, CodingKey {
         case status, restorable, source
         case purgeAt = "purge_at"
         case xConnected = "x_connected"
+        case graceDays = "grace_days"
+        case finishedAt = "finished_at"
+        case newWriting = "new_writing"
+        case xConnectionRemoved = "x_connection_removed"
     }
 
     init(status: String? = nil, purgeAt: Date? = nil, xConnected: Bool = false,
-         restorable: Bool? = nil, source: String? = nil) {
+         restorable: Bool? = nil, source: String? = nil, graceDays: Int? = nil,
+         finishedAt: Date? = nil, newWriting: Bool = false, xConnectionRemoved: Bool = false) {
         self.status = status
         self.purgeAt = purgeAt
         self.xConnected = xConnected
         self.restorable = restorable
         self.source = source
+        self.graceDays = graceDays
+        self.finishedAt = finishedAt
+        self.newWriting = newWriting
+        self.xConnectionRemoved = xConnectionRemoved
     }
 
     init(from decoder: Decoder) throws {
@@ -95,6 +115,10 @@ struct DataDeletionStatus: Decodable, Equatable, Sendable {
         xConnected = c.tolerant(.xConnected, default: false)
         restorable = c.tolerant(.restorable)
         source = c.tolerant(.source)
+        graceDays = c.tolerant(.graceDays)
+        finishedAt = c.tolerant(.finishedAt)
+        newWriting = c.tolerant(.newWriting, default: false)
+        xConnectionRemoved = c.tolerant(.xConnectionRemoved, default: false)
     }
 
     /// A writing deletion waiting out its grace period: its date.
@@ -106,6 +130,13 @@ struct DataDeletionStatus: Decodable, Equatable, Sendable {
         guard status == "scheduled" else { return false }
         return restorable ?? (source != "admin")
     }
+
+    /// A deletion waiting out its grace period or running now (the web's
+    /// `deletionPending`): every page but Account says so.
+    var isPending: Bool { status == "scheduled" || status == "running" }
+
+    /// The web's `grace_days || 30`.
+    var days: Int { graceDays.flatMap { $0 > 0 ? $0 : nil } ?? 30 }
 }
 
 /// `POST /api/account/delete` and `POST /api/account/delete/confirm` (202):

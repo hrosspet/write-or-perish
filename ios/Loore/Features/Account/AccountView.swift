@@ -1,11 +1,13 @@
 import SwiftUI
 
 /// Account (web `AccountPage`, map E §6): username, email (verification flow,
-/// pasted confirmation link), X, plan, the settings that save on change,
-/// Voice (M3), "Delete my account" (#269), the app version and, in Debug
-/// builds, the hidden environment switcher (long-press the version line).
-/// `anchor` is the web hash (`email`, `x`, `subscription`, `model`, `glean`, `references`,
-/// `tweets`, `craft`, `delete-account`).
+/// pasted confirmation link), X, Sign out everywhere (A.153), plan, the settings
+/// that save on change (Background tasks among them, #599), Voice (M3), "Delete
+/// all my content" (#268), "Delete my account" (#269), the app version and, in
+/// Debug builds, the hidden environment switcher (long-press the version line).
+/// `anchor` is the web hash (`email`, `x`, `sign-out-everywhere`, `subscription`,
+/// `model`, `background-tasks`, `glean`, `references`, `tweets`, `craft`,
+/// `delete-data`, `delete-account`).
 struct AccountView: View {
     var anchor: String?
 
@@ -13,6 +15,7 @@ struct AccountView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var model: AccountModel?
     @State private var deleteModel: DeleteAccountModel?
+    @State private var deleteContentModel: DeleteContentModel?
     @State private var showEnvironmentSwitcher = false
     @State private var connectingX = false
     @State private var pastingConfirmation = false
@@ -45,6 +48,11 @@ struct AccountView: View {
                     }
                     VoiceSettingsSection()
                         .padding(.top, 32)
+                    if let deleteContentModel, deleteContentModel.isAvailable {
+                        DeleteContentSection(model: deleteContentModel)
+                            .padding(.top, 40)
+                            .id("delete-data")
+                    }
                     if let deleteModel, deleteModel.isAvailable {
                         DeleteAccountSection(model: deleteModel)
                             .padding(.top, 40)
@@ -62,6 +70,12 @@ struct AccountView: View {
             .onAppear {
                 if model == nil { model = AccountModel(app: app) }
                 if deleteModel == nil { deleteModel = DeleteAccountModel(app: app) }
+                if deleteContentModel == nil {
+                    // The deletion state is read again when the page opens (web).
+                    let contentModel = DeleteContentModel(app: app)
+                    deleteContentModel = contentModel
+                    Task { await contentModel.refresh() }
+                }
                 if let anchor {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                         withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(anchor, anchor: .top) }
@@ -125,6 +139,7 @@ private struct AccountForm: View {
             usernameRow
             emailRow.id("email")
             xRow.id("x")
+            signOutEverywhereRow.id("sign-out-everywhere")
             if user.paymentsEnabled, let subscription = user.subscription {
                 // Payments on (#438): the state only. No price, no button and
                 // no link: nothing is sold in the app (Peter, 2026-11-12).
@@ -157,6 +172,8 @@ private struct AccountForm: View {
             }
             .id("model")
             .onAppear { if preferredModel == nil { preferredModel = user.preferredModel } }
+
+            backgroundTasksRow.id("background-tasks")
 
             selectRow("Default privacy", field: "default_privacy_level", helper: "Default visibility for new entries.",
                       options: [("private", "Private"), ("public", "Public")],
@@ -297,6 +314,43 @@ private struct AccountForm: View {
             DisconnectXDialog(busy: model.xSaving,
                               onChoose: { end in Task { await model.disconnectX(endBookmarkSync: end) } },
                               onCancel: { model.disconnectXAsked = false })
+        }
+    }
+
+    /// "Signed-in devices" (A.153, web `AccountPage` `#sign-out-everywhere`), beside the
+    /// ways to sign in: the button asks first (`SignOutEverywhereDialog`); confirmed,
+    /// every sign-in of the account ends and this phone shows the sign-in screen.
+    private var signOutEverywhereRow: some View {
+        AccountRow(label: "Signed-in devices", helper: AccountModel.signOutEverywhereHelper) {
+            Button { model.askSignOutEverywhere() } label: {
+                Text("Sign out everywhere…").foregroundStyle(LooreColor.textPrimary)
+            }
+            .buttonStyle(.looreOutline)
+            .accessibilityIdentifier("account.signOutEverywhere")
+        }
+        .looreDialog(isPresented: $model.signOutEverywhereAsked) {
+            SignOutEverywhereDialog(busy: model.signOutEverywhereBusy, error: model.signOutEverywhereError,
+                                    onConfirm: { Task { await model.signOutEverywhere() } },
+                                    onCancel: { model.closeSignOutEverywhere() })
+        }
+    }
+
+    /// "Background tasks" (#599, web `AccountPage` `#background-tasks`): the answer to
+    /// the both-providers question, changed both ways. Until the user answers no option
+    /// is selected (no answer is not a no), and "Not answered yet" cannot be chosen.
+    private var backgroundTasksRow: some View {
+        let current = model.backgroundTasksChoice
+        return AccountRow(label: "Background tasks", helper: AccountModel.backgroundTasksHelper(user),
+                          message: model.backgroundTasksError.map { AccountModel.Message(kind: .error, text: $0) }) {
+            SelectField(options: model.backgroundTasksOptions,
+                        selection: Binding(get: { current }, set: { new in
+                            guard new != current, !new.isEmpty else { return }
+                            Task { await model.saveBackgroundTasks(both: new == "both") }
+                        }),
+                        disabled: model.isSaving("profile_both_providers"),
+                        placeholder: "Not answered yet")
+                .accessibilityLabel("Background tasks")
+                .accessibilityIdentifier("account.backgroundTasks")
         }
     }
 
@@ -504,6 +558,43 @@ struct DisconnectXDialog: View {
                     .accessibilityIdentifier("disconnectX.keepSync")
                 ChoiceButton(title: "Cancel", action: onCancel)
                     .accessibilityIdentifier("disconnectX.cancel")
+            }
+        }
+    }
+}
+
+/// Asked before Sign out everywhere (web `SignOutEverywhereDialog`, A.153): it
+/// ends every sign-in of the account, this phone's too, so it is confirmed first.
+/// `error` is the server's refusal; Cancel and a tap outside change nothing.
+struct SignOutEverywhereDialog: View {
+    let busy: Bool
+    let error: String?
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    static let paragraphs = [
+        "Every browser and phone signed in to this account is signed out, this one too. To use Loore there again, "
+            + "sign in again.",
+        "The Chrome clipper's token keeps working. You can revoke it on the References page.",
+    ]
+
+    var body: some View {
+        LooreDialogCard(title: "Sign out everywhere?") {
+            ForEach(Self.paragraphs, id: \.self) { DialogBodyText(text: $0) }
+            if let error {
+                Text(error)
+                    .font(LooreFont.body)
+                    .foregroundStyle(LooreColor.error)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("signOutEverywhere.error")
+            }
+            VStack(spacing: 8) {
+                ChoiceButton(title: busy ? "One moment…" : "Sign out everywhere", tone: .accent, action: onConfirm)
+                    .disabled(busy)
+                    .opacity(busy ? 0.45 : 1)
+                    .accessibilityIdentifier("signOutEverywhere.confirm")
+                ChoiceButton(title: "Cancel", action: onCancel)
+                    .accessibilityIdentifier("signOutEverywhere.cancel")
             }
         }
     }

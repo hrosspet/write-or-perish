@@ -135,10 +135,13 @@ struct ChoiceButton: View {
     let title: String
     var subtitle: String?
     var tone: Tone = .normal
+    /// The button's role for VoiceOver and the system (`.destructive` on a
+    /// choice that deletes); the look stays the tone's.
+    var role: ButtonRole?
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button(role: role, action: action) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(LooreFont.sans(14.4, .medium))
