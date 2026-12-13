@@ -1349,7 +1349,7 @@ unless said otherwise below.
   last lines win and Send is one scroll away, above the keyboard. (Later
   the same day the row was pinned above the keyboard as on the iPhone:
   next section.)
-- **Not built:** the dialog that starts the free period and its screen
+- **Not built (built on 13 December, below):** the dialog that starts the free period and its screen
   before the start (the iPhone's `FreePeriodView` from #849), so neither
   "Open your letter" nor the complete-reflection wording on it. Android
   shows an account before its start the not-let-in screen ("Your account
@@ -1436,6 +1436,43 @@ Two changes so that Android matches the iPhone and the web.
   stays in view), the keyboard closed (row back in the form); a thread's
   reply with craft mode at 8 lines (fits) and 14 lines (pinned); Write New
   Entry (pinned); dark and light.
+
+## Start screen, recording at a gate, Account parts (2026-12-13)
+
+Stated defaults are built at once (decided 2026-12-13). Every sentence is
+the iPhone's (and the web's); no price anywhere.
+
+- **The screen that starts the free period** (#849; the iPhone's
+  `FreePeriodView`, `FreePeriodDialog`, `FreePeriodScreenModel` on #901).
+  An approved account whose `free_period` is `not_started` gets it, before
+  the not-let-in check (`Gates.rootScreen`). The dialog shows at once (the
+  N marks from Today to "Ends 24 December", Start and Not now, the note);
+  Not now or a tap beside it leaves the screen: where the first reflection
+  continues or that it is complete (`GET /api/free-period`, read again when
+  the app comes back), "Start the N days", "Open your letter" in the
+  browser (only a `/invitation/<code>` path on this environment's site),
+  Sign out, Download your data, Delete account. Start: `POST
+  /api/free-period/start` with `{}`, then the user read again; 409 reads
+  the user again; other failures say "Couldn't start your free period.
+  Please try again." A 402 `free_period_not_started` from any route reads
+  the user again. The Account sentence before the start, the line from
+  three days before the end and the screen after the end were already
+  built (12 December).
+- **A recording in progress at a gate** (#438; mirrors the iPhone's
+  `RootView.showsNoSubscription` with `AudioCenter.recordingInProgress`):
+  the not-let-in screen (a lapsed subscription, the free days ended) waits
+  while a Voice turn records, stops or transcribes, or a dictation runs
+  from its first chunk to its transcript; then it shows. The iPhone does
+  not do this for the waiting page, nor does Android. (The iPhone also
+  counts a chunked file upload, which Android's form does not have.)
+- **Account** (the iPhone's PR 904): "Signed-in devices" with "Sign out
+  everywhere…" and its question, and "Background tasks" (the web's two
+  choices and helper; nothing selected before an answer; the web asks no
+  dialog before this choice on its Account page). **Not built:** "Delete
+  all my content" (its section, dialog with the typed username, restore,
+  and the status bar on every page).
+- **Tests:** core `FreePeriodStartTest` (6), `AccountPartsTest` (2); app
+  `BetaWalkScreensTest` +1 (the start dialog and screen).
 
 ## Differences from the iPhone app
 
