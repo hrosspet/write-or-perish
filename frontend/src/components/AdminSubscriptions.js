@@ -40,7 +40,7 @@ const day = (iso) => (iso ? formatDate(iso) : "—");
 const week = (state, cents, currency, until) => {
   if (state === "granted") {
     if (cents === null || cents === undefined) {
-      if (until) return `next payment ${day(until)}`;
+      if (until) return `a week, to ${day(until)}`;
     } else {
       return formatPrice(cents, currency || "usd");
     }
@@ -152,7 +152,7 @@ export default function AdminSubscriptions() {
       <h2 style={h2}>Invitations</h2>
       {reward === "week" ? (
         <div style={{ color: "var(--text-muted)", fontSize: "0.9em", marginBottom: "8px" }}>
-          Each side's free week moves its next payment one week later, only for a side whose subscription was paid and runs on when the friend first pays; any other side gets nothing ("skipped not paying"). A "failed" one is given with <code>flask referral-week</code>, not as a trial in the Stripe Dashboard (Loore would take that for a trial).
+          A free week is time, not money: the friend's next payment moves one week later; the inviter's week goes to what the inviter has when the friend first pays (a subscription's next payment or a card trial one week later, a free period one week longer, or "owed": kept for the first paid period of a later subscription), and only when the friend's first payment is worth the credit ("skipped low payment" otherwise). The date is where the week runs to. A "failed" one is given with <code>flask referral-week</code>, not as a trial in the Stripe Dashboard (Loore would take that for a trial).
         </div>
       ) : credit && (
         <div style={{ color: "var(--text-muted)", fontSize: "0.9em", marginBottom: "8px" }}>

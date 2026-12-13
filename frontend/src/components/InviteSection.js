@@ -62,6 +62,15 @@ const inputStyle = {
   minWidth: 0,
 };
 
+// What a free week does for this account now (REFERRAL_REWARD "week"; the
+// server's week_effect): a subscription or a card trial, a free period, or
+// nothing running.
+const WEEK_EFFECTS = {
+  payment: " Your next payment moves one week later.",
+  free_period: " Your free period gets one week longer.",
+  kept: " Your week is kept and added when you subscribe.",
+};
+
 // "1 December": the day the next month's invite comes (UTC).
 function dayAndMonth(isoDay) {
   const d = new Date(`${isoDay}T00:00:00Z`);
@@ -125,12 +134,12 @@ export default function InviteSection() {
 
   // Only whether a credit is on offer; the amount is named on no page but
   // the pricing page (Peter, 2026-12-13), and that page does not state it.
-  // Under REFERRAL_REWARD "week" the free week is time, not money: the next
-  // payment moves a week later, and only paying subscribers get it (the
-  // owner, 2026-12-13), which the page says to an account that does not pay.
+  // Under REFERRAL_REWARD "week" the free week is time, not money (the
+  // owner, 2026-12-13), and the page says what it does for this account now
+  // (the server's week_effect).
   const weekly = !!(state && state.reward === "week");
   const hasCredit = !weekly && !!(state && state.credit);
-  const notPaying = weekly && state.pays === false;
+  const weekEffect = weekly ? WEEK_EFFECTS[state.week_effect] || "" : "";
   const invite = state && state.invite;
   const who = invite ? (invite.kind === "x" ? `@${invite.to}` : invite.to) : null;
 
@@ -139,8 +148,7 @@ export default function InviteSection() {
       <div style={labelStyle}>Invite a friend</div>
       <div style={textStyle}>
         You can invite one person a month: someone you think Loore is right for.
-        {weekly ? " When they make their first payment, you both get a free week: your next payment moves one week later." : ""}
-        {notPaying ? " The free week goes to people with a paid subscription." : ""}
+        {weekly ? ` When they make their first payment, you both get a free week.${weekEffect}` : ""}
         {hasCredit ? " When they make their first payment, you both get a discount on your next payment." : ""}
       </div>
       {invite ? (
@@ -193,7 +201,7 @@ export default function InviteSection() {
       {error && <div role="status" style={{ ...helperStyle, color: "var(--error, #c0392b)" }}>{error}</div>}
       <div style={helperStyle}>
         {weekly
-          ? `Your friend signs up as anyone does.${notPaying ? "" : " You'll get a note when the free week arrives."}`
+          ? "Your friend signs up as anyone does. You'll get a note when the free week arrives."
           : "Your friend signs up as anyone does. You'll get a note when the credit arrives."}
       </div>
     </div>

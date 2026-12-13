@@ -60,7 +60,7 @@ test('under REFERRAL_REWARD "week": the day the next payment moved to, no amount
         { id: 'i5', inviter: 'ines', invite_state: 'used', invite_kind: 'x',
           friend: 'fred', friend_approved: true,
           created_at: '2026-12-01T10:00:00Z', rewarded_at: '2026-12-10T10:00:00Z',
-          inviter_reward: 'skipped_not_paying', inviter_credit_cents: null,
+          inviter_reward: 'owed', inviter_credit_cents: null,
           inviter_week_until: null,
           friend_reward: 'granted', friend_credit_cents: null,
           friend_week_until: '2027-01-16T10:00:00Z' },
@@ -71,8 +71,8 @@ test('under REFERRAL_REWARD "week": the day the next payment moved to, no amount
   });
   render(<AdminSubscriptions />);
   expect(await screen.findByText('fred')).toBeInTheDocument();
-  expect(screen.getByText(/^next payment /)).toBeInTheDocument();
-  expect(screen.getByText('skipped not paying')).toBeInTheDocument();
-  expect(screen.getByText(/moves its next payment one week later/)).toBeInTheDocument();
+  expect(screen.getByText(/^a week, to /)).toBeInTheDocument();
+  expect(screen.getByText('owed')).toBeInTheDocument();
+  expect(screen.getByText(/the inviter's week goes to what the inviter has/)).toBeInTheDocument();
   expect(screen.queryByText(/of credit/)).toBeNull();
 });
