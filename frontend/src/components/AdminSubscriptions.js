@@ -35,9 +35,16 @@ const h2 = { fontFamily: "var(--serif)", fontWeight: 300, fontSize: "1.3rem", ma
 const day = (iso) => (iso ? formatDate(iso) : "—");
 
 // A referral's free week for one side (#439): the credit Stripe made, or
+// (REFERRAL_REWARD "week") the day the side's next payment moved to, or
 // why there is none.
-const week = (state, cents, currency) => {
-  if (state === "granted") return formatPrice(cents, currency || "usd");
+const week = (state, cents, currency, until) => {
+  if (state === "granted") {
+    if (cents === null || cents === undefined) {
+      if (until) return `next payment ${day(until)}`;
+    } else {
+      return formatPrice(cents, currency || "usd");
+    }
+  }
   if (!state) return "—";
   return state.replace(/_/g, " ");
 };
@@ -45,8 +52,10 @@ const week = (state, cents, currency) => {
 export default function AdminSubscriptions() {
   const [subs, setSubs] = useState(null);
   const [referrals, setReferrals] = useState(null);
-  // What each side gets now: a fixed share of Standard's price (#439).
+  // What each side gets now: a fixed share of Standard's price (#439),
+  // or, under REFERRAL_REWARD "week", the next payment a week later.
   const [credit, setCredit] = useState(null);
+  const [reward, setReward] = useState(null);
   const [codes, setCodes] = useState(null);
   const [err, setErr] = useState("");
   const [form, setForm] = useState({ code: "", max_uses: "", expires_at: "", note: "" });
@@ -64,6 +73,7 @@ export default function AdminSubscriptions() {
       .then((res) => {
         setReferrals(res.data.referrals);
         setCredit(res.data.credit || null);
+        setReward(res.data.reward || null);
       })
       .catch(() => setErr("Failed to fetch invitations."));
     loadCodes();
@@ -140,7 +150,11 @@ export default function AdminSubscriptions() {
           whatever their level (Peter, 2026-11-13); the inviter's is at
           most what the friend paid. */}
       <h2 style={h2}>Invitations</h2>
-      {credit && (
+      {reward === "week" ? (
+        <div style={{ color: "var(--text-muted)", fontSize: "0.9em", marginBottom: "8px" }}>
+          Each side's free week moves its next payment one week later, only for a side whose subscription was paid and runs on when the friend first pays; any other side gets nothing ("skipped not paying"). A "failed" one is given with <code>flask referral-week</code>, not as a trial in the Stripe Dashboard (Loore would take that for a trial).
+        </div>
+      ) : credit && (
         <div style={{ color: "var(--text-muted)", fontSize: "0.9em", marginBottom: "8px" }}>
           {`Each side's free week is ${formatPrice(credit.cents, credit.currency || "usd")} of credit, whatever their level or tax; the inviter's is at most what the friend paid. A "failed" one is given by hand in the Stripe Dashboard.`}
         </div>
@@ -174,8 +188,8 @@ export default function AdminSubscriptions() {
                   <td style={cell}>{r.friend_approved === null ? "—" : (r.friend_approved ? "yes" : "waiting")}</td>
                   <td style={cell}>{day(r.created_at)}</td>
                   <td style={cell}>{day(r.rewarded_at)}</td>
-                  <td style={cell}>{week(r.inviter_reward, r.inviter_credit_cents, r.inviter_credit_currency)}</td>
-                  <td style={cell}>{week(r.friend_reward, r.friend_credit_cents, r.friend_credit_currency)}</td>
+                  <td style={cell}>{week(r.inviter_reward, r.inviter_credit_cents, r.inviter_credit_currency, r.inviter_week_until)}</td>
+                  <td style={cell}>{week(r.friend_reward, r.friend_credit_cents, r.friend_credit_currency, r.friend_week_until)}</td>
                 </tr>
               ))}
             </tbody>

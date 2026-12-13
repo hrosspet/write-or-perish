@@ -67,6 +67,34 @@ test('one invite a month, made for one person', async () => {
   expect(screen.getByText(/works only for them, when they sign up with that X account/)).toBeInTheDocument();
 });
 
+// REFERRAL_REWARD "week" (the owner, 2026-12-13): the free week is time,
+// not money, and only paying subscribers get it.
+const WEEK_PAYS = { invite: null, can_invite: true, next_invite_on: null, credit: null, reward: 'week', pays: true };
+const WEEK_NOT_PAYING = { ...WEEK_PAYS, pays: false };
+
+test('under week: a free week, the next payment one week later, no amount', async () => {
+  mockGet.mockResolvedValue({ data: WEEK_PAYS });
+  render(<InviteSection />);
+  expect(await screen.findByText(
+    /When they make their first payment, you both get a free week: your next payment moves one week later\./,
+  )).toBeInTheDocument();
+  expect(document.body).not.toHaveTextContent(/discount|credit|\$|trial/i);
+  expect(document.body).not.toHaveTextContent(/goes to people with a paid subscription/);
+  expect(screen.getByText(/You'll get a note when the free week arrives\./)).toBeInTheDocument();
+});
+
+test('under week, to an account that does not pay: the week goes to paying subscribers', async () => {
+  mockGet.mockResolvedValue({ data: WEEK_NOT_PAYING });
+  render(<InviteSection />);
+  const text = await screen.findByText(/you both get a free week: your next payment moves one week later\./);
+  expect(text.textContent).toMatch(
+    /moves one week later\. The free week goes to people with a paid subscription\./,
+  );
+  // No promise of a note about a week it will not get.
+  expect(document.body).not.toHaveTextContent(/note when/);
+  expect(screen.getByText('Make invite')).toBeInTheDocument();
+});
+
 test('the open invite: copy and withdraw', async () => {
   const writeText = jest.fn().mockResolvedValue();
   Object.assign(navigator, { clipboard: { writeText } });
