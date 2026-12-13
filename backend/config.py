@@ -667,7 +667,11 @@ class Config:
     # with either engine. Checked at boot (validate_tts_settings).
     TTS_ENGINE = (os.environ.get("TTS_ENGINE") or "speech").strip().lower()
     TTS_REALTIME_MODEL = (os.environ.get("TTS_REALTIME_MODEL")
-                          or "gpt-realtime-2.1-mini").strip()
+                          or "gpt-realtime-2.1").strip()
+    # The full-size model is the default (A.194): 0 of 80 test readings left
+    # the text against 14 of 139 for gpt-realtime-2.1-mini, at about 8.5
+    # against 2.5 cents per minute of audio. The reading checks stay on for
+    # both models. Only used when TTS_ENGINE=realtime.
     # One of utils/realtime_speech.REALTIME_VOICES.
     TTS_REALTIME_VOICE = (os.environ.get("TTS_REALTIME_VOICE")
                           or "alloy").strip().lower()
@@ -1343,7 +1347,8 @@ class Config:
     # These calls report their tokens (response.done's usage), so each
     # reading's cost is counted from them (utils/cost.py,
     # calculate_realtime_speech_cost_microdollars), not per minute. About
-    # $0.025 per minute of audio on gpt-realtime-2.1-mini, measured.
+    # $0.025 per minute of audio on gpt-realtime-2.1-mini and about $0.085
+    # on gpt-realtime-2.1 (the default, A.194), measured.
     # TTS_REALTIME_MODEL must have a row here (checked at boot).
     REALTIME_SPEECH_PRICING = {
         "gpt-realtime-2.1-mini": {

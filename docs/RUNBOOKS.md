@@ -932,7 +932,7 @@ engine for all of them; speech stays OpenAI's for everyone with either.
 | Setting | Default | What it does |
 |---|---|---|
 | `TTS_ENGINE` | `speech` | `speech`: `/v1/audio/speech`, `gpt-4o-mini-tts`, voice `alloy` (until 2027-01-06). `realtime`: the Realtime API (`backend/utils/realtime_speech.py`) |
-| `TTS_REALTIME_MODEL` | `gpt-realtime-2.1-mini` | Needs a row in `REALTIME_SPEECH_PRICING` (`backend/config.py`); `gpt-realtime-2.1` has one too (about 3.4 times the price) |
+| `TTS_REALTIME_MODEL` | `gpt-realtime-2.1` | Needs a row in `REALTIME_SPEECH_PRICING` (`backend/config.py`); `gpt-realtime-2.1-mini` has one too (about 2.5 cents per minute of audio against about 8.5; 14 of 139 test readings left the text against 0 of 80). The checks run for both |
 | `TTS_REALTIME_VOICE` | `alloy` | One of alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin, cedar |
 | `TTS_READ_CHECK_EDGE` | on | `false` turns off the transcription of each part's first and last 6 s |
 | `TTS_READ_CHECK_RETRIES` | `2` | How many more times a part is made when a reading fails a check |
@@ -958,7 +958,7 @@ typo shows as a failed deploy rather than as failing speech.
    ```bash
    TTS_ENGINE=realtime
    # optional, these are the defaults:
-   TTS_REALTIME_MODEL=gpt-realtime-2.1-mini
+   TTS_REALTIME_MODEL=gpt-realtime-2.1
    TTS_REALTIME_VOICE=alloy
    ```
 
@@ -980,7 +980,7 @@ typo shows as a failed deploy rather than as failing speech.
    reading that failed a check and was made again (paid all the same),
    `speech:check` for the check's transcription. Expect about 10 % of
    parts made again on `gpt-realtime-2.1-mini` (14 of 139 test readings
-   left the text), far fewer on `gpt-realtime-2.1`. Sentry gets a warning
+   left the text), far fewer on `gpt-realtime-2.1`, the default. Sentry gets a warning
    `Speech reading rejected: <check>` for each.
 5. In the first days, listen to replies to the end for missing words or a
    missing sentence ending: the checks were set on the same 139 readings

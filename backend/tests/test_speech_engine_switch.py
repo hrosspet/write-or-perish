@@ -113,6 +113,9 @@ def alice(app):
 
 def realtime(app, tts, server, user_id=None, request_type="tts"):
     app.config["TTS_ENGINE"] = "realtime"
+    # The tests below read and price the small model's rows; the default
+    # model (A.194) is checked in its own test.
+    app.config["TTS_REALTIME_MODEL"] = "gpt-realtime-2.1-mini"
     return tts.RealtimeSpeechEngine("sk-test", user_id, request_type,
                                     connect=server.connect,
                                     clock=server.clock)
@@ -397,6 +400,7 @@ def test_the_speech_engine_digest_is_the_one_made_before_848(app, tts):
         hashlib.sha256).hexdigest()
     assert tts.tts_chunk_digest("Some text.", False) == old
     app.config["TTS_ENGINE"] = "realtime"
+    app.config["TTS_REALTIME_MODEL"] = "gpt-realtime-2.1-mini"
     realtime_digest = tts.tts_chunk_digest("Some text.", False)
     assert realtime_digest != old
     app.config["TTS_REALTIME_VOICE"] = "marin"
@@ -511,6 +515,17 @@ def test_both_realtime_models_have_a_price_row():
     assert prices["gpt-realtime-2.1-mini"]["audio_output_per_mtok"] == 20.00
     assert prices["gpt-realtime-2.1"]["audio_output_per_mtok"] == 64.00
     assert prices["gpt-realtime-2.1"]["text_input_per_mtok"] == 4.00
+
+
+def test_the_default_model_is_full_size_and_has_a_price_row():
+    """A.194: the full-size model is the default; the engine stays
+    `speech`, so the default changes nothing until the engine is switched."""
+    import os
+    if not os.environ.get("TTS_REALTIME_MODEL"):
+        assert Config.TTS_REALTIME_MODEL == "gpt-realtime-2.1"
+    if not os.environ.get("TTS_ENGINE"):
+        assert Config.TTS_ENGINE == "speech"
+    assert Config.TTS_REALTIME_MODEL in Config.REALTIME_SPEECH_PRICING
 
 
 def test_cached_input_is_priced_as_cached(app):
