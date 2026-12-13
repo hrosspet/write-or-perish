@@ -1918,6 +1918,8 @@ def list_referrals():
     from backend.models import Invite, Referral
     if _payments_off():
         abort(404)
+    from backend.utils.referrals import WEEK, reward_kind
+    weekly = reward_kind() == WEEK
     referrals = Referral.query.order_by(Referral.id.desc()).all()
     by_invite = {r.invite_id: r for r in referrals if r.invite_id}
     invites = Invite.query.order_by(Invite.id.desc()).all()
@@ -1952,9 +1954,11 @@ def list_referrals():
                     "friend_credit_cents", "friend_credit_currency"):
             out[key] = getattr(r, key) if r else None
         # A week (REFERRAL_REWARD "week"): the day the side's next
-        # payment (or free period) moved to.
-        for key in ("inviter_week_until", "friend_week_until"):
-            out[key] = iso_utc(getattr(r, key)) if r else None
+        # payment (or free period) moved to. Only then: under "credit" the
+        # rows are as before.
+        if weekly:
+            for key in ("inviter_week_until", "friend_week_until"):
+                out[key] = iso_utc(getattr(r, key)) if r else None
         return out
 
     rows = [row(i, by_invite.get(i.id)) for i in invites]
@@ -1963,8 +1967,8 @@ def list_referrals():
     # "credit", the amount (utils/referrals.referral_credit), which the
     # table says and which is given by hand for a "failed" one; under
     # "week", no amount.
-    from backend.utils.referrals import WEEK, referral_credit, reward_kind
-    if reward_kind() == WEEK:
+    from backend.utils.referrals import referral_credit
+    if weekly:
         return jsonify({"referrals": rows, "reward": WEEK,
                         "credit": None}), 200
     cents, currency = referral_credit()

@@ -406,11 +406,29 @@ def price_id_for_level(gateway, level):
     return found[0]["id"]
 
 
-def portal_configuration_id(gateway):
+def portal_configuration_id(gateway, mark="1"):
     for c in gateway.list_portal_configurations():
-        if (c.get("metadata") or {}).get(PORTAL_METADATA_KEY) == "1":
+        if (c.get("metadata") or {}).get(PORTAL_METADATA_KEY) == mark:
             return c["id"]
     return None
+
+
+# The portal for a subscription in a period a referral's free week made
+# longer: card, invoices and cancelling, no change of level. Stripe holds
+# such a subscription as trialing, and a change of level there would not
+# be charged as in a normal period; Account says when it is possible
+# again (subscriptions.level_change_after). Made the first time it is
+# needed.
+PORTAL_FIXED_LEVEL = "fixed_level"
+
+
+def fixed_level_portal_configuration_id(gateway, config=None):
+    found = portal_configuration_id(gateway, PORTAL_FIXED_LEVEL)
+    if found:
+        return found
+    params = portal_configuration_params(_config(config))
+    params["metadata"] = {PORTAL_METADATA_KEY: PORTAL_FIXED_LEVEL}
+    return gateway.create_portal_configuration(params)["id"]
 
 
 def level_for_price(price, metadata=None):
@@ -624,7 +642,11 @@ def create_portal(gateway, user, config=None):
     frontend = (cfg.get("FRONTEND_URL") or "").rstrip("/")
     params = {"customer": user.stripe_customer_id,
               "return_url": f"{frontend}/account#subscription"}
-    config_id = portal_configuration_id(gateway)
+    from backend.utils.subscriptions import level_change_after
+    if level_change_after(user) is not None:
+        config_id = fixed_level_portal_configuration_id(gateway, cfg)
+    else:
+        config_id = portal_configuration_id(gateway)
     if config_id:
         params["configuration"] = config_id
     return call_with_customer(user, "billing portal",
@@ -919,10 +941,17 @@ NO_TRIAL = "none"
 TRIAL_WEEK_UNTIL_KEY = "loore_trial_week_until"
 TRIAL_FROM_KEY = "loore_trial_from"
 TRIAL_BASE_KEY = "loore_trial_base"
-# Not Stripe's: the end a period or a trial had before referral weeks
-# made it longer, carried from free_weeks_as_paid to apply_subscription.
+# The level the moved period was paid at, and the invoice that paid it:
+# a moved period keeps its level's ceiling until a higher price is paid,
+# and a refund of that payment is read as a refund of the current one.
+FREE_WEEK_LEVEL_KEY = "loore_free_week_level"
+FREE_WEEK_INVOICE_KEY = "loore_free_week_invoice"
+# Not Stripe's: carried from free_weeks_as_paid to apply_subscription. The
+# end a period or a trial had before referral weeks made it longer, and
+# the level a moved period was paid at.
 PERIOD_BASE_END = "loore_period_base_end"
 TRIAL_BASE_END = "loore_trial_base_end"
+PAID_LEVEL = "loore_paid_level"
 
 
 def _int_or_none(value):
@@ -937,18 +966,24 @@ def own_trial_value(sub):
     seconds, either part empty when Stripe has none), or NO_TRIAL. A
     metadata value cannot be empty: Stripe deletes a key set to "".
     *sub* as free_weeks_as_paid gives it (a trial made longer by weeks
-    from its own start)."""
+    from its own start); a trial made longer adds ":base", the end it had
+    before the weeks."""
     start, end = sub.get("trial_start"), sub.get("trial_end")
     if not start and not end:
         return NO_TRIAL
-    return f"{start or ''}:{end or ''}"
+    base = sub.get(TRIAL_BASE_END)
+    tail = f":{base}" if base else ""
+    return f"{start or ''}:{end or ''}{tail}"
 
 
 def _own_trial(value):
+    """(start, end, end before referral weeks) of OWN_TRIAL_KEY's value."""
     if not value or value == NO_TRIAL or ":" not in value:
-        return None, None
-    start, end = value.split(":", 1)
-    return _int_or_none(start), _int_or_none(end)
+        return None, None, None
+    parts = value.split(":")
+    start, end = parts[0], parts[1]
+    base = parts[2] if len(parts) > 2 else None
+    return _int_or_none(start), _int_or_none(end), _int_or_none(base)
 
 
 def in_free_week(sub):
@@ -966,21 +1001,36 @@ def trial_made_longer(sub):
     return until is not None and _int_or_none(sub.get("trial_end")) == until
 
 
+def _lower_level(paid, now):
+    """Of the level a moved period was paid at (*paid*) and the level of
+    its price now (*now*), the one with the lower price; *now* when the
+    first is not known."""
+    from backend.utils.subscriptions import level_price_cents
+    if paid not in SUBSCRIPTION_LEVELS:
+        return now
+    if now not in SUBSCRIPTION_LEVELS:
+        return paid
+    return min((paid, now), key=level_price_cents)
+
+
 def free_weeks_as_paid(sub):
     """*sub* as Loore records it.
 
     A card trial that referral weeks made longer (its trial end is
-    TRIAL_WEEK_UNTIL_KEY) keeps its own start (TRIAL_FROM_KEY), and while
-    it runs carries the end it had before them (TRIAL_BASE_END), for its
-    usage ceiling.
+    TRIAL_WEEK_UNTIL_KEY) keeps its own start (TRIAL_FROM_KEY) and carries
+    the end it had before them (TRIAL_BASE_END), for the trial's usage
+    ceiling (also between its end and the first payment) and the extra
+    the first paid period keeps.
 
     A subscription whose trial end is the date its paid free weeks run to
     (FREE_WEEK_UNTIL_KEY): "trialing" becomes "active", its trial fields
     are its own trial's from before the weeks (none, for one that never
     had a trial), and while its current period ends on that date the
     period starts where the paid period the weeks extend began
-    (FREE_WEEK_FROM_KEY) and carries the end it had before them
-    (PERIOD_BASE_END).
+    (FREE_WEEK_FROM_KEY), carries the end it had before them
+    (PERIOD_BASE_END), and has the level it was paid at (PAID_LEVEL: the
+    lower of that and its price now, so a price not yet paid gives no
+    higher ceiling).
 
     Anything else, and a subscription already seen this way, comes back
     as it is. Never changes *sub*."""
@@ -991,14 +1041,13 @@ def free_weeks_as_paid(sub):
         trial_from = _int_or_none(meta.get(TRIAL_FROM_KEY))
         if trial_from is not None:
             seen["trial_start"] = trial_from
-        if sub.get("status") == "trialing":
-            seen[TRIAL_BASE_END] = _int_or_none(meta.get(TRIAL_BASE_KEY))
+        seen[TRIAL_BASE_END] = _int_or_none(meta.get(TRIAL_BASE_KEY))
     until = _int_or_none(meta.get(FREE_WEEK_UNTIL_KEY))
     if until is None or _int_or_none(sub.get("trial_end")) != until:
         return seen
     seen = dict(seen)
-    seen["trial_start"], seen["trial_end"] = _own_trial(
-        meta.get(OWN_TRIAL_KEY))
+    (seen["trial_start"], seen["trial_end"],
+     seen[TRIAL_BASE_END]) = _own_trial(meta.get(OWN_TRIAL_KEY))
     if sub.get("status") == "trialing":
         seen["status"] = "active"
     start = _int_or_none(meta.get(FREE_WEEK_FROM_KEY))
@@ -1007,6 +1056,9 @@ def free_weeks_as_paid(sub):
                        or sub.get("current_period_end"))
     if start is not None and end == until:
         seen[PERIOD_BASE_END] = _int_or_none(meta.get(FREE_WEEK_BASE_KEY))
+        seen[PAID_LEVEL] = _lower_level(
+            meta.get(FREE_WEEK_LEVEL_KEY),
+            level_for_price(item.get("price"), meta))
         if sub.get("current_period_start") is not None:
             seen["current_period_start"] = start
         items = (sub.get("items") or {}).get("data") or []
@@ -1100,7 +1152,9 @@ def apply_subscription(sub, config=None):
     ceiling_period_before = ceiling_period_start(user)
 
     item = _first_item(sub)
-    level = level_for_price(item.get("price"), sub.get("metadata"))
+    # A moved period keeps the level it was paid at (free_weeks_as_paid).
+    level = sub.get(PAID_LEVEL) or level_for_price(item.get("price"),
+                                                   sub.get("metadata"))
     period_end = _ts(item.get("current_period_end")
                      or sub.get("current_period_end"))
     period_start = _ts(item.get("current_period_start")
@@ -1165,12 +1219,18 @@ def _payment_intent_of(invoice):
     return pi
 
 
-def _latest_payment_intent(gateway, sub):
+def _latest_payment_intent(gateway, sub, paid=False):
     """(the latest invoice, its payment intent) of *sub*, or (invoice,
-    None) when it charged nothing."""
+    None) when it charged nothing. *paid*: for a subscription in a moved
+    period (a referral's free week), whose latest invoice is the 0.00 one
+    the move made, the invoice that paid the period instead
+    (FREE_WEEK_INVOICE_KEY)."""
     invoice_id = sub.get("latest_invoice")
     if isinstance(invoice_id, dict):
         invoice_id = invoice_id.get("id")
+    if paid and in_free_week(sub):
+        invoice_id = ((sub.get("metadata") or {}).get(FREE_WEEK_INVOICE_KEY)
+                      or invoice_id)
     if not invoice_id:
         return None, None
     invoice = gateway.retrieve_invoice(invoice_id)
@@ -1437,7 +1497,7 @@ def _refunds_current_payment(gateway, user, charge):
     if not user.stripe_subscription_id:
         return False
     current = gateway.retrieve_subscription(user.stripe_subscription_id)
-    _invoice, pi = _latest_payment_intent(gateway, current)
+    _invoice, pi = _latest_payment_intent(gateway, current, paid=True)
     charge_pi = charge.get("payment_intent")
     if isinstance(charge_pi, dict):
         charge_pi = charge_pi.get("id")

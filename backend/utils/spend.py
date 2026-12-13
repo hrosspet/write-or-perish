@@ -260,6 +260,8 @@ def trial_limit_usd(user, config):
         # An alpha tester (#438): from the free month's start to the first
         # paid invoice, Standard's ceiling once in all (Peter, 2026-11-13:
         # "the standard limit"), however many calendar months it spans.
+        # A card trial made longer by referral weeks: in proportion over
+        # the month and the trial together (trial_week_scale).
         from backend.utils.subscriptions import (
             ALPHA_UNPAID_CEILING_LEVEL, level_spend_limit_usd)
         return scaled_limit(

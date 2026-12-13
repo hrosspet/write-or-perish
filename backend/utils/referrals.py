@@ -764,11 +764,18 @@ def _notify(user_id, notice):
 # * a subscription that runs on (paid, or a card trial not paid yet): its
 #   next payment one week later (a trial one week longer);
 # * a free period of its own running (#849): one week longer;
-# * nothing running (free days ended, cancelled, a failed payment, never
-#   started, access without a subscription): the week is kept (OWED) and
-#   added to the first paid period of a later subscription
-#   (give_owed_weeks). It opens nothing by itself, has no expiry, and goes
-#   with the account (account_deletion's purge).
+# * a subscription whose current payment is not through (a failed or
+#   pending payment): the week is kept (OWED) and added once it is paid;
+# * a subscription set to end with its period: kept, and added if it
+#   continues, or to a later subscription;
+# * nothing running (free days ended, ended, never started, access
+#   without a subscription): kept, and added to the first paid period of a
+#   later subscription.
+#
+# A kept week is added by give_owed_weeks at the next paid invoice. It
+# opens nothing by itself, has no expiry, and goes with the account
+# (account_deletion's purge). Nothing is moved while the current period's
+# invoice is unpaid (_period_paid).
 #
 # Each period made longer has its usage ceiling in proportion
 # (utils/subscriptions, "A period a referral's free weeks made longer").
@@ -795,8 +802,11 @@ OWED = "owed"
 LOW_PAYMENT = "skipped_low_payment"
 
 # What a week does for a person (week_effect), as Account and the notice
-# say it.
-PAYMENT, FREE_PERIOD, KEPT = "payment", "free_period", "kept"
+# say it: the next payment moves; the free period gets longer; kept until
+# the current payment goes through; kept while the subscription is set to
+# end; kept until a subscription.
+PAYMENT, FREE_PERIOD = "payment", "free_period"
+PAYMENT_DUE, CANCELLING, KEPT = "payment_due", "cancelling", "kept"
 
 
 def inviter_week_earned(invoice, config=None):
@@ -821,6 +831,14 @@ WEEK_NOTICES = {
         "A free week, with thanks",
         _THANKS + "You get a free week: your free period gets one week "
         "longer and now ends on {day}."),
+    ("inviter", PAYMENT_DUE): (
+        "A free week, with thanks",
+        _THANKS + "You get a free week: it is added once your current "
+        "payment goes through."),
+    ("inviter", CANCELLING): (
+        "A free week, with thanks",
+        _THANKS + "You get a free week: it is kept and added if you "
+        "continue your subscription or subscribe again."),
     ("inviter", KEPT): (
         "A free week, with thanks",
         _THANKS + "You get a free week: your week is kept and added when "
@@ -873,15 +891,26 @@ def _free_period_running(user):
 
 
 def week_effect(user):
-    """What a free week would do for *user* now, as Account says it:
-    PAYMENT (a subscription that runs on to a next payment: paid, or a
-    card trial not paid yet), FREE_PERIOD (a free period of its own
-    running) or KEPT (nothing running: kept for a later subscription). An
-    alpha tester's free month, one date for every tester, is not made
-    longer for one: KEPT."""
-    if (user.stripe_subscription_id and user.subscription_grants_access
-            and user.subscription_status in ("active", "trialing")
-            and not user.subscription_cancel_at_period_end):
+    """What a free week would do for *user* now, as Account says it, from
+    what Loore recorded: PAYMENT (a subscription that runs on to a next
+    payment: paid, or a card trial), PAYMENT_DUE (a payment failed, or the
+    first one after a trial is not through yet: kept until it is),
+    CANCELLING (set to end with its period: kept), FREE_PERIOD (a free
+    period of its own running) or KEPT (nothing running: kept for a later
+    subscription). An alpha tester's free month, one date for every
+    tester, is not made longer for one: KEPT."""
+    live = bool(user.stripe_subscription_id
+                and not user.subscription_revoked
+                and user.subscription_level)
+    status = user.subscription_status
+    if live and status == "past_due":
+        return PAYMENT_DUE
+    if live and status in ("active", "trialing"):
+        if user.subscription_cancel_at_period_end:
+            return CANCELLING
+        if (status == "active" and not user.subscription_ever_paid
+                and user.subscription_trial_start is not None):
+            return PAYMENT_DUE
         return PAYMENT
     if _free_period_running(user):
         return FREE_PERIOD
@@ -898,27 +927,51 @@ def _paying_subscription(gateway, user):
     sub = gateway.retrieve_subscription(user.stripe_subscription_id) or {}
     if (free_weeks_as_paid(sub).get("status") != "active"
             or sub.get("cancel_at_period_end") or sub.get("cancel_at")
-            or sub.get("pause_collection")):
+            or sub.get("pause_collection")
+            or not _period_paid(gateway, sub)):
         return None
     return sub
 
 
+def _period_paid(gateway, sub):
+    """The period *sub* (as Stripe has it) runs in is paid: a card trial
+    or a free week owes nothing now; otherwise its latest invoice is
+    paid (one that is open, a draft or uncollectible is not). A
+    subscription without an invoice has nothing unpaid."""
+    if sub.get("status") == "trialing":
+        return True
+    invoice_id = sub.get("latest_invoice")
+    if isinstance(invoice_id, dict):
+        invoice_id = invoice_id.get("id")
+    if not invoice_id:
+        return True
+    return (gateway.retrieve_invoice(invoice_id) or {}).get("status") == \
+        "paid"
+
+
 def _running_subscription(gateway, user):
-    """The account's subscription as Stripe has it now, when it runs on to
-    a next payment: active (a free week counts) or a card trial, not
-    ending and not paused. None otherwise (also without one, or one that
-    ended or was withdrawn here)."""
+    """(the account's subscription as Stripe has it now, None) when a week
+    can move its next payment: active (a free week counts) with its
+    current period paid, or a card trial; not ending, not paused.
+    Otherwise (None, why the week is kept): PAYMENT_DUE (a payment failed
+    or is not through), CANCELLING (set to end with its period) or KEPT
+    (none, ended, withdrawn here, paused)."""
     from backend.models import SUBSCRIPTION_GRANTING_STATUSES
     if (not user.stripe_subscription_id or user.subscription_revoked
             or user.subscription_status
             not in SUBSCRIPTION_GRANTING_STATUSES):
-        return None
+        return None, KEPT
     sub = gateway.retrieve_subscription(user.stripe_subscription_id) or {}
-    if (sub.get("status") not in ("active", "trialing")
-            or sub.get("cancel_at_period_end") or sub.get("cancel_at")
-            or sub.get("pause_collection")):
-        return None
-    return sub
+    status = sub.get("status")
+    if status in ("past_due", "unpaid", "incomplete"):
+        return None, PAYMENT_DUE
+    if status not in ("active", "trialing") or sub.get("pause_collection"):
+        return None, KEPT
+    if sub.get("cancel_at_period_end") or sub.get("cancel_at"):
+        return None, CANCELLING
+    if not _period_paid(gateway, sub):
+        return None, PAYMENT_DUE
+    return sub, None
 
 
 def _ended_marks(meta, now=None, keep=None):
@@ -962,10 +1015,11 @@ def _move_next_payment(gateway, sub, referral, side, now=None):
     ever). A card trial: the date it now ends, its own start and the end
     it had before (kept from its first week)."""
     from backend.utils.stripe_billing import (
-        FREE_WEEK_BASE_KEY, FREE_WEEK_FROM_KEY, FREE_WEEK_UNTIL_KEY,
-        OWN_TRIAL_KEY, TRIAL_BASE_KEY, TRIAL_FROM_KEY, TRIAL_WEEK_UNTIL_KEY,
-        _first_item, _int_or_none, _ts, free_weeks_as_paid, in_free_week,
-        trial_made_longer, own_trial_value)
+        FREE_WEEK_BASE_KEY, FREE_WEEK_FROM_KEY, FREE_WEEK_INVOICE_KEY,
+        FREE_WEEK_LEVEL_KEY, FREE_WEEK_UNTIL_KEY, OWN_TRIAL_KEY,
+        TRIAL_BASE_KEY, TRIAL_FROM_KEY, TRIAL_WEEK_UNTIL_KEY, _first_item,
+        _int_or_none, _ts, free_weeks_as_paid, in_free_week, level_for_price,
+        own_trial_value, trial_made_longer)
     meta = sub.get("metadata") or {}
     mark = _week_mark(referral, side)
     done = _int_or_none(meta.get(mark))
@@ -993,6 +1047,14 @@ def _move_next_payment(gateway, sub, referral, side, now=None):
                                  or sub.get("current_period_start"))
             changes[FREE_WEEK_FROM_KEY] = "" if start is None else str(start)
             changes[FREE_WEEK_BASE_KEY] = str(end)
+            # The level the period was paid at, and the invoice that paid
+            # it (the move makes a 0.00 invoice the latest one).
+            changes[FREE_WEEK_LEVEL_KEY] = level_for_price(
+                item.get("price"), meta) or ""
+            invoice = sub.get("latest_invoice")
+            if isinstance(invoice, dict):
+                invoice = invoice.get("id")
+            changes[FREE_WEEK_INVOICE_KEY] = invoice or ""
         if OWN_TRIAL_KEY not in meta:
             changes[OWN_TRIAL_KEY] = own_trial_value(free_weeks_as_paid(sub))
     changes.update(_ended_marks(meta, now, keep=mark))
@@ -1059,6 +1121,7 @@ def _grant_week(gateway, referral, side, user, config=None, lock=False,
     if lock:
         _lock_inviter(user.id)
         db.session.refresh(user)
+    why_kept = KEPT
     try:
         if side == "friend":
             sub = _paying_subscription(gateway, user)
@@ -1066,7 +1129,7 @@ def _grant_week(gateway, referral, side, user, config=None, lock=False,
                 setattr(referral, f"{side}_reward", NOT_PAYING)
                 return None
         else:
-            sub = _running_subscription(gateway, user)
+            sub, why_kept = _running_subscription(gateway, user)
         if sub is not None:
             if sub.get("schedule"):
                 raise RewardRefused("a change of level waits for the "
@@ -1080,7 +1143,7 @@ def _grant_week(gateway, referral, side, user, config=None, lock=False,
     if sub is not None:
         _record_moved(user, moved, config)
         effect = PAYMENT
-    elif _free_period_running(user):
+    elif why_kept == KEPT and _free_period_running(user):
         until = user.free_period_ends_at + timedelta(days=WEEK_DAYS)
         user.free_period_ends_at = until
         from backend.utils.spend import reconcile_trial_cap
@@ -1089,7 +1152,7 @@ def _grant_week(gateway, referral, side, user, config=None, lock=False,
         effect = FREE_PERIOD
     else:
         setattr(referral, f"{side}_reward", OWED)
-        return KEPT, None
+        return why_kept, None
     setattr(referral, f"{side}_reward", "granted")
     setattr(referral, f"{side}_week_until", until)
     return effect, until
@@ -1114,7 +1177,7 @@ def give_owed_weeks(gateway, user, invoice, config=None):
             .order_by(Referral.id).all())
     if not owed:
         return 0
-    sub = _running_subscription(gateway, user)
+    sub, _why = _running_subscription(gateway, user)
     if (sub is None or sub.get("schedule")
             or free_weeks_as_paid(sub).get("status") != "active"):
         return 0
