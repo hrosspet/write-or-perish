@@ -371,7 +371,7 @@ Release build they are compiled out.
 ```sh
 cd ios && xcodegen
 xcodebuild -project Loore.xcodeproj -scheme Loore \
-  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,370 unit tests (2026-12-12)
+  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,399 unit tests (2026-12-13)
 python3 ios/scripts/check_terms_text.py                          # Terms text == TermsText.js
 ```
 
@@ -589,6 +589,14 @@ run. Debug build → switch to Staging (see [Backends](#backends)).
 - [ ] **Updates sheet** with a real changelog entry (markdown body, internal links).
 - [ ] **Spend cap** with a capped test account: the "LIMIT REACHED" banner on a 402,
       and recording refused up front with the toast.
+- [ ] **Account's three parts (A.193)**, with a throwaway test account only:
+      Background tasks: change the answer, leave Account and come back: it stays.
+      Delete all my content: the dialog's Delete stays disabled until the username is
+      typed; after it, the section says "Your content is deleted." with the date, the
+      Log is empty, and every other page shows "CONTENT DELETED" with Restore; Restore
+      on Account brings the Log back. Sign out everywhere, signed in on the web as the
+      same account too: the phone shows the sign-in screen, and the web page is signed
+      out at its next request.
 
 ## Fonts
 

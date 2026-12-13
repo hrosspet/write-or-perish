@@ -728,7 +728,10 @@ Sign-out does not warn about unsent chunks (the review's optional logout warning
   landing; then the user reloads (Account) or the card refreshes (Import). "Paste the link" for an email
   confirmation is added to the pending-email notice and the waitlist (design §4.6); the confirmation shows in a
   sheet. "Sign out and use the other account" signs out (the link is pasted again after signing in). The default
-  privacy menu has no disabled "Circles (coming soon)" row. The model picker is M2's full-width control.
+  privacy menu has no disabled "Circles (coming soon)" row. The model picker is M2's full-width control. Sign out
+  everywhere's row says "Logout in More signs out only this phone." (web: "…in the menu… only this browser."), and
+  it keeps the phone's unsent recorded audio for the account's next sign-in (A.193). "Delete all my content"'s
+  dialog is a sheet, as "Delete my account"'s is.
 - **Import**: native file picker; a JSON candidate counts as an array when its first non-blank byte is `[`
   and its last `]` (not parsed whole); files above 200 MB are refused before upload ("This file is larger than
   200 MB, the most Loore accepts in one upload."; ChatGPT keeps the web's 413 text); a confirm that hits nginx's
@@ -1761,3 +1764,63 @@ already.
 - Unit tests 1,365 (19 new; 5 skip without their inputs): `PinnedFormActionsTests`, `SubscriptionTests.testTheFreePeriodInTheSubscriptionRow`, `FreePeriodTests` (the
   notice, the ended screen, the letter, the complete reflection), `AccountSwitchesTests.testOnTheIPhoneSavingPagesMeansTheShareSheet`,
   `AccountDeletionTests` (the date, the section sentence), `AppRouteTests` (the terms link).
+
+## Three parts of the web's Account page: Sign out everywhere, Delete all my content, Background tasks (2026-12-13, A.193)
+
+The web's Account page had three parts the iPhone's lacked. The rule: the phone apps mirror the web, with the web's
+sentences. Branch `feat/ios-account-parts`, on `fix/free-period-offer-wording`. No server change: every route was
+there (`POST /auth/sign-out-everywhere`, `GET`/`DELETE /api/account/data`, `POST /api/account/data/restore`,
+`PUT /api/dashboard/user {profile_both_providers}`), and the user already carried `data_deletion`,
+`profile_both_providers` and `profile_provider`. No price anywhere.
+
+- **Sign out everywhere** (A.153; `AccountModel` "Sign out everywhere", `SignOutEverywhereDialog`). A "Signed-in
+  devices" row after X, as on the web: "Sign out everywhere…" asks first with the web dialog's title, two paragraphs,
+  "Sign out everywhere" (accent) and Cancel; Cancel or a tap outside sends nothing. Confirmed, the app posts `{}` as
+  JSON (the server refuses any other body), and only a 2xx answer signs this phone out
+  (`AppState.signedOutEverywhere`): the session state is reset first (answers still in flight cannot start a second
+  sign-out), the share sheet's token is forgotten (the server revoked it with the sign-ins, A.171), and the stored
+  session is cleared as at Logout (`AuthService.clearLocalSession`); the sign-in screen shows. A refusal stays in the
+  dialog with the server's words, else the web's "Could not sign out everywhere. Please try again."; a redirect counts
+  as a failure (the route answers JSON); a 401 signs out the app's usual way. Recorded audio that has not reached Loore
+  stays on the phone and is sent when the same account signs in again, as after any sign-in the server ended
+  (`UnsentAudio.keep`); Logout deletes it after asking (#763), but this question is about other devices.
+  Deviation: the row's second sentence names the phone's Logout, "Logout in More signs out only this phone." (web:
+  "Logout in the menu signs out only this browser.").
+- **Delete all my content** (#268; `DeleteContent.swift`). The web's section above "Delete my account" (anchor
+  `delete-data`) with its states and sentences: nothing waiting (the description, and after a finished deletion its date
+  and, when it removed the X connection, the X steps), the content hidden and restorable ("Your content is deleted.",
+  the date, "Restore my content"; when something was written since, the web's paragraph and the button again), waiting
+  but not restorable, running, failed. The state is read again when the page opens (`GET /api/account/data`).
+  "Delete all my content…" opens the web dialog as a sheet, as "Delete my account" is: every paragraph of the web's
+  (the "since your content was deleted" variant with the one new date and ", instead of <old date>" when the day
+  differs; the X note when X is connected), "To confirm, type your username, **name**.", the field, and "Delete all my
+  content" with the web's subline, in the error colour with the destructive role, disabled until the username matches
+  (case and surrounding spaces aside; an empty username never matches); the keyboard's Done is the web's Enter, under
+  the same gate. "Keep my content" and a swipe down send nothing; the sheet cannot be swiped away while the request
+  runs. The request is `DELETE /api/account/data {"confirm": "<typed, trimmed>"}`; nothing is sent before the username
+  matches. Success: the sheet closes, the section shows the server's state, asked again it says the web's "What you
+  wrote since is deleted too. You can restore all of it until …", the user is read again (the web's `reloadUser`,
+  `AppState.reloadUser`), and the Log, artifacts, todo and References read their lists again
+  (`AppState.contentChanged`). A failure keeps the sheet with the server's words, else "Could not delete your content.
+  Please try again."; when the earlier deletion started meanwhile (`already_running`) the user is read again so the
+  section says so. Restore: `POST /api/account/data/restore`, then "Your content is restored." or the server's words,
+  else "Could not restore your content. Please try again.".
+- **The status bar on every other page** (web `DataDeletionBanner`): while a deletion waits or runs, every page of a
+  tab but Account shows "CONTENT DELETED" (or "DELETING YOUR CONTENT"), the web's sentence and, while it can be
+  restored, "Restore my content", with a failed restore's words under it. It stands at the top of each page, in the
+  same inset as the free period's line (`PageTopNotices` in `TabStack`), above it as on the web; on the web's
+  `--accent-subtle`.
+- **Background tasks** (#599; `AccountModel` "Background tasks"). After Default model, as on the web: a select with
+  "Anthropic and OpenAI" and "<provider> only" (`profile_provider`; "your default model's provider" without one), "Not
+  answered yet" shown and not offered until the user answers (no answer is not a no), the web's helper with ", as it
+  does until you answer." before an answer. A change sends `PUT /api/dashboard/user {profile_both_providers}` and the
+  answer replaces the user; a failure says "Couldn't save your answer. Please try again." and the select keeps the saved
+  answer. Not here: the web's both-providers question itself (on opening Loore, after a model change, after an import).
+- `ChoiceButton` takes a `role`. Anchors: `sign-out-everywhere`, `background-tasks`, `delete-data`. Test identifiers:
+  `account.signOutEverywhere`, `signOutEverywhere.confirm` / `.cancel` / `.error`, `account.backgroundTasks`,
+  `deleteContent.open` / `.confirmField` / `.confirm` / `.keep` / `.restore` / `.error` / `.message`,
+  `dataDeletion.notice` / `.restore` / `.error`.
+- Tests: `AccountPartsTests.swift`, 29 new (`SignOutEverywhereTests` 6, `BackgroundTasksTests` 5,
+  `DeleteContentTests` 18: every state and sentence, the confirmation gate, the requests, success, failures, 401),
+  against stubbed answers. Unit tests 1,399 (5 skip without their inputs), all passing on an iPhone 17 simulator
+  (iOS 26.3). Not run against a backend (the deletion is never sent to a server), not drawn, not on a phone.
