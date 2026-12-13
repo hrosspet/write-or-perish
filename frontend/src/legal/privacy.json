@@ -8,8 +8,8 @@
       "items": [
         "**Your writing is private by default.** Only you can read it, unless you make an entry public.",
         "**It is encrypted, but not end to end.** Loore's server decrypts it to show it to you and to send it to AI. We don't read it.",
-        "**AI reads what you allow, and new entries and saved references allow it by default.** You can set the AI usage of any entry, or of your whole account, to None.",
-        "**No ads, no tracking, no selling.** We never sell your data or use it for advertising.",
+        "**AI reads what you allow, and new entries and saved references allow it by default.** You can set the AI usage of any entry to None. Setting your account's Default AI usage to None makes new entries None and stops background work, search and AI use of your saved references. Entries you already wrote keep their own setting: a reply you ask for in an older thread still reads them, with any reference they quote.",
+        "**No ads, no tracking services, no selling.** We never sell your data or use it for advertising. If we invite you with a letter, we keep a record of how it was read (section 7).",
         "**You can take your data and leave.** Export it, ask us for a copy, or delete it. A deleted account can be recovered for 30 days; after that it is deleted forever."
       ]
     },
@@ -23,16 +23,16 @@
     { "type": "subheading", "text": "Your account" },
     { "type": "paragraph", "text": "Your email address and username. If you sign in with X: your X user ID and handle. Your settings (such as your model, your privacy defaults and your time zone), when you accepted the Terms, and whether your account is approved. We need these to run your account." },
     { "type": "subheading", "text": "What you write and record" },
-    { "type": "paragraph", "text": "In Loore, an **entry** is something you write or record yourself, or that Loore's AI writes in reply to you. A **reference** is something written by someone else that you save in Loore: a tweet, a bookmark, a page you clip or a document. Entries can shape your profile. References never do." },
-    { "type": "paragraph", "text": "Your entries, voice recordings and their transcripts, and the AI's replies. Earlier versions of what you edit. Drafts and thread names. What you save or import: bookmarks, clipped web pages, documents, tweets and conversations from other apps. And what Loore makes from it for you: your profile, intentions, todo list, AI preferences and other documents, and the audio when Loore reads text aloud. This is the service you use." },
+    { "type": "paragraph", "text": "In Loore, an **entry** is something you write or record yourself, or that Loore's AI writes in reply to you. A **reference** is something written by someone else that you save in Loore: a tweet, a bookmark, a web page you clip, share or save by link, or a document. Entries can shape your profile. A reference shapes it only when an entry quotes it." },
+    { "type": "paragraph", "text": "Your entries, voice recordings and their transcripts, and the AI's replies. Earlier versions of what you edit. Drafts and thread names. What you save or import: bookmarks, web pages you clip, share or save by link, documents, tweets and conversations from other apps. And what Loore makes from it for you: your profile, intentions, todo list, AI preferences and other documents, and the audio when Loore reads text aloud. This is the service you use." },
     { "type": "subheading", "text": "Search data" },
-    { "type": "paragraph", "text": "Embeddings: lists of numbers that describe the meaning of a text. We make them for every entry the AI may read and for every saved reference, so that you and the AI can search by meaning." },
+    { "type": "paragraph", "text": "Embeddings: lists of numbers that describe the meaning of a text. We make them for every entry the AI may read and, while External references is on, for every saved reference, so that you and the AI can search by meaning. We make none for an account whose AI usage is set to None, or that chose \"Anthropic only\" under Background tasks." },
     { "type": "subheading", "text": "Use and cost" },
     { "type": "paragraph", "text": "For each AI request: the model, the amount of text, the cost and the time. When you were last active and on which page. Which documents and references you opened, and what you said about Glean's picks. We use this to apply usage limits, to see what works and to fix what doesn't." },
     { "type": "subheading", "text": "Messages you send us" },
     { "type": "paragraph", "text": "Feedback and answers to polls. We read them, with your username, because they are written to us. Bug reports and ideas you ask the AI to file go to GitHub (section 5)." },
     { "type": "subheading", "text": "Your subscription" },
-    { "type": "paragraph", "text": "If you subscribe: its level, its state and dates, whether you have used the trial and have ever paid, why a subscription ended (for example, a failed payment or a dispute), which reduced-price code you used, if any, and the reference numbers Stripe gives your customer record and subscription. Your card and billing details stay with Link and Stripe; we never see your card number." },
+    { "type": "paragraph", "text": "If you subscribe: its level, its state and dates, whether you have used the trial and have ever paid, why a subscription ended (for example, a failed payment or a dispute), which reduced-price code you used, if any, and the reference numbers Stripe gives your customer record and subscription. When a trial starts, we also keep a keyed hash of the identifier Stripe gives your card (not the card number), so that each card gets one trial. Your card and billing details stay with Link and Stripe; we never see your card number." },
     { "type": "subheading", "text": "Invitations" },
     { "type": "paragraph", "text": "If you invite someone: the X handle or email address you invite them by, until the invite is used, withdrawn or expires (30 days after you make it). If they sign up through it: who invited whom, and the free week each of you gets when they first pay, which Stripe keeps as a credit on each of your customer records. You see your own open invite and whom it is for. When the free week arrives, Loore tells each of you, without naming the other. We see who invited whom, but not the handle or address an invite was for." },
     { "type": "subheading", "text": "Technical records" },
@@ -49,7 +49,7 @@
     },
 
     { "type": "sectionTitle", "id": "security", "text": "3. How we protect it" },
-    { "type": "paragraph", "text": "What you write and record is **encrypted at rest** with AES-256-GCM, with keys managed by Google Cloud KMS (envelope encryption). That includes your recordings, the audio Loore generates, your profile and your other documents. Sign-in links and access tokens are stored only as fingerprints (hashes)." },
+    { "type": "paragraph", "text": "What you write and record is **encrypted at rest** with AES-256-GCM, with keys managed by Google Cloud KMS (envelope encryption). That includes your recordings, the audio Loore generates, your profile and your other documents. Loore's own sign-in links and access tokens are stored only as fingerprints (hashes). The tokens X gives us for bookmark sync are stored encrypted." },
     { "type": "paragraph", "text": "**Not encrypted:**" },
     {
       "type": "bullets",
@@ -73,11 +73,11 @@
       "rows": [
         ["AI replies", "The thread, the documents the AI may read (such as your profile) and what it finds in your entries and saved references", "The provider of the model you use"],
         ["Background work: your profile, intentions, recent context, todo list", "Entries and documents the AI may read", "Your model's provider, or both if you chose \"Anthropic and OpenAI\" under Background tasks"],
-        ["A nightly summary of your saved references", "The title and the first lines of each saved reference: tweets, bookmarks, clipped pages and documents", "Your model's provider"],
-        ["A draft answer to a poll, only if you ask for one", "Your profile, recent context and intentions, or your recent writing the AI may read, as the poll says", "The model the poll names when you ask, which can be the other provider"],
+        ["A nightly summary of your saved references", "The title and the first lines of each saved reference: tweets, bookmarks, clipped pages and documents", "Your model's provider, or OpenAI if you chose \"Anthropic and OpenAI\" under Background tasks"],
+        ["A draft answer to a poll, only if you ask for one", "Your profile, recent context and intentions, or your recent writing the AI may read, as the poll says", "Your model's provider"],
         ["Turning a recording into text", "The audio", "OpenAI"],
         ["Reading text aloud", "The text", "OpenAI"],
-        ["Search by meaning", "**The words you search for**, entries the AI may read, and saved references", "OpenAI"],
+        ["Search by meaning", "**The words you search for**, entries the AI may read, and saved references while External references is on", "OpenAI; nothing, if you chose \"Anthropic only\" under Background tasks"],
         ["Glean", "The thread, your profile and intentions, and the day's public tweets from the Community Archive", "OpenAI by default, or the model you pick"],
         ["Training, only for content marked Train", "That content", "The provider of the model you use, with our training key for it where we have one"]
       ]
@@ -86,9 +86,9 @@
       "type": "bullets",
       "items": [
         "Nothing set to None is sent to AI.",
-        "Saved references are covered by your account's AI usage, not by a setting of their own. Loore's AI may read them unless your account's AI usage is set to None. To keep all of them from AI, turn off External references on the Account page: Loore then stops indexing them, stops the nightly summary, and the AI no longer searches them. They stay on your References page.",
+        "Saved references are covered by your account's AI usage, not by a setting of their own. Loore's AI may read them unless your account's AI usage is set to None; even then, it reads one you quoted in an entry that still allows AI. To keep them from the AI's search and background work, turn off External references on the Account page: Loore then stops indexing them, stops the nightly summary, and the AI no longer searches them. A reference already quoted in a conversation still goes to the AI with that conversation. They stay on your References page.",
         "OpenAI turns every recording into text, so Loore records and uploads audio only for entries the AI may read, and refuses it for an entry set to None. If you set an entry to None while its recording is still being turned into text, Loore keeps the audio and sends no more of it to OpenAI.",
-        "Search uses AI: the words you search for are sent to OpenAI to search by meaning. So search is not available when your account's AI usage is set to None.",
+        "Search uses AI: the words you search for are sent to OpenAI to search by meaning. So search is not available when your account's AI usage is set to None, or when you chose \"Anthropic only\" under Background tasks.",
         "Under OpenAI's and Anthropic's API terms, they don't train their models on what we send, except content you mark Train. Where we have a separate training key for a provider, content set to Chat is never sent with it.",
         "With each request, OpenAI receives a code that stands for your account, so that it can act on one account's requests if its safety filter flags them. The code is not your name, email or account number, and nobody without our key can tell whose it is.",
         "Background work often goes through the providers' batch services. As soon as Loore has saved what a batch returned, it deletes the batch's files at OpenAI and the batch itself at Anthropic. A batch Loore gives up on, or whose delete fails, is deleted at Anthropic later; at OpenAI, its files may stay. How long a provider keeps anything, deleted or not, is set by its own terms."
@@ -129,6 +129,7 @@
         "We also keep our own copy of the Community Archive's public tweets, for this and for Glean."
       ]
     },
+    { "type": "paragraph", "text": "**Letters.** We may invite someone with a letter, at a link we send them. For an account we prepared, Loore's AI drafts the letter from its profile, intentions and public tweets, with an Anthropic model, and we read and edit it before we send it. Anyone who has the link can read the letter's opening and the part written for the person, without signing in; a private part opens only to the account that accepts the invitation. When the link is shared, its preview names the person's X handle. For each letter we keep a reading record: when it was opened, how far and how long it was read, on a phone or a computer, the site the reader came from, the links pressed, the sign-in and the choice made, and after the invitation is accepted, the steps taken in the first reflection (such as a recording started) and on how many days Loore was used after it. The record holds nothing anyone wrote or said, and no IP address. It is deleted with the account. The invitation itself (the X handle and user ID, the letter and its dates) stays after the account is deleted, closed and without the account." },
 
     { "type": "sectionTitle", "id": "public", "text": "8. What others can see" },
     {
@@ -150,7 +151,7 @@
         "**Delete all my content:** you can restore it for 30 days; then it is deleted forever.",
         "**Your account:** if you delete it, you can recover it within 30 days by signing in; after that it is deleted forever, with everything in it.",
         "**Backups:** daily copies are kept for 28 days and server snapshots for 14 days, so what is deleted forever leaves the backups within another 30 days. A weekly copy kept outside Google follows the same limit.",
-        "**What stays after an account is deleted:** a record of what your AI use cost, without your name; an empty placeholder where other people replied under your entries; your username, reserved for a year so that nobody else can take it over; bug reports and ideas filed on GitHub through Loore, which stay public with the label loore:<your username>; if you used a reduced-price code, the record of that use with the subscription's Stripe reference number but without your account; and the reference numbers of the payment events Stripe sent us.",
+        "**What stays after an account is deleted:** a record of what your AI use cost, without your name; an empty placeholder where other people replied under your entries; your username, reserved for a year so that nobody else can take it over; bug reports and ideas filed on GitHub through Loore, which stay public with the label loore:<your username>; if you used a reduced-price code, the record of that use with the subscription's Stripe reference number but without your account; if a trial was started with your card, the keyed hash of the card's identifier at Stripe and its date, without your account and with no end date, so that the card gets no second trial; and the reference numbers of the payment events Stripe sent us.",
         "**Invitations:** the handle or address an invite names, until the invite is used, withdrawn or expires. Who invited whom and the free week, until one of the two accounts is deleted; after that the record stays without the deleted account.",
         "**A prefilled account nobody signed in to:** we delete it 90 days after we prepared it (section 7), or sooner if you ask us to.",
         "**Server logs:** [LOG RETENTION].",
@@ -181,8 +182,8 @@
       "items": [
         "Loore sets only the cookies that keep you signed in: a session cookie, and a cookie that keeps you signed in for 30 days. There are no advertising or analytics cookies, so we don't ask for cookie consent.",
         "Your browser also keeps a few of your Loore settings, such as the theme, your last privacy and AI choice, and craft mode. They stay on your device; craft mode is also saved with your account.",
-        "The iPhone app keeps your sign-in in the phone's Keychain and its settings on the phone. While a recording uploads, its audio is kept on the phone; parts that failed to upload stay there, also after the app restarts, until they are sent. The app also keeps logs of its last 20 recordings, without audio or words, for diagnosing recording problems. It contains no analytics or tracking.",
-        "The Chrome clipper keeps its access token and the address and title of the last page you clipped in Chrome's storage for the extension."
+        "The iPhone app keeps your sign-in in the phone's Keychain and its settings on the phone. For its share sheet it also keeps a token that can only save references, in a part of the Keychain that only the app and its share sheet can read. When you share a page to Loore from Safari, the share sheet sends Loore what the Chrome clipper sends (below); from another app, it sends the first web link shared, and Loore's server then opens that page itself. While a recording uploads, its audio is kept on the phone; parts that failed to upload stay there, also after the app restarts, until they are sent. The app also keeps logs of its last 20 recordings, without audio or words, for diagnosing recording problems. It contains no analytics or tracking.",
+        "The Chrome clipper keeps, in Chrome's storage for the extension, its access token, the Loore address and username it is connected to, and the address and title of the last page you clipped (or, if that clip failed, the error and the page's address). While it connects to Loore, it keeps a one-time secret in Chrome's session storage. It reads a page only when you clip it, and then sends Loore the page's address, title, author, date and readable text, with any text you selected. While External references is off, Loore saves nothing the clipper or the share sheet sends."
       ]
     },
 
