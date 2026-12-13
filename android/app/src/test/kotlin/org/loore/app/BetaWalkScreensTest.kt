@@ -10,6 +10,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CoroutineScope
@@ -179,5 +181,30 @@ class BetaWalkScreensTest {
         assertEquals(2, org.loore.app.feature.write.SendInView.KEPT_LINES)
         // With the margin under the row.
         assertEquals(1258f, org.loore.app.feature.write.SendInView.area(editor, row, 900f, 37f, 55f, marginPx = 8f).bottom)
+    }
+
+    /**
+     * First letters (#849): before the start, the dialog shows at once; "Not
+     * now" leaves the screen with "Start the N days" (the dialog again) and
+     * "Open your letter" (the browser). No price.
+     */
+    @Test
+    fun theScreenBeforeTheFreePeriodStartsShowsItsDialogAndTheLetter() {
+        val user = CurrentUser(
+            id = 5, approved = true, termsUpToDate = true,
+            freePeriod = FreePeriodState(state = "not_started", days = 10, letterPath = "/invitation/abc"),
+        )
+        val app = app(user)
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { org.loore.app.feature.gates.FreePeriodStartScreen(app) } }
+        compose.onNodeWithText("Start your 10 free days").assertExists()
+        compose.onNodeWithText("Ends", substring = true).assertExists()
+        compose.onNodeWithText("Not now").performClick()
+        compose.onNodeWithText("Start your 10 free days").assertDoesNotExist()
+        compose.onNodeWithText("Your first reflection continues at the link in your letter.").assertExists()
+        compose.onNodeWithTag("freePeriod.openLetter").performClick()
+        assertEquals("https://loore.org/invitation/abc", app.router.presentedWeb.value?.url)
+        compose.onNodeWithTag("freePeriod.screenStart").performClick()
+        compose.onNodeWithText("Start your 10 free days").assertExists()
+        compose.onAllNodesWithText("$", substring = true).assertCountEquals(0)
     }
 }

@@ -53,6 +53,8 @@ sealed interface ApiEvent {
     data class SubscriptionRequired(val message: String) : ApiEvent
     /** Payments on, the account has no subscription yet: read the user again. */
     data object NotLetIn : ApiEvent
+    /** First letters (#849): the free period has not started (402 `free_period_not_started`): read the user again. */
+    data object FreePeriodNotStarted : ApiEvent
     data object NotApproved : ApiEvent
 }
 
@@ -99,7 +101,9 @@ sealed class ApiError(message: String) : Exception(message) {
             is NotApproved -> text
             is SpendCapReached -> text
             is SubscriptionRequired -> text
-            is Server -> errorBody?.error ?: errorBody?.message
+            // The free period's refusal names its state in `error` and says it in `message` (#849).
+            is Server -> if (errorBody?.error == FREE_PERIOD_NOT_STARTED_CODE) errorBody.message ?: errorBody.error
+            else errorBody?.error ?: errorBody?.message
             else -> null
         }
 
@@ -107,6 +111,7 @@ sealed class ApiError(message: String) : Exception(message) {
     val reason: String? get() = body?.reason
     val isNotFound: Boolean get() = status == 404
     val isNoSubscription: Boolean get() = status == 402 && body?.error == NO_SUBSCRIPTION_CODE
+    val isFreePeriodNotStarted: Boolean get() = status == 402 && body?.error == FREE_PERIOD_NOT_STARTED_CODE
     val isCancelled: Boolean get() = this is Transport && kind == TransportKind.CANCELLED
     val isOffline: Boolean get() = this is Transport && kind == TransportKind.OFFLINE
 
@@ -123,6 +128,7 @@ sealed class ApiError(message: String) : Exception(message) {
             "You've reached your monthly usage limit. It resets at the start of next month."
         const val SUBSCRIPTION_REQUIRED_CODE = "subscription_required"
         const val NO_SUBSCRIPTION_CODE = "no_subscription"
+        const val FREE_PERIOD_NOT_STARTED_CODE = "free_period_not_started"
         const val DEFAULT_SUBSCRIPTION_MESSAGE =
             "Loore doesn't reply on an account without a subscription. Your writing is saved."
 

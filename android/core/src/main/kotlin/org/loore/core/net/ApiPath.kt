@@ -22,6 +22,9 @@ object ApiPath {
 
     // Account
     const val DASHBOARD = "/api/dashboard/"
+    /** First letters (#849): the free period and the first reflection's state; starting the period. */
+    const val FREE_PERIOD = "/api/free-period"
+    const val FREE_PERIOD_START = "/api/free-period/start"
     const val USER = "/api/dashboard/user"
     const val STARTING_POINT = "/api/dashboard/starting-point"
     const val TIMEZONE = "/api/dashboard/timezone"

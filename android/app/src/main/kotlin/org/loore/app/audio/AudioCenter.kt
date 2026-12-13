@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -226,7 +227,12 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         v.userGleans = { app.capabilities.gleanEnabled }
         v.appIsActive = { Alerts.appInFront }
         v.onGleaningReady = { id -> app.open(AppRoute.Thread(id)) }
-        scope.launch { v.snapshot.collect { refreshNotification(it) } }
+        scope.launch {
+            v.snapshot.collect {
+                refreshNotification(it)
+                _voiceState.value = it.state
+            }
+        }
         AudioService.handler = lockScreenHandler
         AudioService.onTaskRemoved = taskRemoved
         return v
@@ -549,12 +555,20 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     private val dictationsInProgress = mutableSetOf<DictationController>()
     private val _dictationInProgress = MutableStateFlow(false)
 
-    /**
-     * A dictation between its first chunk and its transcript (the iPhone's
-     * share of `AudioCenter.recordingInProgress`, #438). Not yet read: the
-     * root screen does not pass a recording in progress on Android.
-     */
+    /** A dictation between its first chunk and its transcript (the iPhone's share of `AudioCenter.recordingInProgress`, #438). */
     val dictationInProgress: StateFlow<Boolean> = _dictationInProgress.asStateFlow()
+
+    /** The Voice turn's state, once a conversation exists. */
+    private val _voiceState = MutableStateFlow<VoiceTurnController.State?>(null)
+
+    /**
+     * A recording in progress (the iPhone's `AudioCenter.recordingInProgress`,
+     * `Gates.recordingInProgress`): while one is, the root screen keeps the
+     * screen it is made on instead of the not-let-in screen.
+     */
+    val recordingInProgress: StateFlow<Boolean> = kotlinx.coroutines.flow.combine(_voiceState, _dictationInProgress) { voice, dictation ->
+        org.loore.core.state.Gates.recordingInProgress(voice, dictation)
+    }.stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, false)
 
     /** The service was started for a dictation (not for a conversation already running). */
     private var serviceForDictation = false

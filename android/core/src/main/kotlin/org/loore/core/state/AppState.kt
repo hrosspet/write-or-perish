@@ -48,13 +48,16 @@ sealed interface Phase {
 }
 
 /** The top-level screen for a phase and user (`RootView.content`). */
-enum class RootScreen { LAUNCH, SIGN_IN, UNREACHABLE, RESTORE_OFFER, ACCOUNT_DELETED, NO_SUBSCRIPTION, TABS, ACCOUNT_NOT_ACTIVE, WAITLIST }
+enum class RootScreen { LAUNCH, SIGN_IN, UNREACHABLE, RESTORE_OFFER, ACCOUNT_DELETED, FREE_PERIOD_START, NO_SUBSCRIPTION, TABS, ACCOUNT_NOT_ACTIVE, WAITLIST }
 
 object Gates {
     /**
-     * Signed in: (1) approved, not let in and no recording under way → No
-     * subscription; (2) approved → the tabs; (3) blocked → Account not active;
-     * (4) otherwise → Waitlist.
+     * Signed in: (1) approved, offered a free period not started → the screen
+     * that starts it (#849; before the not-let-in check: such an account is in
+     * the subscription state "none" too, but its letter and first reflection
+     * stay open); (2) approved, not let in and no recording under way → No
+     * subscription; (3) approved → the tabs; (4) blocked → Account not
+     * active; (5) otherwise → Waitlist.
      */
     fun rootScreen(phase: Phase, user: CurrentUser?, recordingInProgress: Boolean = false): RootScreen = when (phase) {
         Phase.Launching -> RootScreen.LAUNCH
@@ -63,12 +66,25 @@ object Gates {
         Phase.RestoreOffer -> RootScreen.RESTORE_OFFER
         is Phase.AccountDeleted -> RootScreen.ACCOUNT_DELETED
         Phase.SignedIn -> when {
+            user != null && user.approved && user.freePeriodNotStarted -> RootScreen.FREE_PERIOD_START
             user != null && user.approved && user.notLetIn && !recordingInProgress -> RootScreen.NO_SUBSCRIPTION
             user != null && user.approved -> RootScreen.TABS
             user != null && user.accountBlocked -> RootScreen.ACCOUNT_NOT_ACTIVE
             else -> RootScreen.WAITLIST
         }
     }
+
+    /**
+     * A recording in progress (the iPhone's `AudioCenter.recordingInProgress`,
+     * #438): a Voice turn from its recording to its transcript, or a dictation
+     * from its first chunk to its transcript. While one is, the not-let-in
+     * screen waits ([rootScreen]): the server still takes that recording's
+     * chunks and finalize, and the screen's going away would stop it.
+     */
+    fun recordingInProgress(voice: org.loore.core.voice.VoiceTurnController.State?, dictationInProgress: Boolean): Boolean =
+        dictationInProgress || voice == org.loore.core.voice.VoiceTurnController.State.RECORDING ||
+            voice == org.loore.core.voice.VoiceTurnController.State.STOPPING ||
+            voice == org.loore.core.voice.VoiceTurnController.State.TRANSCRIBING
 
     /** The Terms screen covers everything while terms are out of date, except for a blocked account. */
     fun needsTerms(phase: Phase, user: CurrentUser?): Boolean =
@@ -258,6 +274,22 @@ class AppState(
         if (newUser.paymentFailed && subscriptionBannerMessage.value == null) {
             subscriptionBannerMessage.value = PAYMENT_FAILED_MESSAGE
         }
+    }
+
+    /**
+     * First letters (#849): the dialog's "Start the N days",
+     * `POST /api/free-period/start` with a JSON body, then the user read
+     * again, so the root screen opens the app. A 409 (no period to start:
+     * closed, ended, or access of the account's own) reads the user again
+     * too, which shows where the account stands. Throws any other failure.
+     */
+    suspend fun startFreePeriod() {
+        try {
+            api.post(ApiPath.FREE_PERIOD_START, buildJsonObject { }) { }
+        } catch (e: ApiError) {
+            if (e.status != 409) throw e
+        }
+        loadUser()
     }
 
     /** Payments on: read the user again when the app returns to the foreground. */
@@ -544,6 +576,8 @@ class AppState(
                 refreshPayments()
             }
             ApiEvent.NotLetIn -> refreshPayments()
+            // First letters (#849): the user, read again, shows the screen that starts the free period.
+            ApiEvent.FreePeriodNotStarted -> loadUser()
             ApiEvent.NotApproved -> loadUser()
         }
     }

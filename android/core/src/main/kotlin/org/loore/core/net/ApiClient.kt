@@ -249,6 +249,7 @@ class ApiClient(
             error is ApiError.SubscriptionRequired -> ApiEvent.SubscriptionRequired(error.text)
             error is ApiError.NotApproved -> ApiEvent.NotApproved
             error.isNoSubscription -> ApiEvent.NotLetIn
+            error.isFreePeriodNotStarted -> ApiEvent.FreePeriodNotStarted
             else -> null
         }
         if (event != null) eventHandler?.invoke(event)

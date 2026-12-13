@@ -18,9 +18,8 @@ import java.util.Locale
  * Null for everyone it does not apply to. The `price` the server also sends
  * is never read: the app names no price.
  *
- * The dialog that starts the period and its screen before the start (the
- * iPhone's `FreePeriodView`) are not built on Android yet; what is read here
- * serves the Account row, the notice before the end and the screen after it.
+ * Before the start the app shows the dialog that starts the period and its
+ * screen (the iPhone's `FreePeriodView`; `Gates.rootScreen`).
  */
 data class FreePeriodState(
     /** "not_started", "running", "ended". */
@@ -34,6 +33,7 @@ data class FreePeriodState(
     /** Before the start: the person's own letter (`paths.letter`, `/invitation/<code>`); null otherwise. */
     val letterPath: String? = null,
 ) {
+    /** Offered and not started: until the person starts it, the server opens only their letter and their first reflection, on the web. */
     val notStarted: Boolean get() = state == "not_started"
 
     companion object {
@@ -49,11 +49,84 @@ data class FreePeriodState(
 }
 
 /**
- * The free period's sentences the Android app shows (port of the parts of
- * `FreePeriodText` it uses; the web's `utils/freePeriod.js`). No price, no
- * place to buy.
+ * `GET /api/free-period` → `{free_period, reflection}` (the iPhone's
+ * `FreePeriodInfo`): of the first reflection, the letter's path and whether
+ * its limit before the start is reached (`reflection.usage.limit_reached`).
+ * Ids, states and counts; nothing anyone wrote.
+ */
+data class FreePeriodInfo(
+    val freePeriod: FreePeriodState? = null,
+    val letterPath: String? = null,
+    val reflectionComplete: Boolean = false,
+) {
+    companion object {
+        fun from(o: JsonObject): FreePeriodInfo {
+            val reflection = o.obj("reflection")
+            return FreePeriodInfo(
+                freePeriod = o.obj("free_period")?.let(FreePeriodState::from),
+                letterPath = reflection?.string("letter_path"),
+                reflectionComplete = reflection?.obj("usage")?.bool("limit_reached", false) ?: false,
+            )
+        }
+    }
+}
+
+/**
+ * The free period's sentences (port of the iPhone's `FreePeriodText` on #901;
+ * the web's `utils/freePeriod.js`). No price, no place to buy. N is always the
+ * server's.
  */
 object FreePeriodText {
+    // The dialog that starts the period and its screen (#849; the design of 2026-12-10, its variant without the price)
+
+    fun title(days: Int) = "Start your $days free days"
+
+    const val INTRO_LEAD = "Your letter and your first reflection are yours either way. The rest of Loore " +
+        "opens when you start your free period: "
+
+    fun introStrong(days: Int) = "$days days of everything, with no card."
+
+    const val AFTERWARDS = "Loore is a paid product. Before the days end, it tells you; when they end, " +
+        "it offers a subscription. Nothing is charged unless you choose it then."
+
+    fun startLabel(days: Int) = "Start the $days days"
+
+    const val NOT_NOW_LABEL = "Not now"
+    const val TODAY = "Today"
+    const val NOT_NOW_NOTE = "\"Not now\" keeps you here. Your first reflection continues at the link in " +
+        "your letter; Loore asks again the next time you open the app."
+
+    /** The plain screen behind the dialog. */
+    const val SCREEN_MESSAGE = "Your first reflection continues at the link in your letter."
+
+    fun screenBody(days: Int) =
+        "The rest of Loore opens when you start your free period: $days days of everything, with no card."
+
+    /** The screen's way to the letter (on the web; the app opens it in the browser). */
+    const val OPEN_LETTER_LABEL = "Open your letter"
+
+    /** Once the server says the first reflection reached its limit (the web's `LIMIT_LINE`). */
+    const val SCREEN_MESSAGE_COMPLETE = "Your first reflection is complete for now."
+
+    fun screenBodyComplete(days: Int) =
+        "The rest of it, and of Loore, opens when you start your free period: $days days of everything, " +
+            "with no card."
+
+    const val NOT_NOW_NOTE_COMPLETE = "\"Not now\" keeps you here. Loore asks again the next time you open the app."
+
+    const val START_FAILED = "Couldn't start your free period. Please try again."
+
+    /** "Ends 24 December": the person's local today plus the days. */
+    fun endText(days: Int, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String =
+        "Ends ${dayMonth(now.atZone(zone).plusDays(days.toLong()).toInstant(), zone)}"
+
+    /** Every sentence the dialog and its screen show, for the tests' word check. */
+    fun all(days: Int): List<String> = listOf(
+        title(days), INTRO_LEAD + introStrong(days), AFTERWARDS, startLabel(days), NOT_NOW_LABEL, TODAY, NOT_NOW_NOTE,
+        SCREEN_MESSAGE, screenBody(days), START_FAILED, endText(days), OPEN_LETTER_LABEL, SCREEN_MESSAGE_COMPLETE,
+        screenBodyComplete(days), NOT_NOW_NOTE_COMPLETE,
+    )
+
     /** "24 December" (the web's `dayMonth`, en-GB), in the person's own time. */
     fun dayMonth(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String =
         DateTimeFormatter.ofPattern("d MMMM", Locale.UK).withZone(zone).format(instant)

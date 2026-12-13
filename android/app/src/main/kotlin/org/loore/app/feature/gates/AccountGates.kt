@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
@@ -43,6 +45,9 @@ import org.loore.app.feature.account.DeleteAccountSection
 import org.loore.app.feature.more.rememberExport
 import org.loore.core.feature.AccountRestoreModel
 import org.loore.core.feature.DataExport
+import org.loore.core.feature.FreePeriodStartModel
+import org.loore.core.model.FreePeriodText
+import org.loore.core.nav.WebPresentation
 import org.loore.core.nav.AppRoute
 import org.loore.core.state.AppState
 import java.time.Instant
@@ -213,3 +218,100 @@ private fun DownloadYourData(app: AppState) {
 /** `BetaRelease.waitingText`. */
 const val WAITING_TEXT =
     "Thank you for signing up for the Loore Beta. We're letting people in gradually — to keep things intimate and to give each person the attention they deserve as they begin."
+
+/**
+ * First letters (#849): the screen that starts the free period (port of the
+ * iPhone's `FreePeriodView`). The dialog shows at once; "Not now" or a tap
+ * beside it leaves the plain screen: where the first reflection continues
+ * (or that it is complete), "Start the N days" (the dialog again), "Open your
+ * letter" (in the browser: the letter is on the web), and what every account
+ * can always do (sign out, download its data, delete itself). No price.
+ */
+@Composable
+fun FreePeriodStartScreen(app: AppState) {
+    val c = Loore.colors
+    val scope = rememberCoroutineScope()
+    val model = remember(app) { FreePeriodStartModel(app) }
+    val s by model.state.collectAsState()
+    val user by app.user.collectAsState()
+    val days = user?.freePeriod?.days ?: 14
+    // At first and back from the browser, where the reflection may have reached its limit.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_START) scope.launch { model.load() }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    MessagePage(model.title, model.body, "freePeriod") {
+        LooreButton(FreePeriodText.startLabel(days), model::showDialog, kind = ButtonKind.FILLED,
+            modifier = Modifier.testTag("freePeriod.screenStart"))
+        model.letterUrl?.let { url ->
+            LooreButton(FreePeriodText.OPEN_LETTER_LABEL, {
+                app.router.presentedWeb.value = WebPresentation(url, WebPresentation.Kind.BROWSER)
+            }, kind = ButtonKind.OUTLINE, modifier = Modifier.testTag("freePeriod.openLetter"))
+        }
+        val error = s.error
+        if (error != null && !s.dialogShown) Text(error, style = LooreType.sans(12.8f), color = c.error)
+        val signOut = org.loore.app.feature.account.rememberSignOutRequest(app)
+        LooreButton("Sign out", kind = ButtonKind.LINK, onClick = { signOut.request() }, modifier = Modifier.testTag("freePeriod.signOut"))
+        org.loore.app.feature.account.SignOutDialog(signOut)
+        DownloadYourData(app)
+        Column(Modifier.widthIn(max = 420.dp).padding(top = 28.dp)) { DeleteAccountSection(app) }
+    }
+    if (s.dialogShown) {
+        FreePeriodDialog(
+            days = days, starting = s.starting, error = s.error, note = model.note,
+            onStart = { scope.launch { model.start() } }, onNotNow = model::notNow,
+        )
+    }
+}
+
+/**
+ * The dialog that starts the free period (the iPhone's `FreePeriodDialog`):
+ * N free days, a row of N marks from today to the end date, what follows
+ * them, Start and Not now.
+ */
+@Composable
+fun FreePeriodDialog(days: Int, starting: Boolean, error: String?, note: String, onStart: () -> Unit, onNotNow: () -> Unit) {
+    val c = Loore.colors
+    org.loore.app.designsystem.LooreDialog(FreePeriodText.title(days), onDismiss = onNotNow, tag = "freePeriod.dialog") {
+        Text(
+            androidx.compose.ui.text.buildAnnotatedString {
+                append(FreePeriodText.INTRO_LEAD)
+                withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Medium, color = c.textPrimary)) {
+                    append(FreePeriodText.introStrong(days))
+                }
+            },
+            style = LooreType.sans(14.4f), color = c.textSecondary,
+        )
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp).semantics(mergeDescendants = true) {},
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                repeat(maxOf(days, 1)) { index ->
+                    androidx.compose.foundation.layout.Box(
+                        Modifier.weight(1f).height(6.dp)
+                            .background(if (index == 0) c.accent else c.borderHover, RoundedCornerShape(3.dp)),
+                    )
+                }
+            }
+            androidx.compose.foundation.layout.Row {
+                Text(FreePeriodText.TODAY, style = LooreType.sans(12.8f), color = c.textMuted, modifier = Modifier.weight(1f))
+                Text(FreePeriodText.endText(days), style = LooreType.sans(12.8f), color = c.textMuted)
+            }
+        }
+        org.loore.app.designsystem.DialogBodyText(FreePeriodText.AFTERWARDS)
+        Column(Modifier.padding(top = 4.dp).testTag("freePeriod.start"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            org.loore.app.designsystem.ChoiceButton(if (starting) "Starting…" else FreePeriodText.startLabel(days), accent = true,
+                enabled = !starting, onClick = onStart)
+        }
+        Column(Modifier.testTag("freePeriod.notNow")) {
+            org.loore.app.designsystem.ChoiceButton(FreePeriodText.NOT_NOW_LABEL, enabled = !starting, onClick = onNotNow)
+        }
+        if (error != null) Text(error, style = LooreType.sans(12.8f), color = c.error, modifier = Modifier.testTag("freePeriod.error"))
+        Text(note, style = LooreType.sans(12.8f), color = c.textMuted)
+    }
+}

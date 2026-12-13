@@ -71,7 +71,9 @@ fun RootScreen(container: AppContainer) {
         app.router.webShown()
     }
 
-    val screen = Gates.rootScreen(phase, user)
+    // A recording in progress keeps its screen when the account stops being let in (the iPhone's RootView, #438).
+    val recording by container.audio.recordingInProgress.collectAsState()
+    val screen = Gates.rootScreen(phase, user, recording)
     // Screens keep their models (typed text, open questions) for the session: see `rememberKept`.
     androidx.compose.runtime.CompositionLocalProvider(org.loore.app.state.LocalSessionModels provides models, org.loore.app.feature.listen.LocalAudioCenter provides container.audio) {
     Box(Modifier.fillMaxSize().background(c.bgDeep)) {
@@ -81,6 +83,7 @@ fun RootScreen(container: AppContainer) {
             Screen.UNREACHABLE -> UnreachableScreen(app, (phase as? Phase.Unreachable)?.message ?: "")
             Screen.RESTORE_OFFER -> AccountRestoreScreen(app)
             Screen.ACCOUNT_DELETED -> AccountDeletedScreen(app, (phase as? Phase.AccountDeleted)?.deleteOn)
+            Screen.FREE_PERIOD_START -> org.loore.app.feature.gates.FreePeriodStartScreen(app)
             Screen.NO_SUBSCRIPTION -> NoSubscriptionScreen(app)
             Screen.ACCOUNT_NOT_ACTIVE -> AccountNotActiveScreen(app)
             Screen.WAITLIST -> WaitlistScreen(app)

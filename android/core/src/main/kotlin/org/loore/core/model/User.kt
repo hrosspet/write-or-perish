@@ -88,6 +88,9 @@ data class CurrentUser(
     /** Payments on and the account never had a subscription: not let in, No subscription only. */
     val notLetIn: Boolean get() = approved && paymentsEnabled && subscription?.state == "none"
 
+    /** First letters (#849): the free period is offered and not started; the app shows the screen that starts it. */
+    val freePeriodNotStarted: Boolean get() = freePeriod?.notStarted == true
+
     /** Payments on, a payment failed on an account that paid before. */
     val paymentFailed: Boolean
         get() = paymentsEnabled && subscription?.status == "past_due" && subscription.state == "lapsed"
