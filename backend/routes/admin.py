@@ -1952,7 +1952,7 @@ def list_referrals():
                     "friend_credit_cents", "friend_credit_currency"):
             out[key] = getattr(r, key) if r else None
         # A week (REFERRAL_REWARD "week"): the day the side's next
-        # payment moved to.
+        # payment (or free period) moved to.
         for key in ("inviter_week_until", "friend_week_until"):
             out[key] = iso_utc(getattr(r, key)) if r else None
         return out

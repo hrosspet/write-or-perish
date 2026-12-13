@@ -384,10 +384,11 @@ class Config:
     # default) is the customer credit above; "week" is time, not money:
     # each side's next payment moves one week later (the subscription's
     # trial_end set to its period end plus 7 days, without proration),
-    # and no text names an amount. Only paying users get it (the owner,
-    # 2026-12-13): a side whose subscription runs on, paid at least once,
-    # when the friend first pays; any other side gets nothing. Any other
-    # value counts as "credit".
+    # and no text names an amount. The inviter's week goes to what it
+    # has when the friend first pays (the owner, 2026-12-13): a running
+    # subscription or card trial (one week later), a free period (one week
+    # longer), or nothing running (kept for its next subscription's first
+    # paid period). Any other value counts as "credit".
     REFERRAL_REWARD = (os.environ.get("REFERRAL_REWARD") or "credit") \
         .strip().lower()
     # Days an invite stays usable once made (Peter, 2026-11-13: one

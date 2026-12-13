@@ -344,10 +344,15 @@ def referral_week_command(referral_id, side, apply_):
     if not apply_:
         click.echo("Run again with --apply to give it. Nothing changed.")
         return
-    until = referrals.give_week_again(stripe_billing.get_gateway(), referral,
+    given = referrals.give_week_again(stripe_billing.get_gateway(), referral,
                                       side)
     db.session.commit()
-    if until is None:
+    if given is None:
         click.echo(f"Not given: {getattr(referral, f'{side}_reward')}.")
         return
-    click.echo(f"Done: the next payment moved to {until:%Y-%m-%d}.")
+    effect, until = given
+    if until is None:
+        click.echo("Done: nothing runs on the account now; the week is kept "
+                   "for the first paid period of its next subscription.")
+        return
+    click.echo(f"Done ({effect}): the week runs to {until:%Y-%m-%d}.")
