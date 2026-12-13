@@ -451,8 +451,7 @@ export default function ExternalImport({ onItemsChanged }) {
           <code style={codeStyle}>extension/</code> folder of the Loore
           repository.
           </p>
-        </details>
-        <p style={helpStyle}>
+          <p style={helpStyle}>
           Then click the extension’s button and press Connect
           to Loore: Loore opens, you press Connect, and the extension gets
           its own token. Or create a token below and paste it in the
@@ -460,6 +459,7 @@ export default function ExternalImport({ onItemsChanged }) {
           replace one saved before with a fuller copy; it cannot read your
           entries or the text of your references.
         </p>
+        </details>
         {tokens.length > 0 && (
           <div style={{ marginBottom: '12px' }}>
             {tokens.map((t) => (

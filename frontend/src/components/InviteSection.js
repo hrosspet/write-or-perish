@@ -134,7 +134,7 @@ export default function InviteSection() {
       <div style={labelStyle}>Invite a friend</div>
       <div style={textStyle}>
         You can invite one person a month: someone you think Loore is right for.
-        {hasCredit ? " When they make their first payment, you both get a discount off your next payment." : ""}
+        {hasCredit ? " When they make their first payment, you both get a discount on your next payment." : ""}
       </div>
       {invite ? (
         <>

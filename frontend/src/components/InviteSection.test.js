@@ -53,7 +53,7 @@ test('one invite a month, made for one person', async () => {
   mockGet.mockResolvedValue({ data: NONE });
   mockPost.mockResolvedValue({ data: OPEN });
   render(<InviteSection />);
-  expect(await screen.findByText(/you both get a discount off your next payment/)).toBeInTheDocument();
+  expect(await screen.findByText(/you both get a discount on your next payment/)).toBeInTheDocument();
   // No amount here: prices are named on the pricing page only.
   expect(document.body).not.toHaveTextContent(/\$|7\.50/);
   expect(screen.getByText(/invite one person a month/)).toBeInTheDocument();

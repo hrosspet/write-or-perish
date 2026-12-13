@@ -98,7 +98,7 @@ test('the clipper\'s install steps sit in a closed "For developers" disclosure',
   expect(within(details).getByText(/turn on Developer mode/)).toBeInTheDocument();
   expect(within(details).getByText('extension/')).toBeInTheDocument();
   expect(within(clipper).getByText(/Save any open tab into your references/).closest('details')).toBeNull();
-  expect(within(clipper).getByText(/press Connect/).closest('details')).toBeNull();
+  expect(within(details).getByText(/press Connect/)).toBeInTheDocument();
   expect(within(clipper).getByRole('button', { name: 'Create token' })).toBeInTheDocument();
 });
 
