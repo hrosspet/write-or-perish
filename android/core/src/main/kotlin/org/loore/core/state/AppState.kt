@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -49,6 +50,10 @@ sealed interface Phase {
 
 /** The top-level screen for a phase and user (`RootView.content`). */
 enum class RootScreen { LAUNCH, SIGN_IN, UNREACHABLE, RESTORE_OFFER, ACCOUNT_DELETED, FREE_PERIOD_START, NO_SUBSCRIPTION, TABS, ACCOUNT_NOT_ACTIVE, WAITLIST }
+
+/** A page that shows saved content it loaded (a thread, a saved reference): closed after the content is deleted or restored. */
+fun showsSavedContent(route: org.loore.core.nav.AppRoute): Boolean =
+    route is org.loore.core.nav.AppRoute.Thread || route is org.loore.core.nav.AppRoute.Reference
 
 object Gates {
     /**
@@ -633,6 +638,91 @@ class AppState(
             pendingEmail = state.string("pending_email"),
             pendingEmailExpired = state.bool("pending_email_expired", false),
         )
+    }
+
+    /**
+     * `GET /api/account/data` (the content deletion's state as the server has
+     * it now): when Account opens, when the status bar shows a deletion that
+     * is due or running, when the app returns to the foreground with one
+     * pending, and after a refused restore. One request at a time; a failure
+     * keeps the state (the iPhone's `refreshDataDeletion`).
+     */
+    suspend fun refreshDataDeletion() {
+        dataDeletionRefresh?.let {
+            it.await()
+            return
+        }
+        if (_phase.value != Phase.SignedIn) return
+        val account = _user.value?.id ?: return
+        val read = scope.async {
+            val status = try {
+                api.get(ApiPath.ACCOUNT_DATA) { it }
+            } catch (e: ApiError) {
+                return@async
+            }
+            if (_phase.value == Phase.SignedIn && _user.value?.id == account) applyDataDeletion(status)
+        }
+        dataDeletionRefresh = read
+        try {
+            read.await()
+        } finally {
+            if (dataDeletionRefresh === read) dataDeletionRefresh = null
+        }
+    }
+
+    @Volatile
+    private var dataDeletionRefresh: kotlinx.coroutines.Deferred<Unit>? = null
+
+    /** Back in the foreground with a deletion pending: it may have reached its date or finished. */
+    suspend fun refreshDataDeletionIfPending() {
+        if (org.loore.core.feature.DataDeletionStatus.from(_user.value?.dataDeletion)?.isPending == true) refreshDataDeletion()
+    }
+
+    /**
+     * The web's `reloadUser`: after the content was hidden or restored, fields
+     * of the user that describe it change too, so the user is read again. A
+     * failure keeps the user as it is.
+     */
+    suspend fun reloadUser() {
+        if (_phase.value != Phase.SignedIn) return
+        val account = _user.value?.id ?: return
+        val dashboard = try {
+            api.get(ApiPath.DASHBOARD, listOf("profile" to "0"), read = DashboardResponse::from)
+        } catch (e: ApiError) {
+            return
+        }
+        if (_phase.value == Phase.SignedIn && dashboard.user.id == account) replaceUser(dashboard.user)
+    }
+
+    /** [reloadUser] without waiting for it. */
+    fun reloadUserLater() {
+        scope.launch { reloadUser() }
+    }
+
+    /** A recording in progress (the app's audio); nothing closes while one runs. */
+    var recordingInProgress: () -> Boolean = { false }
+
+    /**
+     * The account's content was hidden or came back ("Delete all my content",
+     * "Restore my content"): the screens that keep a list read it again, and
+     * thread and saved-reference pages open in the tabs' stacks, which still
+     * show what they loaded, close. The page in front stays (Account after a
+     * deletion; the page whose status bar restored). Nothing closes while a
+     * recording runs (the iPhone's `contentChanged`, review of PR 904).
+     */
+    fun contentChanged() {
+        signals.postLogChanged()
+        signals.postArtifactsChanged()
+        signals.postTodoChanged()
+        signals.postReferencesChanged()
+        if (recordingInProgress()) return
+        val selected = router.selectedTab.value
+        for (tab in org.loore.core.nav.AppTab.entries) {
+            val path = router.path(tab)
+            val front = if (tab == selected) path.size - 1 else -1
+            val kept = path.filterIndexed { index, route -> index == front || !showsSavedContent(route) }
+            if (kept.size != path.size) router.setPath(tab, kept)
+        }
     }
 
     /** `GET /api/account/data`'s answer: the account's `data_deletion` as the server has it now. */

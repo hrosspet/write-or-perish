@@ -279,6 +279,7 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                 }
             }
             VoiceSettingsSection()
+            DeleteContentSection(app)
             DeleteAccountSection(app)
             Text(
                 versionLine(app),

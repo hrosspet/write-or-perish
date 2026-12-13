@@ -124,11 +124,15 @@ class AppContainer(context: Context, val options: LaunchOptions) {
             }
         }
         scope.launch { app.start() }
+        // Nothing closes after a content deletion or restore while a recording runs (no audio yet: none runs).
+        app.recordingInProgress = { audioCenter?.recordingInProgress?.value == true }
         // Payments (#438): a subscription started or ended on the web shows
         // when the app comes back, not only at the next launch.
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 scope.launch { app.refreshPayments() }
+                // A deletion of the content may have reached its date or finished (#268).
+                scope.launch { app.refreshDataDeletionIfPending() }
                 // The profile watcher polls only while the app is in front (review 3, finding 5).
                 app.profileWatcher.resume()
                 org.loore.app.audio.Alerts.appInFront = true

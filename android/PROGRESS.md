@@ -1468,11 +1468,34 @@ the iPhone's (and the web's); no price anywhere.
 - **Account** (the iPhone's PR 904): "Signed-in devices" with "Sign out
   everywhere…" and its question, and "Background tasks" (the web's two
   choices and helper; nothing selected before an answer; the web asks no
-  dialog before this choice on its Account page). **Not built:** "Delete
-  all my content" (its section, dialog with the typed username, restore,
-  and the status bar on every page).
-- **Tests:** core `FreePeriodStartTest` (6), `AccountPartsTest` (2); app
-  `BetaWalkScreensTest` +1 (the start dialog and screen).
+  dialog before this choice on its Account page). "Delete all my content"
+  followed the same day (next item).
+- **Delete all my content** (#268; the iPhone's `DeleteContent.swift` on
+  PR 904 at dc102547, the web's sentences): Account's section above Delete
+  my account, read again when Account opens (restorable, waiting, being
+  deleted, failed, done, available, with "Restore my content" and asking
+  again for what was written since); the dialog as a sheet with every
+  paragraph and "To confirm, type your username, …"; Delete stays disabled
+  until the typed username matches (the web's trimmed, case-blind
+  comparison; an empty username never matches). One `DELETE
+  /api/account/data {"confirm"}` per confirmation; a failure shows the
+  server's words, else "Could not delete your content. Please try again.",
+  and changes nothing. Restore through `/api/account/data/restore`. While
+  a deletion waits or runs, every page but Account shows the status bar
+  ("CONTENT DELETED" / "DELETING YOUR CONTENT", its sentence, "Restore my
+  content"). From the iPhone's review: past the deletion's date neither
+  the bar nor Account offers restore; the state is read again when the
+  bar shows a due or running deletion, when the app returns to the
+  foreground with one pending, and after a refused restore (whose words
+  are shown); after a delete or restore, thread and saved-reference pages
+  open behind the page in front close (not while a recording runs). The
+  bar sits above the page and shortens it, so the pinned Send row stays
+  above the keyboard.
+- **Tests:** core `FreePeriodStartTest` (6), `AccountPartsTest` (2),
+  `DeleteContentTest` (4, requests answered inside the client: the
+  deletion route reaches no server); app `BetaWalkScreensTest` +1 (the
+  start dialog and screen), `PinnedSendTest` +1 (the status bar and the
+  pinned row).
 
 ## Differences from the iPhone app
 

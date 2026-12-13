@@ -49,18 +49,47 @@ data class AccountDeletionInfo(
 
 /** `user.data_deletion`: a waiting deletion of all the person's writing. */
 data class DataDeletionStatus(
+    /** null (never asked), "scheduled", "running", "done" or "failed". */
     val status: String? = null,
     val purgeAt: Instant? = null,
     val xConnected: Boolean = false,
     val restorable: Boolean? = null,
     val source: String? = null,
+    /** The grace period in days (null from servers before it was sent). */
+    val graceDays: Int? = null,
+    /** When a finished deletion ended (status "done"). */
+    val finishedAt: Instant? = null,
+    /** Written or saved since a waiting deletion: "Delete all my content" is offered again, and adds it to that deletion. */
+    val newWriting: Boolean = false,
+    /** The finished deletion removed the X bookmarks connection. */
+    val xConnectionRemoved: Boolean = false,
 ) {
     val scheduledWritingDeletion: Instant? get() = if (status == "scheduled") purgeAt else null
     val writingRestorable: Boolean get() = status == "scheduled" && (restorable ?: (source != "admin"))
 
+    /** A deletion waiting out its grace period or running now (the web's `deletionPending`): every page but Account says so. */
+    val isPending: Boolean get() = status == "scheduled" || status == "running"
+
+    /**
+     * A waiting deletion whose date (`purge_at`) has come: it is due, and the
+     * server starts it. The app may have read the state before the date and
+     * stayed in memory since (the iPhone's review of PR 904).
+     */
+    fun isDue(now: Instant): Boolean = status == "scheduled" && purgeAt != null && !purgeAt.isAfter(now)
+
+    /** "Restore my content" is offered: the web's `writingRestorable`, and never once the deletion's date has come. */
+    fun restorable(now: Instant): Boolean = writingRestorable && !isDue(now)
+
+    /** The web's `grace_days || 30`. */
+    val days: Int get() = graceDays?.takeIf { it > 0 } ?: 30
+
     companion object {
         fun from(o: JsonObject?): DataDeletionStatus? = o?.let {
-            DataDeletionStatus(it.string("status"), it.instant("purge_at"), it.bool("x_connected", false), it.bool("restorable"), it.string("source"))
+            DataDeletionStatus(
+                it.string("status"), it.instant("purge_at"), it.bool("x_connected", false), it.bool("restorable"), it.string("source"),
+                graceDays = it.int("grace_days"), finishedAt = it.instant("finished_at"),
+                newWriting = it.bool("new_writing", false), xConnectionRemoved = it.bool("x_connection_removed", false),
+            )
         }
     }
 }

@@ -43,6 +43,8 @@ object ApiPath {
     const val ACCOUNT_RESTORE = "/api/account/restore"
     const val ACCOUNT_RESTORE_DECLINE = "/api/account/restore/decline"
     const val ACCOUNT_DATA = "/api/account/data"
+    /** "Restore my content": the waiting deletion is cancelled. */
+    const val ACCOUNT_DATA_RESTORE = "/api/account/data/restore"
 
     // Updates channel
     const val UPDATES = "/api/updates"

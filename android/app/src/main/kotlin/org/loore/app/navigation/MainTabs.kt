@@ -129,12 +129,15 @@ fun MainTabs(container: AppContainer, models: SessionModels) {
                 // back arrow; not on Voice or a thread (FreePeriodNotice).
                 if (top == null) {
                     Column(Modifier.fillMaxSize()) {
+                        // In the web's order (`App.js`): the content deletion's status bar, then the free period's line.
+                        org.loore.app.feature.account.DataDeletionNoticeBar(app, null)
                         FreePeriodNoticeBar(app, null)
                         Box(Modifier.weight(1f)) { TabRoot(selected, container, models) }
                     }
                 } else {
                     Column(Modifier.fillMaxSize().background(c.bgDeep)) {
                         BackRow(onBack = { router.pop() })
+                        org.loore.app.feature.account.DataDeletionNoticeBar(app, top)
                         FreePeriodNoticeBar(app, top)
                         Box(Modifier.weight(1f)) { RouteScreen(top, selected, stack.size - 1, container, models) }
                     }

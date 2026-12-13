@@ -145,14 +145,20 @@ class PinnedSendTest {
         compose.setContent {
             view = LocalView.current
             LooreTheme(ThemeChoice.DARK) {
-                val host = remember { PinnedFormActions() }
-                PinnedFormActionsHost(host, Modifier.fillMaxSize(), background = Color.Black, rowPadding = PaddingValues(horizontal = 20.dp)) {
-                    scroll = rememberScrollState()
-                    Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
-                        Box(Modifier.size(40.dp).focusable().testTag("elsewhere"))
-                        Spacer(Modifier.height(above.dp))
-                        NodeForm("pinned", NodeFormConfig(hidePowerFeatures = true), app, models, onSuccess = {},
-                            modifier = Modifier.testTag("form"))
+                // As a tab's page (MainTabs): the status bars above, the page in the rest.
+                Column(Modifier.fillMaxSize()) {
+                    org.loore.app.feature.account.DataDeletionNoticeBar(app, null)
+                    Box(Modifier.weight(1f)) {
+                        val host = remember { PinnedFormActions() }
+                        PinnedFormActionsHost(host, Modifier.fillMaxSize(), background = Color.Black, rowPadding = PaddingValues(horizontal = 20.dp)) {
+                            scroll = rememberScrollState()
+                            Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
+                                Box(Modifier.size(40.dp).focusable().testTag("elsewhere"))
+                                Spacer(Modifier.height(above.dp))
+                                NodeForm("pinned", NodeFormConfig(hidePowerFeatures = true), app, models, onSuccess = {},
+                                    modifier = Modifier.testTag("form"))
+                            }
+                        }
                     }
                 }
             }
@@ -336,5 +342,36 @@ class PinnedSendTest {
         // The text scrolls inside itself: the whole text when it fits in the visible part, else nothing.
         assertNull(keep(pinned = true, fits = false, caretAtEnd = false, caretLine = null))
         assertEquals(Rect(0f, -8f, 900f, 508f), keep(pinned = true, fits = false, caretAtEnd = false, caretLine = null, viewport = 520f))
+    }
+
+    /**
+     * The content deletion's status bar above a page (#268) shortens the page:
+     * the row pinned above the keyboard stays above it, not under it.
+     */
+    @Test
+    fun theDeletionStatusBarDoesNotPushThePinnedRowUnderTheKeyboard() {
+        val app = app()
+        app.useForTesting(
+            app.user.value!!.copy(
+                dataDeletion = org.loore.core.json.LooreJson.parseObject(
+                    """{"status":"scheduled","purge_at":"2999-01-12T10:00:00Z","restorable":true}""",
+                ),
+            ),
+        )
+        val models = SessionModels(app) { NoDevice }
+        show(app, models)
+        compose.onNodeWithTag("dataDeletion.notice").assertExists()
+        compose.onNodeWithTag("dataDeletion.restore").assertExists()
+        val text = compose.onNodeWithTag("nodeForm.text.new")
+        text.requestFocus()
+        keyboard(400)
+        text.performTextReplacement((1..40).joinToString("\n") { "Line $it of a long entry." })
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNode(sendPinned).assertExists()
+        val density = view.resources.displayMetrics.density
+        val keyboardTop = view.height - 400 * density
+        val row = compose.onNodeWithTag("nodeForm.pinnedActions").fetchSemanticsNode().boundsInRoot
+        assertTrue("the row (bottom ${row.bottom}) is above the keyboard (top $keyboardTop)", row.bottom <= keyboardTop + 1f)
+        models.close()
     }
 }
