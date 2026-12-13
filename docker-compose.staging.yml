@@ -44,7 +44,7 @@ services:
       - PAYMENTS_ENABLED=${PAYMENTS_ENABLED:-false}
       - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}
       - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-}
-      # The app's own default is true (unset and "true" are the same).
+      # The app's own default is false (unset and "false" are the same).
       - FREE_PERIOD_DIALOG_SHOWS_PRICE=${FREE_PERIOD_DIALOG_SHOWS_PRICE:-false}
       # Empty: the app's defaults (5 turns, 120 minutes).
       - FIRST_REFLECTION_TURNS=${FIRST_REFLECTION_TURNS:-}
