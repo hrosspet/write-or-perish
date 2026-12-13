@@ -108,8 +108,10 @@ def default_days():
 
 
 def shows_price():
-    """O1 (open): the web dialog names Standard's price."""
-    return bool(_config().get("FREE_PERIOD_DIALOG_SHOWS_PRICE", True))
+    """Whether the web dialog (and the first reflection's prompt) names
+    Standard's price. Off by default (Peter, 2026-12-13: only the pricing
+    page names prices)."""
+    return bool(_config().get("FREE_PERIOD_DIALOG_SHOWS_PRICE", False))
 
 
 def uninvited_free_days_without_card(config=None):

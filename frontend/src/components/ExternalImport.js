@@ -36,6 +36,14 @@ const helpStyle = {
   color: 'var(--text-muted)', margin: '0 0 14px 0', lineHeight: 1.6,
 };
 
+// The clipper's install steps, in a closed "For developers" disclosure
+// (Peter, 2026-12-13): they load the extension from a folder of the
+// repository, which most people never do.
+const developerSummaryStyle = {
+  fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.8rem',
+  color: 'var(--text-muted)', cursor: 'pointer', margin: '0 0 8px 0',
+};
+
 const inputStyle = {
   background: 'var(--bg-input)', border: '1px solid var(--border)',
   borderRadius: '6px', color: 'var(--text-primary)',
@@ -423,7 +431,9 @@ export default function ExternalImport({ onItemsChanged }) {
           writing: they are searchable and quotable, and never enter your
           profile.
         </p>
-        <p style={helpStyle}>
+        <details data-testid="clipper-developer-install">
+          <summary style={developerSummaryStyle}>For developers</summary>
+          <p style={helpStyle}>
           Install: open{' '}
           <span style={{ position: 'relative', display: 'inline-block' }}>
             <code
@@ -439,7 +449,11 @@ export default function ExternalImport({ onItemsChanged }) {
           </span>
           , turn on Developer mode, choose “Load unpacked” and pick the{' '}
           <code style={codeStyle}>extension/</code> folder of the Loore
-          repository. Then click the extension’s button and press Connect
+          repository.
+          </p>
+        </details>
+        <p style={helpStyle}>
+          Then click the extension’s button and press Connect
           to Loore: Loore opens, you press Connect, and the extension gets
           its own token. Or create a token below and paste it in the
           extension’s Options under Advanced. A token can add references and

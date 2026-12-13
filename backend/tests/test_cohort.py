@@ -3134,7 +3134,7 @@ def _not_started(app, first_message=READY_MESSAGE, **kw):
     """mara accepted her invitation with payments on: offered her period,
     not started."""
     app.config["PAYMENTS_ENABLED"] = True
-    # Standard's price (config.py's default), which the dialog names.
+    # Standard's price, which the dialog names only when asked to.
     app.config.setdefault("SUBSCRIPTION_PRICE_CENTS_STANDARD", 3000)
     cid = _cohort(app, **kw)
     code = _invite(app, cid, first_message=first_message)
@@ -3189,10 +3189,10 @@ def test_acceptance_offers_a_period_that_has_not_started(app):
     assert mara.plan_set_by_hand is False
     assert mara.has_voice_mode is True   # Voice in the first reflection
     letter = {"letter": f"/invitation/{code}", "reflection": None}
+    # The default names no price (Peter, 2026-12-13).
     assert _fp(app) == {"state": "not_started", "days": 14,
                         "started_at": None, "ends_at": None,
-                        "ending_soon": False,
-                        "price": {"cents": 3000, "currency": "usd"},
+                        "ending_soon": False, "price": None,
                         "paths": letter}
     # Once the reflection is opened, its thread at its tip.
     opened = _reflect(app)
@@ -3200,9 +3200,9 @@ def test_acceptance_offers_a_period_that_has_not_started(app):
         f"/node/{opened['opening_node_id']}"
     # Nothing runs for her in the background before the start.
     assert _background() == (False, False)
-    # O1's other answer is one switch away.
-    app.config["FREE_PERIOD_DIALOG_SHOWS_PRICE"] = False
-    assert _fp(app)["price"] is None
+    # The other answer is one switch away.
+    app.config["FREE_PERIOD_DIALOG_SHOWS_PRICE"] = True
+    assert _fp(app)["price"] == {"cents": 3000, "currency": "usd"}
     # Everyone else: no period.
     assert _client(app, "ben").get("/api/dashboard/").get_json()[
         "user"]["free_period"] is None
@@ -3761,11 +3761,15 @@ def test_the_reflections_prompt_says_what_the_period_costs(app):
     app.config["PAYMENTS_ENABLED"] = True
     on = ch.reflection_prompt_text("Peter", LETTER, QUESTION, free_days=21)
     assert "starts their free period" in on and "21 days" in on
-    assert "$30 a month plus tax where it applies" in on
+    # The default names no price (Peter, 2026-12-13).
+    assert "$" not in on
+    assert "when they end, it offers a subscription" in on
+    app.config["FREE_PERIOD_DIALOG_SHOWS_PRICE"] = True
+    priced = ch.reflection_prompt_text("Peter", LETTER, QUESTION)
+    assert "$30 a month plus tax where it applies" in priced
     app.config["FREE_PERIOD_DIALOG_SHOWS_PRICE"] = False
     plain = ch.reflection_prompt_text("Peter", LETTER, QUESTION)
     assert "$" not in plain and "14 days" in plain
-    assert "when they end, it offers a subscription" in plain
     assert "tells them the price" not in plain
 
 

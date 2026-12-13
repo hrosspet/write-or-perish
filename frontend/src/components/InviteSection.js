@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import api from "../api";
-import { formatDay, formatPrice } from "../utils/subscription";
+import { formatDay } from "../utils/subscription";
 
 // The invite on the Account page (#439). It sits here and nowhere else: no
 // reminders, no counts, no names (Peter, 2026-10-02/09). One personal
@@ -123,9 +123,9 @@ export default function InviteSection() {
     }
   };
 
-  const credit = state && state.credit
-    ? formatPrice(state.credit.cents, state.credit.currency || "usd")
-    : null;
+  // Only whether a credit is on offer; the amount is named on no page but
+  // the pricing page (Peter, 2026-12-13), and that page does not state it.
+  const hasCredit = !!(state && state.credit);
   const invite = state && state.invite;
   const who = invite ? (invite.kind === "x" ? `@${invite.to}` : invite.to) : null;
 
@@ -134,7 +134,7 @@ export default function InviteSection() {
       <div style={labelStyle}>Invite a friend</div>
       <div style={textStyle}>
         You can invite one person a month: someone you think Loore is right for.
-        {credit ? ` When they make their first payment, you both get ${credit} off your next payment.` : ""}
+        {hasCredit ? " When they make their first payment, you both get a discount off your next payment." : ""}
       </div>
       {invite ? (
         <>

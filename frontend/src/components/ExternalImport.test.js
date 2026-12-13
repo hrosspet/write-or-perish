@@ -88,6 +88,20 @@ test('the Chrome clipper shows only with External references on, as before', asy
   expect(screen.getByRole('button', { name: 'Create token' })).toBeInTheDocument();
 });
 
+test('the clipper\'s install steps sit in a closed "For developers" disclosure', async () => {
+  mockUser = { id: 1, external_content_enabled: true };
+  renderSources();
+  const clipper = card('Chrome clipper');
+  const details = within(clipper).getByText('For developers').closest('details');
+  expect(details).not.toHaveAttribute('open');
+  // The developer steps are inside it; the rest of the card is outside.
+  expect(within(details).getByText(/turn on Developer mode/)).toBeInTheDocument();
+  expect(within(details).getByText('extension/')).toBeInTheDocument();
+  expect(within(clipper).getByText(/Save any open tab into your references/).closest('details')).toBeNull();
+  expect(within(clipper).getByText(/press Connect/).closest('details')).toBeNull();
+  expect(within(clipper).getByRole('button', { name: 'Create token' })).toBeInTheDocument();
+});
+
 test('a link to a card scrolls to it', async () => {
   renderSources('/references#x-bookmarks');
   await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
