@@ -69,6 +69,12 @@ class DeleteContentModel(private val app: AppState, private val now: () -> Insta
         val restoring: Boolean = false,
         /** The line under the section (web `deletionMsg`). */
         val message: AccountModel.Message? = null,
+        /**
+         * The request was accepted: the dialog closes. Kept here, not in the
+         * sheet, so it closes even when the screen was made again (a rotation)
+         * while the request ran in the session's scope.
+         */
+        val closeDialog: Boolean = false,
     )
 
     private val _state = MutableStateFlow(State())
@@ -201,7 +207,10 @@ class DeleteContentModel(private val app: AppState, private val now: () -> Insta
     fun setTyped(value: String) = _state.update { it.copy(typed = value) }
 
     /** The dialog opens empty, and the section's last line goes (web `onOpen`). */
-    fun dialogOpened() = _state.update { it.copy(typed = "", error = null, message = null) }
+    fun dialogOpened() = _state.update { it.copy(typed = "", error = null, message = null, closeDialog = false) }
+
+    /** The sheet has closed after an accepted request. */
+    fun dialogClosed() = _state.update { it.copy(closeDialog = false) }
 
     /** `GET /api/account/data` when Account opens: whether something was written since may be stale. */
     suspend fun refresh() = app.refreshDataDeletion()
@@ -228,6 +237,7 @@ class DeleteContentModel(private val app: AppState, private val now: () -> Insta
                 // Accepted (a 2xx) with an answer the app cannot read: the content is hidden; read the state.
                 null
             }
+            // The server's answer is applied whenever it arrives (the request runs in the session's scope).
             if (status != null) app.applyDataDeletion(status) else app.refreshDataDeletion()
             val purgeAt = DataDeletionStatus.from(app.user.value?.dataDeletion)?.purgeAt
             val message = if (wasAgain && purgeAt != null) {
@@ -238,13 +248,20 @@ class DeleteContentModel(private val app: AppState, private val now: () -> Insta
             } else {
                 null
             }
-            _state.update { it.copy(busy = false, message = message) }
+            _state.update { it.copy(message = message, closeDialog = true) }
             app.contentChanged()
             app.reloadUserLater()
             return true
         } catch (e: ApiError) {
             if (e.code == "already_running") app.reloadUserLater()
-            _state.update { it.copy(busy = false, error = e.serverMessage ?: DELETE_FAILED) }
+            _state.update { it.copy(error = e.serverMessage ?: DELETE_FAILED) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _state.update { it.copy(error = DELETE_FAILED) }
+        } finally {
+            // Every outcome, a cancelled request included: the sheet never stays on "Deleting…".
+            _state.update { it.copy(busy = false) }
         }
         return false
     }
@@ -253,13 +270,16 @@ class DeleteContentModel(private val app: AppState, private val now: () -> Insta
     suspend fun restore() {
         if (_state.value.restoring) return
         _state.update { it.copy(restoring = true, message = null) }
-        val message = try {
+        try {
             ContentDeletion.restore(app)
-            AccountModel.Message(AccountModel.Kind.SUCCESS, RESTORED_TEXT)
-        } catch (e: ApiError) {
-            AccountModel.Message(AccountModel.Kind.ERROR, ContentDeletion.failureText(e))
+            _state.update { it.copy(message = AccountModel.Message(AccountModel.Kind.SUCCESS, RESTORED_TEXT)) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _state.update { it.copy(message = AccountModel.Message(AccountModel.Kind.ERROR, ContentDeletion.failureText(e))) }
+        } finally {
+            _state.update { it.copy(restoring = false) }
         }
-        _state.update { it.copy(restoring = false, message = message) }
     }
 
     companion object {

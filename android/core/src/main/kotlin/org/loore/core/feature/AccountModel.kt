@@ -374,6 +374,12 @@ class AccountModel(private val app: AppState) {
             if (answer.status !in 200..299) SIGN_OUT_EVERYWHERE_FAILED else null
         } catch (e: ApiError) {
             e.userMessage(SIGN_OUT_EVERYWHERE_FAILED)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Every outcome ends "One moment…".
+            _state.update { it.copy(signOutEverywhereBusy = false) }
+            throw e
+        } catch (e: Exception) {
+            SIGN_OUT_EVERYWHERE_FAILED
         }
         if (error == null) {
             _state.update { it.copy(signOutEverywhereBusy = false, signOutEverywhereAsked = false) }
@@ -404,7 +410,11 @@ class AccountModel(private val app: AppState) {
         val error = try {
             app.updateUser(buildJsonObject { put("profile_both_providers", both) })
             null
-        } catch (e: ApiError) {
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Every outcome gives the choices back.
+            _state.update { it.copy(savingFields = it.savingFields - "profile_both_providers") }
+            throw e
+        } catch (e: Exception) {
             ANSWER_SAVE_FAILED
         }
         _state.update { it.copy(savingFields = it.savingFields - "profile_both_providers", backgroundTasksError = error) }

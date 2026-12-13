@@ -78,6 +78,13 @@ fun DeleteAccountSection(app: AppState) {
     val state by model.state.collectAsState()
     var dialogShown by rememberSaveable { mutableStateOf(false) }
     var pasteShown by rememberSaveable { mutableStateOf(false) }
+    // An accepted request closes the sheet, even one made again while the request ran.
+    androidx.compose.runtime.LaunchedEffect(state.closeDialog) {
+        if (state.closeDialog) {
+            dialogShown = false
+            model.dialogClosed()
+        }
+    }
     if (!model.isAvailable) return
     Column(Modifier.fillMaxWidth().padding(top = 32.dp).testTag("deleteAccount"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Delete my account", style = LooreType.sans(15f, FontWeight.Normal), color = c.textPrimary, modifier = Modifier.semantics { heading() })
@@ -120,12 +127,13 @@ private fun Helper(text: String) = Text(text, style = helper(), color = Loore.co
 @Composable
 private fun DeleteAccountSheet(model: DeleteAccountModel, onClose: () -> Unit) {
     val c = Loore.colors
-    val scope = rememberCoroutineScope()
+    // The session's scope: a rotation while the request runs neither cancels it nor loses its answer.
+    val session = org.loore.app.state.rememberSessionScope()
     val state by model.state.collectAsState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     fun confirm() {
         if (!model.canConfirm) return
-        scope.launch { if (model.requestDeletion()) onClose() }
+        session.launch { model.requestDeletion() }
     }
     ModalBottomSheet(onDismissRequest = { if (!state.busy) onClose() }, sheetState = sheetState, containerColor = c.bgCard) {
         Column(
@@ -154,7 +162,7 @@ private fun DeleteAccountSheet(model: DeleteAccountModel, onClose: () -> Unit) {
                 style = LooreType.sans(14.4f), color = c.textSecondary,
             )
             LooreTextField(
-                state.typed, model::setTyped, placeholder = "Username",
+                state.typed, model::setTyped, placeholder = "",
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { confirm() }),
                 modifier = Modifier.semantics { contentDescription = "To confirm, type your username, ${model.username}." }

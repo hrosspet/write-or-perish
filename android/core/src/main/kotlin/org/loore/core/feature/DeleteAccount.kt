@@ -154,7 +154,14 @@ object AccountDeletionTexts {
  * confirmation link. Calls are expected on one thread.
  */
 class DeleteAccountModel(private val app: AppState, private val now: () -> Instant = Instant::now) {
-    data class State(val typed: String = "", val busy: Boolean = false, val error: String? = null, val linkSent: Boolean = false)
+    /** [closeDialog]: the request was accepted, the dialog closes (kept here so it closes after a rotation too). */
+    data class State(
+        val typed: String = "",
+        val busy: Boolean = false,
+        val error: String? = null,
+        val linkSent: Boolean = false,
+        val closeDialog: Boolean = false,
+    )
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
@@ -251,15 +258,22 @@ class DeleteAccountModel(private val app: AppState, private val now: () -> Insta
     fun setTyped(text: String) = _state.update { it.copy(typed = text) }
 
     /** The dialog opens empty (the web resets it on open). */
-    fun dialogOpened() = _state.update { it.copy(typed = "", error = null) }
+    fun dialogOpened() = _state.update { it.copy(typed = "", error = null, closeDialog = false) }
 
-    /** `POST /api/account/delete {confirm}`. True when the dialog should close. */
+    /** The sheet has closed after an accepted request. */
+    fun dialogClosed() = _state.update { it.copy(closeDialog = false) }
+
+    /**
+     * `POST /api/account/delete {confirm}`. True when the dialog should close.
+     * Run in the session's scope: the answer applies even when the screen was
+     * made again meanwhile; `busy` ends with every outcome.
+     */
     suspend fun requestDeletion(): Boolean {
         if (!canConfirm) return false
         _state.update { it.copy(busy = true, error = null) }
         return try {
             val answer = app.api.post(ApiPath.ACCOUNT_DELETE, buildJsonObject { put("confirm", JsText.trim(_state.value.typed)) }) { it }
-            _state.update { it.copy(busy = false) }
+            _state.update { it.copy(busy = false, closeDialog = true) }
             if (answer.string("status") == "scheduled") {
                 app.accountDeletionScheduled(answer.instant("delete_on"))
             } else {
@@ -267,8 +281,15 @@ class DeleteAccountModel(private val app: AppState, private val now: () -> Insta
             }
             true
         } catch (e: ApiError) {
-            _state.update { it.copy(busy = false, error = e.serverMessage ?: REQUEST_FAILED) }
+            _state.update { it.copy(error = e.serverMessage ?: REQUEST_FAILED) }
             false
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _state.update { it.copy(error = REQUEST_FAILED) }
+            false
+        } finally {
+            _state.update { it.copy(busy = false) }
         }
     }
 

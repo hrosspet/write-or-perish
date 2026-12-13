@@ -231,7 +231,9 @@ const val WAITING_TEXT =
 fun FreePeriodStartScreen(app: AppState) {
     val c = Loore.colors
     val scope = rememberCoroutineScope()
-    val model = remember(app) { FreePeriodStartModel(app) }
+    // Kept for the session: "Not now" and a start in flight survive a rotation (as the iPhone's view state).
+    val model = org.loore.app.state.rememberKept("freePeriodStart") { FreePeriodStartModel(app) }
+    val session = org.loore.app.state.rememberSessionScope()
     val s by model.state.collectAsState()
     val user by app.user.collectAsState()
     val days = user?.freePeriod?.days ?: 14
@@ -263,7 +265,7 @@ fun FreePeriodStartScreen(app: AppState) {
     if (s.dialogShown) {
         FreePeriodDialog(
             days = days, starting = s.starting, error = s.error, note = model.note,
-            onStart = { scope.launch { model.start() } }, onNotNow = model::notNow,
+            onStart = { session.launch { model.start() } }, onNotNow = model::notNow,
         )
     }
 }

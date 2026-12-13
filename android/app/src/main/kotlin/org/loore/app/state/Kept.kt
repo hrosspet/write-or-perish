@@ -37,3 +37,16 @@ fun <T : Any> rememberKept(key: String, make: (CoroutineScope) -> T): T {
         if (models != null) models.keep(key) { make(models.scope) } else make(local)
     }
 }
+
+/**
+ * The session's scope (outlives the screen): for requests whose answer must
+ * apply even when the screen is made again meanwhile (a rotation, a theme
+ * change), as the deletions and the Account settings' saves. Without session
+ * models (previews), the composition's own.
+ */
+@Composable
+fun rememberSessionScope(): CoroutineScope {
+    val models = LocalSessionModels.current
+    val local = rememberCoroutineScope()
+    return models?.scope ?: local
+}

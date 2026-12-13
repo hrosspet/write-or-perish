@@ -76,6 +76,8 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
     val scope = rememberCoroutineScope()
     // Kept for the session: a typed username or address survives a tab switch and a rotation (review 3, finding 1).
     val model = org.loore.app.state.rememberKept("account") { AccountModel(app) }
+    // Saves and Sign out everywhere run in the session's scope: a rotation neither cancels them nor loses their answer.
+    val session = org.loore.app.state.rememberSessionScope()
     val state by model.state.collectAsState()
     val user by app.user.collectAsState()
     var craftDialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -213,7 +215,7 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                         enabled = "profile_both_providers" !in state.savingFields,
                         tagPrefix = "account.backgroundTasks",
                         stacked = true,
-                    ) { choice -> if (choice != current) scope.launch { model.saveBackgroundTasks(both = choice == "both") } }
+                    ) { choice -> if (choice != current) session.launch { model.saveBackgroundTasks(both = choice == "both") } }
                 }
             }
             AccountRow("Default privacy", helper = "Default visibility for new entries.") {
@@ -311,7 +313,7 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                 org.loore.app.designsystem.ChoiceButton(
                     if (state.signOutEverywhereBusy) "One moment…" else "Sign out everywhere", accent = true,
                     enabled = !state.signOutEverywhereBusy,
-                ) { scope.launch { model.signOutEverywhere() } }
+                ) { session.launch { model.signOutEverywhere() } }
             }
             org.loore.app.designsystem.ChoiceButton("Cancel", onClick = model::closeSignOutEverywhere)
         }

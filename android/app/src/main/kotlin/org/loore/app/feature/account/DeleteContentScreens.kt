@@ -22,7 +22,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -68,12 +67,19 @@ import java.time.Instant
 @Composable
 fun DeleteContentSection(app: AppState) {
     val c = Loore.colors
-    val scope = rememberCoroutineScope()
     val model = org.loore.app.state.rememberKept("deleteContent") { DeleteContentModel(app) }
+    val session = org.loore.app.state.rememberSessionScope()
     val state by model.state.collectAsState()
     val user by app.user.collectAsState()
     var dialogShown by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(model) { model.refresh() }
+    // An accepted request closes the sheet, even one made again while the request ran.
+    LaunchedEffect(state.closeDialog) {
+        if (state.closeDialog) {
+            dialogShown = false
+            model.dialogClosed()
+        }
+    }
     if (user?.dataDeletion == null) return
     Column(Modifier.fillMaxWidth().padding(top = 40.dp).testTag("deleteContent"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Delete all my content", style = LooreType.serif(18.4f), color = c.textPrimary,
@@ -92,7 +98,7 @@ fun DeleteContentSection(app: AppState) {
                 Text(DeleteContentModel.DELETED_LEAD, style = LooreType.sans(13.6f, FontWeight.Normal), color = c.textSecondary,
                     modifier = Modifier.testTag("deleteContent.deleted"))
                 SectionText(DeleteContentModel.restorableText(section.until))
-                LooreButton(if (state.restoring) "Restoring…" else "Restore my content", { scope.launch { model.restore() } },
+                LooreButton(if (state.restoring) "Restoring…" else "Restore my content", { session.launch { model.restore() } },
                     kind = ButtonKind.PRIMARY, enabled = !state.restoring, modifier = Modifier.testTag("deleteContent.restore"))
                 if (section.newWriting) {
                     SectionText(model.deleteAgainText)
@@ -131,12 +137,13 @@ private fun SectionText(text: String) =
 @Composable
 private fun DeleteContentSheet(model: DeleteContentModel, onClose: () -> Unit) {
     val c = Loore.colors
-    val scope = rememberCoroutineScope()
+    // The session's scope: a rotation while the request runs neither cancels it nor loses its answer.
+    val session = org.loore.app.state.rememberSessionScope()
     val state by model.state.collectAsState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     fun confirm() {
         if (!model.canConfirm) return
-        scope.launch { if (model.requestDeletion()) onClose() }
+        session.launch { model.requestDeletion() }
     }
     ModalBottomSheet(onDismissRequest = { if (!state.busy) onClose() }, sheetState = sheetState, containerColor = c.bgCard) {
         Column(
@@ -155,7 +162,7 @@ private fun DeleteContentSheet(model: DeleteContentModel, onClose: () -> Unit) {
                 style = LooreType.sans(14.4f), color = c.textSecondary,
             )
             LooreTextField(
-                state.typed, model::setTyped, placeholder = "Username",
+                state.typed, model::setTyped, placeholder = "",
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { confirm() }),
                 modifier = Modifier.semantics { contentDescription = "To confirm, type your username, ${model.username}." }
@@ -166,7 +173,7 @@ private fun DeleteContentSheet(model: DeleteContentModel, onClose: () -> Unit) {
                 Column(Modifier.alpha(if (model.canConfirm) 1f else 0.45f).testTag("deleteContent.confirm")) {
                     ChoiceButton(model.confirmTitle, model.confirmSubtitle, accent = true, enabled = model.canConfirm) { confirm() }
                 }
-                Column(Modifier.testTag("deleteContent.keep")) { ChoiceButton("Keep my content") { if (!state.busy) onClose() } }
+                Column(Modifier.testTag("deleteContent.keep")) { ChoiceButton("Keep my content") { onClose() } }
             }
         }
     }
@@ -182,7 +189,7 @@ private fun DeleteContentSheet(model: DeleteContentModel, onClose: () -> Unit) {
 @Composable
 fun DataDeletionNoticeBar(app: AppState, route: AppRoute?) {
     val c = Loore.colors
-    val scope = rememberCoroutineScope()
+    val scope = org.loore.app.state.rememberSessionScope()
     val user by app.user.collectAsState()
     val deletion = DataDeletionStatus.from(user?.dataDeletion)
     if (deletion == null || !DataDeletionNotice.shows(deletion, onAccount = route is AppRoute.Account)) return
