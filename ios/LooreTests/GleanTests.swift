@@ -90,7 +90,7 @@ final class GleanModelTests: XCTestCase {
     func testSpendCapToastForAGlean() {
         let now = Date(timeIntervalSince1970: 1_791_000_000) // 2026-10-03
         XCTAssertEqual(SpendCap.toastMessage(.glean, now: now),
-                       "You've reached your monthly usage limit, so you can't glean until it resets on November 1.")
+                       "You've reached your monthly usage limit, so you can't glean until it resets on 1 November.")
     }
 }
 

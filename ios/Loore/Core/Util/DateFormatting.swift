@@ -1,7 +1,7 @@
 import Foundation
 
 /// Ports of `frontend/src/utils/date.js`: the web's two date styles.
-/// - Date-only surfaces: "today" / "yesterday" / "Sep 12, 2026".
+/// - Date-only surfaces: "today" / "yesterday" / "12 Sep 2026" (day first, see `longDay`).
 /// - Date+time surfaces (node footers, Log cards): "yyyy/mm/dd HH:MM", local, 24-hour.
 enum LooreDateFormat {
     /// "yyyy/mm/dd" in `timeZone` (local by default).
@@ -10,7 +10,8 @@ enum LooreDateFormat {
         return String(format: "%04d/%02d/%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
 
-    /// `formatDate(iso, {relative})`: "today", "yesterday", else "Mon D, YYYY" (en-US).
+    /// `formatDate(iso, {relative})`: "today", "yesterday", else "D Mon YYYY" (day first;
+    /// the web's component writes "Mon D, YYYY", which the app no longer copies).
     static func date(_ date: Date?, relative: Bool = true, fallback: String = "",
                      now: Date = Date(), timeZone: TimeZone = .current) -> String {
         guard let date else { return fallback }
@@ -21,10 +22,37 @@ enum LooreDateFormat {
                 return "yesterday"
             }
         }
+        return shortDay(date, timeZone: timeZone)
+    }
+
+    // MARK: Day-first dates (one place for every date the app writes to a person)
+    //
+    // Always day before month, whatever the phone's region says: a fixed English
+    // locale and the Gregorian calendar (a Buddhist or Japanese-era region setting
+    // must not change the year), and an explicit pattern, never a localized template
+    // (a template follows the locale's order, and the user's region can reorder it).
+
+    /// "5 January 2027" in `timeZone` (local by default).
+    static func longDay(_ date: Date, timeZone: TimeZone = .current) -> String {
+        dayFirst(date, "d MMMM yyyy", timeZone)
+    }
+
+    /// "5 January", where the sentence leaves the year out.
+    static func dayMonth(_ date: Date, timeZone: TimeZone = .current) -> String {
+        dayFirst(date, "d MMMM", timeZone)
+    }
+
+    /// "5 Jan 2027", the short form of lists and version chips.
+    static func shortDay(_ date: Date, timeZone: TimeZone = .current) -> String {
+        dayFirst(date, "d MMM yyyy", timeZone)
+    }
+
+    private static func dayFirst(_ date: Date, _ pattern: String, _ timeZone: TimeZone) -> String {
         let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US")
+        formatter.locale = Locale(identifier: "en_GB")
+        formatter.calendar = calendar(timeZone)
         formatter.timeZone = timeZone
-        formatter.dateFormat = "MMM d, yyyy"
+        formatter.dateFormat = pattern
         return formatter.string(from: date)
     }
 
@@ -64,13 +92,9 @@ enum SpendCap {
         return cal.date(from: next) ?? now
     }
 
-    /// "October 1" (month long, day numeric, UTC), like `toLocaleDateString(undefined, {month:'long', day:'numeric', timeZone:'UTC'})`.
-    static func resetDateText(now: Date = Date(), locale: Locale = Locale(identifier: "en_US")) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.setLocalizedDateFormatFromTemplate("MMMMd")
-        return formatter.string(from: resetDate(now: now))
+    /// "1 October" (day first, month long, UTC), the web's `formatLiftDate` with the day first.
+    static func resetDateText(now: Date = Date()) -> String {
+        LooreDateFormat.dayMonth(resetDate(now: now), timeZone: TimeZone(identifier: "UTC")!)
     }
 
     enum Action { case record, upload, glean }

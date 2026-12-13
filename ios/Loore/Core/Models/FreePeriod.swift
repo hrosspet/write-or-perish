@@ -170,11 +170,7 @@ enum FreePeriodText {
 
     /// "24 December" (the web's `dayMonth`, en-GB), in the person's own time.
     static func dayMonth(_ date: Date, timeZone: TimeZone = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_GB")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "d MMMM"
-        return formatter.string(from: date)
+        LooreDateFormat.dayMonth(date, timeZone: timeZone)
     }
 
     // MARK: Account's Subscription row (web `utils/freePeriod.js`)

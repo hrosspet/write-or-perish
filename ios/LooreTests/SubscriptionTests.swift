@@ -36,7 +36,7 @@ final class SubscriptionTests: XCTestCase {
         XCTAssertEqual(sub.status, "trialing")
         XCTAssertTrue(sub.aiReplies)
         XCTAssertFalse(user.aiRepliesPaused)
-        XCTAssertEqual(sub.statusText(plan: "free"), "Standard trial until November 26, 2026.")
+        XCTAssertEqual(sub.statusText(plan: "free"), "Standard trial until 26 November 2026.")
     }
 
     func testAnEndedSubscriptionPausesReplies() throws {
@@ -59,14 +59,14 @@ final class SubscriptionTests: XCTestCase {
             SubscriptionState(planSetByHand: true),
         ]
         let texts = states.map { $0.statusText(plan: "alpha") }
-        XCTAssertEqual(texts[0], "Supporter. Renews on January 5, 2027.")
-        XCTAssertEqual(texts[1], "Standard, cancelled. It ends on January 5, 2027.")
+        XCTAssertEqual(texts[0], "Supporter. Renews on 5 January 2027.")
+        XCTAssertEqual(texts[1], "Standard, cancelled. It ends on 5 January 2027.")
         XCTAssertEqual(texts[4], "No subscription.")
         XCTAssertEqual(texts[5], "Included with your plan (Alpha).")
         // A live subscription on a plan set by hand still shows: it renews.
         XCTAssertEqual(SubscriptionState(level: "standard", status: "active", currentPeriodEnd: end,
                                          planSetByHand: true).statusText(plan: "alpha"),
-                       "Standard. Renews on January 5, 2027.")
+                       "Standard. Renews on 5 January 2027.")
         for text in texts {
             let lower = text.lowercased()
             for word in ["subscribe", "buy", "price", "$", "usd", "http", "loore.org", "web", "stripe", "manage"] {
@@ -86,7 +86,7 @@ final class SubscriptionTests: XCTestCase {
         XCTAssertTrue(sub.alphaTester)
         XCTAssertFalse(user.aiRepliesPaused)
         let running = sub.statusText(plan: "free")
-        XCTAssertEqual(running, "Free month until December 12, 2026.")
+        XCTAssertEqual(running, "Free month until 12 December 2026.")
         var ended = sub
         ended.freeMonthActive = false
         ended.aiReplies = false
@@ -97,7 +97,7 @@ final class SubscriptionTests: XCTestCase {
         subscribed.status = "trialing"
         subscribed.trialEnd = sub.freeMonthUntil
         let during = subscribed.statusText(plan: "free")
-        XCTAssertEqual(during, "Reduced. Free month until December 12, 2026.")
+        XCTAssertEqual(during, "Reduced. Free month until 12 December 2026.")
         // Nothing to buy, no price, no link, in any of them.
         for text in [running, after, during] {
             let lower = text.lowercased()
@@ -110,7 +110,7 @@ final class SubscriptionTests: XCTestCase {
                                          alphaTester: true, freeMonthUpcoming: true,
                                          freeMonthStart: ISO8601DateFormatter().date(from: "2026-12-01T00:00:00Z"),
                                          freeMonthUntil: ISO8601DateFormatter().date(from: "2026-12-31T00:00:00Z"))
-        XCTAssertEqual(upcoming.statusText(plan: "free"), "Free month from December 1, 2026 to December 31, 2026.")
+        XCTAssertEqual(upcoming.statusText(plan: "free"), "Free month from 1 December 2026 to 31 December 2026.")
         // An older server without the fields: not a tester.
         let older = try decode(SubscriptionState.self, #"{"status": "none", "ai_replies": false}"#)
         XCTAssertFalse(older.alphaTester)
@@ -155,7 +155,7 @@ final class SubscriptionTests: XCTestCase {
         subscribed.status = "active"
         subscribed.currentPeriodEnd = user.freePeriod?.endsAt
         XCTAssertEqual(subscribed.statusText(plan: "free", freePeriod: user.freePeriod, timeZone: utc),
-                       "Standard. Renews on December 24, 2026.")
+                       "Standard. Renews on 24 December 2026.")
         // No price, no place to buy, in any of them.
         for text in [running, before, after] {
             let lower = text.lowercased()

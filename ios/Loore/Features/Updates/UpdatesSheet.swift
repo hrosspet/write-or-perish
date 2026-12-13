@@ -150,7 +150,7 @@ private struct NotificationItemView: View {
         "x_disconnected": "Action needed",
     ]
 
-    /// "v7 · Aug 9, 2026" for `profile_ready`.
+    /// "v7 · 9 Aug 2026" for `profile_ready`.
     static func stamp(_ meta: UpdateNotification.Meta?) -> String? {
         guard let meta, let version = meta.version else { return nil }
         let when = LooreDateFormat.date(meta.createdAt)

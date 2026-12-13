@@ -1833,3 +1833,23 @@ there (`POST /auth/sign-out-everywhere`, `GET`/`DELETE /api/account/data`, `POST
   `DeleteContentTests` 18: every state and sentence, the confirmation gate, the requests, success, failures, 401),
   against stubbed answers. Unit tests 1,399 (5 skip without their inputs), all passing on an iPhone 17 simulator
   (iOS 26.3). Not run against a backend (the deletion is never sent to a server), not drawn, not on a phone.
+
+## Dates day first (2026-12-13, A.196)
+
+- Every date the app writes to a person is day before month, whatever the phone's region says. One shared formatter in
+  `DateFormatting.swift` (`LooreDateFormat.longDay` "5 January 2027", `dayMonth` "5 January", `shortDay` "5 Jan 2027"):
+  fixed `en_GB` locale, the Gregorian calendar of the given time zone, an explicit pattern (a localized template would
+  follow the region). It replaces the formatters in `SubscriptionState.day`, `FreePeriodText.dayMonth`,
+  `AccountDeletion.formatDate`, `SpendCap.resetDateText`, `ReadWindowLine.staleExportNote` and `LooreDateFormat.date`.
+- Changed sentences: "Renews on January 5, 2027." became "Renews on 5 January 2027."; "Standard trial until November 26,
+  2026." became "... until 26 November 2026."; "Free month until December 12, 2026." became "... until 12 December 2026.";
+  "Free month from December 1, 2026 to December 31, 2026." became "... from 1 December 2026 to 31 December 2026."; the
+  spend cap's "... until it resets on October 1." became "... on 1 October."; list dates, version chips, "You rated this
+  ... on" and "Data through" went from "Sep 12, 2026" to "12 Sep 2026" (the web's `formatDate` still writes "Sep 12,
+  2026"; the app no longer copies it, as the day-first rule came first). The deletion date, the free period's end and the
+  stale-export note were already day first and now share the formatter.
+- Not changed: "today" / "yesterday", times of day, the numeric "2026/09/12 09:05" timestamps (the web writes the same),
+  the API-token dates "created 2026-12-01" (numeric ISO, as the web's list), search's `from`/`to` query values, the
+  recording log's file names, the Terms page's "Last updated: February 9, 2026" (the legal text, word for word).
+- Tests: `DateFormattingTests` 5 new (fixed zones, no locale read); the changed strings in `DateTests`, `SubscriptionTests`
+  and `GleanTests`. 127 tests of 11 classes pass on an iPhone 17 simulator; not the full suite.
