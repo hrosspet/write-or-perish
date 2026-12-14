@@ -46,6 +46,7 @@ import org.loore.app.designsystem.LooreType
 import org.loore.app.feature.write.WriteNewEntrySheet
 import org.loore.app.state.SessionModels
 import org.loore.core.feature.PrefillConsentModel
+import org.loore.core.feature.PrefillText
 import org.loore.core.feature.StartingPointModel
 import org.loore.core.model.PrefillConsent
 import org.loore.core.nav.AppRoute
@@ -66,13 +67,18 @@ private fun Eyebrow(text: String) =
     Text(text.uppercase(), style = LooreType.eyebrow, color = Loore.colors.accent, modifier = Modifier.padding(bottom = 16.dp))
 
 /**
- * "Start from what you've already written?" (port of `PrefillConsentCard`):
- * shown to X sign-ins who have not answered, two equal buttons, nothing
- * preselected. After a Yes, while the server prepares the starting point,
- * the card follows it (#698).
+ * "Your public tweets are in the Community Archive" (port of the iPhone's
+ * `PrefillConsentCard`, web `PrefillConsentCard`, A.202): asked only when
+ * Loore knows what it has for the person's X account (the server's
+ * `prefill_offer`), never when it found nothing. Two equal-weight buttons,
+ * nothing preselected. On the waiting, not-let-in and welcome screens it is
+ * one card the person can leave; in the flow before the first question
+ * ([inFlow]) it is that step, with no label, and [onDone] follows the wait.
+ * After a Yes, while the server brings the material in, the card follows it
+ * (#698), also after a relaunch.
  */
 @Composable
-fun PrefillConsentCard(app: AppState, eyebrow: String = "While you wait") {
+fun PrefillConsentCard(app: AppState, eyebrow: String = "While you wait", inFlow: Boolean = false, onDone: (() -> Unit)? = null) {
     val c = Loore.colors
     val scope = rememberCoroutineScope()
     val user by app.user.collectAsState()
@@ -81,59 +87,77 @@ fun PrefillConsentCard(app: AppState, eyebrow: String = "While you wait") {
     val u = user ?: return
     val point = u.startingPoint
     if (point != null && point.isUnderWay) {
-        StartingPointCard(app, point.status, PrefillConsentModel.noted(u, PrefillConsent.YES))
+        StartingPointCard(app, point.status, point.kind, noted = null, asked = true, onDone = onDone)
         return
     }
-    if (!model.shows(u)) return
-    Card("prefillConsent") {
-        Eyebrow(eyebrow)
-        val answered = s.answered
-        if (answered != null) {
-            Text(PrefillConsentModel.noted(u, answered), style = LooreType.sans(15f).copy(lineHeight = 24.sp), color = c.textSecondary)
-            return@Card
+    val answered = s.answered
+    if (answered != null) {
+        val noted = PrefillConsentModel.noted(u, answered) ?: return
+        Card("prefillConsent") {
+            if (!inFlow) Eyebrow(eyebrow)
+            Text(noted, style = LooreType.sans(15f).copy(lineHeight = 24.sp), color = c.textSecondary)
         }
-        Text("Start from what you've already written?", style = LooreType.serif(22f), color = c.textPrimary, modifier = Modifier.padding(bottom = 12.dp))
+        return
+    }
+    if (u.prefillOffer?.asks != true) return
+    Card("prefillConsent") {
+        if (!inFlow) Eyebrow(eyebrow)
         Text(
-            buildAnnotatedString {
-                val body = PrefillConsentModel.body(u.username)
-                val mark = "public tweets"
-                val at = body.indexOf(mark)
-                append(body.substring(0, at))
-                withStyle(SpanStyle(color = c.textPrimary)) { append(mark) }
-                append(body.substring(at + mark.length))
-            },
-            style = LooreType.sans(14.4f).copy(lineHeight = 23.sp), color = c.textSecondary, modifier = Modifier.padding(bottom = 20.dp),
+            PrefillText.HEADING, style = LooreType.serif(22f), color = c.textPrimary,
+            modifier = Modifier.padding(bottom = 12.dp).semantics { heading() }.testTag("prefill.heading"),
+        )
+        Text(
+            PrefillText.body(u.prefillOffer), style = LooreType.sans(14.4f).copy(lineHeight = 23.sp), color = c.textSecondary,
+            modifier = Modifier.padding(bottom = 20.dp).testTag("prefill.body"),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-            LooreButton(if (s.busy == PrefillConsent.YES) "Saving…" else "Yes, seed from my tweets", {
+            LooreButton(if (s.busy == PrefillConsent.YES) "Saving…" else PrefillText.YES, {
                 scope.launch { model.answer(PrefillConsent.YES) }
-            }, enabled = s.busy == null, modifier = Modifier.weight(1f).testTag("prefillConsent.yes"))
-            LooreButton(if (s.busy == PrefillConsent.NO) "Saving…" else "Not now", {
+            }, kind = ButtonKind.PRIMARY, enabled = s.busy == null, modifier = Modifier.weight(1f).testTag("prefillConsent.yes"))
+            LooreButton(if (s.busy == PrefillConsent.NO) "Saving…" else PrefillText.NOT_NOW, {
                 scope.launch { model.answer(PrefillConsent.NO) }
-            }, enabled = s.busy == null, modifier = Modifier.weight(1f).testTag("prefillConsent.no"))
+            }, kind = ButtonKind.OUTLINE, enabled = s.busy == null, modifier = Modifier.weight(1f).testTag("prefillConsent.no"))
         }
         s.error?.let { Text(it, style = LooreType.sans(13.6f), color = c.error, modifier = Modifier.padding(top = 10.dp)) }
-        Text("You can change your mind later in Settings.", style = LooreType.sans(12.8f), color = c.textMuted, modifier = Modifier.padding(top = 14.dp))
+        Text(PrefillText.LATER, style = LooreType.sans(12.5f), color = c.textMuted, modifier = Modifier.padding(top = 14.dp))
     }
 }
 
-/** "Preparing your starting point…" (port of `StartingPointCard`, #698). */
+/**
+ * "Preparing your starting point…" (port of the iPhone's `StartingPointCard`,
+ * web `StartingPointProgress`, #698, A.202). While it looks the card shows
+ * "Preparing…" when the Yes answered the question ([asked]), else [noted] or
+ * nothing; while it loads, it says so; when a bundle is ready the app reloads
+ * who the person is and opens their profile. With [onDone] (the flow before
+ * the first question) the wait ends at ready, failure, nothing, or the
+ * server's limit, and the caller goes on.
+ */
 @Composable
-private fun StartingPointCard(app: AppState, initial: String, noted: String) {
+private fun StartingPointCard(app: AppState, initial: String, kind: String?, noted: String?, asked: Boolean, onDone: (() -> Unit)?) {
     val c = Loore.colors
-    val model = remember(app) { StartingPointModel(app, initial) }
-    val status by model.status.collectAsState()
+    val model = remember(app) { StartingPointModel(app, initial, kind, endsWait = onDone != null) }
+    val s by model.state.collectAsState()
     // Checks only while the app is in front (review 3, finding 5); again at once on return.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(model, lifecycle) {
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { model.run() }
     }
-    if (status == "checking" || status == "none") {
-        Card("startingPoint") { Text(noted, style = LooreType.sans(15f).copy(lineHeight = 24.sp), color = c.textSecondary) }
-    } else {
-        Card("startingPoint") {
-            Text(StartingPointModel.title(status), style = LooreType.serif(22f), color = c.textPrimary, modifier = Modifier.padding(bottom = 12.dp))
-            Text(StartingPointModel.text(status), style = LooreType.sans(14.4f).copy(lineHeight = 23.sp), color = c.textSecondary)
+    LaunchedEffect(s.waitEnded) { if (s.waitEnded) onDone?.invoke() }
+    val status = s.status
+    val refused = if (status == "none") PrefillText.refused(s.refused) else null
+    when {
+        refused != null -> Card("startingPoint") { Text(refused, style = LooreType.sans(15f).copy(lineHeight = 24.sp), color = c.textSecondary) }
+        (status == "checking" && !asked) || status == "none" -> if (noted != null) {
+            Card("startingPoint") { Text(noted, style = LooreType.sans(15f).copy(lineHeight = 24.sp), color = c.textSecondary) }
+        }
+        else -> Card("startingPoint") {
+            Column(Modifier.semantics(mergeDescendants = true) {}) {
+                Text(StartingPointModel.title(status), style = LooreType.serif(22f), color = c.textPrimary, modifier = Modifier.padding(bottom = 12.dp))
+                Text(
+                    StartingPointModel.text(status, s.kind, s.profileLater, inFlow = onDone != null),
+                    style = LooreType.sans(14.4f).copy(lineHeight = 23.sp), color = c.textSecondary,
+                )
+            }
         }
     }
 }
@@ -173,7 +197,8 @@ fun WelcomeScreen(app: AppState, models: SessionModels) {
             )
             Card("welcome.firstEntry") {
                 Eyebrow("Your first entry")
-                Text("What brought you to Loore — and what are you hoping to find here?", style = LooreType.serif(21f), color = c.textPrimary,
+                // Without an invitation: the question Loore asks first, the server's words (PR 883).
+                Text(org.loore.core.feature.WelcomeText.firstEntryPrompt(user?.freePeriod), style = LooreType.serif(21f), color = c.textPrimary,
                     modifier = Modifier.padding(bottom = 18.dp))
                 LooreButton("Start writing", { writing = true }, kind = ButtonKind.FILLED)
                 Text("You can type or record a voice note — whatever feels natural.", style = LooreType.sans(12.8f), color = c.textMuted,

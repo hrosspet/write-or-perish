@@ -156,7 +156,7 @@ fun NoSubscriptionScreen(app: AppState) {
                 modifier = Modifier.testTag("noSubscription.letter"),
             )
         }
-        // "Start from your tweets?" (#697): with payments on, a new account comes here.
+        // The question about the tweets (#697, A.202): only when Loore knows it has them.
         Column(Modifier.widthIn(max = 420.dp).padding(bottom = 12.dp)) { PrefillConsentCard(app, eyebrow = "Already on X?") }
         val signOut = org.loore.app.feature.account.rememberSignOutRequest(app)
         LooreButton("Sign out", kind = ButtonKind.LINK, onClick = { signOut.request() })
@@ -228,7 +228,7 @@ fun WaitlistScreen(app: AppState) {
 
 /** "Download your data" (#438): the export, then the share sheet. */
 @Composable
-private fun DownloadYourData(app: AppState) {
+internal fun DownloadYourData(app: AppState) {
     val export = rememberExport(app, failure = DataExport.DOWNLOAD_FAILED_MESSAGE)
     LooreButton(
         if (export.running) "Preparing your data…" else DataExport.DOWNLOAD_LABEL,
@@ -282,7 +282,7 @@ fun FreePeriodStartScreen(app: AppState) {
     }
     if (s.dialogShown) {
         FreePeriodDialog(
-            days = days, starting = s.starting, error = s.error, note = model.note,
+            days = days, starting = s.starting, error = s.error, note = model.note, uninvited = model.uninvited,
             onStart = { session.launch { model.start() } }, onNotNow = model::notNow,
         )
     }
@@ -291,15 +291,24 @@ fun FreePeriodStartScreen(app: AppState) {
 /**
  * The dialog that starts the free period (the iPhone's `FreePeriodDialog`):
  * N free days, a row of N marks from today to the end date, what follows
- * them, Start and Not now.
+ * them, Start and Not now. [uninvited]: a person without an invitation, the
+ * words without a letter (PR 883).
  */
 @Composable
-fun FreePeriodDialog(days: Int, starting: Boolean, error: String?, note: String, onStart: () -> Unit, onNotNow: () -> Unit) {
+fun FreePeriodDialog(
+    days: Int,
+    starting: Boolean,
+    error: String?,
+    note: String,
+    onStart: () -> Unit,
+    onNotNow: () -> Unit,
+    uninvited: Boolean = false,
+) {
     val c = Loore.colors
     org.loore.app.designsystem.LooreDialog(FreePeriodText.title(days), onDismiss = onNotNow, tag = "freePeriod.dialog") {
         Text(
             androidx.compose.ui.text.buildAnnotatedString {
-                append(FreePeriodText.INTRO_LEAD)
+                append(FreePeriodText.introLead(uninvited))
                 withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Medium, color = c.textPrimary)) {
                     append(FreePeriodText.introStrong(days))
                 }

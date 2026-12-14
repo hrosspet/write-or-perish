@@ -80,8 +80,33 @@ data class CurrentUser(
     val gleanEnabled: Boolean = false,
     val gleanSources: List<GleanSourceRow>? = null,
     val gleanSource: String? = null,
+    /**
+     * A load of the material Loore prepared for the person's X account (#698),
+     * or the fetch of their tweets from the Community Archive (A.202), after
+     * their Yes; null when none.
+     */
     val startingPoint: StartingPoint? = null,
+    /**
+     * Whether to ask "Your public tweets are in the Community Archive", and
+     * with which words (A.202): null, "checking" for a few seconds, or "ask".
+     */
+    val prefillOffer: PrefillOffer? = null,
+    /** A Yes that brought nothing in, and why: "own_writing", "nothing_found". */
+    val prefillRefused: String? = null,
+    /** Home tells an account with no entries at all, once, that it is new and empty and where to import (A.202). */
+    val emptyAccountNotice: Boolean = false,
+    /**
+     * Payments (#438): true while the server has the Beta's rules on (payments
+     * on, or the Beta before the payment provider is live: the server keeps
+     * the key's name); `subscription` is sent with it.
+     */
     val paymentsEnabled: Boolean = false,
+    /**
+     * A payment can be taken now (`payments_open`). False before the payment
+     * provider is live: Account and the notice say that subscriptions are not
+     * open yet. A server without the key: as [paymentsEnabled].
+     */
+    val paymentsOpen: Boolean = paymentsEnabled,
     val subscription: SubscriptionState? = null,
     /** Payments on (#697): the admin blocked this account; it gets Account not active, not the waitlist. */
     val accountBlocked: Boolean = false,
@@ -110,7 +135,7 @@ data class CurrentUser(
         get() = paymentsEnabled && subscription?.status == "past_due" && subscription.state == "lapsed"
 
     companion object {
-        fun from(o: JsonObject): CurrentUser = CurrentUser(
+        fun from(o: JsonObject): CurrentUser = o.bool("payments_enabled", false).let { paymentsEnabled -> CurrentUser(
             id = o.requireInt("id"),
             username = o.string("username", ""),
             acceptedTermsAt = o.instant("accepted_terms_at"),
@@ -155,12 +180,16 @@ data class CurrentUser(
             gleanSources = o.array("glean_sources")?.let { _ -> o.objects("glean_sources").map(GleanSourceRow::from) },
             gleanSource = o.string("glean_source"),
             startingPoint = o.obj("starting_point")?.let(StartingPoint::from),
-            paymentsEnabled = o.bool("payments_enabled", false),
+            prefillOffer = o.obj("prefill_offer")?.let(PrefillOffer::from),
+            prefillRefused = o.string("prefill_refused"),
+            emptyAccountNotice = o.bool("empty_account_notice", false),
+            paymentsEnabled = paymentsEnabled,
+            paymentsOpen = o.bool("payments_open", paymentsEnabled),
             subscription = o.obj("subscription")?.let(SubscriptionState::from),
             accountBlocked = o.bool("account_blocked", false),
             freePeriod = o.obj("free_period")?.let(FreePeriodState::from),
             betaWording = o.bool("beta_wording", false),
-        )
+        ) }
     }
 }
 
@@ -242,14 +271,59 @@ data class DashboardResponse(val user: CurrentUser) {
     }
 }
 
-/** `starting_point` (#698): the load of the material Loore prepared for the person's X account. */
-data class StartingPoint(val status: String, val done: Int? = null, val total: Int? = null) {
+/**
+ * `starting_point` in the user and `GET /api/dashboard/starting-point` (#698,
+ * A.202): the load of the material Loore prepared for the person's X account
+ * (their public tweets and the profile drafted from them; kind "bundle"), or
+ * the fetch of their tweets alone from the Community Archive (kind "tweets").
+ */
+data class StartingPoint(
+    /** "checking" (is there material?), "preparing" (loading it), "ready", "failed"; any other value reads as nothing to show. */
+    val status: String,
+    val done: Int? = null,
+    val total: Int? = null,
+    /** "bundle", "tweets", or null (still looking). */
+    val kind: String? = null,
+    /** The person has waited the server's limit: they go on, and it continues. */
+    val waitedOut: Boolean = false,
+    /** The tweets are in and the profile is being drafted from them. */
+    val profileLater: Boolean = false,
+) {
     val isUnderWay: Boolean get() = status == "checking" || status == "preparing"
+
+    /** Under way and still to be waited for. */
+    val keepsWaiting: Boolean get() = isUnderWay && !waitedOut
 
     companion object {
         fun from(o: JsonObject): StartingPoint? {
             val status = o.string("status") ?: return null
-            return StartingPoint(status, o.int("done"), o.int("total"))
+            return StartingPoint(
+                status, o.int("done"), o.int("total"), kind = o.string("kind"),
+                waitedOut = o.bool("waited_out", false), profileLater = o.bool("profile_later", false),
+            )
+        }
+    }
+}
+
+/**
+ * `prefill_offer` in the user (A.202): asked only when Loore found the
+ * person's tweets. `state` "checking" (still looking, a few seconds) or
+ * "ask", with what a Yes brings in: kind "bundle" (with a profile, perhaps
+ * intentions) or "tweets".
+ */
+data class PrefillOffer(
+    val state: String,
+    val kind: String? = null,
+    val profile: Boolean = false,
+    val intentions: Boolean = false,
+) {
+    val asks: Boolean get() = state == "ask"
+    val checking: Boolean get() = state == "checking"
+
+    companion object {
+        fun from(o: JsonObject): PrefillOffer? {
+            val state = o.string("state") ?: return null
+            return PrefillOffer(state, o.string("kind"), o.bool("profile", false), o.bool("intentions", false))
         }
     }
 }

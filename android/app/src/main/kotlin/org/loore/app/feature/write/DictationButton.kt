@@ -99,8 +99,9 @@ fun DictationButtons(
     val idleOffline = !online && state == DictationController.State.IDLE
     // Greyed out before a recording only: once the microphone is on, Stop and Resume always work
     // (on the iPhone, AI usage set to None mid-recording greyed out Stop too).
+    // AI usage None, the entry's or the account's (Peter, 2026-12-14), keeps it greyed out.
     val disabled = state != DictationController.State.RECORDING &&
-        (form.loading || form.aiUsage == org.loore.core.model.AIUsage.OFF)
+        (form.loading || form.aiUsage == org.loore.core.model.AIUsage.OFF || model.accountAIOff)
     val blocked = disabled || idleOffline || state == DictationController.State.INITIALIZING ||
         state == DictationController.State.FINALIZING
     val words = (state == DictationController.State.RECORDING && !interrupted) || state == DictationController.State.ERROR

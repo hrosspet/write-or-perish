@@ -239,7 +239,16 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                 ) { scope.launch { model.saveField("default_ai_usage", JsonPrimitive(it)) } }
             }
             if (model.showsTweetSeed) {
-                AccountRow("Start from your tweets", helper = AccountModel.tweetSeedHelp(u)) {
+                // A.202: a Yes that brought nothing in says why (`prefill_refused`).
+                val refused = if (u.prefillConsent == org.loore.core.model.PrefillConsent.YES) {
+                    org.loore.core.feature.PrefillText.refused(u.prefillRefused)
+                } else {
+                    null
+                }
+                AccountRow(
+                    org.loore.core.feature.PrefillText.ACCOUNT_LABEL, helper = AccountModel.tweetSeedHelp(u),
+                    message = if (state.tweetSeedError == null) refused?.let { AccountModel.Message(AccountModel.Kind.INFO, it) } else null,
+                ) {
                     Column {
                         // Nothing is selected until the person answers.
                         Choices(

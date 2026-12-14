@@ -1659,6 +1659,85 @@ The web branch changed the same day (`fix/first-visit-from-stories`,
   sends Private, also while on screen; Record opens again; a hand-picked
   value stays; replies and edits unaffected).
 
+## Following the web and the iPhone of 14 December (2026-12-14)
+
+Three changes the web and the iPhone got that day, mirrored with the
+iPhone's states and sentences word for word. Nothing names a price or a
+place to buy; dates in words are month first.
+
+- **The free period before payments are possible** (PR 916). The user's
+  `payments_open` (absent: as `payments_enabled`) and the period's
+  `kept_open`. In the last three days the notice says "Your free days end on
+  {date}. Subscriptions are not open yet, so Loore stays open for you after
+  that until they are."; after the end, kept open, "Your free days have
+  ended. Subscriptions are not open yet, so Loore stays open for you until
+  they are. We will tell you before anything changes." Neither has the
+  Subscription link; the line after the end has its own dismissal
+  (`<end>:ended`), so dismissing the last days' line does not hide it.
+  Account's Subscription row: "Your free period runs until {date}.
+  Subscriptions are not open yet." while the days run, "Subscriptions are
+  not open yet." after the end or without a subscription
+  (`SubscriptionState.statusText(paymentsOpen =)`).
+- **No invitation** (PR 883, which Android lacked): the period's `source`
+  and `question`. The start dialog and its screen in words without a letter
+  ("Your account is ready. Loore opens when you start your free period: …",
+  "Your free period has not started."); the user is read again after the
+  terms are accepted (the server offers the period only then). Once the
+  period runs and the server says the question is pending, the root screen
+  is the first question's page (`RootScreen.FIRST_QUESTION`,
+  `FirstQuestionScreen`, `FirstQuestionModel`): the server's question,
+  "Listen to the question" when its one audio file exists (played from
+  `/api/free-period/question.mp3`, never a speech request), "Answer by
+  voice" (with Voice mode) and "Answer in text" (`POST
+  /api/free-period/reflection`, then Voice under the question or the
+  thread), "Not now" (`/question/dismiss`), a refusal in the server's words,
+  Account (a page over the question, Back returns), Sign out and Download
+  your data. Voice under the question shows the question over the record
+  button; Welcome's first-entry card asks it too.
+- **The question about the tweets** (PR 918). Asked only when the user's
+  `prefill_offer` says "ask" (the old card asked every X sign-in that had
+  not answered): "Your public tweets are in the Community Archive", one of
+  the three bodies by what a Yes brings in, "Yes, fill my account" / "Not
+  now", "You can change your answer later on your Account page." Before the
+  first question it comes first, without a label, with Account and Sign
+  out; while the server still looks, "Looking for your public tweets…"
+  (the user read again every 2 s). After a Yes the page waits on
+  "Preparing your starting point…" until the material is in or the
+  server's limit passed (`starting_point.waited_out`), then reads the user
+  again and shows the question with the line that fits ("Your profile is
+  being drafted from your tweets. It will be ready later today.", "Your
+  starting point is still being prepared. It will appear when it is
+  ready.", the failure's sentences, or why a Yes brought nothing in). The
+  tweets alone (`kind` "tweets") open no profile when ready. Account's row is
+  "Fill your account from your tweets" with the new help, and says why a Yes
+  brought nothing in. Home shows "Your Loore is new and empty. …" with
+  Import and a close button to an account the server says is empty, once
+  (marked on this phone per account, `POST /api/dashboard/empty-notice`).
+  Before it shows, Home reads the user again while the one it holds says
+  the account is empty, so an entry written since (the first answer, a
+  reply, a Voice turn) keeps it away (review of PR 920; the iPhone and the
+  web the same).
+- **AI usage None** (PR 917, from `fix/none-plays-stored-speech`; correct
+  before and after its server). Stored speech and recordings play and
+  download in an entry or account set to None: the speaker is off only
+  where no new speech may be made and nothing is stored (`has_tts`,
+  `has_original_audio`, a reference's `has_tts`, now read), the download
+  only where nothing is stored. A tap that would need new speech shows the
+  row's or the account's sentence and sends nothing; a 403 to `/tts` shows
+  the server's words. With the account at None: a new entry is None, the
+  AI usage selector offers only None and the entry's own mark, with the
+  sentence "Your account's AI usage is set to None, so nothing is sent to
+  an AI. You can change this on your Account page."; Record, Agentic Reply,
+  Auto-generate (form and thread), LLM Response, Glean (button and menu)
+  are off; Record's reason names the Account page; Text mode saves a plain
+  entry and says the sentence; a reply keeps its thread's setting. Voice
+  follows the server's answer as before.
+- **Tests:** core `FreePeriodWithoutPaymentsTest` (5), `FirstQuestionTest`
+  (8), `AccountAIOffTest` (13), `OnboardingTest` (the old card's test
+  replaced; +9), `AccountTest` +1, `AppStateTest` (the terms read the user
+  again), `WriteNewEntryTest` (Record's reason with the account at None);
+  app `NodeAudioButtonsTest` +5, `FirstVisitScreensTest` (5).
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |
@@ -1675,6 +1754,7 @@ The web branch changed the same day (`fix/first-visit-from-stories`,
 | Workspace bubble menu | context menu on a long press | a dropdown on a long press; Edit and Delete also as accessibility actions | platform |
 | References' card for saving pages | "Save from Safari or another app"; the share extension saves by itself | "Save from Chrome or another app"; the share opens Save a reference with the link filled in | Android's share target opens the app (2026-12-12) |
 | Send while typing | the row pinned above the keyboard whenever the text has focus | pinned the same way, except when the whole form fits above the keyboard: then the form is brought into view and the row stays in place | asked for on 2026-12-12: no pinning when the row is visible anyway |
+| An inline reply in a Chat thread with the account at None and Auto-generate on | asks for a reply; the server refuses it (PR 917) and the refusal's sentence shows | asks for nothing and shows the same sentence (`AccountAI.OFF_MESSAGE`) | "in an account set to None no control starts a new AI request" (2026-12-14) |
 
 ## Shared with the iPhone (left as they are, from the review of PR 876)
 

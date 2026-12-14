@@ -206,8 +206,10 @@ private fun RecordingPhase(state: VoiceScreenState, model: VoiceScreenModel, lev
     val c = Loore.colors
     val turn = state.turn
     val recording = turn.phase == Phase.RECORDING
+    // Under a first question without an invitation, that question (PR 883).
+    val user by model.user.collectAsState()
     Text(
-        "What's on your mind?",
+        VoiceScreenModel.prompt(user?.freePeriod?.question, model.parentId),
         style = LooreType.serif(19.2f, FontWeight.Light, italic = true),
         color = c.textMuted,
         textAlign = TextAlign.Center,

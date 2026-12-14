@@ -588,6 +588,59 @@ final class StartingPointTests: StubbedAppTestCase {
         defaults.removePersistentDomain(forName: "EmptyNoticeTests")
     }
 
+    /// Review of PR 920: a truly empty account meets the notice once; the user
+    /// is read again before it shows.
+    func testATrulyEmptyAccountMeetsTheNoticeOnce() async throws {
+        try signIn(["approved": true, "empty_account_notice": true])
+        StubURLProtocol.install { _ in
+            .json(200, #"{"user":{"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"empty_account_notice":true}}"#)
+        }
+        let shown = await EmptyAccountNotice.shows(app, defaults: defaults)
+        XCTAssertTrue(shown)
+        XCTAssertEqual(calls.filter { $0 == "GET /api/dashboard/" }.count, 1, "read again before it shows")
+        let again = await EmptyAccountNotice.shows(app, defaults: defaults)
+        XCTAssertFalse(again, "once")
+        XCTAssertEqual(calls.filter { $0 == "GET /api/dashboard/" }.count, 1, "seen: not read again")
+        try signIn(["approved": true])
+        let none = await EmptyAccountNotice.shows(app, defaults: defaults)
+        XCTAssertFalse(none, "the server does not say so")
+    }
+
+    /// Review of PR 920: the person answers the first question, writes a reply
+    /// and goes to Home. The user the app held still said the account was
+    /// empty; Home reads it again and shows nothing.
+    func testAfterTheFirstAnswerAndAReplyHomeSaysNothing() async throws {
+        try signIn(["approved": true, "terms_up_to_date": true, "empty_account_notice": true,
+                    "free_period": ["state": "running", "days": 14, "source": "signup",
+                                    "question": ["text": "Q?", "pending": true]]])
+        StubURLProtocol.install { request in
+            let wrote = StubURLProtocol.requests.contains {
+                $0.httpMethod == "POST" && $0.url?.path(percentEncoded: true) == "/api/nodes/"
+            }
+            switch (request.httpMethod ?? "", request.url?.path(percentEncoded: true) ?? "") {
+            case ("POST", "/api/free-period/reflection"):
+                return .json(201, #"{"created":true,"question_node_id":12,"free_period":{"state":"running","days":14,"source":"signup","question":{"text":"Q?","node_id":12,"pending":false}}}"#)
+            case ("POST", "/api/nodes/"):
+                return .json(201, #"{"id":13,"privacy_level":"private"}"#)
+            case ("GET", "/api/dashboard/"):
+                return .json(200, #"{"user":{"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"empty_account_notice":\#(!wrote)}}"#)
+            default:
+                return .json(404, #"{"error":"No draft"}"#)
+            }
+        }
+        try await app.answerFirstQuestion(byVoice: false)
+        XCTAssertTrue(app.user?.emptyAccountNotice == true, "the app still holds the old answer")
+        let reply = NodeFormModel(config: NodeFormConfig(parentId: 12), app: app, defaults: defaults)
+        await reply.start()
+        reply.content = "My first answer."
+        await reply.submit()
+        XCTAssertTrue(calls.contains("POST /api/nodes/"))
+        let shown = await EmptyAccountNotice.shows(app, defaults: defaults)
+        XCTAssertFalse(shown, "Home: no notice")
+        XCTAssertFalse(EmptyAccountNotice.seenHere(5, defaults: defaults))
+        XCTAssertFalse(app.user?.emptyAccountNotice == true)
+    }
+
     /// A.202: the empty-account notice tells the server once.
     func testTheEmptyNoticeTellsTheServer() async throws {
         StubURLProtocol.install { _ in .json(200, #"{"user":{"id":5,"username":"seowriter","approved":true}}"#) }

@@ -409,7 +409,13 @@ class WriteNewEntryTest : StubbedAppTest() {
     fun recordsReasonNamesAccountOrCraftMode() = test {
         defaults(PrivacyLevel.PRIVATE, AIUsage.OFF)
         assertEquals(NodeFormModel.AI_OFF_REASON_ACCOUNT, form(craftMode = false).audioDisabledReason)
-        assertEquals(NodeFormModel.AI_OFF_REASON, form(craftMode = true).audioDisabledReason)
+        // The account is None: the Account page is the place, also where the selector is there
+        // (choosing Chat in it would not help; Peter, 2026-12-14).
+        assertEquals(NodeFormModel.AI_OFF_REASON_ACCOUNT, form(craftMode = true).audioDisabledReason)
+        // None chosen in the craft form of an account that allows AI: the selector.
+        defaults(PrivacyLevel.PRIVATE, AIUsage.CHAT)
+        assertEquals(NodeFormModel.AI_OFF_REASON, form(craftMode = true).also { it.chooseAIUsage(AIUsage.OFF) }.audioDisabledReason)
+        defaults(PrivacyLevel.PRIVATE, AIUsage.OFF)
         // Text mode takes the account default too.
         assertEquals(NodeFormModel.AI_OFF_REASON_ACCOUNT, NodeFormModel(TextMode.config(false, false, app), app, scope).audioDisabledReason)
         // A None an earlier version stored is not read: the account's Chat stands, Record is open.

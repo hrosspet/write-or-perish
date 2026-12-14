@@ -265,18 +265,29 @@ class AppStateTest {
     @Test
     fun theTermsComeFirst() = runBlocking {
         signInCookie()
+        var accepted = false
+        var reads = 0
         serve(
             mapOf(
-                "/api/dashboard/" to { backend.json(200, user(terms = false)) },
-                "/api/terms/accept" to { backend.json(200, """{"message":"ok"}""") },
+                "/api/dashboard/" to {
+                    reads += 1
+                    backend.json(200, user(terms = accepted))
+                },
+                "/api/terms/accept" to {
+                    accepted = true
+                    backend.json(200, """{"message":"ok"}""")
+                },
             ),
         )
         app.signInCompleted("/node/41")
         assertTrue(app.needsTerms)
         assertTrue("the terms screen first", openedRoutes.isEmpty())
+        val readsBefore = reads
         app.acceptTerms()
         assertFalse(app.needsTerms)
         assertEquals(listOf<AppRoute>(AppRoute.Thread(41)), openedRoutes)
+        // PR 883: the user is read again, since the server offers a free period only once the terms are accepted.
+        assertEquals("who-am-I again after the terms", readsBefore + 1, reads)
     }
 
     @Test

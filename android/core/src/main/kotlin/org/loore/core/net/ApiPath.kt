@@ -27,8 +27,16 @@ object ApiPath {
     /** First letters (#849): the free period and the first reflection's state; starting the period. */
     const val FREE_PERIOD = "/api/free-period"
     const val FREE_PERIOD_START = "/api/free-period/start"
+    /** A person without an invitation's first question as audio: one file made once for everyone (404 while it is not there). */
+    const val FREE_PERIOD_QUESTION_AUDIO = "/api/free-period/question.mp3"
+    /** Answering that question (`{mode}`): the thread made with the question as Loore's first message, no model call. */
+    const val FREE_PERIOD_REFLECTION = "/api/free-period/reflection"
+    /** Skipping that question for good. */
+    const val FREE_PERIOD_QUESTION_DISMISS = "/api/free-period/question/dismiss"
     const val USER = "/api/dashboard/user"
     const val STARTING_POINT = "/api/dashboard/starting-point"
+    /** Home showed "Your Loore is new and empty." (A.202): not again. */
+    const val EMPTY_NOTICE = "/api/dashboard/empty-notice"
     const val TIMEZONE = "/api/dashboard/timezone"
     const val EMAIL = "/api/dashboard/email"
     const val EMAIL_CONFIRM = "/api/dashboard/email/confirm"

@@ -18,6 +18,9 @@ import org.loore.core.state.AppState
  * first reflection continues (or that it is complete), "Open your letter"
  * (in the browser), the way back to the dialog, and what every account can
  * always do. The app names no price, whatever the server's `price` says.
+ * A person who signed up without an invitation meets the same dialog right
+ * after the terms, in words without a letter ([uninvited]); once the period
+ * runs, the question Loore prepares for them ([FirstQuestionModel]).
  */
 class FreePeriodStartModel(private val app: AppState) {
     data class State(
@@ -35,10 +38,30 @@ class FreePeriodStartModel(private val app: AppState) {
 
     val days: Int get() = app.user.value?.freePeriod?.days ?: 14
 
-    val title: String get() = if (_state.value.reflectionComplete) FreePeriodText.SCREEN_MESSAGE_COMPLETE else FreePeriodText.SCREEN_MESSAGE
+    /**
+     * Signed up without an invitation (Peter, 2026-12-11; PR 883): no letter
+     * and no first reflection before the start, so the words without them.
+     */
+    val uninvited: Boolean get() = app.user.value?.freePeriod?.uninvited == true
+
+    val title: String
+        get() = when {
+            uninvited -> FreePeriodText.SCREEN_MESSAGE_UNINVITED
+            _state.value.reflectionComplete -> FreePeriodText.SCREEN_MESSAGE_COMPLETE
+            else -> FreePeriodText.SCREEN_MESSAGE
+        }
     val body: String
-        get() = if (_state.value.reflectionComplete) FreePeriodText.screenBodyComplete(days) else FreePeriodText.screenBody(days)
-    val note: String get() = if (_state.value.reflectionComplete) FreePeriodText.NOT_NOW_NOTE_COMPLETE else FreePeriodText.NOT_NOW_NOTE
+        get() = when {
+            uninvited -> FreePeriodText.screenBodyUninvited(days)
+            _state.value.reflectionComplete -> FreePeriodText.screenBodyComplete(days)
+            else -> FreePeriodText.screenBody(days)
+        }
+    val note: String
+        get() = when {
+            uninvited -> FreePeriodText.NOT_NOW_NOTE_UNINVITED
+            _state.value.reflectionComplete -> FreePeriodText.NOT_NOW_NOTE_COMPLETE
+            else -> FreePeriodText.NOT_NOW_NOTE
+        }
 
     /** The person's own letter on Loore's site; null without one. */
     val letterUrl: String?

@@ -2,6 +2,7 @@ package org.loore.core.feature
 
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.loore.core.model.AccountAI
 import org.loore.core.model.NodeCreateResponse
 import org.loore.core.model.SaveAsNodeResponse
 import org.loore.core.model.TextmodeStartResponse
@@ -13,7 +14,8 @@ import org.loore.core.state.PrefKey
 
 /**
  * Text mode's submit and where it lands (port of `TextModeView.submit` and
- * `.open`, §3.14). AI usage None: the toast and a plain `POST /api/nodes/`
+ * `.open`, §3.14). AI usage None (the entry's, or the account's: Peter,
+ * 2026-12-14): the toast and a plain `POST /api/nodes/`
  * (a dictated entry: `save-as-node` with the form's settings). Otherwise
  * `POST /api/textmode/start` (dictated: `save-as-node` with `agentic`) with
  * the stored auto-generate preference, off for an entry others can read.
@@ -33,8 +35,10 @@ object TextMode {
     suspend fun submit(s: NodeFormSubmission, app: AppState, glean: Boolean = false): NodeFormResult {
         val gleanEntry = glean && app.capabilities.gleanEnabled
         val sid = s.streamingSessionId
-        if (!s.aiUsage.allowsAI) {
-            app.toasts.show(ThreadModel.AUTO_GENERATE_TURNED_OFF, 8.0)
+        // The account's None (Peter, 2026-12-14): a plain entry too, and the server's sentence for it.
+        val accountOff = AccountAI.off(app.user.value?.defaultAIUsage)
+        if (!s.aiUsage.allowsAI || accountOff) {
+            app.toasts.show(if (accountOff) AccountAI.OFF_MESSAGE else ThreadModel.AUTO_GENERATE_TURNED_OFF, 8.0)
             if (sid != null) {
                 // A dictated entry: a plain note, as a typed one is below.
                 val saved = app.api.post(ApiPath.streamingSaveAsNode(sid), buildJsonObject {

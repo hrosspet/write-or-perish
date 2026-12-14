@@ -49,7 +49,10 @@ sealed interface Phase {
 }
 
 /** The top-level screen for a phase and user (`RootView.content`). */
-enum class RootScreen { LAUNCH, SIGN_IN, UNREACHABLE, RESTORE_OFFER, ACCOUNT_DELETED, FREE_PERIOD_START, NO_SUBSCRIPTION, TABS, ACCOUNT_NOT_ACTIVE, WAITLIST }
+enum class RootScreen {
+    LAUNCH, SIGN_IN, UNREACHABLE, RESTORE_OFFER, ACCOUNT_DELETED, FREE_PERIOD_START, NO_SUBSCRIPTION, FIRST_QUESTION, TABS,
+    ACCOUNT_NOT_ACTIVE, WAITLIST,
+}
 
 /** A page that shows saved content it loaded (a thread, a saved reference): closed after the content is deleted or restored. */
 fun showsSavedContent(route: org.loore.core.nav.AppRoute): Boolean =
@@ -61,8 +64,12 @@ object Gates {
      * that starts it (#849; before the not-let-in check: such an account is in
      * the subscription state "none" too, but its letter and first reflection
      * stay open); (2) approved, not let in and no recording under way → No
-     * subscription; (3) approved → the tabs; (4) blocked → Account not
-     * active; (5) otherwise → Waitlist.
+     * subscription; (3) approved, a person without an invitation whose period
+     * runs and whose question is still to be shown (the server's
+     * `question.pending`: not answered, not skipped, AI allowed) → the first
+     * question (PR 883, and before it the question about the tweets, PR 918);
+     * (4) approved → the tabs; (5) blocked → Account not active; (6)
+     * otherwise → Waitlist.
      */
     fun rootScreen(phase: Phase, user: CurrentUser?, recordingInProgress: Boolean = false): RootScreen = when (phase) {
         Phase.Launching -> RootScreen.LAUNCH
@@ -73,6 +80,7 @@ object Gates {
         Phase.SignedIn -> when {
             user != null && user.approved && user.freePeriodNotStarted -> RootScreen.FREE_PERIOD_START
             user != null && user.approved && user.notLetIn && !recordingInProgress -> RootScreen.NO_SUBSCRIPTION
+            user != null && user.approved && user.freePeriod?.questionPending == true -> RootScreen.FIRST_QUESTION
             user != null && user.approved -> RootScreen.TABS
             user != null && user.accountBlocked -> RootScreen.ACCOUNT_NOT_ACTIVE
             else -> RootScreen.WAITLIST
@@ -303,6 +311,38 @@ class AppState(
         loadUser()
     }
 
+    /**
+     * A person without an invitation answers the question Loore prepares for
+     * them, once their period runs (PR 883, the web's `/first-reflection`, the
+     * iPhone's `answerFirstQuestion`): `POST /api/free-period/reflection` with
+     * `{mode}` makes the thread, with the question as Loore's first message
+     * and no model call, and the app opens it on its own screens: Voice at the
+     * record button under the question, or the thread with its reply form.
+     * Throws a refusal (No AI, the period not running) for the screen to say.
+     */
+    suspend fun answerFirstQuestion(byVoice: Boolean) {
+        val answer = api.post(
+            ApiPath.FREE_PERIOD_REFLECTION,
+            buildJsonObject { put("mode", if (byVoice) "voice" else "text") },
+            org.loore.core.model.FirstQuestionAnswer::from,
+        )
+        applyFreePeriod(answer.freePeriod)
+        val node = answer.questionNodeId ?: return
+        open(if (byVoice) AppRoute.Voice(parentId = node) else AppRoute.Thread(node))
+    }
+
+    /** The question's "Not now": `POST /api/free-period/question/dismiss`; it is not shown again, and the app opens. */
+    suspend fun skipFirstQuestion() {
+        val answer = api.post(ApiPath.FREE_PERIOD_QUESTION_DISMISS, buildJsonObject { }, org.loore.core.model.FirstQuestionAnswer::from)
+        applyFreePeriod(answer.freePeriod)
+    }
+
+    /** The free period an answer carries replaces the user's; without one the user is read again. */
+    private suspend fun applyFreePeriod(freePeriod: org.loore.core.model.FreePeriodState?) {
+        val user = _user.value
+        if (freePeriod != null && user != null) _user.value = user.copy(freePeriod = freePeriod) else loadUser()
+    }
+
     /** Payments on: read the user again when the app returns to the foreground. */
     suspend fun refreshPayments() {
         if (_phase.value != Phase.SignedIn || _user.value?.paymentsEnabled != true) return
@@ -418,12 +458,19 @@ class AppState(
 
     // Terms
 
-    /** `POST /api/terms/accept`; then the terms are current. */
+    /**
+     * `POST /api/terms/accept`; then the terms are current. The user is then
+     * read again (PR 883, the iPhone's): the server offers what it could not
+     * before the terms (an account without an invitation is offered its free
+     * period only once they are accepted, so the first who-am-I had none and
+     * the not-let-in screen would stay until the next launch).
+     */
     suspend fun acceptTerms() {
         api.post(ApiPath.TERMS_ACCEPT) { it }
         _user.value = _user.value?.copy(termsUpToDate = true)
         fetchUpdatesIfNeeded()
         openLandingIfReady()
+        loadUser()
     }
 
     // Account

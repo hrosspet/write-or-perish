@@ -85,6 +85,8 @@ fun RootScreen(container: AppContainer) {
             Screen.ACCOUNT_DELETED -> AccountDeletedScreen(app, (phase as? Phase.AccountDeleted)?.deleteOn)
             Screen.FREE_PERIOD_START -> org.loore.app.feature.gates.FreePeriodStartScreen(app)
             Screen.NO_SUBSCRIPTION -> NoSubscriptionScreen(app)
+            // Without an invitation, the period running: the question Loore asks first (PR 883, PR 918).
+            Screen.FIRST_QUESTION -> org.loore.app.feature.gates.FirstQuestionScreen(app, container.audio)
             Screen.ACCOUNT_NOT_ACTIVE -> AccountNotActiveScreen(app)
             Screen.WAITLIST -> WaitlistScreen(app)
             Screen.TABS -> MainTabs(container, models)
