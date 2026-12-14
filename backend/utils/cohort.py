@@ -1042,6 +1042,10 @@ ACCOUNT_COLUMNS = {
     # ids, dates, counts, model ids and sentences; its list is a version
     # of the intentions artifact (user_artifact above).
     "intentions_run.user_id": RECORD,
+    # What Loore found for the account's X id before asking whether to
+    # fill it (A.202, utils/prefill_offer): codes, counts and times; what
+    # a Yes brought in is the node columns above.
+    "prefill_offer.user_id": RECORD,
     "referral.friend_id": RECORD,
     # An uninvited person's first question (utils/signup_reflection):
     # ids and times; its thread is the node columns above.
