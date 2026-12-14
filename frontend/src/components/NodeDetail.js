@@ -1122,7 +1122,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       // recording is a plain note, as a typed one is below.
       const res = await api.post(
         `/drafts/streaming/${streaming_session_id}/save-as-node`,
-        ai_usage === 'none'
+        ai_usage === 'none' || accountOff
           ? { content, privacy_level, ai_usage }
           : {
             content, privacy_level, ai_usage, agentic: true,
@@ -1131,9 +1131,10 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       );
       return res.data;
     }
-    if (ai_usage === 'none') {
+    if (ai_usage === 'none' || accountOff) {
       // Kept away from AI: a plain note, no Text-mode prompt and no reply
-      // (Text mode requires 'chat' or 'train').
+      // (Text mode requires 'chat' or 'train'). With the account at None
+      // the note keeps the thread's setting, for when it allows AI again.
       const res = await api.post('/nodes/', {
         content, parent_id: parseInt(id, 10), privacy_level, ai_usage,
       });

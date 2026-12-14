@@ -249,8 +249,11 @@ final class NodeFormModel {
         if let initial = config.edit?.initialAIUsage {
             aiUsage = initial
             aiUsageIsAccountDefault = false
-        } else if accountOff {
-            // A new entry is None while the account is (Peter, 2026-12-14).
+        } else if accountOff && config.parentId == nil {
+            // A new thread starts at None while the account is (Peter,
+            // 2026-12-14). A reply keeps its thread's setting (below): the
+            // account's None alone stops every request, and the thread works
+            // again once the account allows AI.
             aiUsage = .off
             aiUsageIsAccountDefault = true
         } else if let rememberedAIUsage, !config.aiUsageFromGlobalDefault {
@@ -296,7 +299,7 @@ final class NodeFormModel {
                 parentOwned = ownerId != nil && ownerId == app.user?.id
                 parentPrivacyChanged(parent.privacyLevel)
                 // A None picked before this answer arrived stays None.
-                if !aiUsageChosen && !accountAIOff {
+                if !aiUsageChosen {
                     aiUsage = parent.replyAIUsage ?? parent.aiUsage
                     aiUsageIsAccountDefault = false
                 }

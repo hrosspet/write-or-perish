@@ -716,7 +716,7 @@ final class ThreadModel {
                 "content": .string(submission.content), "privacy_level": .string(submission.privacy.rawString),
                 "ai_usage": .string(submission.aiUsage.rawString),
             ]
-            if submission.aiUsage != .off {
+            if submission.aiUsage != .off && !accountAIOff {
                 body["agentic"] = .bool(true)
                 body["auto_generate"] = .bool(auto)
                 if let requestModel { body["model"] = .string(requestModel) }
@@ -728,7 +728,9 @@ final class ThreadModel {
                                   subscriptionMessage: answer.subscriptionNotice,
                                   llmErrorCode: answer.llmErrorCode)
         }
-        if submission.aiUsage == .off {
+        // With the account at None a plain note too; it keeps the thread's
+        // setting, for when the account allows AI again (Peter, 2026-12-14).
+        if submission.aiUsage == .off || accountAIOff {
             let created: NodeCreateResponse = try await app.api.post(APIPath.nodes, json: .object([
                 "content": .string(submission.content), "parent_id": .int(nodeId),
                 "privacy_level": .string(submission.privacy.rawString), "ai_usage": .string(submission.aiUsage.rawString),

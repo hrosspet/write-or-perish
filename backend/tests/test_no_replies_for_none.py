@@ -977,6 +977,30 @@ class TestAccountSetToNone:
         assert refused.scope == "account"
         assert refused.message == ACCOUNT_SENTENCE
 
+    def test_a_reply_written_meanwhile_does_not_block_its_thread(
+            self, app, task_mod, usage):
+        """A reply written while the account is None keeps its thread's
+        setting (the clients send it); nothing goes out then. Once the
+        account allows AI again, a reply below it goes out."""
+        alice = _user(default_ai_usage="none")
+        root = _node(alice, ai_usage=usage)
+        _db.session.commit()
+        resp = _client(app, alice).post("/api/nodes/", json={
+            "content": "written while None", "parent_id": root.id,
+            "ai_usage": usage})
+        assert resp.status_code == 201, resp.get_json()
+        reply_id = resp.get_json()["id"]
+        assert Node.query.get(reply_id).ai_usage == usage
+        self._account_refused(_client(app, alice).post(
+            f"/api/nodes/{reply_id}/llm", json={}))
+        task_mod.generate_llm_response.delay.assert_not_called()
+
+        alice.default_ai_usage = "chat"
+        _db.session.commit()
+        resp = _client(app, alice).post(f"/api/nodes/{reply_id}/llm", json={})
+        assert resp.status_code == 202, resp.get_json()
+        task_mod.generate_llm_response.delay.assert_called_once()
+
     def test_a_todo_merge(self, app, usage):
         from backend.routes.todo import todo_merge_refusal
         alice = _user(default_ai_usage="none")

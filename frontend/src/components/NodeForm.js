@@ -154,12 +154,14 @@ const NodeForm = forwardRef(
     // global default rather than the last-used value — the global setting
     // is the user's standing AI-interaction consent. Plain journaling
     // entries still remember the last choice.
-    // While the account's Default AI usage is None a new entry is None
-    // (Peter, 2026-12-14: "account ai usage None means no AI requests go
-    // out"); an edit keeps the entry's own mark, which sends nothing then.
+    // While the account's Default AI usage is None a new thread starts at
+    // None (Peter, 2026-12-14: "account ai usage None means no AI requests
+    // go out"). A reply keeps its thread's setting and an edit the entry's
+    // own mark, as before: the account's None alone stops every request,
+    // and the thread works again once the account allows AI.
     const accountOff = accountAiOff(user);
     const [aiUsage, setAiUsage] = useState(
-      (accountOff && !editMode ? 'none' : null)
+      (accountOff && !editMode && !parentId ? 'none' : null)
       || initialAiUsage
       || (aiUsageFromGlobalDefault
             ? user?.default_ai_usage
@@ -295,7 +297,7 @@ const NodeForm = forwardRef(
               if (!privacyChosenRef.current) {
                 setPrivacyLevel(parent.privacy_level || "private");
               }
-              if (!aiUsageChosenRef.current && !accountOff) {
+              if (!aiUsageChosenRef.current) {
                 setAiUsage(parent.reply_ai_usage || parent.ai_usage || "none");
               }
             }
@@ -305,7 +307,7 @@ const NodeForm = forwardRef(
             // If we can't fetch parent, keep the defaults
           });
       }
-    }, [parentId, editMode, initialPrivacyLevel, initialAiUsage, accountOff]);
+    }, [parentId, editMode, initialPrivacyLevel, initialAiUsage]);
 
     // The parent's privacy as the page holds it now: an edit of the parent
     // while this form is open (made public, or private again) moves the

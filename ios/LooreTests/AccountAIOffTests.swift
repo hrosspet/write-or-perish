@@ -61,6 +61,24 @@ final class AccountAIOffTests: StubbedAppTestCase {
         XCTAssertEqual(model.audioDisabledReason, NodeFormModel.aiOffReasonAccount)
     }
 
+    /// A reply keeps its thread's setting while the account is None (nothing is
+    /// sent then), so the thread works again once the account allows AI.
+    func testAReplyKeepsItsThreadsSetting() async throws {
+        try signIn(aiUsage: "none")
+        StubURLProtocol.install { request in
+            switch (request.httpMethod ?? "", request.url?.path(percentEncoded: true) ?? "") {
+            case ("GET", "/api/nodes/7"):
+                return .json(200, #"{"id":7,"content":"p","privacy_level":"private","ai_usage":"chat","reply_ai_usage":"chat"}"#)
+            case ("GET", "/api/drafts/"): return .json(404, #"{"error":"No draft"}"#)
+            default: return .json(200, "{}")
+            }
+        }
+        let model = NodeFormModel(config: NodeFormConfig(parentId: 7), app: app, defaults: defaults)
+        await model.start()
+        XCTAssertEqual(model.aiUsage, .chat)
+        XCTAssertFalse(model.aiOn, "nothing is sent while the account is None")
+    }
+
     func testAnAccountThatAllowsAIIsUnchanged() throws {
         try signIn(aiUsage: "chat")
         let model = newEntry()
