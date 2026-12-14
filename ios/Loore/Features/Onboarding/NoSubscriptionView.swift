@@ -8,15 +8,15 @@ import SwiftUI
 /// (every account can delete itself). No price, no link, no button and no
 /// hint where to subscribe. When a subscription starts, the next refresh
 /// (foreground, or a refused call) lets the account in. After the free days
-/// of a letter (#849) it says they have ended, in the web's words, and opens
-/// the person's letter in Safari as the free period's start screen does: the
-/// letter and the first reflection stay readable on the web.
+/// of a letter (#849) it says they have ended, in the web's words, and, for
+/// a person with a letter, that the letter and the first reflection stay
+/// readable on the web: a sentence with no link, since the web's letter shows
+/// Subscribe in this state.
 struct NoSubscriptionView: View {
     @Environment(AppState.self) private var app
-    @Environment(\.openURL) private var openURL
     @State private var deleteModel: DeleteAccountModel?
-    /// After the free days: the letter's address, built as `FreePeriodView`'s
-    /// (the user's path, else `GET /api/free-period`'s).
+    /// After the free days: whether the person has a letter, known as on
+    /// `FreePeriodView` (the user's path, else `GET /api/free-period`'s).
     @State private var letterScreen: FreePeriodScreenModel?
     @State private var exporting = false
     @State private var exportFile: ExportFile?
@@ -33,14 +33,14 @@ struct NoSubscriptionView: View {
         return (message, nil)
     }
 
-    /// "Open your letter" shows only after the free days, and only when the
+    /// The letter's sentence shows only after the free days, and only when the
     /// person has a letter (the start screen's condition: a letter's URL).
     static func showsLetter(user: CurrentUser?) -> Bool {
         user?.freePeriod?.state == "ended"
     }
 
-    private var letterURL: URL? {
-        Self.showsLetter(user: app.user) ? letterScreen?.letterURL : nil
+    private var hasLetter: Bool {
+        Self.showsLetter(user: app.user) && letterScreen?.letterURL != nil
     }
 
     var body: some View {
@@ -65,23 +65,18 @@ struct NoSubscriptionView: View {
                             .foregroundStyle(LooreColor.textSecondary)
                             .multilineTextAlignment(.center)
                             .lineSpacing(5)
-                            .padding(.bottom, letterURL == nil ? 40 : 24)
+                            .padding(.bottom, hasLetter ? 16 : 40)
                             .accessibilityIdentifier("noSubscription.line")
                     }
-                    // The letter is on the web; Safari opens it, as on the
-                    // free period's start screen.
-                    if let url = letterURL {
-                        VStack(spacing: 10) {
-                            Button(FreePeriodText.openLetterLabel) { openURL(url) }
-                                .buttonStyle(.looreOutline)
-                                .accessibilityIdentifier("noSubscription.openLetter")
-                            Text(FreePeriodText.letterStaysReadable)
-                                .font(LooreFont.meta)
-                                .foregroundStyle(LooreColor.textMuted)
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.bottom, 40)
+                    // No link: the web's letter shows Subscribe in this state.
+                    if hasLetter {
+                        Text(FreePeriodText.letterStaysReadable)
+                            .font(LooreFont.body)
+                            .foregroundStyle(LooreColor.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .lineSpacing(5)
+                            .padding(.bottom, 40)
+                            .accessibilityIdentifier("noSubscription.letter")
                     }
                     // "Start from your tweets?" (#697): with payments on, a new
                     // account comes here, not to the waitlist that asked it before.

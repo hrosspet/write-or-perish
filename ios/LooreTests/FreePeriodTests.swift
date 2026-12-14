@@ -302,8 +302,9 @@ final class FreePeriodTests: StubbedAppTestCase {
     }
 
     /// After the end the dialog's promise holds ("You can read your letter and
-    /// your first reflection either way"): the ended screen opens the letter in
-    /// Safari, built as the start screen's, only when the person has one.
+    /// your first reflection either way"): the ended screen says where they
+    /// stay readable, with no link (the web's letter shows Subscribe then), only
+    /// when the person has a letter.
     func testAfterTheEndTheScreenOpensTheLetter() async throws {
         let ended = try decode(CurrentUser.self, Self.userJSON(freePeriod: #"""
         {"state": "ended", "days": 14, "started_at": "2026-12-10T10:00:00Z", "ends_at": "2026-12-24T10:00:00Z",
@@ -312,11 +313,15 @@ final class FreePeriodTests: StubbedAppTestCase {
         XCTAssertTrue(NoSubscriptionView.showsLetter(user: ended))
         XCTAssertFalse(NoSubscriptionView.showsLetter(user: try decode(CurrentUser.self, Self.userJSON(freePeriod: nil))))
         XCTAssertFalse(NoSubscriptionView.showsLetter(user: try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.running))))
-        XCTAssertEqual(FreePeriodText.letterStaysReadable, "Your letter and your first reflection stay readable on the web.")
+        XCTAssertEqual(FreePeriodText.letterStaysReadable,
+                       "Your letter and your first reflection stay readable on the web, at the link you were sent.")
+        for word in ["http", "loore.org", "subscribe", "subscription", "buy", "price"] {
+            XCTAssertFalse(FreePeriodText.letterStaysReadable.lowercased().contains(word), word)
+        }
         // After the end the user carries no paths: the letter comes from the server's answer.
         app.useForTesting(api: app.api, user: ended)
         let screen = FreePeriodScreenModel(app: app)
-        XCTAssertNil(screen.letterURL, "no letter known: no button")
+        XCTAssertNil(screen.letterURL, "no letter known: no sentence")
         StubURLProtocol.install { _ in .json(200, Self.freePeriodAnswer(limitReached: false)) }
         await screen.load()
         XCTAssertEqual(calls, ["GET /api/free-period"])
