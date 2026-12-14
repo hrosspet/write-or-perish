@@ -22,12 +22,11 @@ object TextMode {
     const val TITLE = "What's on your mind?"
     const val PLACEHOLDER = "Type what's on your mind…"
 
-    /** The form's settings for Text mode (AI usage starts from the account default). */
+    /** The form's settings for Text mode (a new entry: privacy and AI usage start from the account's defaults). */
     fun config(craftMode: Boolean, glean: Boolean, app: AppState) = NodeFormConfig(
         parentId = null,
         hidePowerFeatures = !craftMode,
         placeholder = PLACEHOLDER,
-        aiUsageFromGlobalDefault = true,
         submitOverride = { submit(it, app, glean) },
     )
 

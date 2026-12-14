@@ -58,8 +58,6 @@ data class NodeFormConfig(
     val placeholder: String? = null,
     /** The Write New Entry form: Agentic Reply and Auto-generate toggles. */
     val allowAgenticPrompt: Boolean = false,
-    /** Text mode: AI usage always starts from the account default, not the last choice. */
-    val aiUsageFromGlobalDefault: Boolean = false,
     /** A page-specific submit (Text mode, Glean replies). Skips `POST /nodes/`. */
     val submitOverride: (suspend (NodeFormSubmission) -> NodeFormResult)? = null,
     /** A form in a sheet: closes the sheet before another node's page opens from the form. */
@@ -208,25 +206,24 @@ class NodeFormModel(
     var openedAIUsage: AIUsage? = config.edit?.initialAIUsage
         private set
 
-    /** The AI usage is the account's default (not an edited entry's, a parent's or a remembered choice). */
+    /** The AI usage is the account's default (not an edited entry's or a parent's). */
     private var aiUsageIsAccountDefault = false
 
     init {
         val user = app.user.value
-        val remembers = !config.isEdit && config.parentId == null
-        fun remembered(key: String): String? = if (remembers) prefs.string(key) else null
-        // A stored value a new entry cannot be sent with is no choice: the account default stands in
-        // (Private when that cannot be sent either), so a form without the selectors (craft mode off)
-        // never sends a value the server refuses and the person cannot change there. That is a
-        // Circles picked before the selector stopped offering it (`/api/textmode/start` refuses it),
-        // or a value the app does not know.
-        val rememberedPrivacy = remembered(PrefKey.LAST_PRIVACY_LEVEL)?.let(::PrivacyLevel)?.takeIf { it in NEW_ENTRY_PRIVACY }
-        val rememberedAIUsage = remembered(PrefKey.LAST_AI_USAGE)?.let(::AIUsage)?.takeIf { it in KNOWN_AI_USAGE }
+        // A new top-level entry starts from the account's defaults, with or without craft mode: the
+        // simple form sends them, and the full form's selectors start at them (Peter, 2026-12-14: "the
+        // account defaults are always taken in this simplified view"; "in the craft mode the visible
+        // settings should also be populated from account defaults, not from last setting used"; web
+        // `NodeForm` 1526bf74). Nothing is remembered from an earlier entry. An edit shows the entry's own
+        // settings; a reply follows the thread it replies to ([start] reads the parent).
+        val newEntry = !config.isEdit && config.parentId == null
+        // An account default a new entry cannot be sent with (Circles, set only through the API:
+        // `/api/textmode/start` refuses it) is not used: the entry starts Private.
         val accountPrivacy = user?.defaultPrivacyLevel ?: PrivacyLevel.PRIVATE
-        val defaultPrivacy = if (!remembers || accountPrivacy in NEW_ENTRY_PRIVACY) accountPrivacy else PrivacyLevel.PRIVATE
-        val privacy = config.edit?.initialPrivacy ?: rememberedPrivacy ?: defaultPrivacy
+        val defaultPrivacy = if (!newEntry || accountPrivacy in NEW_ENTRY_PRIVACY) accountPrivacy else PrivacyLevel.PRIVATE
+        val privacy = config.edit?.initialPrivacy ?: defaultPrivacy
         val aiUsage = config.edit?.initialAIUsage
-            ?: rememberedAIUsage?.takeUnless { config.aiUsageFromGlobalDefault }
             ?: (user?.defaultAIUsage ?: AIUsage.OFF).also { aiUsageIsAccountDefault = true }
         fun persisted(key: String): Boolean = config.allowAgenticPrompt && (prefs.bool(key) ?: true)
         _state = MutableStateFlow(
@@ -281,28 +278,13 @@ class NodeFormModel(
         get() = _state.value.streamingSessionId
         set(value) = _state.update { it.copy(streamingSessionId = value) }
 
-    /**
-     * Fresh top-level entries remember the last privacy / AI usage (#63), but
-     * only a form that shows the controls stores them: without them (craft
-     * mode off) the person chose nothing, and a stored copy of the account's
-     * defaults would outlive a later change of them in Account (review of the
-     * Log's plus, 2026-12-11). Choices made in the full form are still read.
-     */
-    private val storesChoices: Boolean get() = !config.isEdit && config.parentId == null && !config.hidePowerFeatures
-
     var privacy: PrivacyLevel
         get() = _state.value.privacy
-        set(value) {
-            _state.update { it.copy(privacy = value) }
-            if (storesChoices) prefs.setString(PrefKey.LAST_PRIVACY_LEVEL, value.raw)
-        }
+        set(value) = _state.update { it.copy(privacy = value) }
 
     var aiUsage: AIUsage
         get() = _state.value.aiUsage
-        set(value) {
-            _state.update { it.copy(aiUsage = value) }
-            if (storesChoices && !config.aiUsageFromGlobalDefault) prefs.setString(PrefKey.LAST_AI_USAGE, value.raw)
-        }
+        set(value) = _state.update { it.copy(aiUsage = value) }
 
     var useAgenticPrompt: Boolean
         get() = _state.value.useAgenticPrompt
@@ -468,7 +450,7 @@ class NodeFormModel(
     /**
      * Without the privacy control (craft mode off), a new entry that will not
      * be private says so near Send (Peter, 2026-12-11). Only Public can be
-     * sent from there: a remembered Circles falls back (see `init`).
+     * sent from there: an account default of Circles falls back (see `init`).
      */
     val hiddenPrivacyNotice: String?
         get() = if (config.hidePowerFeatures && !config.isEdit && config.parentId == null && effectivePrivacy == PrivacyLevel.PUBLIC) {
@@ -916,7 +898,6 @@ class NodeFormModel(
          * private, circles and public.
          */
         val NEW_ENTRY_PRIVACY: Set<PrivacyLevel> = setOf(PrivacyLevel.PRIVATE, PrivacyLevel.PUBLIC)
-        val KNOWN_AI_USAGE: Set<AIUsage> = setOf(AIUsage.OFF, AIUsage.CHAT, AIUsage.TRAIN)
 
         /** The line near Send of a form without the privacy control when the entry will be public. */
         const val PUBLIC_ENTRY_NOTICE = "This entry will be public."

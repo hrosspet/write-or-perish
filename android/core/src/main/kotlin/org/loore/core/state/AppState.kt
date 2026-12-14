@@ -209,6 +209,8 @@ class AppState(
 
     /** Restores the sign-in and loads the user. Called once at launch. */
     suspend fun start() {
+        // A new entry's last privacy and AI usage, kept by earlier versions, go (Peter, 2026-12-14).
+        DeviceChoices.clearRetired(prefs)
         auth.startObservingCookies()
         if (debugSessionCookie != null) auth.injectSessionCookie(debugSessionCookie) else auth.restoreStoredCookies()
         if (!auth.hasAuthCookies) {

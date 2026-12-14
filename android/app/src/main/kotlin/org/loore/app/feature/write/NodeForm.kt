@@ -647,8 +647,8 @@ object PrivacyOptions {
     /**
      * Listed, not selectable, as on the web and the iPhone (and Account): a new
      * entry cannot be sent as Circles (`/api/textmode/start` refuses it), and a
-     * form without this control would be stuck on a remembered Circles. An entry
-     * already at Circles still shows it as its level.
+     * form without this control could not leave it. An entry already at Circles
+     * still shows it as its level.
      */
     val unselectablePrivacy: Set<PrivacyLevel> = setOf(PrivacyLevel.CIRCLES)
     const val TRAIN_REFUSED_MESSAGE = "Posts fetched from X can't be used for training, under X's rules for developers."

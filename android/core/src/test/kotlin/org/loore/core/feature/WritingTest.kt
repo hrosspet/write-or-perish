@@ -20,6 +20,7 @@ import org.loore.core.model.AIUsage
 import org.loore.core.model.Draft
 import org.loore.core.model.NODE_CHAR_CAP
 import org.loore.core.model.PrivacyLevel
+import org.loore.core.state.DeviceChoices
 import org.loore.core.state.PrefKey
 import java.time.Instant
 import java.time.ZoneOffset
@@ -397,7 +398,7 @@ class NodeFormModelTest : StubbedAppTest() {
         var got: NodeFormSubmission? = null
         stubAll(200, "{}")
         val model = form(
-            NodeFormConfig(parentId = null, aiUsageFromGlobalDefault = true, submitOverride = { submission ->
+            NodeFormConfig(parentId = null, submitOverride = { submission ->
                 got = submission
                 NodeFormResult(id = 5, userNodeId = 5, llmNodeId = 6, llmError = "refused")
             }),
@@ -411,18 +412,35 @@ class NodeFormModelTest : StubbedAppTest() {
         assertEquals("refused", app.toasts.toasts.value.last().message)
     }
 
+    /**
+     * Peter, 2026-12-14: a new entry starts from the account's defaults, also in the full form;
+     * what was chosen in the last one is neither stored nor read (web `NodeForm`, 1526bf74).
+     */
     @Test
-    fun freshEntriesRememberPrivacyAndAIUsage() = test {
+    fun freshEntriesStartFromTheAccountsDefaultsNotTheLastChoice() = test {
         val model = form(NodeFormConfig(parentId = null))
-        model.privacy = PrivacyLevel.PUBLIC
-        model.aiUsage = AIUsage.TRAIN
-        assertEquals("public", prefs.string(PrefKey.LAST_PRIVACY_LEVEL))
-        assertEquals("train", prefs.string(PrefKey.LAST_AI_USAGE))
+        assertEquals(PrivacyLevel.PRIVATE, model.privacy)
+        assertEquals(AIUsage.CHAT, model.aiUsage)
+        model.choosePrivacy(PrivacyLevel.PUBLIC)
+        model.chooseAIUsage(AIUsage.TRAIN)
+        assertEquals(listOf(null, null), DeviceChoices.retiredKeys.map(prefs::string))
         val again = form(NodeFormConfig(parentId = null))
-        assertEquals(PrivacyLevel.PUBLIC, again.privacy)
-        assertEquals(AIUsage.TRAIN, again.aiUsage)
-        val reply = form(NodeFormConfig(parentId = 3))
-        assertEquals(PrivacyLevel.PRIVATE, reply.privacy) // replies take the parent's, never the remembered
+        assertEquals(PrivacyLevel.PRIVATE, again.privacy)
+        assertEquals(AIUsage.CHAT, again.aiUsage)
+        // A value an earlier version stored is not read either.
+        prefs.setString("loore_last_privacy_level", "public")
+        prefs.setString("loore_last_ai_usage", "train")
+        assertEquals(PrivacyLevel.PRIVATE, form(NodeFormConfig(parentId = null)).privacy)
+        assertEquals(AIUsage.CHAT, form(NodeFormConfig(parentId = null)).aiUsage)
+        // The account's defaults changed: the next entry starts there.
+        app.useForTesting(USER.copy(defaultPrivacyLevel = PrivacyLevel.PUBLIC, defaultAIUsage = AIUsage.OFF))
+        val next = form(NodeFormConfig(parentId = null))
+        assertEquals(PrivacyLevel.PUBLIC, next.privacy)
+        assertEquals(AIUsage.OFF, next.aiUsage)
+        // An edit shows the entry's own settings.
+        val edit = form(NodeFormConfig(edit = NodeFormConfig.Edit(9, "x", PrivacyLevel.PRIVATE, AIUsage.TRAIN)))
+        assertEquals(PrivacyLevel.PRIVATE, edit.privacy)
+        assertEquals(AIUsage.TRAIN, edit.aiUsage)
     }
 
     @Test

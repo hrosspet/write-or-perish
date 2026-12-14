@@ -13,6 +13,7 @@ import org.loore.core.Seen
 import org.loore.core.StubbedAppTest
 import org.loore.core.model.AIUsage
 import org.loore.core.model.PrivacyLevel
+import org.loore.core.state.DeviceChoices
 import org.loore.core.state.PrefKey
 
 /**
@@ -51,11 +52,18 @@ class WriteNewEntryTest : StubbedAppTest() {
         }
     }
 
-    private fun clearStored() =
-        listOf(PrefKey.LAST_PRIVACY_LEVEL, PrefKey.LAST_AI_USAGE, PrefKey.AGENTIC_REPLY, PrefKey.AUTO_GENERATE).forEach(prefs::remove)
+    /** The keys earlier versions stored a new entry's privacy and AI usage under, and the two toggles. */
+    private val storedKeys = DeviceChoices.retiredKeys + listOf(PrefKey.AGENTIC_REPLY, PrefKey.AUTO_GENERATE)
 
-    private fun stored(): List<Any?> =
-        listOf(PrefKey.LAST_PRIVACY_LEVEL, PrefKey.LAST_AI_USAGE, PrefKey.AGENTIC_REPLY, PrefKey.AUTO_GENERATE).map { prefs.values[it] }
+    private fun clearStored() = storedKeys.forEach(prefs::remove)
+
+    private fun stored(): List<Any?> = storedKeys.map { prefs.values[it] }
+
+    /** What an earlier version of the app may have left on the phone. */
+    private fun storedByAnEarlierVersion(privacy: String, ai: String) {
+        prefs.setString("loore_last_privacy_level", privacy)
+        prefs.setString("loore_last_ai_usage", ai)
+    }
 
     private fun defaults(privacy: PrivacyLevel, ai: AIUsage) =
         app.useForTesting(USER.copy(defaultPrivacyLevel = privacy, defaultAIUsage = ai))
@@ -84,14 +92,17 @@ class WriteNewEntryTest : StubbedAppTest() {
         assertNotEquals(WriteNewEntry.formKey(true), WriteNewEntry.formKey(false))
     }
 
-    /** Both forms start from the same prefill: the remembered choices, else the account's defaults and "on". */
+    /**
+     * Both forms start from the same prefill: the account's default privacy and AI usage (Peter,
+     * 2026-12-14: in the simplified view and in craft mode alike, never the last setting used), and
+     * the stored Agentic Reply and Auto-generate choices, else "on".
+     */
     @Test
     fun bothFormsArePrefilledAlike() {
         for (setup in listOf<() -> Unit>(
             {},
             {
-                prefs.setString(PrefKey.LAST_PRIVACY_LEVEL, "public")
-                prefs.setString(PrefKey.LAST_AI_USAGE, "train")
+                storedByAnEarlierVersion("public", "train")
                 prefs.setBool(PrefKey.AGENTIC_REPLY, false)
                 prefs.setBool(PrefKey.AUTO_GENERATE, false)
             },
@@ -104,10 +115,10 @@ class WriteNewEntryTest : StubbedAppTest() {
             assertEquals(full.useAgenticPrompt, simple.useAgenticPrompt)
             assertEquals(full.useAutoGenerate, simple.useAutoGenerate)
         }
-        // The last setup: the stored values, not the defaults.
+        // The last setup: the account's defaults, whatever an earlier version stored; the toggles as stored.
         val s = form(craftMode = false).state.value
-        assertEquals(PrivacyLevel.PUBLIC, s.privacy)
-        assertEquals(AIUsage.TRAIN, s.aiUsage)
+        assertEquals(PrivacyLevel.PRIVATE, s.privacy)
+        assertEquals(AIUsage.CHAT, s.aiUsage)
         assertFalse(s.useAgenticPrompt)
         assertFalse(s.useAutoGenerate)
     }
@@ -126,21 +137,24 @@ class WriteNewEntryTest : StubbedAppTest() {
         assertEquals(simple, send(craftMode = true))
     }
 
-    /** Every stored combination goes out from the simplified form exactly as from the full one. */
+    /**
+     * Every combination of the account's defaults and the stored toggles goes out from the
+     * simplified form exactly as from the full one (the privacy and AI usage are the account's).
+     */
     @Test
     fun theSimplifiedFormSendsWhatTheFullFormSendsUntouched() = test {
         stubWriting()
-        data class Stored(val privacy: String?, val ai: String?, val agentic: Boolean?, val auto: Boolean?)
+        data class Setup(val privacy: String?, val ai: String?, val agentic: Boolean?, val auto: Boolean?)
         val cases = listOf(
-            Stored(null, null, null, null),
-            Stored("private", "chat", true, false),
-            Stored("private", "chat", false, true),
-            Stored("private", "train", false, false),
-            Stored("private", "none", true, true),
-            Stored("public", "chat", true, true),
-            Stored("public", "chat", false, true),
-            Stored("circles", "train", false, true),
-            Stored("circles", "chat", true, true),
+            Setup(null, null, null, null),
+            Setup("private", "chat", true, false),
+            Setup("private", "chat", false, true),
+            Setup("private", "train", false, false),
+            Setup("private", "none", true, true),
+            Setup("public", "chat", true, true),
+            Setup("public", "chat", false, true),
+            Setup("circles", "train", false, true),
+            Setup("circles", "chat", true, true),
         )
         val expectedCalls = listOf(
             listOf("POST /api/textmode/start"),
@@ -150,14 +164,13 @@ class WriteNewEntryTest : StubbedAppTest() {
             listOf("POST /api/nodes/"),
             listOf("POST /api/textmode/start"),
             listOf("POST /api/nodes/"),
-            // A remembered Circles goes out as the account default, Private: the reply follows.
+            // An account default of Circles goes out as Private: the reply follows.
             listOf("POST /api/nodes/", "POST /api/nodes/20/llm"),
             listOf("POST /api/textmode/start"),
         )
         cases.forEachIndexed { i, c ->
             clearStored()
-            c.privacy?.let { prefs.setString(PrefKey.LAST_PRIVACY_LEVEL, it) }
-            c.ai?.let { prefs.setString(PrefKey.LAST_AI_USAGE, it) }
+            defaults(c.privacy?.let(::PrivacyLevel) ?: PrivacyLevel.PRIVATE, c.ai?.let(::AIUsage) ?: AIUsage.CHAT)
             c.agentic?.let { prefs.setBool(PrefKey.AGENTIC_REPLY, it) }
             c.auto?.let { prefs.setBool(PrefKey.AUTO_GENERATE, it) }
             val full = send(craftMode = true)
@@ -165,7 +178,7 @@ class WriteNewEntryTest : StubbedAppTest() {
             assertEquals("case $i ($c)", expectedCalls[i], simple.map { it.first })
             assertEquals("case $i ($c)", full, simple)
             val entry = simple.first().second!!
-            // A remembered Circles is no choice: the account default (Private) goes out.
+            // An account default of Circles cannot be sent from a new entry: Private goes out.
             assertEquals("case $i", c.privacy?.takeUnless { it == "circles" } ?: "private", entry["privacy_level"]?.jsonPrimitive?.content)
             assertEquals("case $i", c.ai ?: "chat", entry["ai_usage"]?.jsonPrimitive?.content)
         }
@@ -175,32 +188,35 @@ class WriteNewEntryTest : StubbedAppTest() {
     @Test
     fun theSimplifiedFormLeavesTheStoredChoicesAlone() = test {
         stubWriting()
-        prefs.setString(PrefKey.LAST_PRIVACY_LEVEL, "private")
-        prefs.setString(PrefKey.LAST_AI_USAGE, "train")
         prefs.setBool(PrefKey.AGENTIC_REPLY, false)
         prefs.setBool(PrefKey.AUTO_GENERATE, true)
         send(craftMode = false)
-        assertEquals("private", prefs.string(PrefKey.LAST_PRIVACY_LEVEL))
-        assertEquals("train", prefs.string(PrefKey.LAST_AI_USAGE))
         assertEquals(false, prefs.bool(PrefKey.AGENTIC_REPLY))
         assertEquals(true, prefs.bool(PrefKey.AUTO_GENERATE))
+        assertEquals(listOf(null, null), DeviceChoices.retiredKeys.map(prefs::string))
     }
 
     /**
-     * Review finding 1 (web, 2026-12-11): a form without the controls stores no choice, so a
-     * later change of the account's defaults reaches the next entry. Defaults Chat / Public,
-     * the simplified form opened and sent; then defaults None / Private: the next entry goes
-     * out Private with None. The same for Text mode without craft mode.
+     * Review finding 1 (web, 2026-12-11), and since 2026-12-14 for the full form too: no form
+     * stores a new entry's privacy or AI usage, so a later change of the account's defaults
+     * reaches the next entry. Defaults Chat / Public, the form opened and sent; then defaults
+     * None / Private: the next entry goes out Private with None. Write New Entry and Text mode,
+     * with craft mode off and on.
      */
     @Test
-    fun theSimplifiedFormsStoreNothingSoTheAccountsNewDefaultsReachTheNextEntry() = test {
+    fun noFormStoresTheSettingsSoTheAccountsNewDefaultsReachTheNextEntry() = test {
         stubWriting()
-        for (makeConfig in listOf({ WriteNewEntry.config(craftMode = false) }, { TextMode.config(false, false, app) })) {
+        for (makeConfig in listOf(
+            { WriteNewEntry.config(craftMode = false) }, { TextMode.config(false, false, app) },
+            { WriteNewEntry.config(craftMode = true) }, { TextMode.config(true, false, app) },
+        )) {
             clearStored()
             defaults(PrivacyLevel.PUBLIC, AIUsage.CHAT)
             backend.seen.clear()
             val first = NodeFormModel(makeConfig(), app, scope)
             first.start()
+            // In the full form the person picks in the selector: still nothing is stored.
+            if (!first.config.hidePowerFeatures) first.chooseAIUsage(AIUsage.TRAIN)
             assertEquals(listOf(null, null, null, null), stored())
             first.content = "first"
             first.submit()
@@ -220,29 +236,33 @@ class WriteNewEntryTest : StubbedAppTest() {
         }
     }
 
-    /** A choice made in the full form is still read by the simplified one. */
+    /** A choice made in the full form is not carried to the next entry, in either form; the toggles still are. */
     @Test
-    fun aChoiceMadeWithCraftModeOnIsReadWithItOff() = test {
+    fun aChoiceMadeWithCraftModeOnIsNotCarriedToTheNextEntry() = test {
         defaults(PrivacyLevel.PRIVATE, AIUsage.CHAT)
         val full = form(craftMode = true)
         full.choosePrivacy(PrivacyLevel.PUBLIC)
         full.chooseAIUsage(AIUsage.TRAIN)
         full.useAgenticPrompt = false
-        val simple = form(craftMode = false).state.value
-        assertEquals(PrivacyLevel.PUBLIC, simple.privacy)
-        assertEquals(AIUsage.TRAIN, simple.aiUsage)
-        assertFalse(simple.useAgenticPrompt)
+        for (craftMode in listOf(false, true)) {
+            val next = form(craftMode).state.value
+            assertEquals(PrivacyLevel.PRIVATE, next.privacy)
+            assertEquals(AIUsage.CHAT, next.aiUsage)
+            assertFalse(next.useAgenticPrompt)
+        }
+        assertEquals(listOf(null, null), DeviceChoices.retiredKeys.map(prefs::string))
     }
 
     /**
-     * Review finding 2: `/api/textmode/start` refuses "circles". A remembered Circles falls
-     * back to the account default, or Private when that is Circles too, in every new-entry
-     * form, so Send from the simplified form (agentic, Text mode) goes through.
+     * Review finding 2: `/api/textmode/start` refuses "circles". An account default of Circles
+     * (set only through the API) starts a new entry at Private in every new-entry form, so Send
+     * from the simplified form (agentic, Text mode) goes through. A Circles an earlier version
+     * stored is not read.
      */
     @Test
-    fun aRememberedCirclesFallsBackAndSendGoesThrough() = test {
+    fun anAccountDefaultOfCirclesStartsPrivateAndSendGoesThrough() = test {
         stubWriting()
-        prefs.setString(PrefKey.LAST_PRIVACY_LEVEL, "circles")
+        storedByAnEarlierVersion("circles", "chat")
         prefs.setBool(PrefKey.AGENTIC_REPLY, true)
         defaults(PrivacyLevel.PUBLIC, AIUsage.CHAT)
         assertEquals(PrivacyLevel.PUBLIC, form(craftMode = true).privacy)
@@ -251,12 +271,13 @@ class WriteNewEntryTest : StubbedAppTest() {
 
         defaults(PrivacyLevel.CIRCLES, AIUsage.CHAT)
         assertEquals(PrivacyLevel.PRIVATE, form(craftMode = false).privacy)
+        assertEquals(PrivacyLevel.PRIVATE, form(craftMode = true).privacy)
         assertEquals("private", send(craftMode = false).single().second!!["privacy_level"]?.jsonPrimitive?.content)
 
         // Text mode without craft mode, the same rule.
         val textMode = NodeFormModel(TextMode.config(false, false, app), app, scope)
         assertEquals(PrivacyLevel.PRIVATE, textMode.privacy)
-        // A reply still takes its parent's level; an edit keeps the entry's.
+        // An edit keeps the entry's level.
         assertEquals(PrivacyLevel.CIRCLES, NodeFormModel(NodeFormConfig(edit = NodeFormConfig.Edit(9, "x", PrivacyLevel.CIRCLES)), app, scope).privacy)
     }
 
@@ -272,24 +293,35 @@ class WriteNewEntryTest : StubbedAppTest() {
         assertNull(form(craftMode = true).hiddenPrivacyNotice)
         assertNull(NodeFormModel(NodeFormConfig(parentId = 7, hidePowerFeatures = true), app, scope).hiddenPrivacyNotice)
         assertNull(NodeFormModel(NodeFormConfig(edit = NodeFormConfig.Edit(9, "x", PrivacyLevel.PUBLIC), hidePowerFeatures = true), app, scope).hiddenPrivacyNotice)
-        // A remembered Public from the full form, the account default private: still said.
+        // A Public an earlier version stored, the account default private: not read, nothing said.
         defaults(PrivacyLevel.PRIVATE, AIUsage.CHAT)
-        prefs.setString(PrefKey.LAST_PRIVACY_LEVEL, "public")
-        assertEquals("This entry will be public.", form(craftMode = false).hiddenPrivacyNotice)
+        storedByAnEarlierVersion("public", "chat")
+        assertNull(form(craftMode = false).hiddenPrivacyNotice)
     }
 
     /** Review finding 3: with AI usage None and no AI usage control, Record names a place the person can reach. */
     @Test
-    fun recordsReasonNamesAccountOrCraftMode() {
+    fun recordsReasonNamesAccountOrCraftMode() = test {
         defaults(PrivacyLevel.PRIVATE, AIUsage.OFF)
         assertEquals(NodeFormModel.AI_OFF_REASON_ACCOUNT, form(craftMode = false).audioDisabledReason)
         assertEquals(NodeFormModel.AI_OFF_REASON, form(craftMode = true).audioDisabledReason)
-        // None chosen in the full form: only craft mode brings the selector back.
-        defaults(PrivacyLevel.PRIVATE, AIUsage.CHAT)
-        prefs.setString(PrefKey.LAST_AI_USAGE, "none")
-        assertEquals(NodeFormModel.AI_OFF_REASON_CRAFT, form(craftMode = false).audioDisabledReason)
-        // Text mode takes the account default, whatever was remembered.
-        defaults(PrivacyLevel.PRIVATE, AIUsage.OFF)
+        // Text mode takes the account default too.
         assertEquals(NodeFormModel.AI_OFF_REASON_ACCOUNT, NodeFormModel(TextMode.config(false, false, app), app, scope).audioDisabledReason)
+        // A None an earlier version stored is not read: the account's Chat stands, Record is open.
+        defaults(PrivacyLevel.PRIVATE, AIUsage.CHAT)
+        storedByAnEarlierVersion("private", "none")
+        assertNull(form(craftMode = false).audioDisabledReason)
+        // A reply without the control under an entry with None: only craft mode brings the selector back.
+        backend.stub { r: Seen ->
+            if (r.path == "/api/nodes/7") {
+                json(200, """{"id":7,"content":"p","privacy_level":"private","ai_usage":"none","reply_ai_usage":"none"}""")
+            } else {
+                json(404, """{"error":"No draft"}""")
+            }
+        }
+        val reply = NodeFormModel(NodeFormConfig(parentId = 7, hidePowerFeatures = true), app, scope)
+        reply.start()
+        assertEquals(AIUsage.OFF, reply.aiUsage)
+        assertEquals(NodeFormModel.AI_OFF_REASON_CRAFT, reply.audioDisabledReason)
     }
 }

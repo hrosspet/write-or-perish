@@ -38,8 +38,6 @@ object PrefKey {
     const val CRAFT_MODE = "loore_craft_mode"
     const val AUTO_GENERATE = "loore_auto_generate"
     const val AGENTIC_REPLY = "loore_agentic_reply"
-    const val LAST_PRIVACY_LEVEL = "loore_last_privacy_level"
-    const val LAST_AI_USAGE = "loore_last_ai_usage"
     const val PUBLIC_REPLY_ACK = "loore_public_reply_ack"
     const val HOME_REFLECT_MODE = "home.reflectMode"
     const val HOME_GLEAN_MODE = "home.gleanMode"
@@ -54,15 +52,23 @@ object PrefKey {
  * removed; the same account signing in again finds them as it left them.
  */
 object DeviceChoices {
-    val keys = listOf(
-        PrefKey.LAST_PRIVACY_LEVEL, PrefKey.LAST_AI_USAGE, PrefKey.PUBLIC_REPLY_ACK,
-        PrefKey.AGENTIC_REPLY, PrefKey.AUTO_GENERATE,
-    )
+    val keys = listOf(PrefKey.PUBLIC_REPLY_ACK, PrefKey.AGENTIC_REPLY, PrefKey.AUTO_GENERATE)
+
+    /**
+     * Kept by earlier versions and read no more: a new entry's last privacy
+     * level and AI usage. A new entry starts from the account's defaults
+     * (Peter, 2026-12-14; web `RETIRED_KEYS`), so what a phone still holds
+     * under these keys is removed at each launch ([clearRetired]).
+     */
+    val retiredKeys = listOf("loore_last_privacy_level", "loore_last_ai_usage")
 
     /** The id of the account the choices belong to. */
     const val OWNER_KEY = "loore_choices_owner"
 
     private fun clear(prefs: DevicePrefs) = keys.forEach(prefs::remove)
+
+    /** Removes the [retiredKeys]; other choices stay. */
+    fun clearRetired(prefs: DevicePrefs) = retiredKeys.forEach(prefs::remove)
 
     /** [userId] is signed in: another account's choices are removed. */
     fun signedIn(userId: Int, prefs: DevicePrefs) {

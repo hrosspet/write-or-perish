@@ -78,12 +78,43 @@ class AppStateTest {
 
     @Test
     fun noStoredSignInMeansTheSignInScreen() = runBlocking {
-        prefs.setString(PrefKey.LAST_AI_USAGE, "train") // stored before owners were recorded
+        prefs.setBool(PrefKey.AGENTIC_REPLY, false) // stored before owners were recorded
         app.start()
         assertEquals(Phase.SignedOut, app.phase.value)
         assertEquals(RootScreen.SIGN_IN, Gates.rootScreen(app.phase.value, app.user.value))
         assertEquals(0, backend.server.requestCount)
-        assertNull("choices without an owner are removed", prefs.string(PrefKey.LAST_AI_USAGE))
+        assertNull("choices without an owner are removed", prefs.bool(PrefKey.AGENTIC_REPLY))
+    }
+
+    /**
+     * A new entry's last privacy and AI usage are no longer kept (Peter, 2026-12-14: a new entry
+     * starts from the account's defaults). What an earlier version left goes at launch, signed in or
+     * not, before the user loads (offline too); the other choices of the same account stay.
+     */
+    @Test
+    fun theRetiredLastPrivacyAndAIUsageGoAtLaunchSignedOut() = runBlocking {
+        prefs.setInt(DeviceChoices.OWNER_KEY, 5)
+        prefs.setString("loore_last_privacy_level", "public")
+        prefs.setString("loore_last_ai_usage", "train")
+        prefs.setBool(PrefKey.AGENTIC_REPLY, false)
+        app.start()
+        assertEquals(Phase.SignedOut, app.phase.value)
+        assertEquals(listOf(null, null), DeviceChoices.retiredKeys.map(prefs::string))
+        assertEquals(false, prefs.bool(PrefKey.AGENTIC_REPLY))
+    }
+
+    @Test
+    fun theRetiredLastPrivacyAndAIUsageGoAtLaunchSignedInEvenWhenTheUserDoesNotLoad() = runBlocking {
+        prefs.setInt(DeviceChoices.OWNER_KEY, 5)
+        prefs.setString("loore_last_privacy_level", "public")
+        prefs.setString("loore_last_ai_usage", "train")
+        prefs.setBool(PrefKey.AGENTIC_REPLY, false)
+        signInCookie()
+        serve(mapOf("/api/dashboard/" to { backend.json(500, "{}") }))
+        app.start()
+        assertTrue(app.phase.value is Phase.Unreachable)
+        assertEquals(listOf(null, null), DeviceChoices.retiredKeys.map(prefs::string))
+        assertEquals(false, prefs.bool(PrefKey.AGENTIC_REPLY))
     }
 
     @Test
@@ -286,12 +317,12 @@ class AppStateTest {
     @Test
     fun anotherAccountSigningInDropsTheRememberedChoices() = runBlocking {
         prefs.setInt(DeviceChoices.OWNER_KEY, 9)
-        prefs.setString(PrefKey.LAST_PRIVACY_LEVEL, "public")
+        prefs.setBool(PrefKey.AUTO_GENERATE, false)
         prefs.setString(PrefKey.THEME, "light")
         signInCookie()
         serve(mapOf("/api/dashboard/" to { backend.json(200, user()) }))
         app.start()
-        assertNull(prefs.string(PrefKey.LAST_PRIVACY_LEVEL))
+        assertNull(prefs.bool(PrefKey.AUTO_GENERATE))
         assertEquals("the theme says nothing about an account", "light", prefs.string(PrefKey.THEME))
         assertEquals(5, prefs.int(DeviceChoices.OWNER_KEY))
     }
