@@ -218,6 +218,10 @@ final class AppState {
         if UIApplication.shared.isProtectedDataAvailable {
             InstallCheck.run(defaults: defaults, store: secureStore, hasEarlierData: earlierInstallData)
         }
+        // A new entry's last privacy level and AI usage, kept by earlier builds,
+        // are read no more (Peter, 2026-12-14): removed, whoever is signed in.
+        // After `InstallCheck`, which read them in `init`.
+        DeviceChoices.removeRetired(defaults: defaults)
         auth.startObservingCookies()
         #if DEBUG
         if let cookie = launch.sessionCookie {

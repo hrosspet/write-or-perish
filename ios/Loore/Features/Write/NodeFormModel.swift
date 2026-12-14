@@ -30,8 +30,6 @@ struct NodeFormConfig {
     var placeholder: String?
     /// The Write New Entry modal: Agentic Reply and Auto-generate toggles.
     var allowAgenticPrompt = false
-    /// Text mode: AI usage always starts from the account default, not the last choice.
-    var aiUsageFromGlobalDefault = false
     /// A page-specific submit (Text mode, read replies). Skips `POST /nodes/`.
     var submitOverride: ((NodeFormSubmission) async throws -> NodeFormResult)?
     /// A form in a sheet: closes the sheet before another node's page opens from
@@ -108,16 +106,8 @@ final class NodeFormModel {
     var error: String?
     var loading = false
     var hasDraft = false
-    var privacy: PrivacyLevel {
-        didSet { if remembersChoices { defaults.set(privacy.rawString, forKey: DefaultsKey.lastPrivacyLevel) } }
-    }
-    var aiUsage: AIUsage {
-        didSet {
-            if remembersChoices && !config.aiUsageFromGlobalDefault {
-                defaults.set(aiUsage.rawString, forKey: DefaultsKey.lastAIUsage)
-            }
-        }
-    }
+    var privacy: PrivacyLevel
+    var aiUsage: AIUsage
     /// The parent's privacy (replying): a public parent of someone else's makes
     /// the reply public.
     private(set) var parentPrivacy: PrivacyLevel?
@@ -129,9 +119,9 @@ final class NodeFormModel {
     /// leave that choice alone (the user's edit wins).
     @ObservationIgnored private(set) var privacyChosen = false
     @ObservationIgnored private(set) var aiUsageChosen = false
-    /// The AI usage is the account's Default AI usage (not a remembered choice,
-    /// the parent's or the entry's): with the selector hidden, Account is
-    /// where it changes (`audioDisabledReason`).
+    /// The AI usage is the account's Default AI usage (not the parent's or the
+    /// entry's): with the selector hidden, Account is where it changes
+    /// (`audioDisabledReason`).
     private(set) var aiUsageIsAccountDefault = false
     var useAgenticPrompt: Bool {
         didSet { if config.allowAgenticPrompt { defaults.set(useAgenticPrompt, forKey: DefaultsKey.agenticReply) } }
@@ -227,30 +217,22 @@ final class NodeFormModel {
         openedPrivacy = config.edit?.initialPrivacy
         openedAIUsage = config.edit?.initialAIUsage
         let user = app.user
-        let remembers = !config.isEdit && config.parentId == nil
-        func remembered(_ key: String) -> String? { remembers ? defaults.string(forKey: key) : nil }
-        // A stored value a new entry cannot be sent with is no choice: the
-        // account default stands in (Private when that cannot be sent either),
-        // so a form whose selectors are hidden (craft mode off) never sends a
-        // value the server refuses and the person cannot change there. That is
-        // a Circles picked before the selector stopped offering it:
-        // `/textmode/start`, where an agentic entry and Text mode go, refuses
-        // "circles" (backend textmode.py), and an unknown value.
-        let rememberedPrivacy = remembered(DefaultsKey.lastPrivacyLevel).map(PrivacyLevel.init(rawString:))
-            .flatMap { Self.newEntryPrivacy.contains($0) ? $0 : nil }
-        let rememberedAIUsage = remembered(DefaultsKey.lastAIUsage).map(AIUsage.init(rawString:))
-            .flatMap { usage -> AIUsage? in
-                if case .unknown = usage { return nil }
-                return usage
-            }
+        // A new top-level entry (a new thread) starts from the account's
+        // defaults, with craft mode on or off: the simplified form sends them
+        // and the full form's selectors start at them (Peter, 2026-12-14, as the
+        // web's NodeForm). Nothing is remembered from an earlier entry. An edit
+        // shows the entry's own settings; a reply follows its thread (the
+        // parent's, read in `start`).
+        let newEntry = !config.isEdit && config.parentId == nil
+        // An account default a new entry cannot be sent with (Circles, which only
+        // the API can set; `/textmode/start`, where an agentic entry and Text mode
+        // go, refuses it, backend textmode.py) gives Private, so a form whose
+        // selectors are hidden never sends a value the server refuses.
         let accountPrivacy = user?.defaultPrivacyLevel ?? .private
-        let defaultPrivacy = !remembers || Self.newEntryPrivacy.contains(accountPrivacy) ? accountPrivacy : .private
-        privacy = config.edit?.initialPrivacy ?? rememberedPrivacy ?? defaultPrivacy
+        let defaultPrivacy = !newEntry || Self.newEntryPrivacy.contains(accountPrivacy) ? accountPrivacy : .private
+        privacy = config.edit?.initialPrivacy ?? defaultPrivacy
         if let initial = config.edit?.initialAIUsage {
             aiUsage = initial
-            aiUsageIsAccountDefault = false
-        } else if let rememberedAIUsage, !config.aiUsageFromGlobalDefault {
-            aiUsage = rememberedAIUsage
             aiUsageIsAccountDefault = false
         } else {
             aiUsage = user?.defaultAIUsage ?? .off
@@ -262,11 +244,6 @@ final class NodeFormModel {
         }
         useAgenticPrompt = persisted(DefaultsKey.agenticReply)
         useAutoGenerate = persisted(DefaultsKey.autoGenerate)
-    }
-
-    /// Fresh top-level entries remember the last privacy / AI usage (#63).
-    private var remembersChoices: Bool {
-        !config.isEdit && config.parentId == nil && config.edit?.initialPrivacy == nil
     }
 
     var isOnline: Bool { NetworkStatus.shared.isOnline }
@@ -385,7 +362,7 @@ final class NodeFormModel {
     }
 
     /// Replying under someone else's public node: the reply is public (#228),
-    /// whatever was remembered. Under a public node of the viewer's own it starts
+    /// whatever the account's default. Under a public node of the viewer's own it starts
     /// at Public (the parent's level) and the selector stays free.
     var lockPrivacy: Bool { !config.isEdit && parentPrivacy == .public && !parentOwned }
 
@@ -439,9 +416,9 @@ final class NodeFormModel {
 
     /// Why Record / Upload are unavailable (the web's tooltip, #62). With the
     /// AI usage selector hidden (craft mode off) it names a place the person
-    /// can reach: Account's Default AI usage when the form took it from there,
-    /// else craft mode, which shows the selector (a choice remembered from the
-    /// craft form, or a reply's thread).
+    /// can reach: Account's Default AI usage when the form took it from there
+    /// (every new entry), else craft mode, which shows the selector (a reply's
+    /// thread, an entry's own setting).
     var audioDisabledReason: String? {
         if aiUsage == .off {
             if !config.hidePowerFeatures { return Self.aiOffReason }

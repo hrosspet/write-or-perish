@@ -53,7 +53,6 @@ struct TextModeView: View {
         let craft = app.capabilities.craftMode
         var config = NodeFormConfig(parentId: nil, hidePowerFeatures: !craft, hideAudioUpload: !craft,
                                     placeholder: "Type what's on your mind…")
-        config.aiUsageFromGlobalDefault = true
         let fromGleanCard = glean
         config.submitOverride = { [app] submission in
             try await Self.submit(submission, app: app, glean: fromGleanCard)
@@ -147,7 +146,9 @@ struct TextModeView: View {
 /// simplified view without the privacy, ai usage, agentic reply, and
 /// auto-generate … The choices should be prefilled as they are prefilled now")
 /// those four controls are hidden and the entry is sent with the values they
-/// would show: the same `NodeFormModel` fills them in either way.
+/// would show: the same `NodeFormModel` fills them in either way. Privacy and
+/// AI usage are the account's defaults in both (Peter, 2026-12-14), never the
+/// last values used.
 struct WriteNewEntrySheet: View {
     var craftMode = true
     @Environment(AppState.self) private var app
