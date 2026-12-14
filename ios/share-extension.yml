@@ -3,8 +3,9 @@
 # Everything the share extension adds to the project is in this file: the
 # LooreShare extension target, and for the app the extension embedded, the
 # Keychain group it shares with the extension (the entitlements below; until
-# A.171 the app had no entitlements file), the Info.plist key that names that
-# group, and the loore:// address the extension's "Open Loore" button opens.
+# A.171 the app had no entitlements file) and the Info.plist key that names that
+# group. (The loore:// address the sheet's "Open Loore" button opened went with
+# the button, Peter, 2026-12-14.)
 #
 # To build the app exactly as before (no extension, no entitlements): set
 # `enable: false` on this file's include in project.yml and run xcodegen
@@ -131,8 +132,3 @@ targets:
       properties:
         # The Keychain group shared with LooreShare (ShareSignIn, ShareKeychain).
         LooreShareKeychainGroup: $(AppIdentifierPrefix)$(LOORE_BUNDLE_ID).share
-        # "Open Loore" on the share sheet opens the app at loore://.
-        CFBundleURLTypes:
-          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
-            CFBundleURLSchemes:
-              - loore

@@ -77,10 +77,11 @@ struct ShareLogo: View {
     }
 }
 
+/// The sheet's one button is Close (Done after a save). There is no button that
+/// opens the app (Peter, 2026-12-14): the sentences say what to do in Loore.
 struct ShareSheetView: View {
     let model: ShareSheetModel
     var close: () -> Void
-    var openLoore: () -> Void
 
     /// The system presents a share extension as a sheet of its own; this
     /// fills it (a smaller card inside it would sit on the system's grey).
@@ -154,29 +155,16 @@ struct ShareSheetView: View {
         .frame(maxWidth: 420)
     }
 
-    @ViewBuilder private var buttons: some View {
-        VStack(spacing: 10) {
-            if model.outcome?.offersOpenLoore == true {
-                Button(action: openLoore) {
-                    Text("Open Loore")
-                        .font(ShareFonts.sans(16, regular: true))
-                        .foregroundStyle(ShareColor.bgDeep)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(ShareColor.accent, in: RoundedRectangle(cornerRadius: 8))
-                }
-                .accessibilityIdentifier("share.openLoore")
-            }
-            Button(action: close) {
-                Text(model.outcome?.isSaved == true ? "Done" : "Close")
-                    .font(ShareFonts.sans(16))
-                    .foregroundStyle(ShareColor.accent)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(ShareColor.border, lineWidth: 1))
-            }
-            .accessibilityIdentifier("share.close")
+    private var buttons: some View {
+        Button(action: close) {
+            Text(model.outcome?.isSaved == true ? "Done" : "Close")
+                .font(ShareFonts.sans(16))
+                .foregroundStyle(ShareColor.accent)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(ShareColor.border, lineWidth: 1))
         }
+        .accessibilityIdentifier("share.close")
         .frame(maxWidth: 420)
     }
 }
