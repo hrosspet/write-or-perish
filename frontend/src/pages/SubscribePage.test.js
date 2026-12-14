@@ -140,44 +140,21 @@ describe('download your data', () => {
   });
 });
 
-// #714: an invited person who signed in by email may have an account Loore
-// prepared for their X account. The page says so before the trial can
-// start, with Sign in with X (Connect X for this account).
-describe('a prepared account for an email sign-in', () => {
+// #714: Connect X (from the Account page) comes back here for an account
+// without a subscription. Peter, 2026-12-14: no page asks "Did someone
+// prepare a Loore account for you?" ("I actually don't think we can solve
+// this case").
+describe('Connect X on the subscribe page', () => {
   const renderAt = (u, path = '/') => {
     mockUserCtx = { user: u, setUser: jest.fn() };
     mockGet.mockResolvedValue({ data: { subscription: sub(), levels: LEVELS } });
     render(<MemoryRouter initialEntries={[path]}><SubscribePage /></MemoryRouter>);
   };
 
-  test('email sign-in without X: the line and the button, above the levels', async () => {
+  test('no line asks whether an account was prepared', () => {
     renderAt(user({ twitter_login: false, prepared_account_question: true }));
-    const line = screen.getByText(
-      'Did someone prepare a Loore account for you? Sign in with X to open it.');
-    const button = screen.getByText('Sign in with X').closest('a');
-    expect(button.getAttribute('href')).toMatch(/\/auth\/x\/connect$/);
-    const levels = await screen.findByText(/\$30 a month/);
-    // Before the trial: the line comes first on the page.
-    expect(line.compareDocumentPosition(levels) & Node.DOCUMENT_POSITION_FOLLOWING)
-      .toBeTruthy();
-  });
-
-  test('an account with X does not show it', () => {
-    renderAt(user({ twitter_login: true, twitter_handle: 'ana', prepared_account_question: false }));
     expect(screen.queryByText(/Did someone prepare a Loore account/)).toBeNull();
-  });
-
-  // The Beta walk of 2026-12-12: an invited person whose free days ended
-  // signs in by email and has no X, but the account is their own (their
-  // letter's, with their writing): the server says the question does not
-  // apply.
-  test('an email account that already used Loore does not show it', () => {
-    renderAt(user({
-      twitter_login: false, prepared_account_question: false,
-      free_period: { state: 'ended', days: 14, ends_at: '2026-12-10T21:34:00Z' },
-    }));
-    expect(screen.getByText('Your free days have ended')).toBeInTheDocument();
-    expect(screen.queryByText(/Did someone prepare a Loore account/)).toBeNull();
+    expect(screen.queryByText('Sign in with X')).toBeNull();
   });
 
   test('Connect X coming back with no prepared account says so', () => {

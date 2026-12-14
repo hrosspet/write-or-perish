@@ -8,7 +8,6 @@ import { emailState } from "../utils/emailState";
 import DeleteAccountDialog, { deleteAccountSectionText } from "../components/DeleteAccountDialog";
 import { forgetCohortOnSignOut } from "../utils/cohort";
 import InvitationForSomeoneElse from "../components/cohort/InvitationForSomeoneElse";
-import { PreparedAccountLine } from "./SubscribePage";
 
 // The waiting list's words (Peter, 2026-12-14). Every person without a
 // letter waits here while the server's UNINVITED_FREE_PERIOD is off, and
@@ -135,18 +134,6 @@ export default function AlphaThankYouPage() {
           {waitingBody(!!hasEmail)}
         </p>
       </Fade>
-
-      {/* An invited person who signed up by email finds the account Loore
-          prepared for them with Sign in with X (#714): the subscribe
-          page asked it before, and a person without a letter now waits
-          here instead (the server's prepared_account_question). */}
-      {user.prepared_account_question && (
-        <Fade delay={0.22}>
-          <div style={{ maxWidth: 460, width: "100%", textAlign: "left" }}>
-            <PreparedAccountLine />
-          </div>
-        </Fade>
-      )}
 
       {/* The first cohort: sent here from a letter written for someone
           else. Said once, over the page; no card on the page itself

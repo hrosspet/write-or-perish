@@ -183,16 +183,8 @@ test('the waiting list without an address: sign in again later', () => {
   expect(screen.getAllByText(/Sign in again later to see whether a place has opened\./)).toHaveLength(2);
 });
 
-test('an email account Loore may have prepared one for: the way to it', () => {
+test('no line asks whether an account was prepared (Peter, 2026-12-14)', () => {
   renderPage({ email: 'me@example.com', prepared_account_question: true });
-  expect(screen.getByText(
-    'Did someone prepare a Loore account for you? Sign in with X to open it.',
-  )).toBeTruthy();
-  expect(screen.getByText('Sign in with X').closest('a').getAttribute('href'))
-    .toMatch(/\/auth\/x\/connect$/);
-});
-
-test('without the server asking it, no such line', () => {
-  renderPage({ email: 'me@example.com' });
   expect(screen.queryByText(/Did someone prepare/)).toBeNull();
+  expect(screen.queryByText('Sign in with X')).toBeNull();
 });
