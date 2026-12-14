@@ -651,11 +651,16 @@ test.each([
   expect(screen.queryByText(/A letter from/)).toBeNull();
 });
 
-test('accepted, signed out: the way back is a sign-in that returns to this letter', async () => {
+test('accepted, signed out: the way back is Sign in with X, straight back to this letter', async () => {
   routes.get[`/invitation/${CODE}`] = { cohort: OPEN.cohort, founder: 'Peter', state: 'claimed', viewer: null };
   await renderPage();
-  const link = screen.getByRole('link', { name: INVITATION_TEXT.claimedSignedOut });
-  expect(link.getAttribute('href')).toContain(encodeURIComponent(`/invitation/${CODE}`));
+  expect(screen.getByText('This invitation has been accepted.')).toBeInTheDocument();
+  const link = screen.getByRole('link', { name: 'If it is yours, sign in with X to open it.' });
+  // To X itself, as the letter's own button goes, not to the sign-in card
+  // (whose email way would make a second account).
+  expect(link.getAttribute('href')).toMatch(new RegExp(
+    `/auth/login\\?next=%2Finvitation%2F${CODE}&cohort=${CODE}$`));
+  expect(link.getAttribute('href')).not.toMatch(/^\/login/);
   expect(document.body.textContent).not.toMatch(/cohort/i);
 });
 

@@ -13,7 +13,6 @@ import { LinkPreviews } from '../components/cohort/LinkPreviews';
 import { useLetterTracking } from '../components/cohort/letterTracking';
 import { replyFailed } from '../components/cohort/sessions';
 import { ConfirmDialog, plainButton } from '../components/cohort/cohortUi';
-import { signInPath } from '../utils/destination';
 import { rememberSubscription } from '../utils/subscription';
 import {
   errorSentence, forgetCohortCode, forgetCohortOnSignOut, forgetReadingPlace, letterPath,
@@ -68,7 +67,9 @@ export const INVITATION_TEXT = {
   notFound: 'This link does not lead to an invitation. Check that you copied all of it.',
   loadFailed: 'This page could not be loaded. Reload it to try again.',
   claimed: 'This invitation has been accepted.',
-  claimedSignedOut: 'If you accepted it, sign in to continue.',
+  // Signed out at an accepted invitation: straight to X, back to the
+  // letter (the first-visit stories, 2026-12-14).
+  claimedSignedOut: 'If it is yours, sign in with X to open it.',
   declined: 'This invitation was declined.',
   closed: 'This invitation is closed.',
   // Under a declined invitation, for the invited account (Peter,
@@ -728,9 +729,13 @@ export default function InvitationPage() {
             {INVITATION_TEXT.founderAdmin}
           </Link>
         )) : (
-          <Link className="loore-invitation-link" to={signInPath(letterPath(code))}>
+          // As the letter's own button: X with the letter as `next` and
+          // the code along, not the sign-in card (whose email way would
+          // make a second account). Nothing is left to claim, so no code
+          // is kept for a claim.
+          <a className="loore-invitation-link" href={xSignInUrl(letterPath(code), code)}>
             {INVITATION_TEXT.claimedSignedOut}
-          </Link>
+          </a>
         ))}
       </Frame>
     );
