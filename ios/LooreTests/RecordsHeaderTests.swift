@@ -43,6 +43,40 @@ final class RecordsHeaderTests: XCTestCase {
         XCTAssertEqual(router.path(for: .more), [.references(anchor: nil)], "More keeps its screens")
     }
 
+    /// Review of PR 912: a reference opened from the Log tab's References page (a
+    /// card, the Save sheet, a search result: all `open(.reference)`) stays in
+    /// the Log tab, and "All references" or a delete returns to that list.
+    func testAReferenceFromTheLogTabsReferencesOpensInTheLogTab() {
+        let router = Router()
+        router.selectedTab = .log
+        router.records = .references
+        router.open(.reference(id: 3), environment: env, commonsAvailable: false)
+        XCTAssertEqual(router.selectedTab, .log)
+        XCTAssertEqual(router.path(for: .log), [.reference(id: 3)])
+        XCTAssertEqual(router.path(for: .more), [])
+        XCTAssertTrue(router.popToReferencesList())
+        XCTAssertEqual(router.path(for: .log), [], "back at the list, the tab's root")
+        XCTAssertEqual(router.records, .references)
+    }
+
+    func testAReferenceFromMoreOrTheLogPageOpensInMoreAsBefore() {
+        let router = Router()
+        router.open(.references(anchor: nil), environment: env, commonsAvailable: false)
+        router.open(.reference(id: 3), environment: env, commonsAvailable: false)
+        XCTAssertEqual(router.selectedTab, .more)
+        XCTAssertEqual(router.path(for: .more), [.references(anchor: nil), .reference(id: 3)])
+        XCTAssertTrue(router.popToReferencesList())
+        XCTAssertEqual(router.path(for: .more), [.references(anchor: nil)])
+
+        // The Log tab showing the Log: a reference opened there goes to More.
+        router.paths[.more] = []
+        router.selectedTab = .log
+        router.records = .log
+        router.open(.reference(id: 4), environment: env, commonsAvailable: false)
+        XCTAssertEqual(router.selectedTab, .more)
+        XCTAssertFalse(router.popToReferencesList(), "no list under it")
+    }
+
     func testOpeningTheLogShowsTheLog() {
         let router = Router()
         router.records = .references
