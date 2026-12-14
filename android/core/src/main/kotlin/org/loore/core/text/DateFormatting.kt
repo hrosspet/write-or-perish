@@ -10,16 +10,16 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * Ports of `frontend/src/utils/date.js` (`DateFormatting.swift`), day first
- * since the first-visit stories (2026-12-14): date-only surfaces say
- * "today" / "yesterday" / "14 Dec 2026"; date+time surfaces (node footers,
- * Log cards) say "14 Dec 2026, 09:05", local, 24-hour.
+ * Ports of `frontend/src/utils/date.js` (`DateFormatting.swift`):
+ * date-only surfaces say "today" / "yesterday" / "Dec 14, 2026"; date+time
+ * surfaces (node footers, Log cards) say "2026/12/14 09:05", local, 24-hour.
  *
- * Every date written to a person is day first with fixed English month names,
- * whatever the phone's language, region or 12/24-hour setting says (the
- * names are spelled out here, not taken from a locale). These are for display
- * only: nothing parsed, sorted, sent to the server or written into an entry,
- * a title or a file name uses them ([ymd] is the file names' form).
+ * Dates written in words are month first (Peter, 2026-12-14: "Dec 14, 2026",
+ * "January 5, 2027", "December 24"), with fixed English month names whatever
+ * the phone's language, region or 12/24-hour setting says (the names are
+ * spelled out here, not taken from a locale). These are for display only:
+ * nothing parsed, sorted, sent to the server or written into an entry, a
+ * title or a file name uses them ([ymd] alone is also the file names' form).
  */
 object LooreDateFormat {
     private val ymdFormat = DateTimeFormatter.ofPattern("yyyy/MM/dd", Locale.US)
@@ -30,11 +30,11 @@ object LooreDateFormat {
         "July", "August", "September", "October", "November", "December",
     )
 
-    /** "yyyy/mm/dd" in [zone]. Only for file names (an export's day, which sorts); a person reads [shortDay]. */
+    /** "yyyy/mm/dd" in [zone]: the date part of [dateTime], and an export's file name (which sorts). */
     fun ymd(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String =
         ymdFormat.format(instant.atZone(zone))
 
-    /** "today", "yesterday", else "D Mon YYYY" ("14 Dec 2026"). */
+    /** "today", "yesterday", else "Mon D, YYYY" ("Dec 14, 2026"). */
     fun date(
         instant: Instant?,
         relative: Boolean = true,
@@ -52,28 +52,28 @@ object LooreDateFormat {
         return shortDay(instant, zone)
     }
 
-    /** "5 January 2027" in [zone] (local by default). */
+    /** "January 5, 2027" in [zone] (local by default); the web's long dates in an en-US browser. */
     fun longDay(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String {
         val d = instant.atZone(zone)
-        return "${d.dayOfMonth} ${LONG_MONTHS[d.monthValue - 1]} ${d.year}"
+        return "${LONG_MONTHS[d.monthValue - 1]} ${d.dayOfMonth}, ${d.year}"
     }
 
-    /** "5 January", where the sentence leaves the year out. */
-    fun dayMonth(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String {
+    /** "January 5", where the sentence leaves the year out. */
+    fun monthDay(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String {
         val d = instant.atZone(zone)
-        return "${d.dayOfMonth} ${LONG_MONTHS[d.monthValue - 1]}"
+        return "${LONG_MONTHS[d.monthValue - 1]} ${d.dayOfMonth}"
     }
 
-    /** "5 Jan 2027", the short form of lists and version chips. */
+    /** "Jan 5, 2027", the short form of lists and version chips (the web's `formatDay`). */
     fun shortDay(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String = shortDay(instant.atZone(zone))
 
-    private fun shortDay(d: ZonedDateTime): String = "${d.dayOfMonth} ${SHORT_MONTHS[d.monthValue - 1]} ${d.year}"
+    private fun shortDay(d: ZonedDateTime): String = "${SHORT_MONTHS[d.monthValue - 1]} ${d.dayOfMonth}, ${d.year}"
 
-    /** "14 Dec 2026, 09:05": day first, local time, 24-hour, no seconds (the web's `formatDateTime`). */
+    /** "2026/12/14 09:05": local time, 24-hour, no seconds (the web's `formatDateTime`). */
     fun dateTime(instant: Instant?, fallback: String = "", zone: ZoneId = ZoneId.systemDefault()): String {
         if (instant == null) return fallback
         val d = instant.atZone(zone)
-        return "${shortDay(d)}, ${d.hour.toString().padStart(2, '0')}:${d.minute.toString().padStart(2, '0')}"
+        return "${ymd(instant, zone)} ${d.hour.toString().padStart(2, '0')}:${d.minute.toString().padStart(2, '0')}"
     }
 
     /** Home greeting by local hour: <12 morning, <18 afternoon, else evening. */
@@ -138,15 +138,15 @@ object SpendCap {
         return LocalDate.of(today.year, today.month, 1).plusMonths(1).atStartOfDay(ZoneOffset.UTC).toInstant()
     }
 
-    /** "1 October" (day first, month long, UTC), the web's `formatLiftDate` with the day first. */
-    fun resetDateText(now: Instant = Instant.now()): String = LooreDateFormat.dayMonth(resetDate(now), ZoneOffset.UTC)
+    /** "October 1" (month long, day numeric, UTC), the web's `formatLiftDate` in an en-US browser. */
+    fun resetDateText(now: Instant = Instant.now()): String = LooreDateFormat.monthDay(resetDate(now), ZoneOffset.UTC)
 
     /**
      * The banner's text while payments are on, when the server sent no message
      * (a press refused in the app, an entry saved with its reply skipped): the
-     * server's own sentence, "It opens again on 20 February 2027." with the day
-     * it sent (the first-visit stories, 2026-12-14); without a day, the start
-     * of next month as before.
+     * server's own sentence, "It opens again on February 20, 2027." with the
+     * day it sent, month first; without a day, the start of next month as
+     * before.
      */
     fun paidCapMessage(now: Instant = Instant.now()): String {
         val day = knownLiftDate(now) ?: return ApiError.PAID_SPEND_CAP_MESSAGE

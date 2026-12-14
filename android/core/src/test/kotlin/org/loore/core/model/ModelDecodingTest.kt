@@ -129,9 +129,9 @@ class ModelDecodingTest {
     @Test
     fun subscriptionTextNamesTheStateNeverHowToPay() {
         val day = LooreDate.parse("2026-11-05T12:00:00Z")
-        // Day first (2026-12-14), as every date the app writes.
-        assertEquals("Standard. Renews on 5 November 2026.", SubscriptionState(level = "standard", status = "active", currentPeriodEnd = day).statusText("pro"))
-        assertEquals("Supporter trial until 5 November 2026.", SubscriptionState(level = "supporter", status = "trialing", trialEnd = day).statusText("pro"))
+        // Month first (Peter, 2026-12-14), as every date in words the app writes.
+        assertEquals("Standard. Renews on November 5, 2026.", SubscriptionState(level = "standard", status = "active", currentPeriodEnd = day).statusText("pro"))
+        assertEquals("Supporter trial until November 5, 2026.", SubscriptionState(level = "supporter", status = "trialing", trialEnd = day).statusText("pro"))
         assertEquals("Included with your plan (Alpha).", SubscriptionState(planSetByHand = true).statusText("alpha"))
         assertEquals("No subscription.", SubscriptionState().statusText("free"))
         for (text in listOf(

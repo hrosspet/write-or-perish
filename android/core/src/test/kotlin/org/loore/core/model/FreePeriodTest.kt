@@ -46,7 +46,7 @@ class FreePeriodTest {
         val byHand = SubscriptionState(state = "set_by_hand", planSetByHand = true)
         val running = FreePeriodState(state = "running", days = 14, endsAt = end, endingSoon = false)
         assertEquals(
-            "Your free period runs until 24 December. When it ends, Loore offers a subscription. " +
+            "Your free period runs until December 24. When it ends, Loore offers a subscription. " +
                 "Nothing is charged unless you choose it then.",
             byHand.statusText("free", running, utc),
         )
@@ -60,11 +60,11 @@ class FreePeriodTest {
             "Your 14 free days have not started. Your letter and your first reflection are open; the rest of Loore opens when you start them.",
             none.statusText("free", FreePeriodState(state = "not_started"), utc),
         )
-        assertEquals("Your 14 free days ended on 24 December.", none.statusText("free", FreePeriodState(state = "ended", endsAt = end), utc))
+        assertEquals("Your 14 free days ended on December 24.", none.statusText("free", FreePeriodState(state = "ended", endsAt = end), utc))
         assertEquals("Your 10 free days ended.", none.statusText("free", FreePeriodState(state = "ended", days = 10), utc))
         // A subscription that runs speaks for itself; without a free period nothing changes.
         val active = SubscriptionState(level = "standard", status = "active", state = "active", currentPeriodEnd = Instant.parse("2026-11-05T12:00:00Z"))
-        assertEquals("Standard. Renews on 5 November 2026.", active.statusText("pro", FreePeriodState(state = "ended", endsAt = end), utc))
+        assertEquals("Standard. Renews on November 5, 2026.", active.statusText("pro", FreePeriodState(state = "ended", endsAt = end), utc))
         assertEquals("Included with your plan (Free).", byHand.statusText("free"))
         assertEquals("No subscription.", none.statusText("free"))
         // Ended, but the account is let in otherwise (a plan set by hand): the plan's line.
@@ -74,8 +74,8 @@ class FreePeriodTest {
     @Test
     fun theNoticeShowsFromEndingSoonOnPagesThatAreNotAConversation() {
         val ending = FreePeriodState(state = "running", endsAt = end, endingSoon = true)
-        assertEquals("Your free period ends on 24 December.", FreePeriodNotice.text(ending, null, null, utc))
-        assertEquals("Your free period ends on 24 December.", FreePeriodNotice.text(ending, "", AppRoute.Account(), utc))
+        assertEquals("Your free period ends on December 24.", FreePeriodNotice.text(ending, null, null, utc))
+        assertEquals("Your free period ends on December 24.", FreePeriodNotice.text(ending, "", AppRoute.Account(), utc))
         assertEquals("Your free period ends soon.", FreePeriodNotice.text(ending.copy(endsAt = null), null, AppRoute.Log, utc))
         // Never over a conversation (web `isConversationPage`).
         assertNull(FreePeriodNotice.text(ending, null, AppRoute.Thread(7), utc))
@@ -95,7 +95,7 @@ class FreePeriodTest {
         assertEquals(end.epochSecond.toString(), token)
         assertNull(FreePeriodNotice.text(ending, token, null, utc))
         val later = ending.copy(endsAt = end.plusSeconds(30L * 86_400))
-        assertEquals("Your free period ends on 23 January.", FreePeriodNotice.text(later, token, null, utc))
+        assertEquals("Your free period ends on January 23.", FreePeriodNotice.text(later, token, null, utc))
         assertNull(FreePeriodNotice.dismissToken(ending.copy(endsAt = null)))
     }
 

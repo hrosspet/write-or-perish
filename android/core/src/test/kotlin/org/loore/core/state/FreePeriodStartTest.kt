@@ -171,8 +171,8 @@ class FreePeriodStartTest {
             "\"Not now\" keeps you here. Your first reflection continues at the link in your letter; Loore asks again the next time you open the app.",
             FreePeriodText.NOT_NOW_NOTE,
         )
-        assertEquals("Ends 24 December", FreePeriodText.endText(14, Instant.parse("2026-12-10T23:30:00Z"), ZoneOffset.UTC))
-        assertEquals("the person's own day", "Ends 25 December", FreePeriodText.endText(14, Instant.parse("2026-12-10T23:30:00Z"), ZoneOffset.ofHours(1)))
+        assertEquals("Ends December 24", FreePeriodText.endText(14, Instant.parse("2026-12-10T23:30:00Z"), ZoneOffset.UTC))
+        assertEquals("the person's own day", "Ends December 25", FreePeriodText.endText(14, Instant.parse("2026-12-10T23:30:00Z"), ZoneOffset.ofHours(1)))
         FreePeriodText.all(14).forEach { s ->
             listOf("$", "€", "£", "price", "checkout", "per month", "/pricing").forEach { word ->
                 assertFalse("\"$s\" says $word", s.contains(word, ignoreCase = true))

@@ -300,7 +300,7 @@ class DeleteContentModel(private val app: AppState, private val now: () -> Insta
         fun matches(typed: String, username: String): Boolean =
             username.isNotEmpty() && JsText.trim(typed).lowercase() == username.lowercase()
 
-        /** "5 November 2026" (the deletion pages' dates). */
+        /** "November 5, 2026" (the deletion pages' dates). */
         fun formatDate(instant: Instant?): String = AccountRestoreModel.formatDate(instant)
     }
 }

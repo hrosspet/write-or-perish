@@ -143,7 +143,7 @@ class AccountPagesTest {
         val model = AccountRestoreModel(app)
         model.load()
         assertEquals("Restore your account?", model.state.value.heading)
-        assertTrue(model.state.value.message.startsWith("You deleted @ana. You can restore it until 23 December 2026"))
+        assertTrue(model.state.value.message.startsWith("You deleted @ana. You can restore it until December 23, 2026"))
     }
 
     @Test
@@ -235,7 +235,7 @@ class UpdatesTest {
             ),
         )
         assertEquals(3, payload.totalCount)
-        assertEquals("v7 · 9 Aug 2026", UpdatesModel.stamp(payload.notifications[0]))
+        assertEquals("v7 · Aug 9, 2026", UpdatesModel.stamp(payload.notifications[0]))
         assertEquals("drafting", payload.polls[0].response?.status)
         assertNull(payload.polls[0].response?.generatedByName)
     }

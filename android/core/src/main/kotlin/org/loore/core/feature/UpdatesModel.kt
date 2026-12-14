@@ -72,7 +72,7 @@ class UpdatesModel(payload: UpdatesPayload, private val api: ApiClient, private 
             "x_disconnected" to "Action needed",
         )
 
-        /** "v7 · 9 Aug 2026" for `profile_ready`. */
+        /** "v7 · Aug 9, 2026" for `profile_ready`. */
         fun stamp(n: UpdateNotification): String? {
             val version = n.version ?: return null
             val whenText = LooreDateFormat.date(n.versionCreatedAt)

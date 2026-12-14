@@ -7,10 +7,9 @@ import org.loore.core.json.instant
 import org.loore.core.json.obj
 import org.loore.core.json.string
 import org.loore.core.nav.AppRoute
+import org.loore.core.text.LooreDateFormat
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 /**
  * `free_period` on the signed-in user (#849, first letters; port of
@@ -121,7 +120,7 @@ object FreePeriodText {
 
     const val START_FAILED = "Couldn't start your free period. Please try again."
 
-    /** "Ends 24 December": the person's local today plus the days. */
+    /** "Ends December 24": the person's local today plus the days. */
     fun endText(days: Int, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String =
         "Ends ${dayMonth(now.atZone(zone).plusDays(days.toLong()).toInstant(), zone)}"
 
@@ -132,9 +131,13 @@ object FreePeriodText {
         screenBodyComplete(days), NOT_NOW_NOTE_COMPLETE,
     )
 
-    /** "24 December" (the web's `dayMonth`, en-GB), in the person's own time. */
+    /**
+     * "December 24", in the person's own time: month first, as every date in
+     * words (Peter, 2026-12-14). The web's `dayMonth` still writes it en-GB,
+     * "24 December".
+     */
     fun dayMonth(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String =
-        DateTimeFormatter.ofPattern("d MMMM", Locale.UK).withZone(zone).format(instant)
+        LooreDateFormat.monthDay(instant, zone)
 
     // Account's Subscription row (web `utils/freePeriod.js`)
 

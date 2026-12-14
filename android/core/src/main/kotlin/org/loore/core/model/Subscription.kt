@@ -88,7 +88,7 @@ data class SubscriptionState(
     }
 
     companion object {
-        /** "5 November 2026" in UTC: day first, as every date in the app (it said "November 5, 2026" before 2026-12-14). */
+        /** "November 5, 2026" in UTC: month first, the web's `formatDay` in an en-US browser. */
         fun day(instant: Instant): String = LooreDateFormat.longDay(instant, ZoneOffset.UTC)
 
         /** Swift's `String.capitalized`: each word's first letter upper case, the rest lower. */

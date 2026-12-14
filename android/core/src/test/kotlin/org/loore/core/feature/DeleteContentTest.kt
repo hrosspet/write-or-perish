@@ -88,7 +88,7 @@ class DeleteContentTest {
         signedIn(waiting)
         assertEquals(DeleteContentModel.Section.Restorable(purge, newWriting = false), model().section)
         assertEquals(
-            "You can restore it safely until 12 January 2027. After that it is deleted forever. What you write from now on stays.",
+            "You can restore it safely until January 12, 2027. After that it is deleted forever. What you write from now on stays.",
             DeleteContentModel.restorableText(purge),
         )
         // Past its date: due, being deleted; no restore, here or in the bar.
@@ -101,7 +101,7 @@ class DeleteContentTest {
         assertTrue(DataDeletionNotice.readsAgain(status, later))
         assertTrue(DataDeletionNotice.offersRestore(status, now))
         assertEquals("CONTENT DELETED", DataDeletionNotice.label(status, now))
-        assertEquals("You can restore your content safely until 12 January 2027. After that it is deleted forever.", DataDeletionNotice.text(status, now))
+        assertEquals("You can restore your content safely until January 12, 2027. After that it is deleted forever.", DataDeletionNotice.text(status, now))
         assertTrue(DataDeletionNotice.shows(status, onAccount = false))
         assertFalse("not on Account", DataDeletionNotice.shows(status, onAccount = true))
 
@@ -111,7 +111,7 @@ class DeleteContentTest {
         assertEquals(DeleteContentModel.Section.Failed, model().section)
         signedIn("""{"status":"done","finished_at":"2026-12-01T10:00:00Z","x_connection_removed":true,"grace_days":14}""")
         assertEquals(DeleteContentModel.Section.Available, model().section)
-        assertTrue(model().doneText!!.startsWith("Your content was deleted forever on 1 December 2026. Loore no longer keeps your X connection"))
+        assertTrue(model().doneText!!.startsWith("Your content was deleted forever on December 1, 2026. Loore no longer keeps your X connection"))
         assertEquals(14, model().days)
         assertFalse(DataDeletionNotice.shows(DataDeletionStatus.from(app.user.value?.dataDeletion), onAccount = false))
     }
@@ -120,16 +120,16 @@ class DeleteContentTest {
     fun theDialogSaysTheWebsSentencesAndNeedsTheTypedUsername() {
         signedIn("""{"status":null,"grace_days":30,"x_connected":true}""")
         val m = model()
-        assertEquals("12 January 2027", m.deletionDate)
+        assertEquals("January 12, 2027", m.deletionDate)
         val p = m.dialogParagraphs
         assertEquals(4, p.size)
         assertTrue(p[0].startsWith("Loore will delete all the content in your account: your entries and recordings"))
         assertEquals(
-            "It disappears at once, for you and for everyone else. If you change your mind, you can restore your content safely within 30 days, until 12 January 2027, on the Account page. After that it is deleted forever. What you write from now on stays.",
+            "It disappears at once, for you and for everyone else. If you change your mind, you can restore your content safely within 30 days, until January 12, 2027, on the Account page. After that it is deleted forever. What you write from now on stays.",
             p[2],
         )
         assertTrue(p[3].startsWith("Loore also forgets your X connection for bookmarks"))
-        assertEquals("You can restore it until 12 January 2027.", m.confirmSubtitle)
+        assertEquals("You can restore it until January 12, 2027.", m.confirmSubtitle)
         // The web's comparison: trimmed, case aside.
         assertFalse(m.matches)
         m.setTyped("  seowriter ")
@@ -143,8 +143,8 @@ class DeleteContentTest {
         val again = model()
         assertTrue(again.again)
         assertTrue(again.dialogParagraphs[0].startsWith("Loore will also delete all the content added to your account since"))
-        assertTrue(again.dialogParagraphs[2].contains("everything is then deleted forever on 12 January 2027, instead of 20 December 2026."))
-        assertEquals("You can restore all of it until 12 January 2027.", again.confirmSubtitle)
+        assertTrue(again.dialogParagraphs[2].contains("everything is then deleted forever on January 12, 2027, instead of December 20, 2026."))
+        assertEquals("You can restore all of it until January 12, 2027.", again.confirmSubtitle)
         assertEquals(DeleteContentModel.Section.Restorable(Instant.parse("2026-12-20T10:00:00Z"), newWriting = true), again.section)
     }
 

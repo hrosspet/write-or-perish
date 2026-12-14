@@ -345,7 +345,7 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
         const val BOOKMARKS_TIMEOUT: Long = 300
 
         /**
-         * "14 Dec 2026" in the person's own time, as the web's `formatDay`
+         * "Dec 14, 2026" in the person's own time, as the web's `formatDay`
          * (the web, and the app, showed the raw UTC "2026-12-14" before the
          * first-visit stories, 2026-12-14).
          */

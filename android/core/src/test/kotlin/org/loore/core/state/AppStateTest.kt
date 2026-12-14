@@ -328,7 +328,7 @@ class AppStateTest {
         ApiError.paymentsEnabled = true
         // An entry saved with its reply skipped by the month's cap: the day it sent.
         app.notifySpendBlocked(liftsWithPayment = false, liftsOn = java.time.Instant.parse("2099-02-20T00:00:00Z"))
-        assertEquals("You've reached your monthly usage limit. It opens again on 20 February 2099.", app.spendCapBannerMessage.value)
+        assertEquals("You've reached your monthly usage limit. It opens again on February 20, 2099.", app.spendCapBannerMessage.value)
 
         // The free period's ceiling: its sentence, and a press refused later keeps it.
         app.spendCapBannerMessage.value = null

@@ -117,11 +117,11 @@ class DeleteAccountTest : StubbedAppTest() {
         )
     }
 
-    /** The deletion date reads "8 November 2026", day before month (the web's `formatDeletionDate`; the iPhone's #899). */
+    /** The deletion date reads "November 8, 2026", month first (the web's `formatDeletionDate` in an en-US browser; Peter, 2026-12-14). */
     @Test
     fun theDeletionDateIsWrittenDayFirst() {
-        assertEquals("8 November 2026", deleteDate)
-        assertEquals("10 January 2027", AccountRestoreModel.formatDate(Instant.parse("2027-01-10T12:00:00Z"), java.time.ZoneOffset.UTC))
+        assertEquals("November 8, 2026", deleteDate)
+        assertEquals("January 10, 2027", AccountRestoreModel.formatDate(Instant.parse("2027-01-10T12:00:00Z"), java.time.ZoneOffset.UTC))
         assertEquals("", AccountRestoreModel.formatDate(null))
     }
 

@@ -44,13 +44,13 @@ class ImportReferencesTest : StubbedAppTest() {
         assertEquals("12 archive tweets · 3 bookmarks", s.countsLine)
         assertEquals("per_page=1", backend.seen.first { it.path == "/api/external/items" }.query)
         assertEquals(2, s.xStatus?.lastSyncCreated)
-        // Day first in the person's own time (the first-visit stories, 2026-12-14): 23:30 UTC is the next day in Prague.
-        assertEquals("Connected as @someone · last synced 1 Dec 2026", ImportReferencesModel.connectedLine(s.xStatus!!, ZoneOffset.UTC))
+        // Month first in the person's own time (the first-visit stories, 2026-12-14): 23:30 UTC is the next day in Prague.
+        assertEquals("Connected as @someone · last synced Dec 1, 2026", ImportReferencesModel.connectedLine(s.xStatus!!, ZoneOffset.UTC))
         assertEquals(
-            "Connected as @someone · last synced 2 Dec 2026",
+            "Connected as @someone · last synced Dec 2, 2026",
             ImportReferencesModel.connectedLine(s.xStatus!!, ZoneId.of("Europe/Prague")),
         )
-        assertEquals("1 Dec 2026", ImportReferencesModel.day(s.xStatus!!.lastSyncedAt, ZoneId.of("America/New_York")))
+        assertEquals("Dec 1, 2026", ImportReferencesModel.day(s.xStatus!!.lastSyncedAt, ZoneId.of("America/New_York")))
         assertNull(ImportReferencesModel.day(null))
         assertNull(ImportReferencesModel.State().countsLine)
         assertEquals(
@@ -186,8 +186,8 @@ class ImportReferencesTest : StubbedAppTest() {
         assertTrue(eventually { model.state.value.tokens.isNotEmpty() })
         assertEquals("Chrome clipper", body("POST /api/external/tokens")?.get("name")?.jsonPrimitive?.content)
         assertEquals("loore_ab12secret", model.state.value.newToken)
-        // Day first, in the person's own time (2026-12-14).
-        assertEquals("10 Dec 2026", ImportReferencesModel.day(model.state.value.tokens.single().createdAt, ZoneOffset.UTC))
+        // Month first, in the person's own time (2026-12-14).
+        assertEquals("Dec 10, 2026", ImportReferencesModel.day(model.state.value.tokens.single().createdAt, ZoneOffset.UTC))
         model.closeNewToken()
         assertNull(model.state.value.newToken)
         assertTrue(eventually { !model.state.value.busy })

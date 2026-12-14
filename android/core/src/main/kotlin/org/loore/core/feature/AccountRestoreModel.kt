@@ -10,10 +10,9 @@ import org.loore.core.json.string
 import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
 import org.loore.core.state.AppState
+import org.loore.core.text.LooreDateFormat
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 /** `GET /api/account/restore`: the account a sign-in reached in its deletion grace period. */
 data class RestoreOffer(
@@ -113,13 +112,13 @@ class AccountRestoreModel(private val app: AppState) {
         const val RESTORE_FAILED = "Could not restore the account. Please try again."
 
         /**
-         * "5 November 2026", in the phone's time zone: the web's
-         * `formatDeletionDate` ("e.g. 5 November 2026"), day before month as
-         * the free period's dates are written. It said "November 5, 2026"
-         * until the Beta walk of 2026-12-12 (the iPhone's change).
+         * "November 5, 2026", in the phone's time zone: the web's
+         * `formatDeletionDate` in an en-US browser, month first as every
+         * date in words (Peter, 2026-12-14). It said "5 November 2026" from
+         * the Beta walk of 2026-12-12 until then.
          */
         fun formatDate(instant: Instant?, zone: ZoneId = ZoneId.systemDefault()): String =
-            instant?.let { DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.UK).withZone(zone).format(it) } ?: ""
+            instant?.let { LooreDateFormat.longDay(it, zone) } ?: ""
 
         /** The page after the person's own deletion was scheduled. */
         fun deletedMessage(deleteOn: Instant?): String {

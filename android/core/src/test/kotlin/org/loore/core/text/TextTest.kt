@@ -22,42 +22,42 @@ class LooreDateFormatTest {
     @Test
     fun ymdZeroPads() = assertEquals("2026/01/05", LooreDateFormat.ymd(local(2026, 1, 5), prague))
 
-    // Day first since the first-visit stories (2026-12-14, the web's PR 910): "14 Dec 2026".
+    // Month first in words (Peter, 2026-12-14, after the web's PR 910 had made them day first): "Dec 14, 2026".
     @Test
-    fun dateIsDayFirstForNonRecent() =
-        assertEquals("7 Mar 2024", LooreDateFormat.date(LooreDate.parse("2024-03-07T12:00:00Z"), relative = false, zone = prague))
+    fun dateIsMonthFirstForNonRecent() =
+        assertEquals("Mar 7, 2024", LooreDateFormat.date(LooreDate.parse("2024-03-07T12:00:00Z"), relative = false, zone = prague))
 
     @Test
     fun relativeTodayAndYesterday() {
         val now = local(2026, 9, 30, 15)
         assertEquals("today", LooreDateFormat.date(local(2026, 9, 30, 1), now = now, zone = prague))
         assertEquals("yesterday", LooreDateFormat.date(local(2026, 9, 29, 23), now = now, zone = prague))
-        assertEquals("28 Sep 2026", LooreDateFormat.date(local(2026, 9, 28, 23), now = now, zone = prague))
+        assertEquals("Sep 28, 2026", LooreDateFormat.date(local(2026, 9, 28, 23), now = now, zone = prague))
     }
 
     @Test
-    fun dateTimeWithoutSeconds() = assertEquals("12 Sep 2026, 09:05", LooreDateFormat.dateTime(local(2026, 9, 12, 9, 5, 30), zone = prague))
+    fun dateTimeWithoutSeconds() = assertEquals("2026/09/12 09:05", LooreDateFormat.dateTime(local(2026, 9, 12, 9, 5, 30), zone = prague))
 
     @Test
     fun dateTimeRendersInLocalZone() =
-        assertEquals("13 Sep 2026, 00:30", LooreDateFormat.dateTime(LooreDate.parse("2026-09-12T22:30:00Z"), zone = prague))
+        assertEquals("2026/09/13 00:30", LooreDateFormat.dateTime(LooreDate.parse("2026-09-12T22:30:00Z"), zone = prague))
 
-    /** The web's "14 Dec 2026, 09:05": no leading zero on the day, zero-padded hours and minutes, 24-hour. */
+    /** The web's `formatDateTime`, "2026/12/14 09:05": zero-padded month, day, hours and minutes, 24-hour. */
     @Test
-    fun dateTimeIsDayFirstWithTheTimeAfterAComma() {
-        assertEquals("14 Dec 2026, 09:05", LooreDateFormat.dateTime(local(2026, 12, 14, 9, 5), zone = prague))
-        assertEquals("5 Jan 2027, 23:59", LooreDateFormat.dateTime(local(2027, 1, 5, 23, 59), zone = prague))
-        assertEquals("1 Jan 2027, 00:00", LooreDateFormat.dateTime(local(2027, 1, 1, 0, 0), zone = prague))
+    fun dateTimeIsYearMonthDayAndTheTime() {
+        assertEquals("2026/12/14 09:05", LooreDateFormat.dateTime(local(2026, 12, 14, 9, 5), zone = prague))
+        assertEquals("2027/01/05 23:59", LooreDateFormat.dateTime(local(2027, 1, 5, 23, 59), zone = prague))
+        assertEquals("2027/01/01 00:00", LooreDateFormat.dateTime(local(2027, 1, 1, 0, 0), zone = prague))
     }
 
     @Test
-    fun longShortAndDayMonthForms() {
+    fun longShortAndMonthDayForms() {
         val day = local(2027, 1, 5)
-        assertEquals("5 January 2027", LooreDateFormat.longDay(day, prague))
-        assertEquals("5 January", LooreDateFormat.dayMonth(day, prague))
-        assertEquals("5 Jan 2027", LooreDateFormat.shortDay(day, prague))
-        assertEquals("30 September 2026", LooreDateFormat.longDay(local(2026, 9, 30), prague))
-        assertEquals("30 Sep 2026", LooreDateFormat.shortDay(local(2026, 9, 30), prague))
+        assertEquals("January 5, 2027", LooreDateFormat.longDay(day, prague))
+        assertEquals("January 5", LooreDateFormat.monthDay(day, prague))
+        assertEquals("Jan 5, 2027", LooreDateFormat.shortDay(day, prague))
+        assertEquals("September 30, 2026", LooreDateFormat.longDay(local(2026, 9, 30), prague))
+        assertEquals("Sep 30, 2026", LooreDateFormat.shortDay(local(2026, 9, 30), prague))
     }
 
     /** Fixed English month names and a 24-hour clock, whatever the phone's language says. */
@@ -67,9 +67,9 @@ class LooreDateFormatTest {
         try {
             for (locale in listOf(Locale.GERMANY, Locale.forLanguageTag("ar-EG"), Locale.forLanguageTag("th-TH-u-ca-buddhist"), Locale.US)) {
                 Locale.setDefault(locale)
-                assertEquals("14 Dec 2026, 21:05", LooreDateFormat.dateTime(local(2026, 12, 14, 21, 5), zone = prague))
-                assertEquals("14 December 2026", LooreDateFormat.longDay(local(2026, 12, 14), prague))
-                assertEquals("14 Dec 2026", LooreDateFormat.date(local(2026, 12, 14), relative = false, zone = prague))
+                assertEquals("2026/12/14 21:05", LooreDateFormat.dateTime(local(2026, 12, 14, 21, 5), zone = prague))
+                assertEquals("December 14, 2026", LooreDateFormat.longDay(local(2026, 12, 14), prague))
+                assertEquals("Dec 14, 2026", LooreDateFormat.date(local(2026, 12, 14), relative = false, zone = prague))
                 assertEquals("2026/12/14", LooreDateFormat.ymd(local(2026, 12, 14), prague))
             }
         } finally {
@@ -105,8 +105,8 @@ class SpendCapTest {
 
     @Test
     fun resetDateIsFirstOfNextUtcMonth() {
-        assertEquals("1 October", SpendCap.resetDateText(utc(2026, 9, 30, 23, 30)))
-        assertEquals("1 January", SpendCap.resetDateText(utc(2026, 12, 15)))
+        assertEquals("October 1", SpendCap.resetDateText(utc(2026, 9, 30, 23, 30)))
+        assertEquals("January 1", SpendCap.resetDateText(utc(2026, 12, 15)))
         assertEquals(utc(2027, 1, 1), SpendCap.resetDate(utc(2026, 12, 15)))
     }
 
@@ -116,7 +116,7 @@ class SpendCapTest {
         assertTrue(SpendCap.toastMessage(SpendCap.Action.RECORD, now).contains("start a new recording"))
         assertTrue(SpendCap.toastMessage(SpendCap.Action.UPLOAD, now).contains("upload audio"))
         assertEquals(
-            "You've reached your monthly usage limit, so you can't start a new recording until it resets on 1 October.",
+            "You've reached your monthly usage limit, so you can't start a new recording until it resets on October 1.",
             SpendCap.toastMessage(SpendCap.Action.RECORD, now),
         )
         SpendCap.liftsWithPayment = true
@@ -130,12 +130,12 @@ class SpendCapTest {
     fun theMessageNamesTheServersDay() {
         SpendCap.liftsOn = utc(2027, 2, 20)
         assertEquals(
-            "You've reached your monthly usage limit. It opens again on 20 February 2027.",
+            "You've reached your monthly usage limit. It opens again on February 20, 2027.",
             SpendCap.paidCapMessage(utc(2027, 1, 14)),
         )
         // The toast the app writes for a refused press names the same day.
         assertEquals(
-            "You've reached your monthly usage limit, so you can't start a new recording until it resets on 20 February.",
+            "You've reached your monthly usage limit, so you can't start a new recording until it resets on February 20.",
             SpendCap.toastMessage(SpendCap.Action.RECORD, utc(2027, 1, 14)),
         )
     }
@@ -145,7 +145,7 @@ class SpendCapTest {
         assertEquals(ApiError.PAID_SPEND_CAP_MESSAGE, SpendCap.paidCapMessage(utc(2027, 1, 14)))
         SpendCap.liftsOn = utc(2027, 1, 1)
         assertEquals(ApiError.PAID_SPEND_CAP_MESSAGE, SpendCap.paidCapMessage(utc(2027, 1, 14)))
-        assertEquals("1 February", SpendCap.resetDateText(utc(2027, 1, 14)))
+        assertEquals("February 1", SpendCap.resetDateText(utc(2027, 1, 14)))
     }
 
     @Test
@@ -153,7 +153,7 @@ class SpendCapTest {
         ApiError.from(402, "application/json", """{"error":"monthly_spend_limit_reached","message":"m","lifts_on":"2099-02-20"}""")
         assertEquals(utc(2099, 2, 20), SpendCap.liftsOn)
         ApiError.paymentsEnabled = true
-        assertEquals("You've reached your monthly usage limit. It opens again on 20 February 2099.", ApiError.spendCapFallbackMessage)
+        assertEquals("You've reached your monthly usage limit. It opens again on February 20, 2099.", ApiError.spendCapFallbackMessage)
         // A 402 without a day keeps the one known.
         ApiError.from(402, "application/json", """{"error":"monthly_spend_limit_reached","message":"m","lifts_on":null}""")
         assertEquals(utc(2099, 2, 20), SpendCap.liftsOn)
