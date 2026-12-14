@@ -8,7 +8,8 @@ of the first reflection is not that high in expectation, but it should
 count towards their free limit".
 
 Since 2026-12-14 ("we decided against card before the free period") it
-runs with COHORT_V1 and PAYMENTS_ENABLED on, for every approved account
+runs with COHORT_V1 on and the Beta's rules applying (FREE_PERIODS_ENABLED
+or PAYMENTS_ENABLED), for every approved account
 without a letter; UNINVITED_FREE_PERIOD decides only whether such a
 person is let in at sign-up (on) or waits for the admin first (off;
 utils/free_period D8).

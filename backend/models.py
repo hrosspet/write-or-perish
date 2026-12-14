@@ -13,14 +13,18 @@ logger = logging.getLogger(__name__)
 
 
 def _default_plan():
-    """A new account's plan: "alpha" as always, or "free" while payments
-    are on (PAYMENTS_ENABLED, #438), where a subscription gives what
-    alpha gave. Read when the row is inserted; no app context (a bare
-    script) keeps "alpha"."""
+    """A new account's plan: "alpha" as always, or "free" while the Beta's
+    rules apply (PAYMENTS_ENABLED, #438, or FREE_PERIODS_ENABLED with
+    COHORT_V1 before the payment provider is live:
+    utils/subscriptions.beta_rules_apply), where a free period or a
+    subscription gives what alpha gave. Read when the row is inserted; no
+    app context (a bare script) keeps "alpha"."""
     try:
         from flask import current_app, has_app_context
-        if has_app_context() and current_app.config.get("PAYMENTS_ENABLED"):
-            return "free"
+        if has_app_context():
+            from backend.utils.subscriptions import beta_rules_apply
+            if beta_rules_apply(current_app.config):
+                return "free"
     except Exception:  # noqa: BLE001 - never fail an insert over this
         pass
     return "alpha"
@@ -530,6 +534,12 @@ class User(db.Model, UserMixin):
     # start plus the days, stored so that SQL compares one column.
     free_period_started_at = db.Column(db.DateTime, nullable=True)
     free_period_ends_at = db.Column(db.DateTime, nullable=True)
+    # Started while no payment could be taken (FREE_PERIODS_ENABLED with
+    # PAYMENTS_ENABLED off; utils/free_period.start). The day payments go
+    # on, such a period runs at least SWITCH_GRACE_DAYS after the switch,
+    # and the mark is cleared (free_period.settle_when_payments_open).
+    # NULL: started with payments on, or not started.
+    free_period_started_unpaid = db.Column(db.Boolean, nullable=True)
     # Whether the account was approved when the admin blocked it (#697,
     # utils/approval.block), so Unblock restores exactly that. NULL: not
     # blocked by Block (an account deactivated before payments, or none).

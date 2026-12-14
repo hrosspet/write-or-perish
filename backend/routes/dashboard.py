@@ -207,9 +207,12 @@ def _serialize_current_user():
         # instead of alpha. The same for every account; pages shown
         # before sign-in read it from GET /api/public/status.
         "beta_wording": beta_wording(),
-        # Payments (#438), only while PAYMENTS_ENABLED is on:
-        # payments_enabled and the subscription's state (level, status,
-        # dates, whether AI replies are on). Off: no key at all.
+        # Payments (#438), only while the Beta's rules apply
+        # (PAYMENTS_ENABLED, or FREE_PERIODS_ENABLED before the payment
+        # provider is live): payments_enabled (the rules apply; the name
+        # installed iPhone builds read), payments_open (a payment can be
+        # taken now) and the subscription's state (level, status, dates,
+        # whether AI replies are on). Off: no key at all.
         **user_payload_fields(current_user),
         # Payments on (#697): account_blocked, whether the admin blocked
         # it. Off: no key.

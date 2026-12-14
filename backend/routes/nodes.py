@@ -91,12 +91,13 @@ def voice_mode_required(f):
 
 
 def _own_recording(node):
-    """While payments are on (#438), the owner of a node may always play
-    and download its original recording, also without Voice mode: an
-    account whose subscription ended keeps reading what it said. New
-    speech stays behind Voice mode. Off: no exception, as before."""
-    from backend.utils.subscriptions import payments_enabled
-    return bool(payments_enabled() and node.user_id == current_user.id
+    """While the Beta's rules apply (#438; payments on, or before the
+    payment provider is live), the owner of a node may always play and
+    download its original recording, also without Voice mode: an account
+    whose subscription ended keeps reading what it said. New speech stays
+    behind Voice mode. Off: no exception, as before."""
+    from backend.utils.subscriptions import beta_rules_apply
+    return bool(beta_rules_apply() and node.user_id == current_user.id
                 and (node.audio_original_url or node.streaming_transcription))
 
 

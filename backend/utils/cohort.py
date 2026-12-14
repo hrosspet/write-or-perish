@@ -254,7 +254,9 @@ def free_access(user):
     AI included, without a card, as if its plan were set by hand
     (User.plan_set_by_hand). Since #849 the period is the person's own:
     started in the dialog, for its days (utils/free_period, state
-    "running"), while its invitation is live. An invitation accepted
+    "running"), while its invitation is live; and after its days while
+    no payment can be taken (free_period.kept_open, the Beta before the
+    payment provider is live). An invitation accepted
     before #849 (no period offered to the account) keeps its cohort's
     Free until (D7): bound to a live invitation whose cohort's free_until
     is today or later, UTC. False while COHORT_V1 is off, with no
@@ -271,7 +273,7 @@ def free_access(user):
     if user.id not in cache:
         from backend.utils import free_period
         if getattr(user, "free_period_source", None):
-            cache[user.id] = free_period.state(user) == "running"
+            cache[user.id] = free_period.lets_in(user)
         else:
             today = datetime.utcnow().date()
             cache[user.id] = db.session.query(CohortInvitation.id).join(
@@ -287,14 +289,19 @@ def free_access(user):
 def free_access_user_ids():
     """The ids free_access is True for, as a list for a SQL ``IN`` (the
     paid-features clauses of the background jobs): the periods started
-    and not ended (#849), and, for accounts offered none, the cohorts'
-    Free until (D7). An account not started is never in it: nothing runs
-    for it in the background before the start. Empty while COHORT_V1 is
-    off, with no query."""
+    and not ended (#849), every started one while no payment can be taken
+    (free_period.kept_open: it lets the account in after its days too),
+    and, for accounts offered none, the cohorts' Free until (D7). An
+    account not started is never in it: nothing runs for it in the
+    background before the start. Empty while COHORT_V1 is off, with no
+    query."""
     if not cohort_enabled():
         return []
-    from backend.utils.free_period import SOURCE_COHORT
+    from backend.utils.free_period import SOURCE_COHORT, payments_open
     now = datetime.utcnow()
+    # Not ended, or kept open after its end while no payment can be taken.
+    lets_in = ([User.free_period_ends_at > now] if payments_open()
+               else [])
     live = [CohortInvitation.user_id.isnot(None),
             CohortInvitation.declined_at.is_(None),
             CohortInvitation.closed_at.is_(None)]
@@ -312,14 +319,14 @@ def free_access_user_ids():
         *live,
         User.free_period_source == SOURCE_COHORT,
         User.free_period_started_at.isnot(None),
-        User.free_period_ends_at > now)}
+        *lets_in)}
     # The uninvited sign-up's periods that run (utils/free_period.
     # offer_holds: a started one holds while COHORT_V1 is on).
     from backend.utils.free_period import SOURCE_SIGNUP
     signup = {uid for (uid,) in db.session.query(User.id).filter(
         User.free_period_source == SOURCE_SIGNUP,
         User.free_period_started_at.isnot(None),
-        User.free_period_ends_at > now)}
+        *lets_in)}
     return sorted(by_date | running | signup)
 
 
@@ -512,22 +519,23 @@ def prepare_invited_account(handle, x_lookup=False, payer_id=None):
         # (convert_if_alpha asks leave_alpha itself).
         from backend.utils.subscriptions import convert_if_alpha
         convert_if_alpha(user)
-    # With payments on, an account nobody used leaves "alpha" now.
+    # With the Beta's rules on, an account nobody used leaves "alpha" now.
     leave_alpha(user)
     db.session.commit()
     return user, user.twitter_id, prepared
 
 
 def leave_alpha_if_prepared(inv, user):
-    """At the acceptance (#849, A.180): with payments on, an account that
+    """At the acceptance (#849, A.180): with the Beta's rules on
+    (FREE_PERIODS_ENABLED or PAYMENTS_ENABLED), an account that
     nobody had signed in to when the founder added the invitation
     (``account_prepared``) and that is still on the "alpha" plan it was
     made with while payments were off, with no alpha testers' month and
     not an admin, moves to "free", so that its free period applies (an
     "alpha" plan is access of its own). Before the period is offered.
     Does not commit. Returns True when it moved."""
-    from backend.utils.subscriptions import payments_enabled
-    if not (payments_enabled() and inv is not None and user is not None
+    from backend.utils.subscriptions import beta_rules_apply
+    if not (beta_rules_apply() and inv is not None and user is not None
             and inv.account_prepared):
         return False
     if (user.plan != "alpha" or user.is_admin

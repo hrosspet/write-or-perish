@@ -14,6 +14,8 @@ from backend.tests.test_celery_queue_split import REPO, _service
 # name → the default the staging file gives it.
 BACKEND = {
     "PAYMENTS_ENABLED": "false",
+    # The Beta's rules before the payment provider is live.
+    "FREE_PERIODS_ENABLED": "false",
     "STRIPE_SECRET_KEY": "",
     "STRIPE_WEBHOOK_SECRET": "",
     "FREE_PERIOD_DIALOG_SHOWS_PRICE": "true",

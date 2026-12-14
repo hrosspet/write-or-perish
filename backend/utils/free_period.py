@@ -35,19 +35,32 @@ Peter, 2026-12-10 (docs/experiments/FIRST-LETTERS.md, "The free period"):
 * D7. Invitations accepted before #849 keep their cohort's Free until
   (utils/cohort.free_access reads it for an account with no source).
 
-Where it applies: COHORT_V1 and PAYMENTS_ENABLED on, an account offered a
-period by a source whose offer still holds (a live invitation it
-accepted), and with no access of its own (own_access: an admin, a plan
-set by hand, an alpha tester's month, a subscription that gives access).
-With payments off nothing here changes what an account can do, as for
-every rule of the subscriptions (an invited account is on the "alpha"
-plan then, utils/subscriptions).
+Where it applies: COHORT_V1 on and the Beta's rules applying
+(utils/subscriptions.beta_rules_apply: FREE_PERIODS_ENABLED or
+PAYMENTS_ENABLED), an account offered a period by a source whose offer
+still holds (a live invitation it accepted), and with no access of its own
+(own_access: an admin, a plan set by hand, an alpha tester's month, a
+subscription that gives access). With the rules off nothing here changes
+what an account can do, as for every rule of the subscriptions (an
+invited account is on the "alpha" plan then, utils/subscriptions).
+
+Before the payment provider is live (Peter, 2026-12-14: "The free period
+dialog and the 14 day counter must work for Beta independent of Stripe";
+FREE_PERIODS_ENABLED with PAYMENTS_ENABLED off) everything above works as
+with payments on, and:
+
+* a period that ends while no payment can be taken keeps the account open
+  (kept_open), under the period's ceiling; the clients say so;
+* the day payments go on, every period started while no payment could be
+  taken runs at least SWITCH_GRACE_DAYS after the switch
+  (settle_when_payments_open), then ends as any other.
 
 The states: "not_started" (offered, not started: held at the letter and
 the first reflection), "running" (let in with the paid set, as a plan set
 by hand, through utils/cohort.free_access; the trial's ceiling counts from
 the start), "ended" (the subscription gate's state "none": SubscribePage,
-NoSubscriptionView).
+NoSubscriptionView; while no payment can be taken, kept open instead:
+kept_open).
 """
 import difflib
 import logging
@@ -91,6 +104,11 @@ LIMIT_MESSAGE = ("Your first reflection has reached its length before the "
 # INTRODUCED HEURISTIC: the in-app line that the period ends, shown from
 # this many days before its end (web).
 ENDING_NOTICE_DAYS = 3
+# INTRODUCED HEURISTIC: the day payments go on, a period started while no
+# payment could be taken runs at least this many days after the switch,
+# with the ordinary "ends soon" notice: a person whose days ended (or
+# would end within them) is told before the subscribe page comes.
+SWITCH_GRACE_DAYS = 3
 # INTRODUCED HEURISTIC: the first message said the prepared question when
 # its words, lower-cased and without punctuation, hold the question's, or
 # are this close to them as a whole (difflib's ratio): the prompt asks for
@@ -162,8 +180,9 @@ def shows_price():
 
 def open_sign_up(config=None):
     """Whether a person without a letter is let in at sign-up (D8):
-    UNINVITED_FREE_PERIOD and COHORT_V1 on (signup_enabled), and
-    PAYMENTS_ENABLED on. Then the free days start when they sign up, with
+    UNINVITED_FREE_PERIOD and COHORT_V1 on (signup_enabled), and the
+    Beta's rules applying (FREE_PERIODS_ENABLED or PAYMENTS_ENABLED).
+    Then the free days start when they sign up, with
     no card (the dialog right after the terms), and the waiting list holds
     only from the day's number (utils/trial_alerts). False with the switch
     off (payments and COHORT_V1 on): they join the waiting list, and get
@@ -173,8 +192,8 @@ def open_sign_up(config=None):
     cfg = config if config is not None else _config()
     if not signup_enabled(cfg):
         return False
-    from backend.utils.subscriptions import payments_enabled
-    return bool(payments_enabled(cfg))
+    from backend.utils.subscriptions import beta_rules_apply
+    return bool(beta_rules_apply(cfg))
 
 
 def _now():
@@ -198,7 +217,7 @@ def own_access(user):
 
 def signup_enabled(config=None):
     """The switch for people without a letter is on: UNINVITED_FREE_PERIOD
-    and COHORT_V1 (PAYMENTS_ENABLED is asked where it applies). Off by
+    and COHORT_V1 (the Beta's rules are asked where it applies). Off by
     default. On, such a person is let in at sign-up (up to the waiting
     list's daily number); off, they wait for the admin (D8)."""
     cfg = config if config is not None else _config()
@@ -208,25 +227,27 @@ def signup_enabled(config=None):
 
 def periods_without_letter(config=None):
     """An approved account without a letter is offered the free period
-    (D8): COHORT_V1 and PAYMENTS_ENABLED on, whatever UNINVITED_FREE_PERIOD
-    says. No query."""
+    (D8): COHORT_V1 on and the Beta's rules applying (FREE_PERIODS_ENABLED
+    or PAYMENTS_ENABLED), whatever UNINVITED_FREE_PERIOD says. No
+    query."""
     cfg = config if config is not None else _config()
     if not cfg.get("COHORT_V1"):
         return False
-    from backend.utils.subscriptions import payments_enabled
-    return bool(payments_enabled(cfg))
+    from backend.utils.subscriptions import beta_rules_apply
+    return bool(beta_rules_apply(cfg))
 
 
 def waits_without_letter(user, config=None):
-    """With payments and COHORT_V1 on and UNINVITED_FREE_PERIOD off (Peter,
+    """With the Beta's rules and COHORT_V1 on and UNINVITED_FREE_PERIOD
+    off (Peter,
     2026-12-14: "with the switch off uninvited people should go to the
     waiting list"): *user* has no letter (none bound to it, none open for
     its X account: has_letter), so an account that was never approved
     waits for the admin from its first request, a prepared one too
     (utils/trial_alerts.held_at_gate). False with the switch on (the
-    daily number decides then), with payments or COHORT_V1 off, and for
+    daily number decides then), with the rules or COHORT_V1 off, and for
     an account with a letter. At most two indexed queries, and none
-    unless the switch is off with payments and COHORT_V1 on."""
+    unless the switch is off with the rules and COHORT_V1 on."""
     if user is None or not periods_without_letter(config):
         return False
     if signup_enabled(config):
@@ -356,11 +377,12 @@ def free_run_used(user):
 
 def applies(user):
     """The period is what lets *user* in, so the clients show it and the
-    server holds the account before its start: payments on, a period
-    offered whose offer holds, no access of the account's own, and, for a
-    period not started, no free run used another way (free_run_used)."""
-    from backend.utils.subscriptions import payments_enabled
-    if user is None or not payments_enabled():
+    server holds the account before its start: the Beta's rules applying
+    (FREE_PERIODS_ENABLED or PAYMENTS_ENABLED), a period offered whose
+    offer holds, no access of the account's own, and, for a period not
+    started, no free run used another way (free_run_used)."""
+    from backend.utils.subscriptions import beta_rules_apply
+    if user is None or not beta_rules_apply():
         return False
     st = state(user)
     if st is None or own_access(user):
@@ -371,8 +393,8 @@ def applies(user):
 def used_elsewhere(user):
     """A period not started, which free_run_used keeps from starting (the
     start route says so with its own code)."""
-    from backend.utils.subscriptions import payments_enabled
-    return bool(user is not None and payments_enabled()
+    from backend.utils.subscriptions import beta_rules_apply
+    return bool(user is not None and beta_rules_apply()
                 and state(user) == "not_started" and not own_access(user)
                 and free_run_used(user))
 
@@ -380,6 +402,99 @@ def used_elsewhere(user):
 def before_start(user):
     """Held at the letter and the first reflection (D2)."""
     return applies(user) and state(user) == "not_started"
+
+
+# ── Before the payment provider is live ─────────────────────────────────
+
+def payments_open(config=None):
+    """A payment can be taken now (utils/subscriptions.payments_enabled)."""
+    from backend.utils.subscriptions import payments_enabled
+    return payments_enabled(config)
+
+
+def lets_in(user, now=None):
+    """The period lets *user* in (utils/cohort.free_access): it runs, or
+    it ended while no payment can be taken (kept_open)."""
+    st = state(user, now)
+    return st == "running" or (st == "ended" and not payments_open())
+
+
+def kept_open(user, now=None):
+    """The period ended while no payment can be taken: the account stays
+    open, as while the period ran, until payments go on (Peter has not
+    objected to this default; the alternative is that such a person
+    lapses and waits). The period's ceiling keeps counting from its
+    start. False while payments are on: an ended period then is the
+    subscribe page."""
+    return bool(user is not None and not payments_open()
+                and state(user, now) == "ended")
+
+
+def _settle_memo():
+    """Per app (so per process and per test app): whether this process
+    has settled the periods since payments went on."""
+    if not has_app_context():
+        return None
+    return current_app.extensions.setdefault("loore_free_period_switch", {})
+
+
+def settle_when_payments_open(now=None):
+    """The day payments go on (Peter, 2026-12-14, the careful behaviour):
+    every period started while no payment could be taken
+    (``free_period_started_unpaid``) runs until at least SWITCH_GRACE_DAYS
+    after now, and its mark is cleared, in one UPDATE. A period that ended
+    during the time without payments gets those days with the ordinary
+    "ends soon" notice, then the ordinary end with Subscribe; one that
+    would end within them runs to their end; one that runs longer keeps
+    its own end. Nothing else changes: no charge, no card trial, no second
+    period (the source, the days and the start stay; free_run_used is
+    untouched).
+
+    Asked by the request gate before anything reads a period
+    (subscriptions.refuse_not_let_in), once per process while payments
+    are on: the switch is a restart with PAYMENTS_ENABLED and a live key,
+    and after it no period is started unpaid. Seen again while no payment
+    can be taken, the memo is cleared, so a later switch settles again.
+    A failure is logged and asked again at the next request. Returns how
+    many periods were moved."""
+    memo = _settle_memo()
+    if memo is None:
+        return 0
+    if not payments_open():
+        memo.pop("done", None)
+        return 0
+    if memo.get("done"):
+        return 0
+    from sqlalchemy import case
+    now = now or _now()
+    until = now + timedelta(days=SWITCH_GRACE_DAYS)
+    try:
+        if db.session.query(User.id).filter(
+                User.free_period_started_unpaid.is_(True)).first() is None:
+            memo["done"] = True
+            return 0
+        moved = User.query.filter(
+            User.free_period_started_unpaid.is_(True)).update(
+            {User.free_period_ends_at: case(
+                (User.free_period_ends_at.is_(None), until),
+                (User.free_period_ends_at < until, until),
+                else_=User.free_period_ends_at),
+             User.free_period_started_unpaid: None},
+            synchronize_session=False)
+        db.session.commit()
+    except Exception:  # noqa: BLE001 - the gate must answer; asked again
+        logger.exception("Settling the free periods after payments went "
+                         "on failed")
+        db.session.rollback()
+        return 0
+    memo["done"] = True
+    from backend.utils.cohort import forget_cohort_cache
+    forget_cohort_cache()
+    if moved:
+        logger.info("Payments are on: %s free periods started while no "
+                    "payment could be taken run until at least %s", moved,
+                    until.isoformat())
+    return moved
 
 
 # ── Offering and starting ───────────────────────────────────────────────
@@ -411,7 +526,11 @@ def start(user, now=None):
         User.free_period_days.isnot(None)).update(
         {User.free_period_started_at: now,
          User.free_period_ends_at: now + timedelta(
-             days=int(user.free_period_days or 0))},
+             days=int(user.free_period_days or 0)),
+         # Before the payment provider is live: the switch's days come to
+         # it (settle_when_payments_open).
+         User.free_period_started_unpaid: (
+             None if payments_open() else True)},
         synchronize_session=False)
     db.session.commit()
     db.session.refresh(user)
@@ -446,7 +565,7 @@ def offer_to_uninvited(user):
     before this rule. The first question comes once the period runs
     (utils/signup_reflection).
     One conditional update (two requests at once offer it once). Nothing,
-    and no query, while COHORT_V1 or PAYMENTS_ENABLED is off. Commits.
+    and no query, while COHORT_V1 or the Beta's rules are off. Commits.
     Returns True when offered now."""
     if user is None or getattr(user, "free_period_source", None):
         return False
@@ -481,9 +600,10 @@ def hold_prepared_at_sign_in(user, now=None):
     """The first sign-in to an account prepared in advance (a Community
     Archive or X pre-fill, a bundle load: trial_alerts.prepared_ahead)
     that nobody has signed in to (prepared_accounts.is_prepared), with no
-    letter, while UNINVITED_FREE_PERIOD is off with payments and COHORT_V1
-    on (waits_without_letter): such an account was usually approved ahead
-    of its owner, by the pre-fill, so the request gate would not hold it.
+    letter, while UNINVITED_FREE_PERIOD is off with the Beta's rules and
+    COHORT_V1 on (waits_without_letter): such an account was usually
+    approved ahead of its owner, by the pre-fill, so the request gate
+    would not hold it.
     It joins the waiting list now, as a new account does ("a prepared
     account without a letter is held too", Peter, 2026-12-14): not
     approved, held (``approval_hold_at``) until the admin's Activate,
@@ -631,10 +751,9 @@ def price_sentence():
             "the price and offers a subscription.")
 
 
-# The first reflection's prompt's line on cost while payments are off: the
-# words it had before #849, unchanged (no period starts and no price is
-# named on a server without payments: Beta wording goes live with the
-# Beta).
+# The first reflection's prompt's line on cost while the Beta's rules are
+# off: the words it had before #849, unchanged (no period starts and no
+# price is named on such a server: Beta wording goes live with the Beta).
 COST_LINE_WITHOUT_PAYMENTS = (
     "Loore is in its Beta and it is free for an initial period for the "
     "user now. The pricing is shown to the user in Loore before the free "
@@ -644,11 +763,11 @@ COST_LINE_WITHOUT_PAYMENTS = (
 
 def cost_line(days):
     """The first reflection's prompt's line on cost (#849), filled when its
-    thread is made: with payments on, the period the person starts
-    themselves, its *days* and the price the dialog names; off, the line
-    as it was."""
-    from backend.utils.subscriptions import payments_enabled
-    if not payments_enabled():
+    thread is made: with the Beta's rules on (payments on, or not yet
+    possible), the period the person starts themselves, its *days* and the
+    price the dialog names; off, the line as it was."""
+    from backend.utils.subscriptions import beta_rules_apply
+    if not beta_rules_apply():
         return COST_LINE_WITHOUT_PAYMENTS
     return ("Loore is in its Beta. This first conversation is free. The "
             "rest of Loore opens when the user starts their free period, "
@@ -660,8 +779,11 @@ def cost_line(days):
 
 def payload(user, now=None):
     """The current user's ``free_period``: None, or {state, days,
-    started_at, ends_at, ending_soon, price}. ``ending_soon``: running and
-    ENDING_NOTICE_DAYS or fewer days left (the web's notice)."""
+    started_at, ends_at, ending_soon, kept_open, price}. ``ending_soon``:
+    running and ENDING_NOTICE_DAYS or fewer days left (the web's notice).
+    ``kept_open``: ended while no payment can be taken, so the account
+    stays open (kept_open; the clients say that subscriptions are not open
+    yet)."""
     if not applies(user):
         return None
     now = now or _now()
@@ -675,6 +797,7 @@ def payload(user, now=None):
         "ending_soon": bool(
             st == "running" and ends is not None
             and now >= ends - timedelta(days=ENDING_NOTICE_DAYS)),
+        "kept_open": bool(st == "ended" and not payments_open()),
         "price": price(),
         # "cohort" or "signup": the clients' words differ where an invited
         # person has a letter and an uninvited one has none.

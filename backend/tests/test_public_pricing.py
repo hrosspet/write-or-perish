@@ -7,7 +7,9 @@ an account without (no subscription yet, a free period not started), one
 waiting for approval, one the admin blocked. It says the levels' monthly
 amounts and currency from the server's settings, the free days and the
 address to ask for a lower price, and nothing about any account. While
-PAYMENTS_ENABLED is off it answers as an address the app does not have.
+the Beta's rules are off (PAYMENTS_ENABLED and FREE_PERIODS_ENABLED both
+off) it answers as an address the app does not have; the page before the
+payment provider is live is tested in test_free_period_without_payments.py.
 
 Built on the real app (its before_request gates decide who reaches the
 route), as test_free_period_gate.py does.
@@ -32,6 +34,8 @@ EXPECTED = {
     # UNINVITED_FREE_PERIOD off (the default): a person without a letter
     # joins the waiting list first.
     "open_sign_up": False,
+    # The fixture has payments on: a payment can be taken.
+    "payments_open": True,
 }
 
 
@@ -87,6 +91,7 @@ def test_the_numbers_follow_the_settings(app):
         "contact_email": "prices@example.org",
         "letters": True,
         "open_sign_up": False,
+        "payments_open": True,
     }
 
 

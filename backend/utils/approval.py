@@ -1,5 +1,9 @@
 """The admin's approval while payments are on (#697).
 
+"Payments on" here means that the Beta's rules apply (approval_waived:
+PAYMENTS_ENABLED, or FREE_PERIODS_ENABLED with COHORT_V1 before the
+payment provider is live; Peter, 2026-12-14).
+
 Peter, 2026-11-13: "waiting for my approval is a bad first UX". With
 payments on, the trial with a card was the filter and nobody waited for
 the admin. Since 2026-12-14 there is no card trial ("we decided against
@@ -65,7 +69,7 @@ month) treats such an account as one the admin approved.
 """
 from datetime import datetime
 
-from backend.utils.subscriptions import payments_enabled
+from backend.utils.subscriptions import beta_rules_apply
 
 NOT_ACTIVE_CODE = "account_not_active"
 NOT_ACTIVE_MESSAGE = "This account is not active. Write to info@loore.org."
@@ -75,8 +79,12 @@ WAITING_MESSAGE = "Your account is not approved. Please wait for approval."
 
 
 def approval_waived(config=None):
-    """Whether nobody waits for the admin's approval: payments are on."""
-    return payments_enabled(config)
+    """Whether nobody waits for the admin's approval: the Beta's rules
+    apply (payments on, or FREE_PERIODS_ENABLED with COHORT_V1 before the
+    payment provider is live; subscriptions.beta_rules_apply). Everything
+    this module says of "payments on" holds then: who is let in, the
+    waiting list, Block and the spam mark."""
+    return beta_rules_apply(config)
 
 
 def is_blocked(user):

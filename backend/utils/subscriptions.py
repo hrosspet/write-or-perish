@@ -1,7 +1,21 @@
 """What a subscription gives an account (#438), without calling Stripe.
 
-The switch is PAYMENTS_ENABLED. Off, nothing here changes what an account
-can do. On:
+Two questions, asked apart (Peter, 2026-12-14: "The free period dialog and
+the 14 day counter must work for Beta independent of Stripe"):
+
+* "Do the Beta's access rules apply?" (beta_rules_apply):
+  FREE_PERIODS_ENABLED with COHORT_V1, or PAYMENTS_ENABLED. Who is let in,
+  the plan a new account gets, the free period's dialog, its days and its
+  ceiling, the first reflection's limits, the waiting list and every rule
+  below ask this.
+* "Can a payment be taken now?" (payments_enabled): PAYMENTS_ENABLED
+  alone, in production only with a live key (check_payments_config).
+  Checkout, the billing portal, the payment provider's customers and
+  webhooks, the hourly re-read of periods, referrals' credit, the alpha
+  testers' month and the admin's subscription lists ask this.
+
+With both off, nothing here changes what an account can do. With the
+rules on:
 
 * an account gets AI replies when it is on a paid plan
   (User.on_paid_plan: a plan set by hand, alpha or pro, a trialing or
@@ -65,7 +79,24 @@ def _config(config=None):
 
 
 def payments_enabled(config=None):
+    """Whether a payment can be taken now (the module's docstring):
+    PAYMENTS_ENABLED, which check_payments_config turns off in production
+    without a live key."""
     return bool(_config(config).get("PAYMENTS_ENABLED"))
+
+
+def beta_rules_apply(config=None):
+    """Whether the Beta's access rules apply (the module's docstring):
+    payments are on, or FREE_PERIODS_ENABLED is on with COHORT_V1 (the
+    Beta before the payment provider is live). FREE_PERIODS_ENABLED
+    without COHORT_V1 does nothing: there are no free periods then, and
+    every new account would meet a subscription it cannot take
+    (check_free_periods_config warns at start)."""
+    cfg = _config(config)
+    if cfg.get("PAYMENTS_ENABLED"):
+        return True
+    return bool(cfg.get("FREE_PERIODS_ENABLED")) and bool(
+        cfg.get("COHORT_V1"))
 
 
 def is_production(config=None):
@@ -98,6 +129,16 @@ def check_payments_config(config):
             "key; payments stay off in production.")
 
 
+def check_free_periods_config(config):
+    """At boot: FREE_PERIODS_ENABLED is on while COHORT_V1 is off, so it
+    does nothing (beta_rules_apply). Returns the warning, or None."""
+    if config.get("FREE_PERIODS_ENABLED") and not config.get("COHORT_V1") \
+            and not config.get("PAYMENTS_ENABLED"):
+        return ("FREE_PERIODS_ENABLED is set, but COHORT_V1 is off: there "
+                "are no free periods, and the Beta's rules stay off.")
+    return None
+
+
 def refuse_without_paid_features(user, config=None):
     """For a route that starts an optional model call (new speech for a
     profile or a reference): the 402 to answer while payments are on and
@@ -108,10 +149,11 @@ def refuse_without_paid_features(user, config=None):
 
 
 def access_state(user, config=None):
-    """Where the account stands: "full" while payments are off, for an
-    admin and for a plan set by hand; otherwise the subscription's
-    ACCESS_STATES ("active", "lapsed", "none")."""
-    if not payments_enabled(config) or user is None:
+    """Where the account stands: "full" while the Beta's rules are off,
+    for an admin and for a plan set by hand (a free period that runs, or
+    one kept open while no payment can be taken, counts as one); otherwise
+    the subscription's ACCESS_STATES ("active", "lapsed", "none")."""
+    if not beta_rules_apply(config) or user is None:
         return "full"
     if getattr(user, "is_admin", False) or user.plan_set_by_hand:
         return "full"
@@ -189,7 +231,7 @@ def block_accounts_without_subscription():
     deleting itself, the download of its data, and the calls that finish
     a recording it had under way (finishes_recording_in_progress); every
     other /api and /media route answers 402 {"error": "no_subscription"}
-    before the view runs. No-op while payments are off."""
+    before the view runs. No-op while the Beta's rules are off."""
     from flask_login import current_user
     if not current_user.is_authenticated:
         return None
@@ -203,8 +245,13 @@ def refuse_not_let_in(user):
     every way a request is authenticated. The calls that finish a
     recording it had under way when it stopped being let in pass
     (finishes_recording_in_progress)."""
-    if not payments_enabled():
+    if not beta_rules_apply():
         return None
+    # The day payments go on: the periods that ran while no payment could
+    # be taken get their days after the switch (once per process; before
+    # anything of the gate reads a period).
+    from backend.utils.free_period import settle_when_payments_open
+    settle_when_payments_open()
     from flask import request
     if user is None or not getattr(user, "approved", False):
         return None
@@ -401,13 +448,14 @@ def _own_recent_upload_node(db, node_model, user, node_id, since):
 
 
 def ai_replies_allowed(user, config=None, parent_id=None, reply_id=None):
-    """Whether *user* may get an AI reply. Always True while payments
-    are off, for admins, and on a paid plan (set by hand or subscribed).
+    """Whether *user* may get an AI reply. Always True while the Beta's
+    rules are off, for admins, and on a paid plan (set by hand or
+    subscribed; a free period that runs or is kept open counts).
     With *parent_id* (the node the reply answers; *reply_id*, the reply
     itself once it exists): also in the first reflection of an account
     whose free period has not started, within its limit (#849,
     utils/free_period.reply_allowed)."""
-    if not payments_enabled(config):
+    if not beta_rules_apply(config):
         return True
     if user is None:
         return True
@@ -647,6 +695,9 @@ def alpha_free_month_candidates(usernames=None):
     used by someone: an account prepared ahead of its owner that nobody
     has signed in to (utils/prepared_accounts.is_prepared) is no alpha
     tester (#849, A.180: invited, it gets the free period instead).
+    Never an account that came in under the Beta's rules: one offered a
+    free period (_approved_alpha); a new account under the rules starts
+    on "free" (models._default_plan), so it is not on "alpha" either.
     *usernames* narrows the list. The command moves those it leaves out
     to "free" without the month (prepared_alpha_accounts).
     """
@@ -669,7 +720,11 @@ def _approved_alpha(usernames=None):
                           User.is_admin.isnot(True),
                           User.plan == "alpha",
                           User.deleted_at.is_(None),
-                          User.alpha_free_granted_at.is_(None))
+                          User.alpha_free_granted_at.is_(None),
+                          # Came in under the Beta's rules (a free period
+                          # offered, started or not): never an alpha
+                          # tester, whatever its plan says now.
+                          User.free_period_source.is_(None))
     if usernames:
         q = q.filter(User.username.in_(list(usernames)))
     return q.order_by(User.id).all()
@@ -699,15 +754,17 @@ def convert_if_alpha(user, config=None, now=None, was_waiting=False):
 
     *was_waiting*: the admin's Activate let in an account that was never
     approved (utils/approval.never_approved, asked before the approval),
-    so it never used Loore. With COHORT_V1 and payments on it is no alpha
-    tester (Peter, 2026-12-14: whoever the admin lets in from the waiting
+    so it never used Loore. With COHORT_V1 on and the Beta's rules
+    applying it is no alpha tester (Peter, 2026-12-14: whoever the admin lets in from the waiting
     list gets the free period without a card): it leaves "alpha" for
     "free" without the month, as the gate's let_in does, and is offered
     the free period (utils/free_period.offer_to_uninvited; its letter's
     rule if it has one). This replaces the month of #438 for that case
     only; an account approved before (an alpha tester, one deactivated
-    and activated again) keeps its rule."""
-    if user is None or not payments_enabled(config):
+    and activated again) keeps its rule. Asks whether the Beta's rules
+    apply (the month itself exists only once the alpha-month command gave
+    it, and that command needs payments)."""
+    if user is None or not beta_rules_apply(config):
         return False
     if (user.plan != "alpha" or not user.approved or user.is_admin
             or user.deleted_at is not None
@@ -830,6 +887,9 @@ def public_prices(config=None):
     and ``open_sign_up`` (UNINVITED_FREE_PERIOD: a person without a letter
     is let in at sign-up and gets the free days then; off, they join the
     waiting list first; utils/free_period.open_sign_up).
+    ``payments_open``: whether a payment can be taken now
+    (payments_enabled): before the payment provider is live the page says
+    that subscriptions are not open yet instead of where to pay.
     ``free_days``: the free period's default length
     (SUBSCRIPTION_TRIAL_DAYS) while there are free periods (COHORT_V1),
     else 0: no checkout carries trial days (Peter, 2026-12-14), so a
@@ -850,6 +910,7 @@ def public_prices(config=None):
         "contact_email": cfg.get("SUBSCRIPTION_CONTACT_EMAIL"),
         "letters": letters,
         "open_sign_up": bool(open_sign_up(cfg)),
+        "payments_open": payments_enabled(cfg),
     }
 
 
@@ -896,14 +957,21 @@ def subscription_state(user, config=None):
 
 
 def user_payload_fields(user, config=None):
-    """Extra fields of the signed-in user while payments are on; none
-    while they are off, so the payload is exactly what it was."""
-    if not payments_enabled(config):
+    """Extra fields of the signed-in user while the Beta's rules apply;
+    none while they are off, so the payload is exactly what it was.
+
+    ``payments_enabled`` keeps its name, which installed iPhone builds
+    read: it says that the Beta's rules apply (the subscription's state,
+    the gate, the subscribe screen). ``payments_open`` says whether a
+    payment can be taken now: false before the payment provider is live,
+    and then no client offers a way to pay."""
+    if not beta_rules_apply(config):
         return {}
     from backend.utils.referrals import referrals_enabled
     from backend.utils.prepared_accounts import subscribe_page_asks
     return {
         "payments_enabled": True,
+        "payments_open": payments_enabled(config),
         "subscription": subscription_state(user, config),
         # The invite link on the Account page (#439).
         "referrals_enabled": referrals_enabled(config),

@@ -79,7 +79,8 @@ def start_free_period():
     """The dialog's "Start the N days". Once: a second press answers the
     period as it is (``started`` false). 409 ``free_period_none`` for an
     account the period does not apply to (no period offered, its
-    invitation closed or declined, access of its own, payments off), 409
+    invitation closed or declined, access of its own, the Beta's rules
+    off), 409
     ``free_period_used`` for one that had its free run another way (one
     per account: a subscription's trial, an alpha tester's month, a
     payment), 409 ``free_period_ended`` once it has ended. A JSON body, so

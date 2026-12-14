@@ -251,6 +251,24 @@ class Config:
     # whose plan was set by hand (alpha, pro) are not affected by it.
     PAYMENTS_ENABLED = os.environ.get(
         "PAYMENTS_ENABLED", "false").lower() in ("1", "true", "yes")
+    # The Beta's access rules before the payment provider is live (Peter,
+    # 2026-12-14: "The free period dialog and the 14 day counter must work
+    # for Beta independent of Stripe"). Two questions are asked apart
+    # (backend/utils/subscriptions.py): "do the Beta's access rules
+    # apply?" (beta_rules_apply: this switch with COHORT_V1, or
+    # PAYMENTS_ENABLED) and "can a payment be taken now?"
+    # (payments_enabled: PAYMENTS_ENABLED alone, in production only with a
+    # live key). On with payments off: new accounts start on "free", the
+    # invitation, the start dialog, the 14 days from Start, the period's
+    # usage ceiling, the first reflection's limits and the waiting list
+    # work as with payments on, and nothing offers a way to pay. A period
+    # that ends while no payment can be taken keeps the account open
+    # (utils/free_period.kept_open); the day payments go on, such a period
+    # runs SWITCH_GRACE_DAYS more. Off by default; nothing changes while
+    # both are off. Without COHORT_V1 it does nothing (there are no free
+    # periods then), and the app logs a warning at start.
+    FREE_PERIODS_ENABLED = os.environ.get(
+        "FREE_PERIODS_ENABLED", "false").lower() in ("1", "true", "yes")
     # Where this runs: FLASK_ENV ("development", "testing", "staging"; any
     # other value or none at all counts as production).
     DEPLOY_ENV = (os.environ.get("FLASK_ENV") or "production").lower()
@@ -332,7 +350,7 @@ class Config:
     # More than the first: one email to the admin a day, nothing stopped.
     # From the second: a new such account waits for the admin's approval
     # instead of going on to the trial. 0 turns a level off. Only while
-    # PAYMENTS_ENABLED is on.
+    # the Beta's rules apply (FREE_PERIODS_ENABLED or PAYMENTS_ENABLED).
     OUTSIDE_TRIALS_EMAIL_PER_DAY = int(
         float_from_env("OUTSIDE_TRIALS_EMAIL_PER_DAY", 10))
     OUTSIDE_TRIALS_HOLD_PER_DAY = int(
@@ -619,8 +637,9 @@ class Config:
         "COHORT_ALLOW_OPEN_INVITATIONS", "false").lower() in (
         "1", "true", "yes")
     # The free period that starts per person, in a dialog (#849,
-    # backend/utils/free_period.py; only while COHORT_V1 and
-    # PAYMENTS_ENABLED are on). OPEN QUESTIONS for Peter, built with these
+    # backend/utils/free_period.py; only while COHORT_V1 is on and the
+    # Beta's rules apply: FREE_PERIODS_ENABLED or PAYMENTS_ENABLED). OPEN
+    # QUESTIONS for Peter, built with these
     # defaults:
     # - whether the web dialog names Standard's price
     #   (SUBSCRIPTION_PRICE_CENTS_STANDARD); off, it says that Loore is a
@@ -639,8 +658,9 @@ class Config:
         os.environ.get("FIRST_REFLECTION_AUDIO_MINUTES") or "120")
     # People without a letter (Peter, 2026-12-11: "The same rule for
     # everyone"; 2026-12-14: no card before the free period; backend/utils/
-    # free_period.py D8, signup_reflection.py). With COHORT_V1 and
-    # PAYMENTS_ENABLED on, an approved account without a letter gets the
+    # free_period.py D8, signup_reflection.py). With COHORT_V1 on and the
+    # Beta's rules applying (FREE_PERIODS_ENABLED or PAYMENTS_ENABLED), an
+    # approved account without a letter gets the
     # same dialog as an invited person, SUBSCRIPTION_TRIAL_DAYS with no
     # card, then the question Loore prepares for everyone inside the
     # period; no checkout carries trial days. This switch decides how such

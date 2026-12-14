@@ -282,7 +282,10 @@ def check_trials_started(config, now=None, send_email=None):
 
     `send_email` is injectable for tests; defaults to the real sender."""
     from backend.models import TrialAlert
-    if not config.get("PAYMENTS_ENABLED"):
+    # The Beta's rules (payments on, or before the payment provider is
+    # live): a protection of who is let in, read from Loore's own records.
+    from backend.utils.subscriptions import beta_rules_apply
+    if not beta_rules_apply(config):
         return {"status": "disabled"}
     above = email_above(config)
     if above <= 0:

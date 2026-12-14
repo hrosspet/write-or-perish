@@ -42,6 +42,9 @@ services:
       # (the Beta walk, 2026-12-12). The Stripe keys and the webhook's
       # signing secret come from .env.staging only.
       - PAYMENTS_ENABLED=${PAYMENTS_ENABLED:-false}
+      # The Beta's rules before the payment provider is live: the free
+      # period, its dialog and its days with payments off.
+      - FREE_PERIODS_ENABLED=${FREE_PERIODS_ENABLED:-false}
       - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}
       - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-}
       # The app's own default is true (unset and "true" are the same).
@@ -82,6 +85,7 @@ services:
       # the first reflection's turn notes, re-read subscription periods at
       # Stripe and stop a deleted account's renewal).
       - PAYMENTS_ENABLED=${PAYMENTS_ENABLED:-false}
+      - FREE_PERIODS_ENABLED=${FREE_PERIODS_ENABLED:-false}
       - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}
       - FREE_PERIOD_DIALOG_SHOWS_PRICE=${FREE_PERIOD_DIALOG_SHOWS_PRICE:-true}
       - FIRST_REFLECTION_TURNS=${FIRST_REFLECTION_TURNS:-}

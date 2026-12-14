@@ -1080,11 +1080,12 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
     from backend.utils.spend import SpendCapExceeded, user_is_capped
     if user_is_capped(human_owner_id):
         raise SpendCapExceeded()
-    # Payments on (#438): no reply for an account without AI replies (no
+    # The Beta's rules on (#438; payments on, or before the payment
+    # provider is live): no reply for an account without AI replies (no
     # subscription, or one that ended), also before any write. Off: a
     # no-op without a query.
-    from backend.utils.subscriptions import check_ai_replies, payments_enabled
-    if payments_enabled():
+    from backend.utils.subscriptions import beta_rules_apply, check_ai_replies
+    if beta_rules_apply():
         # With the parent: the first reflection of an account whose free
         # period has not started gets its replies, within its limit (#849),
         # on the model the thread's own rule gives it, never another one

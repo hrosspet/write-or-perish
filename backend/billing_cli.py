@@ -134,6 +134,11 @@ def alpha_free_month_command(start_raw, apply_, change_date, started_ok,
         for name, why in skipped:
             click.echo(f"  left as it is: {name} ({why})")
         return
+    # Asks whether a payment can be taken now, not whether the Beta's rules
+    # apply: the month ends in the discounted price, which needs payments
+    # (FREE_PERIODS_ENABLED alone is not enough). Its list never holds an
+    # account that came in under the Beta's rules
+    # (alpha_free_month_candidates).
     if not payments_enabled():
         raise click.ClickException(
             "Payments are off: set PAYMENTS_ENABLED=true and restart "

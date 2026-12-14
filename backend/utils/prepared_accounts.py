@@ -106,8 +106,9 @@ def is_prepared(user):
 
 
 def leave_alpha(user, config=None):
-    """With payments on, an account prepared ahead of its owner that
-    nobody has signed in to (is_prepared) and that is still on the
+    """With the Beta's rules on (FREE_PERIODS_ENABLED or PAYMENTS_ENABLED:
+    subscriptions.beta_rules_apply), an account prepared ahead of its
+    owner that nobody has signed in to (is_prepared) and that is still on the
     "alpha" plan it was made with while payments were off, with no alpha
     testers' month and not an admin, moves to "free": an "alpha" plan is
     access of its own, which such an account never had a person for
@@ -118,8 +119,8 @@ def leave_alpha(user, config=None):
     its owner's first sign-in is no longer one nobody has signed in to,
     so the move is made at the sign-in, and the approval finds "free".
     Does not commit. Returns True when it moved."""
-    from backend.utils.subscriptions import payments_enabled
-    if user is None or not payments_enabled(config):
+    from backend.utils.subscriptions import beta_rules_apply
+    if user is None or not beta_rules_apply(config):
         return False
     if (user.is_admin or user.plan != "alpha"
             or user.alpha_free_granted_at is not None
@@ -424,6 +425,9 @@ def carry_free_period(user, prepared):
     prepared.free_period_days = user.free_period_days
     prepared.free_period_started_at = user.free_period_started_at
     prepared.free_period_ends_at = user.free_period_ends_at
+    # Started while no payment could be taken: the switch's days go with it
+    # (free_period.settle_when_payments_open).
+    prepared.free_period_started_unpaid = user.free_period_started_unpaid
     return True
 
 

@@ -1015,7 +1015,8 @@ def _enforce_period_cap(user, config, start, limit_usd, send_email=None):
 
 SPEND_CAP_MESSAGE = ("You've reached your monthly usage limit for the free "
                      "alpha.")
-# While payments are on (#438) the limit is not the free alpha's.
+# While the Beta's rules apply (#438; payments on, or before the payment
+# provider is live) the limit is not the free alpha's.
 SPEND_CAP_MESSAGE_PAID = "You've reached your monthly usage limit."
 
 
@@ -1025,8 +1026,8 @@ def spend_cap_message(lifts_on=None, now=None, by_period=False):
     For an account counted per paid period (``by_period``) it names the
     day the next period starts, or no reset when the subscription ends
     with this period."""
-    from backend.utils.subscriptions import payments_enabled
-    first = SPEND_CAP_MESSAGE_PAID if payments_enabled() else \
+    from backend.utils.subscriptions import beta_rules_apply
+    first = SPEND_CAP_MESSAGE_PAID if beta_rules_apply() else \
         SPEND_CAP_MESSAGE
     if by_period:
         if lifts_on is None:
@@ -1172,10 +1173,12 @@ def require_spend_headroom(fn):
 
 def _per_user_cap_on(config):
     """Whether a per-user ceiling can apply: the global default is set,
-    or payments are on (#438: a subscription has a ceiling of its own even
-    when the global default is 0)."""
+    or the Beta's rules apply (#438: a subscription or a free period has a
+    ceiling of its own even when the global default is 0; also before the
+    payment provider is live)."""
+    from backend.utils.subscriptions import beta_rules_apply
     return ((config.get("PER_USER_MONTHLY_LIMIT_USD") or 0) > 0
-            or bool(config.get("PAYMENTS_ENABLED")))
+            or beta_rules_apply(config))
 
 
 def refresh_user_cap(user_id, config):
