@@ -348,16 +348,31 @@ class TestNothingLeavesForNone:
 
     def test_an_account_set_to_none(self, app, data, fake_tasks,
                                     no_provider):
+        """Peter, 2026-12-14: "account ai usage None means no AI requests go
+        out", whatever an entry is marked: speech, replies, Voice and
+        recordings are refused for entries at None, Chat and Train."""
         _set_account(data.alice, "none")
         entry = _node(data.alice, "ALICE NO-AI ENTRY", ai_usage="none")
         chat = _node(data.alice, "ALICE OLDER CHAT ENTRY", ai_usage="chat")
-        for node in (entry, chat):
+        train = _node(data.alice, "ALICE OLDER TRAIN ENTRY",
+                      ai_usage="train")
+        for node in (entry, chat, train):
             resp = _call(app, data.alice, "POST",
                          f"/api/nodes/{node.id}/tts")
             assert resp.status_code == 403
             resp = _call(app, data.alice, "POST",
+                         f"/api/nodes/{node.id}/llm", json={})
+            assert resp.status_code == 403
+            resp = _call(app, data.alice, "POST",
                          f"/api/voice/from-node/{node.id}", json={})
             assert resp.status_code == 403
+        for usage in ("chat", "train"):
+            for url in ("/api/drafts/streaming/init",
+                        "/api/nodes/streaming/init"):
+                resp = _call(app, data.alice, "POST", url,
+                             json={"ai_usage": usage})
+                assert resp.status_code == 403
+                assert resp.get_json()["scope"] == "account"
         fresh = _call(app, data.alice, "POST", "/api/drafts/streaming/init",
                       json={"ai_usage": "none", "label": "Voice"})
         assert fresh.status_code == 403

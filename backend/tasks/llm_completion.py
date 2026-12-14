@@ -4334,8 +4334,10 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
             if not can_user_access_node(system_node, user_id):
                 return {"status": "skipped", "reason": "no_system_node"}
             # The warm sends the prompt (and a fresh thread's transcript,
-            # which shares its ai_usage) to the model.
-            if system_node.ai_usage not in AI_ALLOWED:
+            # which shares its ai_usage) to the model: not for an entry or
+            # an account set to None (asked again now, after the dispatch).
+            if (system_node.ai_usage not in AI_ALLOWED
+                    or not account_allows_ai(User.query.get(user_id))):
                 return {"status": "skipped", "reason": "ai_usage"}
             sys_content = system_node.get_content() or ""
             from backend.utils.news_glean import NEWS_ITEMS_PATTERN

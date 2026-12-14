@@ -638,7 +638,7 @@ def create_node():
         # No AI means no AI (#665): an entry set to None is never sent to
         # be transcribed. Refused before the file is stored.
         from backend.utils.recording_ai_usage import recording_refused_response
-        refused = recording_refused_response(ai_usage)
+        refused = recording_refused_response(ai_usage, current_user)
         if refused is not None:
             return refused
 
@@ -3040,7 +3040,7 @@ def init_chunked_upload():
     # No AI means no AI (#665): refused before the entry and the chunk
     # folder exist. Finalize asks again (the entry can be edited meanwhile).
     from backend.utils.recording_ai_usage import recording_refused_response
-    refused = recording_refused_response(ai_usage)
+    refused = recording_refused_response(ai_usage, current_user)
     if refused is not None:
         return refused
 
@@ -3385,9 +3385,9 @@ def finalize_chunked_upload():
         # transcribed; the entry and its transcription status say why.
         db.session.refresh(node)
         from backend.utils.recording_ai_usage import (
-            mark_not_transcribed, may_transcribe,
+            mark_not_transcribed, node_may_transcribe,
         )
-        transcribe = may_transcribe(node.ai_usage)
+        transcribe = node_may_transcribe(node)
 
         # Update node with audio info
         rel_path = target_path.relative_to(AUDIO_STORAGE_ROOT)
@@ -3532,7 +3532,7 @@ def init_streaming_transcription():
     # No AI means no AI (#665): refused before the entry and the chunk
     # folder exist. Each chunk asks again.
     from backend.utils.recording_ai_usage import recording_refused_response
-    refused = recording_refused_response(ai_usage)
+    refused = recording_refused_response(ai_usage, current_user)
     if refused is not None:
         return refused
 
@@ -3737,9 +3737,9 @@ def upload_audio_chunk(node_id):
     # No AI means no AI (#665): the entry may have been set to None since
     # the recording started. The chunk stays stored and is not queued.
     from backend.utils.recording_ai_usage import (
-        NOT_TRANSCRIBED_TEXT, mark_chunks_not_transcribed, may_transcribe,
+        NOT_TRANSCRIBED_TEXT, mark_chunks_not_transcribed, node_may_transcribe,
     )
-    if not may_transcribe(node.ai_usage):
+    if not node_may_transcribe(node):
         mark_chunks_not_transcribed([transcript_chunk])
         db.session.commit()
         current_app.logger.info(

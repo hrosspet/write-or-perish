@@ -30,6 +30,12 @@ AI_USAGE_NONE_CODE = "ai_usage_none"
 REPLY_REFUSED_MESSAGE = (
     "AI usage is set to None here, so Loore keeps this thread away from AI "
     "and doesn't reply.")
+# The account's Default AI usage is None (Peter, 2026-12-14: "account ai
+# usage None means no AI requests go out"): no reply, no transcription,
+# whatever an entry or a thread is set to. Scope "account".
+ACCOUNT_REFUSED_MESSAGE = (
+    "Your account's AI usage is set to None, so nothing is sent to an AI. "
+    "You can change this on your Account page.")
 VOICE_REFUSED_ACCOUNT_MESSAGE = (
     "Voice mode needs AI to listen and reply. Your Default AI usage is set "
     "to None, so Loore keeps your entries away from AI. You can change it "
@@ -713,13 +719,30 @@ def reply_ai_usage(parent_node, user, chain=None, parent_content=None):
     return default
 
 
+def account_allows_requests(user_or_id):
+    """Whether the account (a User or its id) allows AI requests:
+    privacy.account_allows_ai, read now. A missing account does not."""
+    from backend.utils.privacy import account_allows_ai
+    user = user_or_id
+    if user_or_id is None or isinstance(user_or_id, int):
+        user = db.session.get(User, user_or_id) if user_or_id else None
+    return account_allows_ai(user)
+
+
 def reply_refusal(parent_node, user_id, ai_usage=None, chain=None):
     """Why no reply may be generated under *parent_node* for *user_id*
     (an AIUsageRefused), or None when it may: a node the reply would send
     to the model is not AI-readable, or *ai_usage*, the setting the reply
     (or the entry a turn adds above it) would carry, is not. Every path
     that starts a reply asks here or goes through create_llm_placeholder,
-    which does."""
+    which does.
+
+    An account whose Default AI usage is None gets no reply at all, also
+    under entries it marked Chat or Train (Peter, 2026-12-14): scope
+    "account", ACCOUNT_REFUSED_MESSAGE. The marks stay and apply again
+    once the account allows AI."""
+    if not account_allows_requests(user_id):
+        return AIUsageRefused(ACCOUNT_REFUSED_MESSAGE, "account")
     if ai_usage is not None and ai_usage not in AI_ALLOWED:
         return AIUsageRefused()
     if parent_node is None:

@@ -600,15 +600,28 @@ class TestStreamingInit:
         assert resp.status_code == 201, resp.get_json()
 
     def test_dictation_follows_its_entry_setting(self, app):
-        # A recording that is not a Voice turn asks for no reply, so the
-        # account's default does not decide; its own entry's setting does
-        # (#665): Chat starts, None is refused (its audio would be sent to
-        # be transcribed).
-        alice = _user(default_ai_usage="none")
+        # A recording that is not a Voice turn asks for no reply; in an
+        # account that allows AI its own entry's setting decides (#665):
+        # Chat starts, None is refused (its audio would be sent to be
+        # transcribed).
+        alice = _user()
         _db.session.commit()
         resp = self._init(app, alice, ai_usage="chat")
         assert resp.status_code == 201, resp.get_json()
         _refused(self._init(app, alice, ai_usage="none"), scope="entry")
+
+    def test_an_account_set_to_none_records_nothing_for_ai(self, app):
+        # Peter, 2026-12-14: "account ai usage None means no AI requests go
+        # out": an entry marked Chat or Train is refused too, by the
+        # account's sentence.
+        alice = _user(default_ai_usage="none")
+        _db.session.commit()
+        for usage in ("chat", "train"):
+            data = _refused(self._init(app, alice, ai_usage=usage),
+                            scope="account")
+            assert data["error"] == (
+                "Your account's AI usage is set to None, so nothing is sent "
+                "to an AI. You can change this on your Account page.")
 
 
 class TestSaveAsNode:
@@ -889,3 +902,84 @@ class TestVoiceFinalizeNothingTranscribed:
         assert draft.streaming_warning is None
         assert draft.llm_node_id is not None
         st._fake_llm.generate_llm_response.si.assert_called_once()
+
+
+# ── An account set to None (Peter, 2026-12-14) ───────────────────────────
+# "account ai usage None means no AI requests go out": no reply, Text-mode
+# turn or Voice turn under entries marked Chat or Train either. The marks
+# stay, and apply again once the account allows AI.
+
+ACCOUNT_SENTENCE = (
+    "Your account's AI usage is set to None, so nothing is sent to an AI. "
+    "You can change this on your Account page.")
+
+
+@pytest.mark.parametrize("usage", ["chat", "train"])
+class TestAccountSetToNone:
+    def _account_refused(self, resp):
+        data = _refused(resp, scope="account")
+        return data
+
+    def test_llm_response(self, app, task_mod, usage):
+        alice = _user(default_ai_usage="none")
+        node = _node(alice, ai_usage=usage)
+        _db.session.commit()
+        data = self._account_refused(_client(app, alice).post(
+            f"/api/nodes/{node.id}/llm", json={}))
+        assert data["error"] == ACCOUNT_SENTENCE
+        assert _llm_count() == 0
+        task_mod.generate_llm_response.delay.assert_not_called()
+        # The mark applies again once the account allows AI.
+        alice.default_ai_usage = "chat"
+        _db.session.commit()
+        resp = _client(app, alice).post(f"/api/nodes/{node.id}/llm", json={})
+        assert resp.status_code == 202, resp.get_json()
+
+    def test_text_mode(self, app, task_mod, usage):
+        alice = _user(default_ai_usage="none")
+        root = _prompt_root(alice, "textmode", ai_usage=usage)
+        msg = _node(alice, root, ai_usage=usage)
+        _db.session.commit()
+        before = Node.query.count()
+        data = self._account_refused(_client(app, alice).post(
+            f"/api/textmode/{root.id}/message",
+            json={"content": "hello", "parent_id": msg.id}))
+        assert data["error"] == ACCOUNT_SENTENCE
+        assert Node.query.count() == before
+        self._account_refused(_client(app, alice).post(
+            f"/api/textmode/from-node/{msg.id}",
+            json={"content": "hello", "ai_usage": usage}))
+        task_mod.generate_llm_response.delay.assert_not_called()
+
+    def test_voice(self, app, task_mod, usage):
+        alice = _user(default_ai_usage="none")
+        root = _prompt_root(alice, "voice", ai_usage=usage)
+        msg = _node(alice, root, ai_usage=usage)
+        _db.session.commit()
+        self._account_refused(_client(app, alice).post(
+            f"/api/voice/from-node/{msg.id}", json={}))
+        self._account_refused(_client(app, alice).post("/api/voice/", json={
+            "content": "spoken words", "parent_id": msg.id}))
+        task_mod.generate_llm_response.delay.assert_not_called()
+
+    def test_the_job_asks_again_when_it_runs(self, app, usage):
+        """The reply job calls reply_refusal when it starts
+        (tasks/llm_completion): an account switched to None after the
+        reply was queued gets the account's refusal there."""
+        from backend.utils.llm_nodes import reply_refusal
+        alice = _user()
+        node = _node(alice, ai_usage=usage)
+        _db.session.commit()
+        assert reply_refusal(node, alice.id, usage) is None
+        alice.default_ai_usage = "none"
+        _db.session.commit()
+        refused = reply_refusal(node, alice.id, usage)
+        assert refused.scope == "account"
+        assert refused.message == ACCOUNT_SENTENCE
+
+    def test_a_todo_merge(self, app, usage):
+        from backend.routes.todo import todo_merge_refusal
+        alice = _user(default_ai_usage="none")
+        proposal = _node(alice, ai_usage=usage)
+        _db.session.commit()
+        assert todo_merge_refusal(alice.id, proposal) == ACCOUNT_SENTENCE
