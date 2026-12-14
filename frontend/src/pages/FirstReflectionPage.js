@@ -1,12 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { useUser } from '../contexts/UserContext';
+import api from '../api';
 import { ModeCards } from '../components/cohort/sessions';
+import PrefillConsentCard from '../components/PrefillConsentCard';
 import {
   FIRST_REFLECTION_EYEBROW, FIRST_REFLECTION_NOTE, LISTEN_LABEL, OPEN_FAILED,
   SKIP_LABEL, freePeriodOf, openFirstReflection, questionPending,
   skipFirstQuestion,
 } from '../utils/freePeriod';
+import {
+  PREFILL_LOOKING, PROFILE_LATER, STILL_PREPARING, prefillAsks,
+  prefillChecking,
+} from '../utils/tweetSeed';
 
 // The question a person who signed up uninvited is asked first, once their
 // free period runs (Peter, 2026-12-11: "uninvited users should get the
@@ -22,6 +28,73 @@ import {
 // record button; its replies count toward the period's ceiling like any
 // other use. "Not now" skips it for good (Home still asks it while the
 // person has written nothing).
+//
+// Before the question (A.202; Peter, 2026-12-14: "opting in to prefill
+// shouldn't let the users in until the prefill is done"): when Loore knows
+// it has the person's public tweets (a bundle, or the Community Archive;
+// the server's `prefill_offer`), this page first asks whether to fill the
+// account with them (PrefillConsentCard). While Loore is still looking it
+// waits on a small progress state ("Looking for your public tweets…", a
+// few seconds at most: the server stops saying "checking" after them).
+// After a Yes the person stays on "Preparing your starting point…" until
+// the material is in (or the server's wait limit passed), so the question's
+// thread is made after the load and reads the loaded profile and
+// intentions. "Not now" goes straight on to the question.
+
+// How often the small progress state reads the user again.
+export const LOOKING_POLL_MS = 2000;
+
+const progressPageStyle = {
+  maxWidth: 520, margin: '0 auto', padding: 'clamp(2.5rem, 9vh, 5.5rem) 1.5rem 3rem',
+  boxSizing: 'border-box',
+};
+
+function LookingForTweets() {
+  const { setUser } = useUser();
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const res = await api.get('/dashboard', { params: { profile: 0 } });
+        if (!cancelled && res && res.data && res.data.user) setUser(res.data.user);
+      } catch (e) {
+        // A missed read is retried on the next tick.
+      }
+    }, LOOKING_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [setUser]);
+  return (
+    <p role="status" aria-live="polite" style={{
+      fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.95rem',
+      color: 'var(--text-secondary)', textAlign: 'center', margin: 0,
+    }} data-testid="prefill-looking">
+      {PREFILL_LOOKING}
+    </p>
+  );
+}
+
+// What the wait left to say above the question.
+export function afterWaitLine(sp) {
+  if (!sp) return null;
+  if ((sp.status === 'checking' || sp.status === 'preparing') && sp.waited_out) {
+    return STILL_PREPARING;
+  }
+  if (sp.status === 'ready' && sp.kind === 'tweets' && sp.profile_later) {
+    return PROFILE_LATER;
+  }
+  if (sp.status === 'failed') {
+    return "Your starting point isn't ready yet. Something went wrong while bringing it in. We've been alerted and will set it up for you.";
+  }
+  return null;
+}
+
+function waitsForStartingPoint(sp) {
+  return !!(sp && (sp.status === 'checking' || sp.status === 'preparing')
+    && !sp.waited_out);
+}
 
 const pageStyle = {
   maxWidth: 620, margin: '0 auto', padding: 'clamp(2.5rem, 9vh, 5.5rem) 1.5rem 3rem',
@@ -110,6 +183,21 @@ export default function FirstReflectionPage() {
   if (!user || !questionPending(fp)) {
     return leaving.current ? null : <Navigate to="/" replace />;
   }
+  // First: whether to fill the account from the person's tweets, and the
+  // wait after a Yes (A.202).
+  const sp = user.starting_point;
+  if (waitsForStartingPoint(sp) || prefillAsks(user)) {
+    return (
+      <div style={progressPageStyle}>
+        <PrefillConsentCard style={{ maxWidth: 'none' }}
+          onAnswered={() => {}} onDone={() => {}} />
+      </div>
+    );
+  }
+  if (prefillChecking(user)) {
+    return <div style={progressPageStyle}><LookingForTweets /></div>;
+  }
+  const afterWait = afterWaitLine(sp);
   const question = (fp.question && fp.question.text) || '';
   const audio = fp.question && fp.question.audio;
 
@@ -153,6 +241,12 @@ export default function FirstReflectionPage() {
 
   return (
     <div style={pageStyle}>
+      {afterWait && (
+        <p role="status" style={{ ...noteStyle, marginTop: 0, marginBottom: '1.6rem' }}
+          data-testid="first-question-after-wait">
+          {afterWait}
+        </p>
+      )}
       <div style={eyebrowStyle}>{FIRST_REFLECTION_EYEBROW}</div>
       <h1 style={questionStyle} data-testid="first-question">{question}</h1>
       {audio && <ListenButton src={audio} />}

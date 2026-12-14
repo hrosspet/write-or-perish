@@ -262,9 +262,12 @@ export default function AlphaThankYouPage() {
           </div>
         </Fade>
       )}
-      {/* Opt-in: seed the account from the user's own public tweets. Asked
-          here because it's dead time — the signup is already done, so a
-          hesitation costs nothing. Renders null unless X-login + unanswered. */}
+      {/* Opt-in: fill the account from the user's own public tweets (A.202:
+          "Your public tweets are in the Community Archive"). Asked here
+          because it's dead time — the signup is already done, so a
+          hesitation costs nothing; what a Yes loads is ready when the
+          person is let in. Renders null unless Loore found the tweets for
+          an X sign-in that has not answered. */}
       <Fade delay={0.26}>
         <PrefillConsentCard style={{ marginBottom: "2rem" }} />
       </Fade>

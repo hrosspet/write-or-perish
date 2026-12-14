@@ -97,9 +97,10 @@ export default function SubscribePage() {
         </p>
       )}
 
-      {/* "Start from your tweets?" (#697): with payments on, a new account
-          comes here, not to the waitlist that asked it before. Renders null
-          unless X sign-in and unanswered. */}
+      {/* "Your public tweets are in the Community Archive" (#697, A.202):
+          with payments on, an account whose free days ended comes here.
+          Renders null unless Loore found the tweets for an X sign-in that
+          has not answered. */}
       <PrefillConsentCard delayHint="Already on X?"
         style={{ maxWidth: "none", marginBottom: "2rem" }} />
 

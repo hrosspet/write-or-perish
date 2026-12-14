@@ -14,7 +14,9 @@ import SubscriptionSection from "../components/SubscriptionSection";
 import InviteSection from "../components/InviteSection";
 import BothProvidersDialog, { ownProviderName } from "../components/BothProvidersDialog";
 import { noteBothProvidersLater } from "../hooks/useBothProvidersQuestion";
-import { showsTweetSeed, tweetSeedHelp } from "../utils/tweetSeed";
+import {
+  TWEET_SEED_LABEL, prefillRefusedText, showsTweetSeed, tweetSeedHelp,
+} from "../utils/tweetSeed";
 import StartingPointProgress from "../components/StartingPointProgress";
 import {
   formatDeletionDate, reloadUser, restoreWriting, writingRestorable,
@@ -1042,15 +1044,16 @@ export default function AccountPage() {
         </div>
       </div>
 
-      {/* Start from your tweets (#662): the card's question
-          (PrefillConsentCard), changed here both ways. Until the user
-          answers, no option is selected: no answer is not a no. Anchor
+      {/* Fill your account from your tweets (#662, A.202): the card's
+          question (PrefillConsentCard), changed here both ways. Until the
+          user answers, no option is selected: no answer is not a no. A
+          Yes that brought nothing in says why (prefill_refused). Anchor
           for deep links: /account#tweets */}
       {showsTweetSeed(user) && (
         <div id="tweets" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
-          <div style={labelStyle}>Start from your tweets</div>
+          <div style={labelStyle}>{TWEET_SEED_LABEL}</div>
           <select
-            aria-label="Start from your tweets"
+            aria-label={TWEET_SEED_LABEL}
             value={user.prefill_consent || ""}
             disabled={tweetSeedSaving}
             onChange={(e) => saveTweetSeed(e.target.value)}
@@ -1068,6 +1071,11 @@ export default function AccountPage() {
             </div>
           )}
           <div style={helperStyle}>{tweetSeedHelp(user)}</div>
+          {user.prefill_consent === "yes" && prefillRefusedText(user.prefill_refused) && (
+            <div role="status" style={{ ...helperStyle, color: "var(--text-primary)" }}>
+              {prefillRefusedText(user.prefill_refused)}
+            </div>
+          )}
           {user.starting_point && ["checking", "preparing"].includes(user.starting_point.status) && (
             // After a Yes the server looks for material Loore prepared for
             // this X account (#698): nothing shows while it looks; if it
@@ -1075,6 +1083,7 @@ export default function AccountPage() {
             <StartingPointProgress
               key={user.starting_point.status}
               initial={user.starting_point.status}
+              kind={user.starting_point.kind}
               style={{ marginTop: "0.8rem", maxWidth: "none" }}
             />
           )}
