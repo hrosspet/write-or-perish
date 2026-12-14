@@ -224,13 +224,16 @@ const SpeakerIcon = ({ nodeId, profileId, itemId, content, isPublic, aiUsage, ha
   // silently: in the server's own sentence when its refusal carries a code
   // (the question an uninvited person's thread opens with has one audio
   // file for everyone; without it, 409 `question_audio_missing`, "This
-  // question has no audio yet."), else in the failure's words. A 402 is
-  // already said by the app's own banner or dialog (api.js).
+  // question has no audio yet."), or when it is a 403 the page could not
+  // foresee (another person's account set to None, a setting changed
+  // elsewhere; PR 917), else in the failure's words. A 402 is already said
+  // by the app's own banner or dialog (api.js).
   const announceTtsRefused = useCallback((err) => {
     const res = err && err.response;
     if (res && res.status === 402) return;
     const data = res && res.data;
-    if (data && data.code && typeof data.error === 'string' && data.error) {
+    if (data && (data.code || res.status === 403)
+        && typeof data.error === 'string' && data.error) {
       playErrorSound();
       addToast(data.error, 6000);
       return;
