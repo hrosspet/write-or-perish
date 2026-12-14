@@ -258,12 +258,20 @@ def own_writing_reason(user_id):
     profile version the person wrote; "unlabelled_tweets" for tweets
     with no provenance (pre-fills made before 2026-09-21 left it empty).
     Those cannot be told apart from an upload without guessing: PR
-    #691's labelling settles them. Metadata only."""
+    #691's labelling settles them. Metadata only.
+
+    Left out: a first letters' reflection made ahead, and the thread of
+    the question Loore asks a person without an invitation first
+    (signup_reflection.thread_node_ids, A.202), the person's answers in
+    it included. Loore asked for that writing at sign-up; counting it
+    refused every later Yes without a word."""
     from backend.utils.cohort import made_ahead_node_ids
     from backend.utils.privacy import PREFILL_PROVENANCES
+    from backend.utils.signup_reflection import thread_node_ids
     own = (Node.deleted_at.is_(None), Node.node_type != "llm")
-    # A first letters' reflection made ahead is Loore's, not theirs.
-    made_ahead = sorted(made_ahead_node_ids(user_id))
+    # A first letters' reflection made ahead is Loore's, not theirs, and
+    # so is the first question's thread.
+    made_ahead = sorted(made_ahead_node_ids(user_id) | thread_node_ids(user_id))
     if made_ahead:
         own += (Node.id.notin_(made_ahead),)
     unlabelled = (Node.origin == "twitter") & Node.provenance.is_(None)
