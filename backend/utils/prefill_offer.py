@@ -130,9 +130,16 @@ def proven_x_id(user):
 
 
 def _snapshot_dir():
+    """Where the cached export lives: tasks/imports.snapshot_dir_for's
+    rule (the configured folder, else ``<data>/community-archive``), read
+    here without importing a tasks module into a web request."""
+    import pathlib
     from flask import current_app
-    from backend.tasks.imports import snapshot_dir_for
-    return snapshot_dir_for(current_app.config)
+    configured = current_app.config.get("COMMUNITY_ARCHIVE_SNAPSHOT_DIR")
+    if configured:
+        return pathlib.Path(configured)
+    from backend.utils.twitter_archive import STASH_ROOT
+    return STASH_ROOT.parent / "community-archive"
 
 
 def archive_reachable():

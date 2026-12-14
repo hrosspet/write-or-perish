@@ -32,7 +32,10 @@ const show = (user) => {
   );
 };
 
-beforeEach(() => mockPost.mockClear());
+beforeEach(() => {
+  mockPost.mockReset();
+  mockPost.mockResolvedValue({ data: {} });
+});
 
 test('an empty account is told once, with the way to Import', () => {
   show({ username: 'sam', empty_account_notice: true });

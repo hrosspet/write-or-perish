@@ -22,9 +22,9 @@ export default function EmptyAccountNotice() {
   useEffect(() => {
     if (!open || told.current) return;
     told.current = true;
-    api.post("/dashboard/empty-notice").catch(() => {
-      // Not recorded: shown again at the next visit, which is harmless.
-    });
+    // Not recorded (offline): shown again at the next visit, which is
+    // harmless.
+    Promise.resolve(api.post("/dashboard/empty-notice")).catch(() => {});
   }, [open]);
 
   if (!open) return null;
