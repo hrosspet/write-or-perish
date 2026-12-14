@@ -122,8 +122,6 @@ enum DefaultsKey {
     /// Auto-generate replies (web `loore_auto_generate`, default true). Used from M2.
     static let autoGenerate = "loore_auto_generate"
     static let agenticReply = "loore_agentic_reply"
-    static let lastPrivacyLevel = "loore_last_privacy_level"
-    static let lastAIUsage = "loore_last_ai_usage"
     static let publicReplyAck = "loore_public_reply_ack"
     /// The Voice / Text choice of each home card by purpose ("voice" | "text";
     /// absent = Voice). Each card remembers its own (Peter, 2026-10-13).

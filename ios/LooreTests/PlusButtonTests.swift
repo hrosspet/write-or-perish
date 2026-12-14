@@ -188,7 +188,6 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         XCTAssertTrue(config.allowAgenticPrompt)
         XCTAssertFalse(config.hidePowerFeatures)
         XCTAssertFalse(config.hideAudioUpload)
-        XCTAssertFalse(config.aiUsageFromGlobalDefault)
         XCTAssertNil(config.placeholder)
         XCTAssertTrue(model(craftMode: true).showsAgenticToggles, "Agentic Reply and Auto-generate shown")
     }
@@ -202,7 +201,6 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         XCTAssertEqual(simple.parentId, craft.parentId)
         XCTAssertEqual(simple.allowAgenticPrompt, craft.allowAgenticPrompt)
         XCTAssertEqual(simple.hideAudioUpload, craft.hideAudioUpload)
-        XCTAssertEqual(simple.aiUsageFromGlobalDefault, craft.aiUsageFromGlobalDefault)
         XCTAssertEqual(simple.placeholder, craft.placeholder)
         XCTAssertEqual(simple.compact, craft.compact)
     }
@@ -215,9 +213,9 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         XCTAssertTrue(WriteNewEntrySheet.config(craftMode: app.capabilities.craftMode).hidePowerFeatures)
     }
 
-    /// The hidden controls hold what the craft form would show, from the same
-    /// code: the last privacy and AI usage of a new entry on this device, else the
-    /// account's defaults; Agentic Reply and Auto-generate as last set, else on.
+    /// The hidden controls hold what the craft form starts with, from the same
+    /// code: the account's privacy and AI usage (Peter, 2026-12-14: never the
+    /// last values used); Agentic Reply and Auto-generate as last set, else on.
     func testTheHiddenValuesAreTheOnesTheCraftFormIsPrefilledWith() throws {
         func same(_ note: String) {
             let craft = model(craftMode: true)
@@ -228,26 +226,24 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
             XCTAssertEqual(simple.useAutoGenerate, craft.useAutoGenerate, note)
             XCTAssertEqual(simple.autoGenerateOn, craft.autoGenerateOn, note)
         }
-        // Nothing stored: the account's defaults (private, chat), both toggles on.
+        // The account's defaults (private, chat), both toggles on.
         same("fresh device")
         XCTAssertEqual(model(craftMode: false).privacy, .private)
         XCTAssertEqual(model(craftMode: false).aiUsage, .chat)
         XCTAssertTrue(model(craftMode: false).useAgenticPrompt)
         XCTAssertTrue(model(craftMode: false).useAutoGenerate)
 
-        // Choices made earlier in the craft form.
-        defaults.set("public", forKey: DefaultsKey.lastPrivacyLevel)
-        defaults.set("train", forKey: DefaultsKey.lastAIUsage)
+        // Values an earlier build stored are not read; the toggles are.
+        defaults.set("public", forKey: "loore_last_privacy_level")
+        defaults.set("train", forKey: "loore_last_ai_usage")
         defaults.set(false, forKey: DefaultsKey.agenticReply)
         defaults.set(false, forKey: DefaultsKey.autoGenerate)
-        same("remembered choices")
-        XCTAssertEqual(model(craftMode: false).privacy, .public)
-        XCTAssertEqual(model(craftMode: false).aiUsage, .train)
+        same("stored by an earlier build")
+        XCTAssertEqual(model(craftMode: true).privacy, .private)
+        XCTAssertEqual(model(craftMode: true).aiUsage, .chat)
         XCTAssertFalse(model(craftMode: false).useAgenticPrompt)
 
         // A person whose Default AI usage is None.
-        defaults.removeObject(forKey: DefaultsKey.lastPrivacyLevel)
-        defaults.removeObject(forKey: DefaultsKey.lastAIUsage)
         app.useForTesting(api: app.api, user: try decode(CurrentUser.self, Self.noneUserJSON))
         same("Default AI usage None")
         XCTAssertEqual(model(craftMode: false).aiUsage, .off)
@@ -256,10 +252,82 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
     /// Opening the simplified form stores nothing: the hidden values are read, not written.
     func testTheSimplifiedFormLeavesTheStoredChoicesAlone() {
         _ = model(craftMode: false)
-        XCTAssertNil(defaults.object(forKey: DefaultsKey.lastPrivacyLevel))
-        XCTAssertNil(defaults.object(forKey: DefaultsKey.lastAIUsage))
-        XCTAssertNil(defaults.object(forKey: DefaultsKey.agenticReply))
-        XCTAssertNil(defaults.object(forKey: DefaultsKey.autoGenerate))
+        for key in DeviceChoices.retiredKeys + [DefaultsKey.agenticReply, DefaultsKey.autoGenerate] {
+            XCTAssertNil(defaults.object(forKey: key), key)
+        }
+    }
+
+    /// Peter, 2026-12-14: "in the craft mode the visible settings should also be
+    /// populated from account defaults, not from last setting used". A choice
+    /// made in the craft form is sent with that entry and starts nothing else.
+    func testTheCraftFormStartsFromTheAccountsDefaultsNotTheLastChoice() async throws {
+        installRoutes()
+        let first = model(craftMode: true)
+        first.choosePrivacy(.public)
+        first.chooseAIUsage(.train)
+        first.content = "hello"
+        await first.submit()
+        XCTAssertEqual(StubURLProtocol.requests.compactMap { request -> String? in
+            guard let data = request.httpBody, let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return nil }
+            return object["privacy_level"] as? String
+        }.last, "public", "the choice goes with its own entry")
+        for key in DeviceChoices.retiredKeys { XCTAssertNil(defaults.object(forKey: key), key) }
+        let next = model(craftMode: true)
+        XCTAssertEqual(next.privacy, .private)
+        XCTAssertEqual(next.aiUsage, .chat)
+        // A later change of the account's defaults reaches the next entry.
+        try signIn(privacy: "public", aiUsage: "train")
+        XCTAssertEqual(model(craftMode: true).privacy, .public)
+        XCTAssertEqual(model(craftMode: true).aiUsage, .train)
+    }
+
+    /// The review of the Android port (2026-12-14): a form kept open while the
+    /// person changes Default privacy or AI usage in Account follows the new
+    /// defaults when untouched; a value picked in it stays.
+    func testAKeptUntouchedFormFollowsChangedAccountDefaults() async throws {
+        try signIn(privacy: "public", aiUsage: "chat")
+        installRoutes()
+        let kept = model(craftMode: false)
+        XCTAssertEqual(kept.privacy, .public)
+        try signIn(privacy: "private", aiUsage: "chat")
+        kept.content = "hello"
+        await kept.submit()
+        let started = try XCTUnwrap(StubURLProtocol.requests.last { $0.url?.path(percentEncoded: true) == "/api/textmode/start" })
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(started.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["privacy_level"] as? String, "private", "the changed default, not the one the form opened with")
+
+        // AI usage too, as the view sees it change.
+        let shown = model(craftMode: true)
+        try signIn(privacy: "private", aiUsage: "none")
+        shown.followAccountDefaults()
+        XCTAssertEqual(shown.aiUsage, .off)
+        XCTAssertEqual(shown.audioDisabledReason, NodeFormModel.aiOffReason)
+
+        // Picked in the selector (even the default's own value): it stays.
+        try signIn(privacy: "public", aiUsage: "chat")
+        let picked = model(craftMode: true)
+        picked.choosePrivacy(.public)
+        picked.chooseAIUsage(.chat)
+        try signIn(privacy: "private", aiUsage: "none")
+        picked.followAccountDefaults()
+        XCTAssertEqual(picked.privacy, .public)
+        XCTAssertEqual(picked.aiUsage, .chat)
+    }
+
+    /// A reply and an edit do not follow the account's defaults.
+    func testRepliesAndEditsDoNotFollowChangedDefaults() throws {
+        try signIn(privacy: "private", aiUsage: "chat")
+        let reply = NodeFormModel(config: NodeFormConfig(parentId: 7, parentPrivacy: .private), app: app, defaults: defaults)
+        let edit = NodeFormModel(config: NodeFormConfig(edit: .init(nodeId: 9, initialContent: "x", initialPrivacy: .private,
+                                                                    initialAIUsage: .chat)),
+                                 app: app, defaults: defaults)
+        try signIn(privacy: "public", aiUsage: "train")
+        reply.followAccountDefaults()
+        edit.followAccountDefaults()
+        XCTAssertEqual(reply.aiUsage, .chat)
+        XCTAssertEqual(edit.privacy, .private)
+        XCTAssertEqual(edit.aiUsage, .chat)
     }
 
     // MARK: What a send asks of the server
@@ -332,8 +400,8 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         XCTAssertEqual(simple.calls, ["POST /api/nodes/", "POST /api/nodes/20/llm"])
     }
 
-    func testARememberedPublicGoesOutPublicWithNoAutomaticReplyFromEither() async {
-        defaults.set("public", forKey: DefaultsKey.lastPrivacyLevel)
+    func testADefaultPublicGoesOutPublicWithNoAutomaticReplyFromEither() async throws {
+        try signIn(privacy: "public", aiUsage: "chat")
         let craft = await send(craftMode: true)
         let simple = await send(craftMode: false)
         XCTAssertEqual(simple, craft)
@@ -358,8 +426,7 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         let first = await send(craftMode: false)
         XCTAssertEqual(first.bodies.first,
                        #"{"ai_usage":"chat","auto_generate":false,"content":"hello","privacy_level":"public"}"#)
-        for key in [DefaultsKey.lastPrivacyLevel, DefaultsKey.lastAIUsage, DefaultsKey.agenticReply,
-                    DefaultsKey.autoGenerate] {
+        for key in DeviceChoices.retiredKeys + [DefaultsKey.agenticReply, DefaultsKey.autoGenerate] {
             XCTAssertNil(defaults.object(forKey: key), key)
         }
         try signIn(privacy: "private", aiUsage: "none")
@@ -376,39 +443,35 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         XCTAssertEqual(model(craftMode: true).audioDisabledReason, NodeFormModel.aiOffReason, "the selector is there")
         XCTAssertEqual(model(craftMode: false).audioDisabledReason,
                        "Set Default AI usage to Chat or Train in Account to record or upload audio — transcription needs AI access.")
-        // None remembered from the craft form: Account's default would not change it.
-        try signIn(privacy: "private", aiUsage: "chat")
-        defaults.set("none", forKey: DefaultsKey.lastAIUsage)
-        XCTAssertEqual(model(craftMode: false).audioDisabledReason, NodeFormModel.aiOffReasonCraft)
-        // Text mode with craft off always takes the account's default.
-        try signIn(privacy: "private", aiUsage: "none")
-        var textMode = NodeFormConfig(parentId: nil, hidePowerFeatures: true, hideAudioUpload: true)
-        textMode.aiUsageFromGlobalDefault = true
+        // Text mode with craft off takes the account's default too.
+        let textMode = NodeFormConfig(parentId: nil, hidePowerFeatures: true, hideAudioUpload: true)
         let text = NodeFormModel(config: textMode, app: app, defaults: defaults)
         XCTAssertEqual(text.audioDisabledReason, NodeFormModel.aiOffReasonAccount)
+        // An entry's own None (not the account's): Account's default would not change it.
+        try signIn(privacy: "private", aiUsage: "chat")
+        let edit = NodeFormConfig(edit: .init(nodeId: 9, initialContent: "x", initialPrivacy: .private,
+                                              initialAIUsage: .off),
+                                  hidePowerFeatures: true)
+        XCTAssertEqual(NodeFormModel(config: edit, app: app, defaults: defaults).audioDisabledReason,
+                       NodeFormModel.aiOffReasonCraft)
     }
 
-    /// (3) A remembered Circles (picked before the selector stopped offering
-    /// it) is refused by `/textmode/start`, where an agentic entry goes: the
-    /// account default is sent instead, so the simplified form, which has no
-    /// selector, is never stuck. Against a stub that refuses what the routes do.
-    func testARememberedCirclesFallsBackToTheAccountDefaultAndIsSent() async throws {
-        defaults.set("circles", forKey: DefaultsKey.lastPrivacyLevel)
-        let simple = await send(craftMode: false)
-        XCTAssertEqual(simple.calls, ["POST /api/textmode/start"])
-        XCTAssertEqual(simple.bodies.first,
-                       #"{"ai_usage":"chat","auto_generate":true,"content":"hello","privacy_level":"private"}"#)
-        let craft = await send(craftMode: true)
-        XCTAssertEqual(craft, simple, "the same prefill in the craft form")
+    /// (3) An account default of Circles (only the API can set it) is refused
+    /// by `/textmode/start`, where an agentic entry goes: a new entry starts
+    /// Private instead, so the simplified form, which has no selector, is never
+    /// stuck. Against a stub that refuses what the routes do.
+    func testADefaultCirclesStartsANewEntryPrivate() async throws {
         // An account whose default is Public: Public.
         try signIn(privacy: "public", aiUsage: "chat")
         XCTAssertEqual(model(craftMode: false).privacy, .public)
-        // A default the route refuses too: Private.
+        // A default the route refuses: Private, in both forms.
         try signIn(privacy: "circles", aiUsage: "chat")
-        defaults.removeObject(forKey: DefaultsKey.lastPrivacyLevel)
         XCTAssertEqual(model(craftMode: false).privacy, .private)
+        XCTAssertEqual(model(craftMode: true).privacy, .private)
         let fromDefault = await send(craftMode: false)
         XCTAssertEqual(fromDefault.calls, ["POST /api/textmode/start"])
+        XCTAssertEqual(fromDefault.bodies.first,
+                       #"{"ai_usage":"chat","auto_generate":true,"content":"hello","privacy_level":"private"}"#)
     }
 
     /// The stub refuses Circles at `/textmode/start` as the server does: the
@@ -422,42 +485,68 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         XCTAssertEqual(form.error, "Invalid privacy_level: circles")
     }
 
-    /// A stored value the app does not know is no choice either.
-    func testAStoredValueTheAppDoesNotKnowFallsBackToTheAccountDefault() async {
-        defaults.set("friends", forKey: DefaultsKey.lastPrivacyLevel)
-        defaults.set("sometimes", forKey: DefaultsKey.lastAIUsage)
-        XCTAssertEqual(model(craftMode: false).privacy, .private)
-        XCTAssertEqual(model(craftMode: false).aiUsage, .chat)
-        XCTAssertEqual(model(craftMode: true).privacy, .private)
-        let sent = await send(craftMode: false)
-        XCTAssertEqual(sent.bodies.first,
-                       #"{"ai_usage":"chat","auto_generate":true,"content":"hello","privacy_level":"private"}"#)
-    }
-
     /// Peter, 2026-12-11 ("yes pls"): with the selectors hidden, a new entry that
     /// will not be private says "This entry will be public." near Send.
     func testAHiddenPublicIsSaidInOneLine() throws {
         XCTAssertNil(model(craftMode: false).hiddenPrivacyNotice, "private: no line")
-        defaults.set("public", forKey: DefaultsKey.lastPrivacyLevel)
+        try signIn(privacy: "public", aiUsage: "chat")
         XCTAssertEqual(model(craftMode: false).hiddenPrivacyNotice, "This entry will be public.")
         XCTAssertNil(model(craftMode: true).hiddenPrivacyNotice, "the selector shows it")
         // Text mode without craft mode is the same form for a new entry.
-        var textMode = NodeFormConfig(parentId: nil, hidePowerFeatures: true, hideAudioUpload: true)
-        textMode.aiUsageFromGlobalDefault = true
+        let textMode = NodeFormConfig(parentId: nil, hidePowerFeatures: true, hideAudioUpload: true)
         XCTAssertEqual(NodeFormModel(config: textMode, app: app, defaults: defaults).hiddenPrivacyNotice,
                        "This entry will be public.")
         // A reply is no new entry (its own public-reply question stays).
         let reply = NodeFormModel(config: NodeFormConfig(parentId: 7, parentPrivacy: .public, hidePowerFeatures: true),
                                   app: app, defaults: defaults)
         XCTAssertNil(reply.hiddenPrivacyNotice)
-        // From the account's default, and nothing about AI usage.
-        defaults.removeObject(forKey: DefaultsKey.lastPrivacyLevel)
+        // Nothing about AI usage.
         try signIn(privacy: "public", aiUsage: "none")
         XCTAssertEqual(model(craftMode: false).hiddenPrivacyNotice, "This entry will be public.")
-        // A remembered Circles goes out private (the fallback): no line.
-        try signIn(privacy: "private", aiUsage: "chat")
-        defaults.set("circles", forKey: DefaultsKey.lastPrivacyLevel)
+        // A default Circles goes out private (the fallback): no line.
+        try signIn(privacy: "circles", aiUsage: "chat")
         XCTAssertNil(model(craftMode: false).hiddenPrivacyNotice)
+    }
+
+    /// Review of PR 912: an audio file attached in the simple form got no reply,
+    /// since the upload sent neither decision. As the web's NodeForm (#342), the
+    /// file goes with `agentic` and `auto_generate`, and the entry opens waiting
+    /// for the reply the transcript starts.
+    func testAnUploadedFileAsksForItsReply() async throws {
+        try signIn(privacy: "private", aiUsage: "chat")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("loore-upload-\(UUID().uuidString).m4a")
+        try Data(repeating: 1, count: 2_048).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        StubURLProtocol.install { request in
+            switch request.url?.path(percentEncoded: true) ?? "" {
+            case "/api/nodes/": return .json(201, #"{"id":40,"privacy_level":"private"}"#)
+            case "/api/nodes/40/transcription-status":
+                return .json(200, #"{"status":"completed","progress":100,"node_id":40,"tip_id":40,"llm_node_id":41}"#)
+            default: return .json(404, "{}")
+            }
+        }
+        let form = model(craftMode: false)
+        XCTAssertTrue(form.uploadReplyOptions == (true, true))
+        var opened: NodeFormResult?
+        form.onSuccess = { opened = $0 }
+        form.uploadedFile = PickedAudioFile(url: file, name: "walk.m4a", size: 2_048)
+        await form.submit()
+        let upload = try XCTUnwrap(StubURLProtocol.requests.first { $0.url?.path(percentEncoded: true) == "/api/nodes/" })
+        let body = String(decoding: upload.httpBody ?? Data(), as: UTF8.self)
+        XCTAssertTrue(body.contains("name=\"agentic\"\r\n\r\ntrue\r\n"), "Agentic Reply, as the web sends it")
+        XCTAssertTrue(body.contains("name=\"auto_generate\"\r\n\r\ntrue\r\n"), "Auto-generate, as the web sends it")
+        XCTAssertEqual(opened?.awaitLLM, 41, "the entry opens waiting for the reply")
+
+        // Auto-generate off: no reply asked.
+        defaults.set(false, forKey: DefaultsKey.autoGenerate)
+        let off = model(craftMode: false)
+        XCTAssertTrue(off.uploadReplyOptions == (true, false))
+        // A reply in a thread, or AI usage None: neither decision.
+        defaults.removeObject(forKey: DefaultsKey.autoGenerate)
+        let reply = NodeFormModel(config: NodeFormConfig(parentId: 7, hidePowerFeatures: true), app: app, defaults: defaults)
+        XCTAssertTrue(reply.uploadReplyOptions == (false, false))
+        try signIn(privacy: "private", aiUsage: "none")
+        XCTAssertTrue(model(craftMode: false).uploadReplyOptions == (false, false))
     }
 
     /// The craft form's selector lists Circles but does not offer it (web PR 885).
@@ -577,8 +666,6 @@ final class PlusButtonRenderingTests: StubbedAppTestCase {
     }
 
     func testTheLogAndItsWriteNewEntrySheets() throws {
-        // The forms read the device's remembered choices from the standard defaults.
-        UserDefaults.standard.removeObject(forKey: DefaultsKey.lastPrivacyLevel)
         let log = AnyView(NavigationStack { LogView() })
         try draw("log", page: log)
         try draw("log-plus-craft", page: log, sheet: AnyView(WriteNewEntrySheet(craftMode: true)))

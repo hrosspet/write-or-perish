@@ -32,7 +32,7 @@ struct PrivacySelectorView: View {
 
     /// Shown, not selectable, as on the web (PR 885) and Account: a new entry
     /// cannot be sent as Circles (`/textmode/start` refuses it), and a form
-    /// without this control would be stuck on a remembered Circles. An entry
+    /// without this control would be stuck on it. An entry
     /// already at Circles still shows it as its level.
     static let unselectablePrivacy: Set<PrivacyLevel> = [.circles]
 

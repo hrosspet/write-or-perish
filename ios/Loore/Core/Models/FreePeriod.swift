@@ -210,7 +210,9 @@ struct FreePeriodStartResponse: Decodable, Sendable {
 enum FreePeriodText {
     static func title(days: Int) -> String { "Start your \(days) free days" }
 
-    static let introLead = "Your letter and your first reflection are yours either way. The rest of Loore "
+    /// "You can read" (web `DIALOG_INTRO`, 2026-12-14): after the free days end,
+    /// the first reflection is open for reading, not for writing.
+    static let introLead = "You can read your letter and your first reflection either way. The rest of Loore "
         + "opens when you start your free period: "
     static func introStrong(days: Int) -> String { "\(days) days of everything, with no card." }
 
@@ -260,8 +262,8 @@ enum FreePeriodText {
         uninvited ? screenBodyUninvited(days: days) : screenBody(days: days)
     }
 
-    /// "Ends 24 December": the person's local today plus the days, day and
-    /// month as the design writes them.
+    /// "Ends December 24": the person's local today plus the days, month first
+    /// as the web writes it (Peter, 2026-12-14).
     static func endText(days: Int, from now: Date = Date(), timeZone: TimeZone = .current) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
@@ -269,13 +271,9 @@ enum FreePeriodText {
         return "Ends \(dayMonth(end, timeZone: timeZone))"
     }
 
-    /// "24 December" (the web's `dayMonth`, en-GB), in the person's own time.
+    /// "December 24" (the web's `dayMonth`, `formatMonthDay`), in the person's own time.
     static func dayMonth(_ date: Date, timeZone: TimeZone = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_GB")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "d MMMM"
-        return formatter.string(from: date)
+        LooreDateFormat.monthDay(date, timeZone: timeZone)
     }
 
     // MARK: Account's Subscription row (web `utils/freePeriod.js`)
@@ -336,6 +334,13 @@ enum FreePeriodText {
     static let endedTitle = "Your free days have ended"
     static let endedLine = "Loore opens again as soon as a subscription starts. What you wrote is kept, and you "
         + "can download it below."
+    /// On that screen, for a person with a letter (2026-12-14): after the end the
+    /// letter and the first reflection stay readable on the web, as the start
+    /// dialog says ("You can read your letter and your first reflection either
+    /// way"). A plain sentence, no link: the web's letter shows Subscribe in this
+    /// state, and the app never points to a place to buy.
+    static let letterStaysReadable = "Your letter and your first reflection stay readable on the web, at the link "
+        + "you were sent."
 
     /// After the end (web `freePeriodEndedText` up to its comma): the web goes
     /// on ", so the first payment is due at checkout", which names where to buy;

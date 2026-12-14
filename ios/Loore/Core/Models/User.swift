@@ -27,6 +27,13 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     /// Search by meaning is off because the account keeps its writing with this
     /// provider and the search model is another one's (web `search_kept_to_provider`).
     var searchKeptToProvider: String?
+    /// The answer to the both-providers question (#599): true (Anthropic and
+    /// OpenAI), false (the provider of the default model only), nil (never
+    /// answered: "we don't know", not "no"). Account's "Background tasks".
+    var profileBothProviders: Bool?
+    /// The provider of the user's default model, "anthropic" or "openai": the
+    /// one a no keeps their writing with (web `ownProviderName`).
+    var profileProvider: String?
     var twitterLogin: Bool
     var twitterHandle: String?
     var pendingEmail: String?
@@ -39,6 +46,13 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     /// only the first payment lifts, not the month (`spend_cap_lifts_with_payment`,
     /// sent only then).
     var spendCapLiftsWithPayment: Bool
+    /// A capped account's day the limit resets (`spend_cap_lifts_on`,
+    /// "YYYY-MM-DD", UTC); nil when not capped or the first payment lifts it.
+    var spendCapLiftsOn: Date?
+    /// First letters: the cap is the free period's (`spend_cap_lifts_with_founder`),
+    /// and `spend_cap_message` is the server's sentence for it.
+    var spendCapLiftsWithFounder: Bool
+    var spendCapMessage: String?
     var shareV1Enabled: Bool
     var shareV1Available: Bool
     var publicSharingEnabled: Bool
@@ -106,6 +120,8 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case defaultPrivacyLevel = "default_privacy_level"
         case defaultAIUsage = "default_ai_usage"
         case searchKeptToProvider = "search_kept_to_provider"
+        case profileBothProviders = "profile_both_providers"
+        case profileProvider = "profile_provider"
         case twitterLogin = "twitter_login"
         case twitterHandle = "twitter_handle"
         case pendingEmail = "pending_email"
@@ -114,6 +130,9 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case prefilledHandle = "prefilled_handle"
         case spendBlocked = "spend_blocked"
         case spendCapLiftsWithPayment = "spend_cap_lifts_with_payment"
+        case spendCapLiftsOn = "spend_cap_lifts_on"
+        case spendCapLiftsWithFounder = "spend_cap_lifts_with_founder"
+        case spendCapMessage = "spend_cap_message"
         case shareV1Enabled = "share_v1_enabled"
         case shareV1Available = "share_v1_available"
         case publicSharingEnabled = "public_sharing_enabled"
@@ -157,6 +176,8 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         defaultPrivacyLevel = c.tolerant(.defaultPrivacyLevel, default: .private)
         defaultAIUsage = c.tolerant(.defaultAIUsage, default: .chat)
         searchKeptToProvider = c.tolerant(.searchKeptToProvider)
+        profileBothProviders = c.tolerant(.profileBothProviders)
+        profileProvider = c.tolerant(.profileProvider)
         twitterLogin = c.tolerant(.twitterLogin, default: false)
         twitterHandle = c.tolerant(.twitterHandle)
         pendingEmail = c.tolerant(.pendingEmail)
@@ -166,6 +187,9 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         timezone = c.tolerant(.timezone, default: "UTC")
         spendBlocked = c.tolerant(.spendBlocked, default: false)
         spendCapLiftsWithPayment = c.tolerant(.spendCapLiftsWithPayment, default: false)
+        spendCapLiftsOn = c.tolerant(.spendCapLiftsOn)
+        spendCapLiftsWithFounder = c.tolerant(.spendCapLiftsWithFounder, default: false)
+        spendCapMessage = c.tolerant(.spendCapMessage)
         shareV1Enabled = c.tolerant(.shareV1Enabled, default: false)
         shareV1Available = c.tolerant(.shareV1Available, default: false)
         publicSharingEnabled = c.tolerant(.publicSharingEnabled, default: false)

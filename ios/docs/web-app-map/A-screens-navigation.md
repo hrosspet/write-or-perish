@@ -341,16 +341,16 @@ Common page chrome for app pages: centered column, `max-width` 720px (Log, Refer
 
 #### Login `/login` — `components/LoginPage.js`
 - Card (max 400, radius 12, `bg-card`, shadow `0 16px 60px rgba(0,0,0,.3)`), wordmark above, grain + gradient backdrop, fade-in 1s.
-- "Welcome back" / "Sign in to continue your lore". Error line in `accent`. **Sign in with X** (X logo). Note: "Sign in with X makes a new account unless your X is already connected to one. To add X to an email account, sign in with email, then use Connect X under Account." Divider "or". **Sign in with Email** → form "EMAIL ADDRESS" + input (`you@example.com`) + **Send Sign-in Link** ("Sending...") → "Check your inbox / We sent a sign-in link to {email}. It expires in 15 minutes." Errors: server `error` or "Network error. Please try again."
+- "Sign in to Loore" / "With X, or with a link sent to your email." (PR 910, 2026-12-14; before: "Welcome back" / "Sign in to continue your lore"). Error line in `accent`. **Sign in with X** (X logo). Note: "Sign in with X makes a new account unless your X is already connected to one. To add X to an email account, sign in with email, then use Connect X under Account." Divider "or". **Sign in with Email** → form "EMAIL ADDRESS" + input (`you@example.com`) + **Send Sign-in Link** ("Sending...") → "Check your inbox / We sent a sign-in link to {email}. It expires in 15 minutes." Errors: server `error` or "Network error. Please try again."
 
 #### Vision / Why Loore / How To — `pages/VisionPage.js`, `WhyLoorePage.js`, `HowToPage.js`
 - Static long-form content with `Fade` reveals and `CtaButton`s ("Join the Alpha →" to `/login?returnUrl=%2F`, "Read the full vision →"). Vision sections: Effortless *journaling*, AI that helps you *see yourself*, Your lore becomes an *offering*, Find your *people* (Intention Market). How To: "The Basics" tips (◇◈✦⬡◆▣ glyphs) + workflow cards (Daily prioritization, Walk-and-reflect, Chat with your archive, Import and discover) with step chips joined by →. No API calls.
 
 #### Alpha thank-you `/alpha-thank-you` — `pages/AlphaThankYouPage.js`
-- Logged out → `/landing`. "You're part of this now." + thank-you paragraph.
+- Logged out → `/landing`. "You are on the waiting list" + "Loore is open by invitation for now. We will write to you when a place opens." (no email address: "… Sign in again later to see whether a place has opened."; PR 883, 2026-12-14; before: "You're part of this now." + a thank-you paragraph).
 - Email card: form "GET NOTIFIED" (no email & nothing pending, or editing) → `POST /dashboard/email {email}` (one request at a time); pending card ("We sent a confirmation link to {pending}. Open it to finish — until then we have no way to reach you." / expired variant) with **Send it again** / **Send a new link** and **Use a different address** (+ "Keep {pending}"), hint "Nothing after a few minutes? Check the spelling. An address that already signs in to Loore can't be added here."
 - `PrefillConsentCard` ("WHILE YOU WAIT"): only X-login users with no answer; "Start from what you've already written?" + **Yes, seed from my tweets** / **Not now** → `PUT /dashboard/user {prefill_consent:'yes'|'no'}`.
-- "WHAT HAPPENS NEXT" 01/02/03 list; italic closing line; "Read the vision →".
+- "WHAT HAPPENS NEXT" 01/02 list (the step "We'll send you an email when your spot opens up. It shouldn't be long." removed by PR 883); italic closing line; "Read the vision →".
 
 #### Public page `/@username` — `pages/PublicSharePage.js`
 - `GET /share/public/{username}` → `{username, shares[] {id, public_node_id, permalink, share_type, content, published_at, pinned}, canonical}`. Shell max 640px. H1 username; cards (type eyebrow, markdown, date, pin icon); tap → thread. Empty "{username}'s public entries will appear here as they share thoughts with Loore." Not found "Nothing here."
@@ -423,7 +423,7 @@ Shared dialog shell (Delete, Rename, CraftMode, NewToken, RegenerateTts, ApplyTo
 
 ### 4.5 Client-side persisted preferences (per device, not synced)
 
-`loore_theme` (light/dark), `loore_craft_mode` (fallback only; server is authoritative), `loore_auto_generate` (default true; Home Read, Text mode, NodeDetail toggle, NodeForm), `loore_agentic_reply`, `loore_last_privacy_level`, `loore_last_ai_usage`, `loore_public_reply_ack`. Drafts are server-side (`/drafts/`).
+`loore_theme` (light/dark), `loore_craft_mode` (fallback only; server is authoritative), `loore_auto_generate` (default true; Home Read, Text mode, NodeDetail toggle, NodeForm), `loore_agentic_reply`, `loore_public_reply_ack`. Drafts are server-side (`/drafts/`). `loore_last_privacy_level` and `loore_last_ai_usage` are retired (2026-12-14: a new entry starts from the account's defaults) and removed at each load.
 
 ---
 

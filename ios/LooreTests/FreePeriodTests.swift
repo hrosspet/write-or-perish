@@ -137,6 +137,9 @@ final class FreePeriodTests: StubbedAppTestCase {
         XCTAssertEqual(FreePeriodText.title(days: 14), "Start your 14 free days")
         XCTAssertEqual(FreePeriodText.startLabel(days: 21), "Start the 21 days")
         XCTAssertEqual(FreePeriodText.introStrong(days: 14), "14 days of everything, with no card.")
+        // The web's DIALOG_INTRO: after the end the reflection is open for reading only.
+        XCTAssertEqual(FreePeriodText.introLead, "You can read your letter and your first reflection either way. "
+                       + "The rest of Loore opens when you start your free period: ")
         for text in FreePeriodText.all(days: 14) {
             let lower = text.lowercased()
             for word in ["$", "usd", "http", "loore.org", "stripe", "subscribe", "buy", "settings", "web"] {
@@ -362,10 +365,10 @@ final class FreePeriodTests: StubbedAppTestCase {
         let prague = try XCTUnwrap(TimeZone(identifier: "Europe/Prague"))
         // 23:30 UTC on 10 December is already the 11th in Prague.
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-10T23:30:00Z"))
-        XCTAssertEqual(FreePeriodText.endText(days: 14, from: now, timeZone: prague), "Ends 25 December")
+        XCTAssertEqual(FreePeriodText.endText(days: 14, from: now, timeZone: prague), "Ends December 25")
         let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
-        XCTAssertEqual(FreePeriodText.endText(days: 14, from: now, timeZone: utc), "Ends 24 December")
-        XCTAssertEqual(FreePeriodText.endText(days: 30, from: now, timeZone: utc), "Ends 9 January")
+        XCTAssertEqual(FreePeriodText.endText(days: 14, from: now, timeZone: utc), "Ends December 24")
+        XCTAssertEqual(FreePeriodText.endText(days: 30, from: now, timeZone: utc), "Ends January 9")
     }
 
     // MARK: The plain screen (the Beta walk of 2026-12-12)
@@ -459,10 +462,10 @@ final class FreePeriodTests: StubbedAppTestCase {
         func text(_ fp: FreePeriodState?, dismissed: String? = nil, top: AppRoute? = nil) -> String? {
             FreePeriodNotice.text(fp, dismissedFor: dismissed, route: top, timeZone: utc)
         }
-        XCTAssertEqual(text(fp), "Your free period ends on 24 December.")
-        XCTAssertEqual(text(fp, top: .log), "Your free period ends on 24 December.")
-        XCTAssertEqual(text(fp, top: .account(anchor: nil)), "Your free period ends on 24 December.")
-        XCTAssertEqual(text(fp, top: .textMode(glean: false)), "Your free period ends on 24 December.",
+        XCTAssertEqual(text(fp), "Your free period ends on December 24.")
+        XCTAssertEqual(text(fp, top: .log), "Your free period ends on December 24.")
+        XCTAssertEqual(text(fp, top: .account(anchor: nil)), "Your free period ends on December 24.")
+        XCTAssertEqual(text(fp, top: .textMode(glean: false)), "Your free period ends on December 24.",
                        "the web's /textmode is not a conversation page")
         XCTAssertNil(text(fp, top: .thread(id: 4, awaitLLM: nil)), "never over a thread")
         XCTAssertNil(text(fp, top: .voice(parentId: nil, resumeLLMId: nil)), "never over Voice")
@@ -558,5 +561,37 @@ final class FreePeriodTests: StubbedAppTestCase {
                 XCTAssertFalse(lower.contains(word), "\(text) mentions \(word)")
             }
         }
+    }
+
+    /// After the end the dialog's promise holds ("You can read your letter and
+    /// your first reflection either way"): the ended screen says where they
+    /// stay readable, with no link (the web's letter shows Subscribe then), only
+    /// when the person has a letter.
+    func testAfterTheEndTheScreenOpensTheLetter() async throws {
+        let ended = try decode(CurrentUser.self, Self.userJSON(freePeriod: #"""
+        {"state": "ended", "days": 14, "started_at": "2026-12-10T10:00:00Z", "ends_at": "2026-12-24T10:00:00Z",
+         "ending_soon": false, "price": null}
+        """#))
+        XCTAssertTrue(NoSubscriptionView.showsLetter(user: ended))
+        XCTAssertFalse(NoSubscriptionView.showsLetter(user: try decode(CurrentUser.self, Self.userJSON(freePeriod: nil))))
+        XCTAssertFalse(NoSubscriptionView.showsLetter(user: try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.running))))
+        XCTAssertEqual(FreePeriodText.letterStaysReadable,
+                       "Your letter and your first reflection stay readable on the web, at the link you were sent.")
+        for word in ["http", "loore.org", "subscribe", "subscription", "buy", "price"] {
+            XCTAssertFalse(FreePeriodText.letterStaysReadable.lowercased().contains(word), word)
+        }
+        // After the end the user carries no paths: the letter comes from the server's answer.
+        app.useForTesting(api: app.api, user: ended)
+        let screen = FreePeriodScreenModel(app: app)
+        XCTAssertNil(screen.letterURL, "no letter known: no sentence")
+        StubURLProtocol.install { _ in .json(200, Self.freePeriodAnswer(limitReached: false)) }
+        await screen.load()
+        XCTAssertEqual(calls, ["GET /api/free-period"])
+        XCTAssertEqual(screen.letterURL, app.environment.frontendURL(path: "/invitation/PDMiVFbeSD_nfX7W1DdL8LZRtmlm9-75"))
+        // A server that sends no letter (not the account's own invitation): none.
+        let other = FreePeriodScreenModel(app: app)
+        StubURLProtocol.install { _ in .json(200, #"{"free_period": null, "reflection": null}"#) }
+        await other.load()
+        XCTAssertNil(other.letterURL)
     }
 }

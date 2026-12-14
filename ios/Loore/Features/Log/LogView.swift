@@ -1,9 +1,11 @@
 import SwiftUI
 
 /// The Log (web `components/Log.js`, map E §2): the user's thread roots,
-/// newest first, with cursor paging, rename and delete. The "+" beside the
-/// search opens Write New Entry for everyone (Peter, 2026-12-11): the craft form
-/// with craft mode on, the simplified one without it (`WriteNewEntrySheet`).
+/// newest first, with cursor paging, rename and delete. The header names the
+/// Log and References side by side and switches to References (`RecordsHeader`).
+/// The "+" beside the search opens Write New Entry for everyone (Peter,
+/// 2026-12-11): the craft form with craft mode on, the simplified one without it
+/// (`WriteNewEntrySheet`).
 struct LogView: View {
     @Environment(AppState.self) private var app
     @State private var cards: [LogCard] = []
@@ -76,17 +78,11 @@ struct LogView: View {
     }
 
     private var header: some View {
-        PageHeader(title: "Log") {
-            HStack(spacing: 0) {
-                PageHeaderIconButton(systemName: "magnifyingglass", label: "Search your entries") { searching = true }
-                    .keyboardShortcut("k", modifiers: .command)
-                PageHeaderIconButton(systemName: "plus", label: "Write new entry", color: LooreColor.accent) {
-                    writing = true
-                }
-                .accessibilityIdentifier("log.writeNew")
-            }
-            .padding(-8)
-        }
+        RecordsHeader(current: .log,
+                      onSwitch: { app.router.switchRecords(to: $0, inLogTab: app.router.selectedTab == .log) },
+                      onSearch: { searching = true },
+                      onAdd: { writing = true },
+                      addIdentifier: "log.writeNew")
     }
 
     @ViewBuilder private var footer: some View {

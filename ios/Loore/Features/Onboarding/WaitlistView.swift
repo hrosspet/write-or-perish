@@ -1,9 +1,25 @@
 import SwiftUI
 
-/// The waiting screen's text; the web copy is in `AlphaThankYouPage`. It names no
-/// opening date (the date is not final).
-enum BetaRelease {
-    static let waitingText = "Thank you for signing up for the Loore Beta. We're letting people in gradually — to keep things intimate and to give each person the attention they deserve as they begin."
+/// The waiting list's words (web `AlphaThankYouPage`, PR 883; Peter,
+/// 2026-12-14). They name no opening date.
+enum WaitingListText {
+    static let title = "You are on the waiting list"
+    static let openByInvitation = "Loore is open by invitation for now."
+    static let weWillWrite = "We will write to you when a place opens."
+    /// No address to write to (an X sign-in without one).
+    static let signInAgain = "Sign in again later to see whether a place has opened."
+
+    /// Web `waitingBody(hasEmail)`.
+    static func body(hasEmail: Bool) -> String {
+        "\(openByInvitation) \(hasEmail ? weWillWrite : signInAgain)"
+    }
+
+    /// "What happens next" (web: the first step, "We'll send you an email when
+    /// your spot opens up. It shouldn't be long.", is gone).
+    static let nextSteps = [
+        "You'll get a warm welcome with everything you need to begin.",
+        "Start journaling — by text or voice — and let your lore unfold.",
+    ]
 }
 
 /// The waitlist screen for signed-in users who are not approved yet
@@ -41,14 +57,14 @@ struct WaitlistView: View {
                         .opacity(0.6)
                         .padding(.bottom, 32)
                         .looreFadeIn()
-                    Text("You're part of this now.")
+                    Text(WaitingListText.title)
                         .font(LooreFont.serif(36, .light, relativeTo: .largeTitle))
                         .foregroundStyle(LooreColor.textPrimary)
                         .multilineTextAlignment(.center)
                         .padding(.bottom, 24)
                         .looreFadeIn(delay: 0.1)
                         .accessibilityAddTraits(.isHeader)
-                    Text(BetaRelease.waitingText)
+                    Text(WaitingListText.body(hasEmail: hasEmail))
                         .font(LooreFont.sans(16.8, .light))
                         .foregroundStyle(LooreColor.textSecondary)
                         .multilineTextAlignment(.center)
@@ -224,9 +240,9 @@ struct WaitlistView: View {
         VStack(alignment: .leading, spacing: 0) {
             Eyebrow(text: "What happens next").padding(.bottom, 19)
             VStack(alignment: .leading, spacing: 19) {
-                step("01", "We'll send you an email when your spot opens up. It shouldn't be long.")
-                step("02", "You'll get a warm welcome with everything you need to begin.")
-                step("03", "Start journaling — by text or voice — and let your lore unfold.")
+                ForEach(Array(WaitingListText.nextSteps.enumerated()), id: \.offset) { index, text in
+                    step(String(format: "%02d", index + 1), text)
+                }
             }
         }
         .looreCard(padding: EdgeInsets(top: 32, leading: 30, bottom: 32, trailing: 30))

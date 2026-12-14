@@ -835,7 +835,7 @@ final class ReadReplyTests: StubbedAppTestCase {
         """)
         XCTAssertEqual(stale.exportStale, true)
         XCTAssertTrue(ReadWindowLine.text(stale, timeZone: utc)!.hasSuffix(
-            " The newest tweets available are from 3 November; the archive's daily export has not updated since."))
+            " The newest tweets available are from November 3; the archive's daily export has not updated since."))
         let fresh = try decode(ReadWindow.self, """
         {"window_start":"2026-11-02T12:00:00Z","window_end":"2026-11-03T12:00:00Z","tweets":900,"accounts":120,"excluded":0,"export_stale":false}
         """)
@@ -851,7 +851,7 @@ final class ReadReplyTests: StubbedAppTestCase {
         "tweets":6000,"accounts":900,"excluded":0,"export_stale":true}
         """)
         XCTAssertTrue(ReadWindowLine.text(part, timeZone: utc)!.hasSuffix(
-            ": 6,000 by 900 accounts. The newest tweets available are from 3 November; the archive's daily export has not updated since."))
+            ": 6,000 by 900 accounts. The newest tweets available are from November 3; the archive's daily export has not updated since."))
     }
 
     func testCancelledLineSaysWhyToTheOwnerOnly() throws {

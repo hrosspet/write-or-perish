@@ -132,7 +132,7 @@ final class SubscriptionTests: XCTestCase {
         """#)
         let sub = try XCTUnwrap(user.subscription)
         let running = sub.statusText(plan: "free", freePeriod: user.freePeriod, timeZone: utc)
-        XCTAssertEqual(running, "Your free period runs until 24 December. When it ends, Loore offers "
+        XCTAssertEqual(running, "Your free period runs until December 24. When it ends, Loore offers "
                        + "a subscription. Nothing is charged unless you choose it then.")
         XCTAssertEqual(sub.statusText(plan: "free"), "Included with your plan (Free).", "without the free period, as before")
         // Before the start (the web's FreePeriodAccount).
@@ -145,7 +145,7 @@ final class SubscriptionTests: XCTestCase {
         let ended = FreePeriodState(state: "ended", days: 14, endsAt: user.freePeriod?.endsAt)
         let after = SubscriptionState(status: "none", state: "none", aiReplies: false)
             .statusText(plan: "free", freePeriod: ended, timeZone: utc)
-        XCTAssertEqual(after, "Your 14 free days ended on 24 December.")
+        XCTAssertEqual(after, "Your 14 free days ended on December 24.")
         XCTAssertEqual(SubscriptionState(status: "none", state: "none")
                         .statusText(plan: "free", freePeriod: FreePeriodState(state: "ended", days: 14)),
                        "Your 14 free days ended.")

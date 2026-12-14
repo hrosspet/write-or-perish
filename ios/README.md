@@ -266,7 +266,7 @@ app accepts no sign-in cookie until you sign in again.
 
 "Loore" in the share sheet of Safari and of any app that shares a link (A.171): Share →
 Loore → a small sheet says "Saved to References" and closes by itself, or says in one
-sentence why not (with **Open Loore** when signing in would help). Nothing to type.
+sentence why not, with Close. Nothing to type.
 
 - **What it sends.** A link goes to `POST /api/external/save-link`, which opens the page
   on the server, as the References field does. From Safari, the page as the person sees it
@@ -293,8 +293,8 @@ sentence why not (with **Open Loore** when signing in would help). Nothing to ty
 - **Where it lives in the project.** Everything the extension adds is in
   `share-extension.yml`, included by `project.yml`: the `LooreShare` target, and for the
   app the extension embedded, the entitlements (`keychain-access-groups`: the app's own
-  group first, so its sign-in stays where it was, then the shared one), the Info.plist key
-  `LooreShareKeychainGroup` and the `loore://` address that **Open Loore** opens.
+  group first, so its sign-in stays where it was, then the shared one) and the Info.plist
+  key `LooreShareKeychainGroup`.
   `ShareCommon/` (credential, input, requests, sentences) is compiled into both, so the
   unit tests reach it.
 - **Signing.** The Keychain group needs nothing registered at Apple: every profile of the
@@ -306,7 +306,7 @@ sentence why not (with **Open Loore** when signing in would help). Nothing to ty
   upload.
 - **Building without it.** Set `enable: false` on the `share-extension.yml` include in
   `project.yml` and run `xcodegen` again: the project is then the one from before the
-  share sheet (no extension, no entitlements file, no `loore://`), and the app never asks
+  share sheet (no extension, no entitlements file), and the app never asks
   for a token. Use this when the extension's signing blocks a TestFlight build.
 - **Simulator.** Debug builds signed in to a local backend get a token from it, so sharing
   from the simulator's Safari saves to that backend. The token goes to the server that
@@ -371,7 +371,7 @@ Release build they are compiled out.
 ```sh
 cd ios && xcodegen
 xcodebuild -project Loore.xcodeproj -scheme Loore \
-  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,370 unit tests (2026-12-12)
+  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,429 unit tests (2026-12-14)
 python3 ios/scripts/check_terms_text.py                          # Terms text == TermsText.js
 ```
 
@@ -557,7 +557,7 @@ xcrun devicectl device copy from --device <device id> \
       saw; a link shared from another app (X, YouTube, Messages) → saved; the same link
       again → "Already in your References"; text without a link → "There is no web
       link…"; airplane mode → "could not be reached". Logout in Loore, share → "isn't
-      signed in for sharing" → **Open Loore** opens the app; sign in, share → saved.
+      signed in for sharing", with Close only; open Loore, sign in, share → saved.
 
 ## Check on staging
 
@@ -589,6 +589,14 @@ run. Debug build → switch to Staging (see [Backends](#backends)).
 - [ ] **Updates sheet** with a real changelog entry (markdown body, internal links).
 - [ ] **Spend cap** with a capped test account: the "LIMIT REACHED" banner on a 402,
       and recording refused up front with the toast.
+- [ ] **Account's three parts (A.193)**, with a throwaway test account only:
+      Background tasks: change the answer, leave Account and come back: it stays.
+      Delete all my content: the dialog's Delete stays disabled until the username is
+      typed; after it, the section says "Your content is deleted." with the date, the
+      Log is empty, and every other page shows "CONTENT DELETED" with Restore; Restore
+      on Account brings the Log back. Sign out everywhere, signed in on the web as the
+      same account too: the phone shows the sign-in screen, and the web page is signed
+      out at its next request.
 
 ## Fonts
 

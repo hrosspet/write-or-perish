@@ -2,13 +2,25 @@ import XCTest
 @testable import Loore
 
 final class BetaReleaseTests: XCTestCase {
-    func testWaitingTextSaysBetaAndNamesNoDate() {
-        let text = BetaRelease.waitingText
-        XCTAssertTrue(text.hasPrefix("Thank you for signing up for the Loore Beta."))
-        XCTAssertTrue(text.hasSuffix("they deserve as they begin."))
-        XCTAssertFalse(text.contains("Alpha"))
-        XCTAssertFalse(text.contains("opens on"))
-        XCTAssertFalse(text.contains("December"))
+    /// The waiting list's words (web PR 883, Peter, 2026-12-14): no date, no
+    /// "It shouldn't be long", and for an account without an email address no
+    /// promise to write.
+    func testTheWaitingScreenSaysItIsTheWaitingList() {
+        XCTAssertEqual(WaitingListText.title, "You are on the waiting list")
+        XCTAssertEqual(WaitingListText.body(hasEmail: true),
+                       "Loore is open by invitation for now. We will write to you when a place opens.")
+        XCTAssertEqual(WaitingListText.body(hasEmail: false),
+                       "Loore is open by invitation for now. Sign in again later to see whether a place has opened.")
+        XCTAssertEqual(WaitingListText.nextSteps, [
+            "You'll get a warm welcome with everything you need to begin.",
+            "Start journaling — by text or voice — and let your lore unfold.",
+        ])
+        for text in [WaitingListText.title, WaitingListText.body(hasEmail: true), WaitingListText.body(hasEmail: false)]
+            + WaitingListText.nextSteps {
+            for gone in ["part of this now", "shouldn't be long", "opens on", "December"] {
+                XCTAssertFalse(text.contains(gone), "\(text) says \(gone)")
+            }
+        }
     }
 
     /// The Welcome screen's sentence (BETA_WORDING, the user's `beta_wording`):
