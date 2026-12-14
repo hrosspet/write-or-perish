@@ -175,7 +175,7 @@ final class SubscriptionTests: XCTestCase {
         let end = ISO8601DateFormatter().date(from: "2026-12-24T10:00:00Z")
         let running = FreePeriodState(state: "running", days: 14, endsAt: end)
         XCTAssertEqual(byHand.statusText(plan: "free", freePeriod: running, paymentsOpen: false, timeZone: utc),
-                       "Your free period runs until 24 December. Subscriptions are not open yet.")
+                       "Your free period runs until December 24. Subscriptions are not open yet.")
         let kept = FreePeriodState(state: "ended", days: 14, endsAt: end, keptOpen: true)
         XCTAssertEqual(byHand.statusText(plan: "free", freePeriod: kept, paymentsOpen: false, timeZone: utc),
                        "Subscriptions are not open yet.")
@@ -188,7 +188,7 @@ final class SubscriptionTests: XCTestCase {
         XCTAssertEqual(byHand.statusText(plan: "alpha", paymentsOpen: false), "Included with your plan (Alpha).")
         // Payments on (the switch day): the ordinary texts.
         XCTAssertTrue(byHand.statusText(plan: "free", freePeriod: running, timeZone: utc)
-            .hasPrefix("Your free period runs until 24 December. Before it ends"))
+            .hasPrefix("Your free period runs until December 24. When it ends"))
     }
 
     func testA402SubscriptionRequired() {

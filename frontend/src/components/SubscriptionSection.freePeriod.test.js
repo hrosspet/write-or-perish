@@ -71,7 +71,7 @@ test.each(['cohort', 'signup'])(
       ends_at: '2026-12-24T12:00:00Z', ending_soon: true, price: null, source,
     }));
     expect(await screen.findByText(
-      'Your free period runs until 24 December. When it ends, Loore offers '
+      'Your free period runs until December 24. When it ends, Loore offers '
       + 'a subscription. Nothing is charged unless you choose it then.'))
       .toBeInTheDocument();
     expect(screen.queryByText(/Before it ends/)).toBeNull();

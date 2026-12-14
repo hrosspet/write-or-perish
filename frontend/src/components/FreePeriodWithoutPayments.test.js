@@ -37,7 +37,7 @@ import { SUBSCRIPTIONS_NOT_OPEN_TEXT, paymentsOpen } from '../utils/subscription
 import { payingText, readPricing, STRIPE_PAGE_TEXT } from '../utils/pricing';
 
 const NOT_OPEN = 'Subscriptions are not open yet.';
-const ENDING = 'Your free days end on 24 December. Subscriptions are not open '
+const ENDING = 'Your free days end on December 24. Subscriptions are not open '
   + 'yet, so Loore stays open for you after that until they are.';
 const ENDED = 'Your free days have ended. Subscriptions are not open yet, so '
   + 'Loore stays open for you until they are. We will tell you before '
@@ -103,7 +103,7 @@ test('payments_open false closes the way to pay; a missing key is open', () => {
 
 test('while the days run: their end, then that subscriptions are not open', () => {
   renderSection(userWith(byHand(), running()));
-  expect(screen.getByText('Your free period runs until 24 December.')).toBeInTheDocument();
+  expect(screen.getByText('Your free period runs until December 24.')).toBeInTheDocument();
   expect(screen.getByText(NOT_OPEN)).toBeInTheDocument();
   expect(screen.queryByText(/When it ends, Loore offers a subscription/)).toBeNull();
   noWayToPay();
@@ -147,7 +147,7 @@ test('the notice\'s line in each state', () => {
   // Payments on: the ordinary line, and nothing after the end (the
   // subscribe page says it then).
   expect(noticeText(running({ ending_soon: true }), true))
-    .toBe('Your free period ends on 24 December.');
+    .toBe('Your free period ends on December 24.');
   expect(noticeText(ended({ kept_open: false }), true)).toBeNull();
 });
 
@@ -170,7 +170,7 @@ test('after the end without payments: the line that Loore stays open', () => {
 
 test('with payments on the last days keep their link', () => {
   renderNotice(userWith(byHand(), running({ ending_soon: true }), true));
-  expect(screen.getByRole('status')).toHaveTextContent('Your free period ends on 24 December.');
+  expect(screen.getByRole('status')).toHaveTextContent('Your free period ends on December 24.');
   expect(screen.getByRole('link', { name: 'Subscription' })).toBeInTheDocument();
 });
 

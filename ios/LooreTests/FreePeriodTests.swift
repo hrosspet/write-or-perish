@@ -516,12 +516,12 @@ final class FreePeriodTests: StubbedAppTestCase {
         lastDays.state = "running"
         lastDays.endingSoon = true
         lastDays.keptOpen = false
-        let endingLine = "Your free days end on 24 December. Subscriptions are not open yet, so Loore stays open "
+        let endingLine = "Your free days end on December 24. Subscriptions are not open yet, so Loore stays open "
             + "for you after that until they are."
         XCTAssertEqual(FreePeriodNotice.text(lastDays, dismissedFor: nil, route: nil, paymentsOpen: false,
                                              timeZone: utc), endingLine)
         XCTAssertEqual(FreePeriodNotice.text(lastDays, dismissedFor: nil, route: nil, timeZone: utc),
-                       "Your free period ends on 24 December.", "payments on: the ordinary line")
+                       "Your free period ends on December 24.", "payments on: the ordinary line")
         // Dismissing the last days' line does not hide the one after the end.
         let token = try XCTUnwrap(FreePeriodNotice.dismissToken(lastDays))
         XCTAssertNotNil(FreePeriodNotice.text(ended, dismissedFor: token, route: nil, paymentsOpen: false))
