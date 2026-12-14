@@ -317,6 +317,10 @@ def offer_payload(user):
     offer = offer_of(user.id)
     if offer is None or offer.x_id != x_id:
         return None
+    if offer.status in FOUND and _already_filled(user.id):
+        # A prepared account its owner opens: nothing to fill. The Account
+        # page's select still takes their answer.
+        return None
     if offer.status == "checking":
         if _now() - (offer.checked_at or _now()) < CHECK_WAIT:
             return {"state": "checking"}
@@ -374,6 +378,17 @@ def _bundle_load_taken(user_id):
         PrefillBundleLoad.user_id == user_id,
         PrefillBundleLoad.status.in_(ACTIVE + ("done",)),
     ).first() is not None
+
+
+def _already_filled(user_id):
+    """The account holds what a Yes would bring in: a bundle load under way
+    or done, or tweets a pre-fill brought in (an admin's, before its owner
+    signed in). Metadata only, counted per column through its index."""
+    from backend.utils.prefill_bundle_load import account_node_exists
+    from backend.utils.privacy import PREFILL_PROVENANCES
+    from backend.models import Node
+    return _bundle_load_taken(user_id) or account_node_exists(
+        user_id, Node.provenance.in_(PREFILL_PROVENANCES))
 
 
 def _fill_lost(offer, now=None):

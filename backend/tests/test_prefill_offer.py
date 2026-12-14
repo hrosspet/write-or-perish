@@ -323,3 +323,23 @@ def test_a_yes_that_finds_nothing_says_so(world, monkeypatch):
         me = _me(client, user_id)
         assert me["prefill_refused"] == "nothing_found"
         assert me["starting_point"] is None and world.fills == []
+
+
+def test_a_prepared_account_already_filled_is_not_asked(world, monkeypatch):
+    """The admin made the account ready from its bundle before its owner
+    signed in: nothing to fill, so "Should Loore fill your account" is
+    not asked (the Account page's select still takes an answer)."""
+    from backend.tests.test_prefill_bundles import _start
+    _bundle(world, monkeypatch)
+    _no_archive(monkeypatch)
+    prod = world.prod()
+    with prod.app_context():
+        load, _ = _start("alice")
+        assert _run_until_done(load.id) == "done"
+        user = db.session.get(User, load.user_id)
+        user.twitter_handle = "alice"
+        db.session.commit()
+        client = prod.test_client()
+        _me(client, load.user_id)
+        assert po.run_check(world.checks[-1]) == "bundle"
+        assert _me(client, load.user_id)["prefill_offer"] is None
