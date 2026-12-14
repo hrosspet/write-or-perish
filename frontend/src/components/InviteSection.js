@@ -133,7 +133,7 @@ export default function InviteSection() {
       <div style={labelStyle}>Invite a friend</div>
       <div style={textStyle}>
         You can invite one person a month: someone you think Loore is right for.
-        {hasCredit ? " When they make their first payment, you both get a discount on your next payment." : ""}
+        {hasCredit ? " When they make their first payment, you both get a free week." : ""}
       </div>
       {invite ? (
         <>
@@ -184,7 +184,7 @@ export default function InviteSection() {
       ) : null}
       {error && <div role="status" style={{ ...helperStyle, color: "var(--error, #c0392b)" }}>{error}</div>}
       <div style={helperStyle}>
-        Your friend signs up as anyone does. You'll get a note when the credit arrives.
+        Your friend signs up as anyone does. You'll get a note when the free week arrives.
       </div>
     </div>
   );
