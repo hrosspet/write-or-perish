@@ -270,11 +270,13 @@ struct ReferenceSourcesSection: View {
             .accessibilityIdentifier("references.status")
     }
 
-    /// "14 Dec 2026" in the person's own time, as the web's `formatDay` (the
+    /// "Dec 14, 2026" in the person's own time, as the web's `formatDay` (the
     /// web showed the raw "2026-12-14" before the first-visit stories).
-    private func day(_ date: Date?) -> String? {
-        date.map { LooreDateFormat.shortDay($0) }
+    static func dayText(_ date: Date?, timeZone: TimeZone = .current) -> String? {
+        date.map { LooreDateFormat.date($0, relative: false, timeZone: timeZone) }
     }
+
+    private func day(_ date: Date?) -> String? { Self.dayText(date) }
 
     // MARK: Calls
 

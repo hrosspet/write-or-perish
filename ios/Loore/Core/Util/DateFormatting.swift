@@ -1,18 +1,16 @@
 import Foundation
 
 /// Ports of `frontend/src/utils/date.js`: the web's two date styles.
-/// - Date-only surfaces: "today" / "yesterday" / "12 Sep 2026" (day first, see `longDay`).
-/// - Date+time surfaces (node footers, Log cards): "14 Dec 2026, 09:05", local, 24-hour.
+/// - Date-only surfaces: "today" / "yesterday" / "Sep 12, 2026".
+/// - Date+time surfaces (node footers, Log cards): "yyyy/mm/dd HH:MM", local, 24-hour.
 enum LooreDateFormat {
-    /// "yyyy/mm/dd" in `timeZone` (local by default). Only for file names (an
-    /// export's day, which sorts); a person reads `shortDay`.
+    /// "yyyy/mm/dd" in `timeZone` (local by default).
     static func ymd(_ date: Date, timeZone: TimeZone = .current) -> String {
         let c = calendar(timeZone).dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d/%02d/%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
 
-    /// `formatDate(iso, {relative})`: "today", "yesterday", else "D Mon YYYY" (day first;
-    /// the web's component writes "Mon D, YYYY", which the app no longer copies).
+    /// `formatDate(iso, {relative})`: "today", "yesterday", else "Mon D, YYYY" (en-US).
     static func date(_ date: Date?, relative: Bool = true, fallback: String = "",
                      now: Date = Date(), timeZone: TimeZone = .current) -> String {
         guard let date else { return fallback }
@@ -23,47 +21,18 @@ enum LooreDateFormat {
                 return "yesterday"
             }
         }
-        return shortDay(date, timeZone: timeZone)
-    }
-
-    // MARK: Day-first dates (one place for every date the app writes to a person)
-    //
-    // Always day before month, whatever the phone's region says: a fixed English
-    // locale and the Gregorian calendar (a Buddhist or Japanese-era region setting
-    // must not change the year), and an explicit pattern, never a localized template
-    // (a template follows the locale's order, and the user's region can reorder it).
-
-    /// "5 January 2027" in `timeZone` (local by default).
-    static func longDay(_ date: Date, timeZone: TimeZone = .current) -> String {
-        dayFirst(date, "d MMMM yyyy", timeZone)
-    }
-
-    /// "5 January", where the sentence leaves the year out.
-    static func dayMonth(_ date: Date, timeZone: TimeZone = .current) -> String {
-        dayFirst(date, "d MMMM", timeZone)
-    }
-
-    /// "5 Jan 2027", the short form of lists and version chips.
-    static func shortDay(_ date: Date, timeZone: TimeZone = .current) -> String {
-        dayFirst(date, "d MMM yyyy", timeZone)
-    }
-
-    private static func dayFirst(_ date: Date, _ pattern: String, _ timeZone: TimeZone) -> String {
         let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_GB")
-        formatter.calendar = calendar(timeZone)
+        formatter.locale = Locale(identifier: "en_US")
         formatter.timeZone = timeZone
-        formatter.dateFormat = pattern
+        formatter.dateFormat = "MMM d, yyyy"
         return formatter.string(from: date)
     }
 
-    /// `formatDateTime(iso)`: "14 Dec 2026, 09:05", day first (`shortDay`), local
-    /// time, 24-hour, no seconds; the web's form since the first-visit stories
-    /// (2026-12-14).
+    /// `formatDateTime(iso)`: "yyyy/mm/dd HH:MM" local time, no seconds.
     static func dateTime(_ date: Date?, fallback: String = "", timeZone: TimeZone = .current) -> String {
         guard let date else { return fallback }
         let c = calendar(timeZone).dateComponents([.hour, .minute], from: date)
-        return "\(shortDay(date, timeZone: timeZone)), " + String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+        return "\(ymd(date, timeZone: timeZone)) " + String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
     }
 
     /// Home greeting by local hour (`HomePage.js`): <12 morning, <18 afternoon, else evening.
@@ -113,18 +82,31 @@ enum SpendCap {
 
     /// The banner's text while payments are on, when the server sent no message
     /// (a press refused in the app, an entry saved with its reply skipped): the
-    /// server's own sentence, "It opens again on 20 February 2027." with the
+    /// server's own sentence, "It opens again on February 20, 2027." with the
     /// day it sent (the first-visit stories, 2026-12-14); without a day, the
     /// start of next month as before.
     static func paidCapMessage(now: Date = Date()) -> String {
         guard let day = knownLiftDate(now: now) else { return APIError.paidSpendCapMessage }
-        return "You've reached your monthly usage limit. It opens again on "
-            + "\(LooreDateFormat.longDay(day, timeZone: TimeZone(identifier: "UTC")!))."
+        return "You've reached your monthly usage limit. It opens again on \(liftDayText(day))."
     }
 
-    /// "1 October" (day first, month long, UTC), the web's `formatLiftDate` with the day first.
-    static func resetDateText(now: Date = Date()) -> String {
-        LooreDateFormat.dayMonth(resetDate(now: now), timeZone: TimeZone(identifier: "UTC")!)
+    /// "February 20, 2027" (UTC, the server's day): month first with the English
+    /// month name, as the server's sentence and the web's `monthDayYear` write it.
+    static func liftDayText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "MMMM d, yyyy"
+        return formatter.string(from: date)
+    }
+
+    /// "October 1" (month long, day numeric, UTC), like `toLocaleDateString(undefined, {month:'long', day:'numeric', timeZone:'UTC'})`.
+    static func resetDateText(now: Date = Date(), locale: Locale = Locale(identifier: "en_US")) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.setLocalizedDateFormatFromTemplate("MMMMd")
+        return formatter.string(from: resetDate(now: now))
     }
 
     enum Action { case record, upload, glean }

@@ -282,9 +282,14 @@ enum AccountDeletion {
     /// free period's dates are written (`FreePeriodText.dayMonth`, the web's
     /// en-GB `dayMonth`). It said "November 5, 2026" until the Beta walk of
     /// 2026-12-12.
-    static func formatDate(_ date: Date?, timeZone: TimeZone = .current) -> String {
+    static func formatDate(_ date: Date?, locale: Locale = Locale(identifier: "en_GB"),
+                           timeZone: TimeZone = .current) -> String {
         guard let date else { return "" }
-        return LooreDateFormat.longDay(date, timeZone: timeZone)
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = timeZone
+        formatter.setLocalizedDateFormatFromTemplate("MMMMdyyyy")
+        return formatter.string(from: date)
     }
 
     /// The grace period's end if the deletion started now (the web's

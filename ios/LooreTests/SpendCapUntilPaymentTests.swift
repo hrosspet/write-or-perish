@@ -86,7 +86,7 @@ final class SpendCapUntilPaymentTests: XCTestCase {
 
 /// The first-visit stories (2026-12-14, the web's PR 910): while payments are
 /// on, the limit's message names the day it opens again for this account, as
-/// the server sends it, day first. The app's own copy (a press refused in the
+/// the server sends it, month first. The app's own copy (a press refused in the
 /// app, an entry saved with its reply skipped) says the same.
 final class SpendCapOpensAgainTests: XCTestCase {
     private func utc(_ y: Int, _ mo: Int, _ d: Int) -> Date {
@@ -107,17 +107,17 @@ final class SpendCapOpensAgainTests: XCTestCase {
     func testTheMessageNamesTheServersDay() {
         SpendCap.liftsOn = utc(2027, 2, 20)
         XCTAssertEqual(SpendCap.paidCapMessage(now: utc(2027, 1, 14)),
-                       "You've reached your monthly usage limit. It opens again on 20 February 2027.")
+                       "You've reached your monthly usage limit. It opens again on February 20, 2027.")
         // The toast the app writes for a refused press names the same day.
         XCTAssertEqual(SpendCap.toastMessage(.record, now: utc(2027, 1, 14)),
-                       "You've reached your monthly usage limit, so you can't start a new recording until it resets on 20 February.")
+                       "You've reached your monthly usage limit, so you can't start a new recording until it resets on February 20.")
     }
 
     func testWithoutADayOrWithAPastOneTheMonthAsBefore() {
         XCTAssertEqual(SpendCap.paidCapMessage(now: utc(2027, 1, 14)), APIError.paidSpendCapMessage)
         SpendCap.liftsOn = utc(2027, 1, 1)
         XCTAssertEqual(SpendCap.paidCapMessage(now: utc(2027, 1, 14)), APIError.paidSpendCapMessage)
-        XCTAssertEqual(SpendCap.resetDateText(now: utc(2027, 1, 14)), "1 February")
+        XCTAssertEqual(SpendCap.resetDateText(now: utc(2027, 1, 14)), "February 1")
     }
 
     func testThe402TheUserAndTheAnswersCarryTheDay() throws {
@@ -126,7 +126,7 @@ final class SpendCapOpensAgainTests: XCTestCase {
         XCTAssertEqual(SpendCap.liftsOn, utc(2099, 2, 20))
         APIError.paymentsEnabled = true
         XCTAssertEqual(APIError.spendCapFallbackMessage,
-                       "You've reached your monthly usage limit. It opens again on 20 February 2099.")
+                       "You've reached your monthly usage limit. It opens again on February 20, 2099.")
         let user = try decode(CurrentUser.self, #"{"id": 1, "spend_blocked": true, "spend_cap_lifts_on": "2099-03-01"}"#)
         XCTAssertEqual(user.spendCapLiftsOn, utc(2099, 3, 1))
         let saved = try decode(SaveAsNodeResponse.self, #"{"id": 3, "spend_capped": true, "spend_cap_lifts_on": "2099-03-01"}"#)
@@ -149,7 +149,7 @@ final class SpendCapOpensAgainTests: XCTestCase {
         APIError.paymentsEnabled = true
         app.notifySpendBlocked(liftsWithPayment: false, liftsOn: utc(2099, 2, 20))
         XCTAssertEqual(app.spendCapBannerMessage,
-                       "You've reached your monthly usage limit. It opens again on 20 February 2099.")
+                       "You've reached your monthly usage limit. It opens again on February 20, 2099.")
     }
 }
 

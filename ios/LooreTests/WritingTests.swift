@@ -588,14 +588,14 @@ final class NodeFormModelTests: StubbedAppTestCase {
         let older = Draft.OlderEdit(id: draft.id, content: draft.content, updatedAt: draft.updatedAt)
         XCTAssertEqual(NodeFormModel.olderDraftNotice(older, entryChangedAt: draft.entryUpdatedAt,
                                                       formShowsNewerText: false, timeZone: utc),
-                       "Your unsaved edit from 20 Nov 2026, 14:03. The entry changed after it (21 Nov 2026, 09:12), "
+                       "Your unsaved edit from 2026/11/20 14:03. The entry changed after it (2026/11/21 09:12), "
                        + "so the form shows the entry as it is now.")
         let typed = try decode(Draft.self, Self.typedNextToOlder)
         XCTAssertFalse(typed.olderThanEntry)
         let kept = try XCTUnwrap(typed.olderDraft)
         XCTAssertEqual(NodeFormModel.olderDraftNotice(kept, entryChangedAt: typed.entryUpdatedAt,
                                                       formShowsNewerText: true, timeZone: utc),
-                       "Your unsaved edit from 20 Nov 2026, 14:03. The entry changed after it (21 Nov 2026, 09:12), "
+                       "Your unsaved edit from 2026/11/20 14:03. The entry changed after it (2026/11/21 09:12), "
                        + "so the form shows what you typed since.")
         let plain = try decode(Draft.self, #"{"id":4,"content":"x"}"#)
         XCTAssertFalse(plain.olderThanEntry)

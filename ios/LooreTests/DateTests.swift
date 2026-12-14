@@ -85,30 +85,24 @@ final class DateFormattingTests: XCTestCase {
 
     func testDateMonDYYYYForNonRecent() {
         let date = LooreDate.parse("2024-03-07T12:00:00Z")
-        XCTAssertEqual(LooreDateFormat.date(date, relative: false, timeZone: prague), "7 Mar 2024")
+        XCTAssertEqual(LooreDateFormat.date(date, relative: false, timeZone: prague), "Mar 7, 2024")
     }
 
     func testRelativeTodayAndYesterday() {
         let now = local(2026, 9, 30, 15, tz: prague)
         XCTAssertEqual(LooreDateFormat.date(local(2026, 9, 30, 1, tz: prague), now: now, timeZone: prague), "today")
         XCTAssertEqual(LooreDateFormat.date(local(2026, 9, 29, 23, tz: prague), now: now, timeZone: prague), "yesterday")
-        XCTAssertEqual(LooreDateFormat.date(local(2026, 9, 28, 23, tz: prague), now: now, timeZone: prague), "28 Sep 2026")
+        XCTAssertEqual(LooreDateFormat.date(local(2026, 9, 28, 23, tz: prague), now: now, timeZone: prague), "Sep 28, 2026")
     }
 
     func testDateTimeWithoutSeconds() {
-        XCTAssertEqual(LooreDateFormat.dateTime(local(2026, 9, 12, 9, 5, 30, tz: prague), timeZone: prague), "12 Sep 2026, 09:05")
+        XCTAssertEqual(LooreDateFormat.dateTime(local(2026, 9, 12, 9, 5, 30, tz: prague), timeZone: prague), "2026/09/12 09:05")
     }
 
     func testDateTimeRendersInLocalZone() {
         // A UTC timestamp shows in the viewer's zone (the web's reason for appending "Z").
         let date = LooreDate.parse("2026-09-12T22:30:00Z")
-        XCTAssertEqual(LooreDateFormat.dateTime(date, timeZone: prague), "13 Sep 2026, 00:30")
-    }
-
-    // The first-visit stories (2026-12-14): the web's "14 Dec 2026, 09:05".
-    func testDateTimeIsDayFirstWithTheTimeAfterAComma() {
-        XCTAssertEqual(LooreDateFormat.dateTime(local(2026, 12, 14, 9, 5, tz: prague), timeZone: prague), "14 Dec 2026, 09:05")
-        XCTAssertEqual(LooreDateFormat.dateTime(local(2027, 1, 5, 23, 59, tz: prague), timeZone: prague), "5 Jan 2027, 23:59")
+        XCTAssertEqual(LooreDateFormat.dateTime(date, timeZone: prague), "2026/09/13 00:30")
     }
 
     func testEmptyInputReturnsFallback() {
@@ -116,37 +110,17 @@ final class DateFormattingTests: XCTestCase {
         XCTAssertEqual(LooreDateFormat.dateTime(nil), "")
     }
 
-    // The shared day-first formatter. Fixed inputs: instants are built in an explicit
-    // time zone, and every call names its zone. The formatter takes no locale: it is
-    // always English, day before month and Gregorian, so the phone's region setting
-    // cannot reorder it (nothing in these tests reads `Locale.current`).
-
-    func testLongDayIsDayMonthYearWithoutLeadingZero() {
-        XCTAssertEqual(LooreDateFormat.longDay(local(2027, 1, 5, tz: prague), timeZone: prague), "5 January 2027")
-        XCTAssertEqual(LooreDateFormat.longDay(local(2026, 12, 24, tz: prague), timeZone: prague), "24 December 2026")
-    }
-
-    func testDayMonthLeavesTheYearOut() {
-        XCTAssertEqual(LooreDateFormat.dayMonth(local(2027, 1, 5, tz: prague), timeZone: prague), "5 January")
-        XCTAssertEqual(LooreDateFormat.dayMonth(local(2026, 11, 1, tz: prague), timeZone: prague), "1 November")
-    }
-
-    func testShortDayAbbreviatesTheMonth() {
-        XCTAssertEqual(LooreDateFormat.shortDay(local(2026, 9, 12, tz: prague), timeZone: prague), "12 Sep 2026")
-        XCTAssertEqual(LooreDateFormat.shortDay(local(2026, 5, 3, tz: prague), timeZone: prague), "3 May 2026")
-    }
-
-    func testTheDayFollowsTheNamedTimeZone() {
-        // 23:30 UTC on 31 December is already 1 January in Prague (UTC+1).
-        let instant = local(2026, 12, 31, 23, 30, tz: TimeZone(identifier: "UTC")!)
-        XCTAssertEqual(LooreDateFormat.longDay(instant, timeZone: TimeZone(identifier: "UTC")!), "31 December 2026")
-        XCTAssertEqual(LooreDateFormat.longDay(instant, timeZone: prague), "1 January 2027")
-    }
-
-    func testAnotherCalendarInTheTimeZoneDoesNotChangeTheYear() {
-        // A Buddhist-calendar region would write 2570 with a localized template.
-        XCTAssertEqual(LooreDateFormat.longDay(local(2027, 1, 5, tz: TimeZone(identifier: "Asia/Bangkok")!),
-                                               timeZone: TimeZone(identifier: "Asia/Bangkok")!), "5 January 2027")
+    /// The X card's last sync and a clipper token's days (web `formatDay`, the
+    /// first-visit stories, 2026-12-14): month first, the person's own day, no
+    /// "today".
+    func testTheReferenceSourcesDaysAreMonthFirstInLocalTime() {
+        XCTAssertEqual(ReferenceSourcesSection.dayText(local(2026, 12, 14, 9, 5, tz: prague), timeZone: prague),
+                       "Dec 14, 2026")
+        // 23:30 UTC on 13 December is already the 14th in Prague.
+        XCTAssertEqual(ReferenceSourcesSection.dayText(LooreDate.parse("2026-12-13T23:30:00Z"), timeZone: prague),
+                       "Dec 14, 2026")
+        XCTAssertNotEqual(ReferenceSourcesSection.dayText(Date()), "today")
+        XCTAssertNil(ReferenceSourcesSection.dayText(nil))
     }
 
     func testGreetingByHour() {
@@ -167,8 +141,8 @@ final class SpendCapTests: XCTestCase {
     }
 
     func testResetDateIsFirstOfNextUTCMonth() {
-        XCTAssertEqual(SpendCap.resetDateText(now: utc(2026, 9, 30, 23, 30)), "1 October")
-        XCTAssertEqual(SpendCap.resetDateText(now: utc(2026, 12, 15)), "1 January")
+        XCTAssertEqual(SpendCap.resetDateText(now: utc(2026, 9, 30, 23, 30)), "October 1")
+        XCTAssertEqual(SpendCap.resetDateText(now: utc(2026, 12, 15)), "January 1")
         XCTAssertEqual(SpendCap.resetDate(now: utc(2026, 12, 15)), utc(2027, 1, 1))
     }
 
@@ -177,7 +151,7 @@ final class SpendCapTests: XCTestCase {
         XCTAssertTrue(SpendCap.toastMessage(.record, now: now).contains("start a new recording"))
         XCTAssertTrue(SpendCap.toastMessage(.upload, now: now).contains("upload audio"))
         XCTAssertEqual(SpendCap.toastMessage(.record, now: now),
-                       "You've reached your monthly usage limit, so you can't start a new recording until it resets on 1 October.")
+                       "You've reached your monthly usage limit, so you can't start a new recording until it resets on October 1.")
     }
 
     func testRecognisesOnlyTheSpendCap402() {
