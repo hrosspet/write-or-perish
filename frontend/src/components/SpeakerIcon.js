@@ -10,12 +10,16 @@ import { useToast } from '../contexts/ToastContext';
 import { playErrorSound } from '../utils/errorSound';
 import { isAiAllowed } from '../utils/aiUsage';
 
-// The server's refusal of new speech for a saved reference while the
-// account's Default AI usage is None (backend/utils/privacy.py
-// SPEECH_REFUSED_ACCOUNT_MESSAGE; the iPhone app has the same words).
-export const REFERENCE_SPEECH_REFUSED_TEXT =
+// The server's refusals of new speech (backend/utils/privacy.py; the
+// iPhone app has the same words): the account's Default AI usage is None
+// (SPEECH_REFUSED_ACCOUNT_MESSAGE), or the entry's, reply's or profile
+// version's own AI usage is (SPEECH_REFUSED_MESSAGE).
+export const ACCOUNT_SPEECH_REFUSED_TEXT =
   'Your Default AI usage is set to None, so no speech can be generated. '
   + 'You can change it in Account settings.';
+export const REFERENCE_SPEECH_REFUSED_TEXT = ACCOUNT_SPEECH_REFUSED_TEXT;
+export const ROW_SPEECH_REFUSED_TEXT =
+  'AI usage is set to none here, so no speech can be generated.';
 
 /**
  * Extracts the first markdown header from content
@@ -36,15 +40,16 @@ const extractMarkdownHeader = (content) => {
 /**
  * SpeakerIcon component fetches and plays audio for a node, a profile or
  * a saved reference (itemId). Shows loading spinner, play/pause state.
- * `hasTts` (references): speech of it is stored, so it plays whatever the
- * account's AI usage.
+ * `hasTts`: speech of it is stored; `hasRecording` (nodes): the person's
+ * own recording is. Either plays whatever the AI usage (Peter, 2026-12-14:
+ * "Already created AI content should be able to be viewed / heard").
  * `buttonStyle` overrides the button's own style (its spacing, where a
  * row needs a larger tap target).
  * `announce`: the node may be a Voice reply whose changes wait for the
  * user's approval; its audio is then followed by the spoken announcement
  * while they wait (asked when it plays).
  */
-const SpeakerIcon = ({ nodeId, profileId, itemId, content, isPublic, aiUsage, hasTts = false, onTtsGenerated, buttonStyle, ownRecording, announce = false }) => {
+const SpeakerIcon = ({ nodeId, profileId, itemId, content, isPublic, aiUsage, hasTts = false, hasRecording = false, onTtsGenerated, buttonStyle, ownRecording, announce = false }) => {
   const { user } = useUser();
   const { loadAudio, loadAudioQueue, updateChapters, appendChunkToQueue, appendAnnouncement, setGeneratingTTS, currentAudio, isPlaying, warmup, waitingForChunks, queueFinishedCount } = useAudio();
   const { addToast } = useToast();
@@ -326,16 +331,20 @@ const SpeakerIcon = ({ nodeId, profileId, itemId, content, isPublic, aiUsage, ha
     return null;
   }
 
-  // New speech sends the text to a model: off for an entry, a reply or a
-  // profile version whose AI usage is 'none' (the server refuses it too).
-  // A saved reference has no AI usage of its own: the account's Default AI
-  // usage decides, and speech already stored for it still plays (`hasTts`).
-  // A user object without the setting leaves it to the server.
-  const accountAiOff = isItem && user.default_ai_usage != null
+  // New speech sends the text to a model, so none is asked for where the
+  // entry's, reply's or profile version's own AI usage is 'none', nor
+  // while the account's Default AI usage is None (a saved reference has
+  // no setting of its own; the server refuses both: privacy.speech_allowed;
+  // Peter, 2026-12-14: "account ai usage None means no AI requests go
+  // out"). Speech or a recording already stored still plays: playing a
+  // file sends nothing to a provider. The speaker is off only where
+  // nothing is stored. A user object without the setting leaves the
+  // account's part to the server.
+  const accountAiOff = user.default_ai_usage != null
     && !isAiAllowed(user.default_ai_usage);
-  const noAiAccess = isItem
-    ? accountAiOff && !hasTts
-    : (nodeId != null || profileId != null) && aiUsage === 'none';
+  const rowAiOff = !isItem && aiUsage === 'none';
+  const newSpeechOff = rowAiOff || accountAiOff;
+  const noAiAccess = newSpeechOff && !hasTts && !hasRecording;
 
   const handleClick = async () => {
     if (noAiAccess || loading || ttsTaskActive || sseActive) return;
@@ -441,11 +450,12 @@ const SpeakerIcon = ({ nodeId, profileId, itemId, content, isPublic, aiUsage, ha
           setLoading(false);
           return;
         }
-        // A reference of an account set to None whose stored speech is
-        // gone: nothing is sent, and the server's reason is said.
-        if (accountAiOff) {
+        // No new speech here (the stored speech is gone, or only part of
+        // a run was made): nothing is sent, and the server's reason is
+        // said. Parts of an unfinished run are not played on their own.
+        if (newSpeechOff) {
           setLoading(false);
-          addToast(REFERENCE_SPEECH_REFUSED_TEXT, 6000);
+          addToast(rowAiOff ? ROW_SPEECH_REFUSED_TEXT : ACCOUNT_SPEECH_REFUSED_TEXT, 6000);
           return;
         }
         // Start async TTS generation (an earlier failure's announcement
@@ -478,6 +488,11 @@ const SpeakerIcon = ({ nodeId, profileId, itemId, content, isPublic, aiUsage, ha
       setLoading(false);
     } catch (err) {
       console.error('Error playing audio:', err);
+      // A refusal the page could not foresee (another person's account
+      // set to None, a setting changed elsewhere): the server's words.
+      if (err?.response?.status === 403 && err.response.data?.error) {
+        addToast(err.response.data.error, 6000);
+      }
       setLoading(false);
       setTtsTaskActive(false);
       setSseActive(false);

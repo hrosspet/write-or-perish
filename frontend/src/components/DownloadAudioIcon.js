@@ -6,7 +6,11 @@ import { useToast } from '../contexts/ToastContext';
 
 export const DOWNLOAD_FAILED_TEXT = 'The audio could not be downloaded.';
 
-const DownloadAudioIcon = ({ nodeId, isPublic, aiUsage, ownRecording }) => {
+// `hasTts` / `hasRecording`: speech or the person's recording is stored.
+// A download only fetches stored files, so it is off only where nothing is
+// stored and the entry's AI usage is None (Peter, 2026-12-14: "Already
+// created AI content should be able to be viewed / heard").
+const DownloadAudioIcon = ({ nodeId, isPublic, aiUsage, hasTts = false, hasRecording = false, ownRecording }) => {
   const { user } = useUser();
   const { addToast } = useToast();
   const [loading, setLoading] = useState(false);
@@ -16,7 +20,7 @@ const DownloadAudioIcon = ({ nodeId, isPublic, aiUsage, ownRecording }) => {
     return null;
   }
 
-  const noAiAccess = aiUsage === 'none';
+  const noAiAccess = aiUsage === 'none' && !hasTts && !hasRecording;
 
   const downloadBlob = (blob, filename) => {
     const url = URL.createObjectURL(blob);

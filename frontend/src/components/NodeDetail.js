@@ -2074,11 +2074,15 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
               followed by the spoken announcement (asked when it plays). */}
           <SpeakerIcon
             nodeId={node.id} content={node.content} isPublic={node.privacy_level === 'public'} aiUsage={node.ai_usage}
+            hasTts={!!node.has_tts} hasRecording={!!node.has_original_audio}
             onTtsGenerated={() => setNode(prev => prev ? { ...prev, has_tts: true } : prev)}
             ownRecording={ownRecording}
             announce={pendingApprovals.length > 0 && (node.node_type === 'llm' || !!node.llm_model)}
           />
-          <DownloadAudioIcon nodeId={node.id} isPublic={node.privacy_level === 'public'} aiUsage={node.ai_usage} ownRecording={ownRecording} />
+          <DownloadAudioIcon
+            nodeId={node.id} isPublic={node.privacy_level === 'public'} aiUsage={node.ai_usage}
+            hasTts={!!node.has_tts} hasRecording={!!node.has_original_audio} ownRecording={ownRecording}
+          />
         </NodeFooter>
         {(showLlmResponse || showTryAgain || readActions) && (
           <div
