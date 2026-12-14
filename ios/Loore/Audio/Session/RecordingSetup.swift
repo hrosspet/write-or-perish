@@ -164,7 +164,9 @@ enum RecordingSetupSetting {
 
     /// The app's own setup since PR 911 (mode `.default`,
     /// `AudioSessionController.recording`): every build without the experiment,
-    /// and the setup used when iOS refuses the chosen one.
+    /// the setup used when iOS refuses the chosen one, and the chooser's
+    /// selection while nothing is stored (Peter's listening test chose it). A
+    /// choice stored on the phone, "Today's setup" included, is kept.
     static let standard: RecordingSetup = .defaultMode
 
     /// Compiled in only for the experiment build (see the top of this file).
@@ -184,9 +186,9 @@ enum RecordingSetupSetting {
     }
 
     /// A stored value → a usable setup (unknown, missing or not available on
-    /// this iOS → today's).
+    /// this iOS → the standard setup, Default mode).
     static func decode(_ raw: String?) -> RecordingSetup {
-        guard let raw, let setup = RecordingSetup(rawValue: raw), setup.isAvailable else { return .todays }
+        guard let raw, let setup = RecordingSetup(rawValue: raw), setup.isAvailable else { return standard }
         return setup
     }
 

@@ -9,7 +9,9 @@ import SwiftUI
 struct RecordingSetupTestView: View {
     @Environment(AppState.self) private var app
     @Environment(\.dismiss) private var dismiss
-    @AppStorage(RecordingSetupSetting.defaultsKey) private var chosenRaw = RecordingSetup.todays.rawValue
+    /// The default applies only while nothing is stored; it is never written
+    /// until a row is tapped, so a choice made in an earlier build stays.
+    @AppStorage(RecordingSetupSetting.defaultsKey) private var chosenRaw = RecordingSetupSetting.standard.rawValue
 
     var body: some View {
         let monitor = RecordingSetupMonitor.shared

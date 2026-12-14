@@ -82,11 +82,40 @@ final class RecordingSetupTests: XCTestCase {
     }
 
     func testStoredValuesDecode() {
-        XCTAssertEqual(RecordingSetupSetting.decode(nil), .todays)
-        XCTAssertEqual(RecordingSetupSetting.decode("no-such-setup"), .todays)
+        XCTAssertEqual(RecordingSetupSetting.decode(nil), .defaultMode, "nothing stored: Default mode")
+        XCTAssertEqual(RecordingSetupSetting.decode("no-such-setup"), .defaultMode)
         for setup in RecordingSetup.available {
             XCTAssertEqual(RecordingSetupSetting.decode(setup.rawValue), setup)
         }
+    }
+
+    /// The chooser starts on Default mode; a choice stored on the phone by an
+    /// earlier build (the same key and raw values) is kept.
+    func testStoredChoiceIsKeptAndDefaultModeIsTheDefault() throws {
+        let suite = "RecordingSetupTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(RecordingSetupSetting.defaultsKey, "loore.experiment.recordingSetup")
+        XCTAssertEqual(RecordingSetup.todays.rawValue, "todays")
+        XCTAssertEqual(RecordingSetupSetting.stored(defaults), .defaultMode)
+        defaults.set("todays", forKey: RecordingSetupSetting.defaultsKey)
+        let expected: RecordingSetup = RecordingSetupSetting.experimentEnabled ? .todays : .defaultMode
+        XCTAssertEqual(RecordingSetupSetting.stored(defaults), expected)
+        defaults.set("least-processing", forKey: RecordingSetupSetting.defaultsKey)
+        XCTAssertEqual(RecordingSetupSetting.stored(defaults),
+                       RecordingSetupSetting.experimentEnabled ? .leastProcessing : .defaultMode)
+    }
+
+    /// Default mode is PR 911's recording session, so the experiment's default
+    /// records as the app outside the experiment does.
+    @MainActor
+    func testDefaultModeIsPR911sSession() {
+        let config = RecordingSetup.defaultMode.configuration()
+        XCTAssertEqual(config.category, AudioSessionController.recording.category)
+        XCTAssertEqual(config.mode, AudioSessionController.recording.mode)
+        XCTAssertEqual(config.options, AudioSessionController.recording.options)
+        XCTAssertEqual(config.preferredInput, .headset)
+        XCTAssertEqual(RecordingSetupSetting.standard, .defaultMode)
     }
 
     func testOptionNames() {
