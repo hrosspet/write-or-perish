@@ -28,7 +28,7 @@ data class SaveAsNodeResponse(
     val spendCapped: Boolean = false,
     /** The cap is one only the first payment lifts (#438), not the month's. */
     val spendCapLiftsWithPayment: Boolean = false,
-    /** The day the cap opens again (`spend_cap_lifts_on`), when capped. */
+    /** The day the cap resets (`spend_cap_lifts_on`), when capped. */
     override val spendCapLiftsOn: Instant? = null,
     /** First letters: the free period's cap and the server's sentence for it. */
     override val spendCapLiftsWithFounder: Boolean = false,

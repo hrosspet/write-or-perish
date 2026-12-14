@@ -142,7 +142,7 @@ sealed class ApiError(message: String) : Exception(message) {
         /**
          * The spend-cap text when the server sent none: a free period's
          * ceiling is the server's sentence, a cap only the first payment
-         * lifts says so, and while payments are on the day it opens again.
+         * lifts says so, and while payments are on the day new AI requests are paused until.
          */
         val spendCapFallbackMessage: String
             get() = SpendCap.freePeriodMessage ?: when {
@@ -160,7 +160,7 @@ sealed class ApiError(message: String) : Exception(message) {
                 status == 402 && parsed?.error == SPEND_CAP_CODE -> {
                     // Which cap it is (#438), before the caller's toast reads it.
                     SpendCap.liftsWithPayment = parsed?.extra?.get("lifts_with_payment")?.boolValue == true
-                    // The day it opens again, for the texts the app writes itself.
+                    // The day the limit resets, for the texts the app writes itself.
                     parsed?.extra?.get("lifts_on")?.stringValue?.let(LooreDate::parse)?.let { SpendCap.liftsOn = it }
                     // A free period's ceiling: its sentence is the message (web api.js); another cap clears it.
                     SpendCap.freePeriodMessage = SpendCap.freePeriodMessage(

@@ -55,7 +55,7 @@ data class CurrentUser(
     val spendBlocked: Boolean = false,
     /** Payments on: the cap is the trial's or the free month's, which only the first payment lifts. */
     val spendCapLiftsWithPayment: Boolean = false,
-    /** A capped account's day the limit opens again (`spend_cap_lifts_on`, "YYYY-MM-DD", UTC); null when not capped. */
+    /** A capped account's day the limit resets (`spend_cap_lifts_on`, "YYYY-MM-DD", UTC); null when not capped. */
     override val spendCapLiftsOn: Instant? = null,
     /** First letters: the cap is the free period's (`spend_cap_lifts_with_founder`), with the server's sentence. */
     override val spendCapLiftsWithFounder: Boolean = false,
@@ -165,7 +165,7 @@ data class CurrentUser(
 }
 
 /**
- * A payload that says when its spend cap opens again and whether it is the
+ * A payload that says when its spend cap resets and whether it is the
  * free period's: the user, and a saved entry's answer whose reply the cap
  * skipped (the iPhone's `FreePeriodCapCarrying`).
  */

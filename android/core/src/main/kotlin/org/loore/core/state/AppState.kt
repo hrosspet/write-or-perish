@@ -251,7 +251,7 @@ class AppState(
         recordingHooks?.signedIn(newUser.id)
         if (newUser.spendBlocked) _spendCapped.value = true
         SpendCap.liftsWithPayment = newUser.spendBlocked && newUser.spendCapLiftsWithPayment
-        // The day it opens again, for the texts the app writes itself.
+        // The day the limit resets, for the texts the app writes itself.
         SpendCap.liftsOn = if (newUser.spendBlocked) newUser.spendCapLiftsOn else null
         // A free period's ceiling: the server's sentence (web `markSpendBlocked`).
         SpendCap.freePeriodMessage = if (newUser.spendBlocked) newUser.freePeriodCapMessage else null
@@ -615,7 +615,7 @@ class AppState(
      * Marks the session as capped and shows the banner, for cost actions
      * refused before they start (web `notifySpendBlocked`). An answer that
      * saved the writing but skipped the reply passes which cap it is (#438, a
-     * free period's with its sentence) and the day it opens again; a press
+     * free period's with its sentence) and the day the limit resets; a press
      * refused here passes nothing and keeps what is known.
      */
     fun notifySpendBlocked(liftsWithPayment: Boolean? = null, liftsOn: Instant? = null, freePeriodMessage: String? = null) {

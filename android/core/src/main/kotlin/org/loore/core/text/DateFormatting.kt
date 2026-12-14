@@ -98,7 +98,7 @@ object SpendCap {
     var liftsWithPayment: Boolean = false
 
     /**
-     * The day the cap opens again for this account, as the server sent it
+     * The day the cap resets for this account, as the server sent it
      * (UTC midnight): the user's `spend_cap_lifts_on`, a 402's `lifts_on`, a
      * saved entry's `spend_cap_lifts_on`. The first of next month, a later
      * first after a carry over a whole month's limit (#594), or for a
@@ -129,7 +129,7 @@ object SpendCap {
     fun knownLiftDate(now: Instant = Instant.now()): Instant? = liftsOn?.takeIf { it.isAfter(now) }
 
     /**
-     * The cap opens again on the server's day when it sent one, else on the
+     * The cap resets on the server's day when it sent one, else on the
      * first day of the next month in UTC (the server's month).
      */
     fun resetDate(now: Instant = Instant.now()): Instant {
@@ -144,13 +144,16 @@ object SpendCap {
     /**
      * The banner's text while payments are on, when the server sent no message
      * (a press refused in the app, an entry saved with its reply skipped): the
-     * server's own sentence, "It opens again on February 20, 2027." with the
-     * day it sent, month first; without a day, the start of next month as
-     * before.
+     * server's own sentence with the day it sent, month first: "You've reached
+     * your monthly limit on AI use. New AI requests are paused until February
+     * 20, 2027." (Peter, 2026-12-14: only new AI requests pause, not Loore;
+     * web `spendCapBannerMessage`, server `SPEND_CAP_PAUSED_UNTIL`). Without a
+     * day, the start of next month as before.
      */
     fun paidCapMessage(now: Instant = Instant.now()): String {
         val day = knownLiftDate(now) ?: return ApiError.PAID_SPEND_CAP_MESSAGE
-        return "You've reached your monthly usage limit. It opens again on ${LooreDateFormat.longDay(day, ZoneOffset.UTC)}."
+        return "You've reached your monthly limit on AI use. New AI requests are paused until " +
+            "${LooreDateFormat.longDay(day, ZoneOffset.UTC)}."
     }
 
     enum class Action { RECORD, UPLOAD, GLEAN }

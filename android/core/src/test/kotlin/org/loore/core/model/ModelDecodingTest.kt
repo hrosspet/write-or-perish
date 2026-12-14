@@ -99,7 +99,7 @@ class ModelDecodingTest {
 
     /**
      * The first-visit stories (2026-12-14): a saved entry whose reply the cap skipped says
-     * the day the cap opens again and, for the free period's, the server's sentence.
+     * the day the cap resets and, for the free period's, the server's sentence.
      */
     @Test
     fun savedEntriesCarryTheCapsDayAndTheFreePeriodsSentence() {

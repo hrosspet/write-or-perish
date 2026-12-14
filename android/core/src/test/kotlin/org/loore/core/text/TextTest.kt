@@ -124,13 +124,14 @@ class SpendCapTest {
     }
 
     // The first-visit stories (2026-12-14, the web's PR 910 and the iPhone's PR 912): while payments
-    // are on, the limit's message names the day it opens again for this account, as the server sent it.
+    // are on, the limit's message names the day new AI requests are paused until for this account, as the
+    // server sent it, month first (Peter, 2026-12-14: only new AI requests pause, not Loore).
 
     @Test
     fun theMessageNamesTheServersDay() {
         SpendCap.liftsOn = utc(2027, 2, 20)
         assertEquals(
-            "You've reached your monthly usage limit. It opens again on February 20, 2027.",
+            "You've reached your monthly limit on AI use. New AI requests are paused until February 20, 2027.",
             SpendCap.paidCapMessage(utc(2027, 1, 14)),
         )
         // The toast the app writes for a refused press names the same day.
@@ -153,7 +154,7 @@ class SpendCapTest {
         ApiError.from(402, "application/json", """{"error":"monthly_spend_limit_reached","message":"m","lifts_on":"2099-02-20"}""")
         assertEquals(utc(2099, 2, 20), SpendCap.liftsOn)
         ApiError.paymentsEnabled = true
-        assertEquals("You've reached your monthly usage limit. It opens again on February 20, 2099.", ApiError.spendCapFallbackMessage)
+        assertEquals("You've reached your monthly limit on AI use. New AI requests are paused until February 20, 2099.", ApiError.spendCapFallbackMessage)
         // A 402 without a day keeps the one known.
         ApiError.from(402, "application/json", """{"error":"monthly_spend_limit_reached","message":"m","lifts_on":null}""")
         assertEquals(utc(2099, 2, 20), SpendCap.liftsOn)
@@ -172,7 +173,7 @@ class SpendCapTest {
     private val sentence = "You've reached the usage limit of your free period. Write to the person who invited you about it."
 
     private fun assertNoMonthOrDay(text: String) {
-        for (word in listOf("monthly", "resets", "opens again", "payment", "January", "February")) {
+        for (word in listOf("monthly", "resets", "opens again", "paused until", "payment", "January", "February")) {
             assertFalse("$text says $word", text.contains(word))
         }
     }

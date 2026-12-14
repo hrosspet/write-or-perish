@@ -105,7 +105,7 @@ data class NodeFormResult(
     val keptFromTrain: Int = 0,
     val spendCapped: Boolean = false,
     val spendCapLiftsWithPayment: Boolean = false,
-    /** The day the cap opens again, from the answer. */
+    /** The day the cap resets, from the answer. */
     val spendCapLiftsOn: Instant? = null,
     /** A free period's cap: the server's sentence, from the answer. */
     val spendCapFreePeriodMessage: String? = null,
