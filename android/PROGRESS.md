@@ -1497,6 +1497,90 @@ the iPhone's (and the web's); no price anywhere.
   start dialog and screen), `PinnedSendTest` +1 (the status bar and the
   pinned row).
 
+## First-visit fixes (2026-12-14)
+
+The texts the web's draft PR 910 and the iPhone's draft PR 912 fixed
+because they were false for the person's situation, mirrored where Android
+has the screen. Every sentence is the web's and the iPhone's, word for word.
+No server change: the app reads the `generated_by_name` field PR 910 adds to
+a poll's response, and the spend-cap fields the server already sends.
+
+- **Sign-in card** (`SignInModel.HEADING`, `SUBLINE`): "Sign in to Loore"
+  and "With X, or with a link sent to your email." instead of "Welcome back"
+  / "Sign in to continue your lore". Under Sign in with X, after the
+  new-account note, a second small line (`X_PROVIDERS_NOTE`): "Signing in to
+  X with Apple or Google does not work inside the app yet." It shows wherever
+  the X button shows (the first step and the email step).
+- **Dates day first** (`LooreDateFormat`): every date and time a person
+  reads is "14 Dec 2026, 09:05" (thread footers, Log cards, the notice above
+  an older unsaved edit), "14 Dec 2026" (version chips, search, Commons,
+  artifacts, prompts, quotes, Updates, Profile's "Data through"), "5 November
+  2026" (Account's Subscription row, was "November 5, 2026") and "1 October"
+  (the usage limit's toast, was "October 1"). The X card's last sync and the
+  clipper tokens' "created" / "last used" read "14 Dec 2026" in the person's
+  own time (they were the raw UTC "2026-12-14"). The month names are spelled
+  out in the code (fixed English), so the phone's language, region and
+  12/24-hour setting change nothing; the hour is always 24-hour. `ymd` stays
+  for the export's file name; nothing parsed, sent or written into an entry
+  uses these forms. "today" and "yesterday" stay.
+- **Free-period dialog** (`FreePeriodText.INTRO_LEAD`): "You can read your
+  letter and your first reflection either way." (the rest unchanged).
+- **Poll draft**: "Drafted by" names `generated_by_name`, the model that
+  wrote the draft, when the server sends it; otherwise the model a new draft
+  would use, as before (`PollResponse.draftedBy`, `PollModel.draftedByNote`).
+- **Usage limit** (`SpendCap.liftsOn`, `freePeriodMessage`, `paidCapMessage`):
+  the day the limit opens again is taken from the user's
+  `spend_cap_lifts_on`, a 402's `lifts_on` and a saved entry's
+  `spend_cap_lifts_on`, and cleared at sign-out. While payments are on, the
+  banner the app raises itself (a press refused in the app, an entry saved
+  with its reply skipped) says "You've reached your monthly usage limit. It
+  opens again on 20 February 2027."; without a day, or with a day already
+  past, "It resets at the start of next month." as before. The refused
+  press's toast names the same day. A free period's ceiling
+  (`spend_cap_lifts_with_founder` + `spend_cap_message` on the user and a
+  saved entry's answer, `lifts_with_founder` + `message` on a 402) shows the
+  server's sentence in the banner, and the toasts say "You've reached the
+  usage limit of your free period, so you can't start a new recording." (or
+  upload audio, glean), never a month or a day; a 402 for another cap clears
+  it. The free alpha's words (payments off) are unchanged.
+- **Save a reference** with the account's External references switch off
+  (only where it exists, `external_content_available`): "External references
+  are off. What you save here is kept, and Loore searches and quotes it only
+  after you turn them on in Account." once, under the link field and above
+  the PDF part; "Account" closes the sheet and opens Account
+  (`AppRoute.Account("references")`; Account does not scroll to an anchor
+  yet, as for the other anchors).
+- **Simple writing form** (Write New Entry with craft mode off): "Loore will
+  reply to this entry." above Send under the web's condition (the form hides
+  the controls, has Agentic Reply and Auto-generate, a new top-level entry,
+  AI usage not None, Auto-generate on, which is off for a public entry). Text
+  mode's form has no such controls, so it shows no line, as on the web and
+  the iPhone.
+- **After the free days end**, the not-let-in screen of a person with a
+  letter adds "Your letter and your first reflection stay readable on the
+  web, at the link you were sent." A sentence, no button or link: the web's
+  letter shows Subscribe in this state. Whether there is a letter is known as
+  on the start screen (the user's letter path, else `GET /api/free-period`).
+- **Not changed:** Voice mode's spoken refusal for any usage limit ("You've
+  reached your monthly usage limit, so Loore can't reply until it resets."),
+  also in the free period: the server's clip, as on the web and the iPhone.
+  Android has no "Tweets from … to …" line under a Glean, so nothing to change
+  there.
+- **Tests:** core `LooreDateFormatTest` (+3: day-first forms, the default
+  locale ignored), `SpendCapTest` (+7: the server's day, a missing or past
+  day, the 402, payments off, the free period's 402 and toasts, another cap
+  clearing it, the sentence's condition), `AppStateTest` +1 (the banner of a
+  saved entry and a later press, the user, sign-out), `ModelDecodingTest` +1
+  (a saved entry's day and sentence), `FreePeriodTest` +1 (the ended
+  screen's sentence and its condition), `UpdatesTest` +1 (`generated_by_name`
+  and the fallbacks), `WriteNewEntryTest` +1 (the reply line and each case
+  without it), `ImportReferencesTest` (the X card's day in two zones), and
+  the changed strings in `WritingTest`, `FreePeriodStartTest`, `FeaturesTest`;
+  app `ScreensTest` (the sign-in card), `ReferencesPlusTest` +2 (the
+  references-off line, its link, no line with the switch on or absent),
+  `LogPlusTest` +2 (the reply line, none with craft mode),
+  `BetaWalkScreensTest` +1 (the letter sentence, not clickable).
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |
