@@ -516,7 +516,7 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         wait("idle") { turn.state == State.IDLE }
         assertTrue(recorder.calls.isEmpty())
         assertEquals(1, notices.capped)
-        assertTrue(notices.toasts.first().startsWith("You've reached your monthly usage limit"))
+        assertTrue(notices.toasts.first().startsWith("You've reached your monthly limit on AI use"))
     }
 
     // AI usage `none` (server code ai_usage_none): the screen explains, nothing records.
