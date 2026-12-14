@@ -295,7 +295,7 @@ const NodeForm = forwardRef(
               if (!privacyChosenRef.current) {
                 setPrivacyLevel(parent.privacy_level || "private");
               }
-              if (!aiUsageChosenRef.current && !accountAiOff(user)) {
+              if (!aiUsageChosenRef.current && !accountOff) {
                 setAiUsage(parent.reply_ai_usage || parent.ai_usage || "none");
               }
             }
@@ -305,7 +305,7 @@ const NodeForm = forwardRef(
             // If we can't fetch parent, keep the defaults
           });
       }
-    }, [parentId, editMode, initialPrivacyLevel, initialAiUsage]);
+    }, [parentId, editMode, initialPrivacyLevel, initialAiUsage, accountOff]);
 
     // The parent's privacy as the page holds it now: an edit of the parent
     // while this form is open (made public, or private again) moves the
