@@ -139,6 +139,20 @@ enum SpendCap {
     /// the state, never where or how to pay.
     static let untilPaymentMessage = "You've reached your usage limit. It lifts with your first payment."
 
+    /// First letters (COHORT_V1): a free period's ceiling, which no payment lifts
+    /// and no month resets. The server's own sentence (it names the founder to
+    /// write to), or nil for every other cap (web `_freePeriodMessage`). Set from
+    /// the user, each spend-cap 402 and a saved entry's answer; the banner then
+    /// shows it and the toasts name the free period, never a reset or a day.
+    static var freePeriodMessage: String?
+
+    /// Web `freePeriodMessageOf`: the server's sentence when the cap is the free
+    /// period's (`spend_cap_lifts_with_founder`, a 402's `lifts_with_founder`).
+    static func freePeriodMessage(withFounder: Bool, message: String?) -> String? {
+        guard withFounder, let message, !message.isEmpty else { return nil }
+        return message
+    }
+
     /// The toast that answers a refused record, upload or glean press (#341, #435).
     static func toastMessage(_ action: Action, now: Date = Date()) -> String {
         let what: String
@@ -146,6 +160,9 @@ enum SpendCap {
         case .upload: what = "upload audio"
         case .glean: what = "glean"
         case .record: what = "start a new recording"
+        }
+        if freePeriodMessage != nil {
+            return "You've reached the usage limit of your free period, so you can't \(what)."
         }
         if liftsWithPayment {
             return "You've reached your usage limit, so you can't \(what) until your first payment."
@@ -159,3 +176,21 @@ enum SpendCap {
         return false
     }
 }
+
+/// A payload that says whether its spend cap is the free period's: the user,
+/// and a saved entry's answer whose reply the cap skipped.
+protocol FreePeriodCapCarrying {
+    var spendCapLiftsWithFounder: Bool { get }
+    var spendCapMessage: String? { get }
+}
+
+extension FreePeriodCapCarrying {
+    /// Web `freePeriodMessageOf`: the server's sentence, or nil for any other cap.
+    var freePeriodCapMessage: String? {
+        SpendCap.freePeriodMessage(withFounder: spendCapLiftsWithFounder, message: spendCapMessage)
+    }
+}
+
+extension CurrentUser: FreePeriodCapCarrying {}
+extension SaveAsNodeResponse: FreePeriodCapCarrying {}
+extension TextmodeStartResponse: FreePeriodCapCarrying {}

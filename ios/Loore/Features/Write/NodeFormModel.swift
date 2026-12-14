@@ -70,6 +70,8 @@ struct NodeFormResult {
     var spendCapLiftsWithPayment = false
     /// The day the cap opens again, from the answer.
     var spendCapLiftsOn: Date?
+    /// A free period's cap: the server's sentence, from the answer.
+    var spendCapFreePeriodMessage: String?
     var llmError: String?
     /// Payments on, no AI replies (#438): why the reply was skipped.
     var subscriptionMessage: String?
@@ -731,7 +733,8 @@ final class NodeFormModel {
             await clearAfterSend()
             streamingSessionId = nil
             if result.spendCapped {
-                app.notifySpendBlocked(liftsWithPayment: result.spendCapLiftsWithPayment, liftsOn: result.spendCapLiftsOn)
+                app.notifySpendBlocked(liftsWithPayment: result.spendCapLiftsWithPayment, liftsOn: result.spendCapLiftsOn,
+                                       freePeriodMessage: result.spendCapFreePeriodMessage)
             }
             if let notice = result.subscriptionMessage { app.notifySubscriptionRequired(notice) }
             if let llmError = result.llmError, !ThreadLength.isRefusal(result.llmErrorCode) {
@@ -751,7 +754,8 @@ final class NodeFormModel {
             let answer: TextmodeStartResponse = try await api.post(APIPath.textmodeStart, json: body)
             await clearAfterSend()
             if answer.spendCapped {
-                app.notifySpendBlocked(liftsWithPayment: answer.spendCapLiftsWithPayment, liftsOn: answer.spendCapLiftsOn)
+                app.notifySpendBlocked(liftsWithPayment: answer.spendCapLiftsWithPayment, liftsOn: answer.spendCapLiftsOn,
+                                       freePeriodMessage: answer.freePeriodCapMessage)
             }
             if let notice = answer.subscriptionNotice { app.notifySubscriptionRequired(notice) }
             // A first entry too large for a reply (#648): its page shows the limit.
@@ -777,7 +781,8 @@ final class NodeFormModel {
             await clearAfterSend()
             streamingSessionId = nil
             if answer.spendCapped {
-                app.notifySpendBlocked(liftsWithPayment: answer.spendCapLiftsWithPayment, liftsOn: answer.spendCapLiftsOn)
+                app.notifySpendBlocked(liftsWithPayment: answer.spendCapLiftsWithPayment, liftsOn: answer.spendCapLiftsOn,
+                                       freePeriodMessage: answer.freePeriodCapMessage)
             }
             if let notice = answer.subscriptionNotice { app.notifySubscriptionRequired(notice) }
             // Saved, but the reply was refused: say why, as the typed paths do (#747).

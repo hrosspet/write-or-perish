@@ -720,7 +720,8 @@ final class ThreadModel {
             return NodeFormResult(id: answer.id, userNodeId: answer.userNodeId, llmNodeId: answer.llmNodeId,
                                   spendCapped: answer.spendCapped,
                                   spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment,
-                                  spendCapLiftsOn: answer.spendCapLiftsOn, llmError: answer.llmError,
+                                  spendCapLiftsOn: answer.spendCapLiftsOn,
+                                  spendCapFreePeriodMessage: answer.freePeriodCapMessage, llmError: answer.llmError,
                                   subscriptionMessage: answer.subscriptionNotice,
                                   llmErrorCode: answer.llmErrorCode)
         }
@@ -740,7 +741,8 @@ final class ThreadModel {
         return NodeFormResult(id: answer.userNodeId, userNodeId: answer.userNodeId, llmNodeId: answer.llmNodeId,
                               promptNodeId: answer.promptNodeId, spendCapped: answer.spendCapped,
                                   spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment,
-                                  spendCapLiftsOn: answer.spendCapLiftsOn, llmError: answer.llmError,
+                                  spendCapLiftsOn: answer.spendCapLiftsOn,
+                                  spendCapFreePeriodMessage: answer.freePeriodCapMessage, llmError: answer.llmError,
                               subscriptionMessage: answer.subscriptionNotice,
                               llmErrorCode: answer.llmErrorCode)
     }

@@ -81,6 +81,7 @@ enum APIError: Error, Equatable, Sendable {
     /// The spend-cap text when the server sent none. A cap only the first
     /// payment lifts (#438) says so instead of a reset.
     static var spendCapFallbackMessage: String {
+        if let message = SpendCap.freePeriodMessage { return message }
         if SpendCap.liftsWithPayment { return SpendCap.untilPaymentMessage }
         return paymentsEnabled ? SpendCap.paidCapMessage() : defaultSpendCapMessage
     }
@@ -96,6 +97,9 @@ enum APIError: Error, Equatable, Sendable {
             // Which cap it is (#438), before the caller's toast reads it.
             SpendCap.liftsWithPayment = body?.extra["lifts_with_payment"]?.boolValue == true
             if let day = body?.extra["lifts_on"]?.stringValue.flatMap(LooreDate.parse) { SpendCap.liftsOn = day }
+            // A free period's ceiling: its sentence is the message (web api.js).
+            SpendCap.freePeriodMessage = SpendCap.freePeriodMessage(
+                withFounder: body?.extra["lifts_with_founder"]?.boolValue == true, message: body?.message)
             return .spendCap(message: body?.message ?? spendCapFallbackMessage)
         case 402 where body?.error == subscriptionRequiredCode:
             return .subscriptionRequired(message: body?.message ?? defaultSubscriptionMessage)

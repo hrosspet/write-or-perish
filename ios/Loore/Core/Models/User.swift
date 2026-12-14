@@ -49,6 +49,10 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     /// A capped account's day the limit opens again (`spend_cap_lifts_on`,
     /// "YYYY-MM-DD", UTC); nil when not capped or the first payment lifts it.
     var spendCapLiftsOn: Date?
+    /// First letters: the cap is the free period's (`spend_cap_lifts_with_founder`),
+    /// and `spend_cap_message` is the server's sentence for it.
+    var spendCapLiftsWithFounder: Bool
+    var spendCapMessage: String?
     var shareV1Enabled: Bool
     var shareV1Available: Bool
     var publicSharingEnabled: Bool
@@ -112,6 +116,8 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case spendBlocked = "spend_blocked"
         case spendCapLiftsWithPayment = "spend_cap_lifts_with_payment"
         case spendCapLiftsOn = "spend_cap_lifts_on"
+        case spendCapLiftsWithFounder = "spend_cap_lifts_with_founder"
+        case spendCapMessage = "spend_cap_message"
         case shareV1Enabled = "share_v1_enabled"
         case shareV1Available = "share_v1_available"
         case publicSharingEnabled = "public_sharing_enabled"
@@ -163,6 +169,8 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         spendBlocked = c.tolerant(.spendBlocked, default: false)
         spendCapLiftsWithPayment = c.tolerant(.spendCapLiftsWithPayment, default: false)
         spendCapLiftsOn = c.tolerant(.spendCapLiftsOn)
+        spendCapLiftsWithFounder = c.tolerant(.spendCapLiftsWithFounder, default: false)
+        spendCapMessage = c.tolerant(.spendCapMessage)
         shareV1Enabled = c.tolerant(.shareV1Enabled, default: false)
         shareV1Available = c.tolerant(.shareV1Available, default: false)
         publicSharingEnabled = c.tolerant(.publicSharingEnabled, default: false)

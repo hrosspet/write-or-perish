@@ -281,6 +281,9 @@ struct SaveAsNodeResponse: Decodable, Sendable {
     var spendCapLiftsWithPayment: Bool
     /// The day the cap opens again (`spend_cap_lifts_on`), when capped.
     var spendCapLiftsOn: Date?
+    /// First letters: the free period's cap and the server's sentence for it.
+    var spendCapLiftsWithFounder: Bool
+    var spendCapMessage: String?
     var llmError: String?
     /// Payments on, no AI replies (#438): the entry is saved, the reply skipped.
     var subscriptionRequired: Bool
@@ -304,6 +307,8 @@ struct SaveAsNodeResponse: Decodable, Sendable {
         case spendCapped = "spend_capped"
         case spendCapLiftsWithPayment = "spend_cap_lifts_with_payment"
         case spendCapLiftsOn = "spend_cap_lifts_on"
+        case spendCapLiftsWithFounder = "spend_cap_lifts_with_founder"
+        case spendCapMessage = "spend_cap_message"
         case llmError = "llm_error"
         case subscriptionRequired = "subscription_required"
         case subscriptionMessage = "subscription_message"
@@ -325,6 +330,8 @@ struct SaveAsNodeResponse: Decodable, Sendable {
         spendCapped = c.tolerant(.spendCapped, default: false)
         spendCapLiftsWithPayment = c.tolerant(.spendCapLiftsWithPayment, default: false)
         spendCapLiftsOn = c.tolerant(.spendCapLiftsOn)
+        spendCapLiftsWithFounder = c.tolerant(.spendCapLiftsWithFounder, default: false)
+        spendCapMessage = c.tolerant(.spendCapMessage)
         llmError = c.tolerant(.llmError)
         subscriptionRequired = c.tolerant(.subscriptionRequired, default: false)
         subscriptionMessage = c.tolerant(.subscriptionMessage)
@@ -349,6 +356,9 @@ struct TextmodeStartResponse: Decodable, Sendable {
     var spendCapLiftsWithPayment: Bool
     /// The day the cap opens again (`spend_cap_lifts_on`), when capped.
     var spendCapLiftsOn: Date?
+    /// First letters: the free period's cap and the server's sentence for it.
+    var spendCapLiftsWithFounder: Bool
+    var spendCapMessage: String?
     var llmError: String?
     /// Payments on, no AI replies (#438): the entry is saved, the reply skipped.
     var subscriptionRequired: Bool
@@ -368,6 +378,8 @@ struct TextmodeStartResponse: Decodable, Sendable {
         case spendCapped = "spend_capped"
         case spendCapLiftsWithPayment = "spend_cap_lifts_with_payment"
         case spendCapLiftsOn = "spend_cap_lifts_on"
+        case spendCapLiftsWithFounder = "spend_cap_lifts_with_founder"
+        case spendCapMessage = "spend_cap_message"
         case llmError = "llm_error"
         case subscriptionRequired = "subscription_required"
         case subscriptionMessage = "subscription_message"
@@ -384,6 +396,8 @@ struct TextmodeStartResponse: Decodable, Sendable {
         spendCapped = c.tolerant(.spendCapped, default: false)
         spendCapLiftsWithPayment = c.tolerant(.spendCapLiftsWithPayment, default: false)
         spendCapLiftsOn = c.tolerant(.spendCapLiftsOn)
+        spendCapLiftsWithFounder = c.tolerant(.spendCapLiftsWithFounder, default: false)
+        spendCapMessage = c.tolerant(.spendCapMessage)
         llmError = c.tolerant(.llmError)
         subscriptionRequired = c.tolerant(.subscriptionRequired, default: false)
         subscriptionMessage = c.tolerant(.subscriptionMessage)
