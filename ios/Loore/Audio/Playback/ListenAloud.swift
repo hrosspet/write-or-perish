@@ -116,6 +116,12 @@ extension AudioCenter {
             }
             // Nothing exists: only voice-mode users may generate TTS.
             guard app.user?.voiceModeEnabled == true else { return }
+            // A saved reference of an account set to None whose stored speech is
+            // gone: nothing is sent, and the server's reason is said (web `SpeakerIcon`).
+            if ListenFailure.referenceSpeechRefused(target, accountAIUsage: app.user?.defaultAIUsage) {
+                app.toasts.show(ListenFailure.referenceRefusedMessage, duration: 6)
+                return
+            }
             do {
                 _ = try await api.data(for: .json(.post, "\(target.base)/tts", nil))
             } catch {
@@ -260,6 +266,18 @@ extension AudioCenter {
 enum ListenFailure {
     static let nothingArrivedMessage = "Loore couldn't read this aloud. Tap the speaker to try again."
     static let partialMessage = "Loore couldn't read the rest aloud. Tap the speaker to try again from the start."
+    /// The server's refusal of new speech for a saved reference while the account's
+    /// Default AI usage is None (`SPEECH_REFUSED_ACCOUNT_MESSAGE`, web `SpeakerIcon`).
+    static let referenceRefusedMessage = "Your Default AI usage is set to None, so no speech can be generated. "
+        + "You can change it in Account settings."
+
+    /// Whether new speech for `target` is refused before it is asked for: a saved
+    /// reference has no AI usage of its own, so the account's decides. An unknown
+    /// account setting (nil) is left to the server.
+    static func referenceSpeechRefused(_ target: ListenTarget, accountAIUsage: AIUsage?) -> Bool {
+        guard case .item = target, let accountAIUsage else { return false }
+        return !accountAIUsage.allowsAI
+    }
 }
 
 /// Recordings made in desktop Chrome are WebM/Opus, which AVFoundation cannot

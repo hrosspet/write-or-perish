@@ -249,6 +249,35 @@ final class AccountSwitchesTests: StubbedAppTestCase {
         XCTAssertTrue(AccountModel.externalReferencesHelperLead.hasSuffix("set up the Chrome clipper on the "))
     }
 
+    /// The Beta walk of 2026-12-12: on the iPhone, References showed the Chrome
+    /// clipper's install steps (a desktop browser's) and Account sent people to
+    /// "set up the Chrome clipper"; neither named the app's own share sheet.
+    func testOnTheIPhoneSavingPagesMeansTheShareSheet() {
+        XCTAssertTrue(ShareKeychain.buildHasShareExtension(), "this build has Loore in the share sheet")
+        let lead = AccountModel.externalReferencesHelperLead(shareSheet: true)
+        XCTAssertTrue(lead.hasPrefix("Let Loore also search your saved external"))
+        XCTAssertTrue(lead.contains("When it is off, Loore in the share sheet and the Chrome clipper do not save pages, "
+                                    + "and Loore does not index your saved references"))
+        XCTAssertTrue(lead.hasSuffix("See how to save pages with the share sheet, or add bookmarks, on the "))
+        XCTAssertFalse(lead.contains("set up the Chrome clipper"))
+        XCTAssertEqual(AccountModel.externalReferencesHelperLead(shareSheet: false),
+                       AccountModel.externalReferencesHelperLead, "a build without the extension: the web's words")
+
+        typealias Section = ReferenceSourcesSection
+        XCTAssertEqual(Section.savePagesCard(externalReferences: true, shareExtension: true), .shareSheet)
+        XCTAssertEqual(Section.savePagesCard(externalReferences: true, shareExtension: false), .clipper)
+        XCTAssertNil(Section.savePagesCard(externalReferences: false, shareExtension: true),
+                     "off: nothing saves pages, as the clipper card before")
+        XCTAssertEqual(Section.shareSheetTitle, "Save from Safari or another app")
+        for words in ["tap Share, then Loore", "“Saved to References”", "closes by itself", "as you see it",
+                      "never enter your profile"] {
+            XCTAssertTrue(Section.shareSheetText.contains(words), words)
+        }
+        for desktop in ["chrome://", "Developer mode", "Load unpacked", "extension/", "token"] {
+            XCTAssertFalse(Section.shareSheetText.contains(desktop), desktop)
+        }
+    }
+
     /// No "Experimental" after the link since 2026-12-11 (Peter: "It's no longer
     /// experimental, I've been using it for months"): the sentence ends there.
     func testExternalReferencesHelperIsNotExperimental() {

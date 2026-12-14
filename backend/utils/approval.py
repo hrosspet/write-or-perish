@@ -22,9 +22,9 @@ With payments on:
   profile jobs already treat as the admin's pause. It is never let in by
   the rules above, gets no background job, and reaches only
   BLOCKED_OPEN: who it is, its subscription and Stripe's page to cancel it,
-  its data download, the terms, deleting itself (and the public prices,
-  which everyone reaches). Nothing of its subscription is cancelled or
-  refunded.
+  its data download, the terms, deleting itself (and the public prices
+  and the public pages' status, which everyone reaches). Nothing of its
+  subscription is cancelled or refunded.
 * An account the admin marked as spam (``User.spam``, the Users tab's
   toggle; #713) is never let in by the gate, and one the gate let in
   before the mark is held from that moment (``held_as_spam``). It is
@@ -257,6 +257,9 @@ BLOCKED_OPEN = {
     # The public pricing page's numbers: the same for everyone, signed out
     # too (routes/pricing).
     ("GET", "/api/pricing"),
+    # What a page shown before sign-in needs to know about this server:
+    # the same for everyone (routes/public_status).
+    ("GET", "/api/public/status"),
 }
 _BLOCKED_OPEN_PREFIXES = ("/api/terms",)
 

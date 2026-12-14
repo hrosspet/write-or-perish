@@ -71,6 +71,13 @@ final class ShareKeychain: ShareCredentialStorage {
         self.accessGroup = accessGroup
     }
 
+    /// This build has Loore in the share sheet: `share-extension.yml`, which
+    /// adds the extension, writes the key (whether or not its team prefix
+    /// expanded). The References page then shows how to share to Loore.
+    static func buildHasShareExtension(bundle: Bundle = .main) -> Bool {
+        bundle.object(forInfoDictionaryKey: groupInfoKey) != nil
+    }
+
     static func configuredGroup(bundle: Bundle = .main) -> String? {
         guard let value = bundle.object(forInfoDictionaryKey: groupInfoKey) as? String else { return nil }
         return usableGroup(value)

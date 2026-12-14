@@ -22,6 +22,7 @@ from backend.routes.terms import CURRENT_TERMS_VERSION
 from backend.utils.reserved_usernames import validate_username
 from backend.utils.spend import spend_cap_payload, user_is_capped
 from backend.utils.subscriptions import user_payload_fields
+from backend.utils.public_status import beta_wording
 from backend.utils.approval import (
     counts_as_approved as approval_counts_as_approved,
     user_payload_fields as approval_payload_fields)
@@ -202,6 +203,10 @@ def _serialize_current_user():
         # point…" until it is ready. Null when bundles are off or there
         # is none.
         "starting_point": _starting_point(current_user.id),
+        # The Beta's wording (BETA_WORDING): the Welcome page says Beta
+        # instead of alpha. The same for every account; pages shown
+        # before sign-in read it from GET /api/public/status.
+        "beta_wording": beta_wording(),
         # Payments (#438), only while PAYMENTS_ENABLED is on:
         # payments_enabled and the subscription's state (level, status,
         # dates, whether AI replies are on). Off: no key at all.

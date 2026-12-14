@@ -2,8 +2,15 @@ import React from "react";
 import { Link } from "react-router-dom";
 import Fade from "../utils/Fade";
 import CtaButton from "../components/CtaButton";
+import useBetaWording, { BETA_NOTE } from "../hooks/useBetaWording";
+
+// Who builds Loore and where to write to him (Peter, 2026-12-10: "That
+// contact should also be public on the pages somewhere"); with the Beta's
+// wording only (BETA_WORDING).
+export const FOUNDER_X_URL = "https://x.com/hrosspet";
 
 export default function WhyLoorePage() {
+  const beta = useBetaWording();
   return (
     <div style={{ padding: "0 2rem" }}>
       {/* Hero */}
@@ -220,13 +227,29 @@ export default function WhyLoorePage() {
             fontFamily: "var(--serif)", fontWeight: 300, fontStyle: "italic",
             fontSize: "clamp(1.2rem, 2.5vw, 1.55rem)",
             lineHeight: 1.5, color: "var(--text-secondary)", marginBottom: "2.5rem",
+            ...(beta ? { textWrap: "balance" } : {}),
           }}>
-            And this is just the Alpha. There's so much more to come.
+            {beta ? BETA_NOTE : "And this is just the Alpha. There's so much more to come."}
           </p>
         </Fade>
         <Fade delay={0.1}>
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "1.5rem" }}>
-            <CtaButton to="/login?returnUrl=%2F">Join the Alpha</CtaButton>
+            <CtaButton to="/login?returnUrl=%2F">
+              {beta ? "Join the Beta" : "Join the Alpha"}
+            </CtaButton>
+            {beta && (
+              <p style={{
+                fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.82rem",
+                lineHeight: 1.6, color: "var(--text-muted)", maxWidth: 420,
+                margin: 0, textWrap: "balance",
+              }}>
+                Loore is built by Peter Hrosso. You can write to him on X:{" "}
+                <a href={FOUNDER_X_URL} target="_blank" rel="noopener noreferrer"
+                  style={{ color: "var(--accent)", textDecoration: "none" }}>
+                  @hrosspet
+                </a>.
+              </p>
+            )}
             <Link to="/vision" style={{
               display: "inline-flex", alignItems: "center", gap: "0.6rem",
               fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.92rem",

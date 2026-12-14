@@ -4,7 +4,9 @@ import UniformTypeIdentifiers
 /// "Add from other sources" on References (web `ExternalImport`, shown on the
 /// References page since the Import page holds only the person's own writing):
 /// Community Archive, X bookmarks (sync, connect in a signed-in web view, JSON
-/// import) and the Chrome clipper token card. Everything added here is saved as
+/// import) and how to save a web page: Loore in the share sheet on the iPhone
+/// (the Chrome clipper's token card in a build without the share extension,
+/// as on the web). Everything added here is saved as
 /// references. A PDF someone else wrote is saved from the "+" sheet
 /// (`PdfReferencePart`), as on the web.
 struct ReferenceSourcesSection: View {
@@ -33,9 +35,13 @@ struct ReferenceSourcesSection: View {
             communityArchiveCard
             xBookmarksCard.id("x-bookmarks")
             // Rides the Account's "External references" switch (on for new accounts while
-            // EXTERNAL_REFERENCES_DEFAULT_ON is on), as on the web.
-            if app.user?.externalContentEnabled == true {
-                clipperCard.id("clipper")
+            // EXTERNAL_REFERENCES_DEFAULT_ON is on), as on the web. A phone saves pages
+            // with Loore in the share sheet (A.171), not the desktop's Chrome clipper.
+            switch Self.savePagesCard(externalReferences: app.user?.externalContentEnabled == true,
+                                      shareExtension: ShareKeychain.buildHasShareExtension()) {
+            case .shareSheet?: shareSheetCard.id("clipper")
+            case .clipper?: clipperCard.id("clipper")
+            case nil: EmptyView()
             }
         }
         .task {
@@ -129,6 +135,48 @@ struct ReferenceSourcesSection: View {
         }
     }
 
+    /// How this phone saves a web page to References (the Beta walk of
+    /// 2026-12-12 found the Chrome clipper's install steps here and nothing
+    /// about the share sheet).
+    enum SavePagesCard: Equatable {
+        /// Loore in the share sheet (A.171): the iPhone's way.
+        case shareSheet
+        /// The web's card, in a build without the share extension.
+        case clipper
+    }
+
+    static func savePagesCard(externalReferences: Bool, shareExtension: Bool) -> SavePagesCard? {
+        guard externalReferences else { return nil }
+        return shareExtension ? .shareSheet : .clipper
+    }
+
+    /// The share sheet's card: PR 873's words for it ("Share → Loore", the
+    /// sheet that says "Saved to References" and closes by itself, nothing to
+    /// type, the page from Safari as the person sees it) and the clipper card's
+    /// sentence about what a saved page is.
+    static let shareSheetTitle = "Save from Safari or another app"
+    static let shareSheetText = "In Safari or any app that shares a link, tap Share, then Loore. A small sheet says "
+        + "“Saved to References” and closes by itself; there is nothing to type. From Safari, Loore saves the page as "
+        + "you see it. Saved pages are references, not your writing: they are searchable and quotable, and never enter "
+        + "your profile."
+    /// Tokens made for the Chrome clipper on a computer stay revocable here.
+    static let clipperTokensLabel = "Chrome clipper tokens"
+
+    private var shareSheetCard: some View {
+        card(Self.shareSheetTitle) {
+            help(Self.shareSheetText)
+                .accessibilityIdentifier("references.shareSheet")
+            if !tokens.isEmpty {
+                Text(Self.clipperTokensLabel)
+                    .font(LooreFont.sans(12.8, .regular))
+                    .foregroundStyle(LooreColor.textSecondary)
+                    .padding(.bottom, 8)
+                tokenRows
+                if let tokenMessage { status(tokenMessage) }
+            }
+        }
+    }
+
     private var clipperCard: some View {
         card("Chrome clipper") {
             help("Save any open tab into your references with one key press. The extension reads the page in your browser, sends the text to Loore, and closes the tab. Clips are references, not your writing: they are searchable and quotable, and never enter your profile.")
@@ -154,24 +202,7 @@ struct ReferenceSourcesSection: View {
                     return .handled
                 })
             if !tokens.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(tokens) { token in
-                        FlowLayout(spacing: 10, lineSpacing: 4) {
-                            Text("loore_\(token.prefix)…")
-                                .font(LooreFont.mono(12.8))
-                                .foregroundStyle(LooreColor.textSecondary)
-                            Text("created \(day(token.createdAt) ?? "?")")
-                            Text(day(token.lastUsedAt).map { "last used \($0)" } ?? "never used")
-                            Button("Revoke") { revoke(token.id) }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(LooreColor.accent)
-                                .disabled(busy)
-                        }
-                        .font(LooreFont.sans(12.5, .light))
-                        .foregroundStyle(LooreColor.textMuted)
-                    }
-                }
-                .padding(.bottom, 14)
+                tokenRows
             }
             Button("Create token") { createToken() }
                 .buttonStyle(FilledSmallButtonStyle())
@@ -182,6 +213,28 @@ struct ReferenceSourcesSection: View {
     }
 
     // MARK: Pieces
+
+    /// The clipper's tokens, each with Revoke.
+    private var tokenRows: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(tokens) { token in
+                FlowLayout(spacing: 10, lineSpacing: 4) {
+                    Text("loore_\(token.prefix)…")
+                        .font(LooreFont.mono(12.8))
+                        .foregroundStyle(LooreColor.textSecondary)
+                    Text("created \(day(token.createdAt) ?? "?")")
+                    Text(day(token.lastUsedAt).map { "last used \($0)" } ?? "never used")
+                    Button("Revoke") { revoke(token.id) }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(LooreColor.accent)
+                        .disabled(busy)
+                }
+                .font(LooreFont.sans(12.5, .light))
+                .foregroundStyle(LooreColor.textMuted)
+            }
+        }
+        .padding(.bottom, 14)
+    }
 
     private func card<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 0) {

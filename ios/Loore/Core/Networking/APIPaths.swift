@@ -36,6 +36,8 @@ enum APIPath {
     /// as Loore's first message, no model call. Skipping it for good.
     static let freePeriodReflection = "/api/free-period/reflection"
     static let freePeriodQuestionDismiss = "/api/free-period/question/dismiss"
+    /// The period and the first reflection (its letter's path, its limit).
+    static let freePeriod = "/api/free-period"
     static let health = "/api/health"
 
     // MARK: Account deletion and restore (#269)

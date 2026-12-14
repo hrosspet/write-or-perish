@@ -55,6 +55,9 @@ EXPECTED_OPEN = {
     # The public pricing page's numbers: the same for everyone
     # (test_public_pricing).
     ("GET", "/api/pricing"),
+    # What a page shown before sign-in needs to know about this server
+    # (the Beta's wording): the same for everyone (test_public_status).
+    ("GET", "/api/public/status"),
 }
 OPEN_PREFIXES = ("/api/billing", "/api/terms", "/api/webhooks",
                  "/api/health", "/api/ready", "/api/live")

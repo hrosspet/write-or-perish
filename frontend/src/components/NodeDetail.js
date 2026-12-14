@@ -50,7 +50,11 @@ import DeleteConfirmDialog from "./DeleteConfirmDialog";
 import NotSharedNotice from "./NotSharedNotice";
 import { letterPath } from "../utils/cohort";
 import { isReflectionThread, useReflectionSignals } from "./cohort/reflectionSignals";
-import FirstReflectionClosed, { useFirstReflectionLimit } from "./FirstReflectionClosed";
+import FirstReflectionClosed, {
+  FirstReflectionEnded, useFirstReflectionLimit,
+} from "./FirstReflectionClosed";
+import { freePeriodEnded } from "../utils/freePeriod";
+import { notLetIn } from "../utils/subscription";
 
 // First letters' private reflection (backend utils/cohort.REFLECTION_KEY):
 // a failed opening under its prompt sends the person back to their letter,
@@ -722,6 +726,13 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // again on each node of the thread (each reply moves the page on).
   const reflectionClosed = useFirstReflectionLimit(
     currentUser, isReflectionThread(node), node?.id);
+  // After the free period ended without a subscription (#849): the
+  // thread is read, and the reply form gives way to the way to subscribe.
+  // Only while the account is not let in (subscription state "none"), when
+  // the server refuses a new turn: one that subscribed since, and also one
+  // whose subscription then ended ("lapsed"), writes as before.
+  const reflectionEnded = notLetIn(currentUser) && freePeriodEnded(currentUser)
+    && isReflectionThread(node);
 
   if (loading) return <div style={{ color: "var(--text-muted)", padding: "20px" }}>Loading node...</div>;
   if (notShared) return <NotSharedNotice />;
@@ -2032,6 +2043,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           childrenCount={highlightedChildrenCount}
           humanOwnerUsername={humanOwnerUsername}
           llmModel={node.llm_model}
+          byLoore={!!node.by_loore}
           origin={node.origin}
           publicPage={node.privacy_level === 'public'}
         >
@@ -2146,7 +2158,9 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
               message={node.thread_length_message}
             />
           )}
-          {reflectionClosed ? (
+          {reflectionEnded ? (
+            <FirstReflectionEnded />
+          ) : reflectionClosed ? (
             <FirstReflectionClosed />
           ) : (
           <NodeForm

@@ -291,6 +291,20 @@ final class AccountModel {
         + "switch only adds references. When it is off, the Chrome clipper does not save pages, and Loore does "
         + "not index your saved references or read them for its nightly digest; they stay on your References "
         + "page. Add bookmarks or set up the Chrome clipper on the "
+
+    /// The same on an iPhone with Loore in the share sheet (A.171), which is how
+    /// a phone saves a page; its References page shows that instead of the
+    /// clipper's install steps (the Beta walk of 2026-12-12).
+    static let externalReferencesHelperLeadShareSheet =
+        "Let Loore also search your saved external references (imported tweets, bookmarks and clipped web "
+        + "pages) during conversations, and quote what it finds. Your own archive is always searchable; this "
+        + "switch only adds references. When it is off, Loore in the share sheet and the Chrome clipper do not "
+        + "save pages, and Loore does not index your saved references or read them for its nightly digest; they "
+        + "stay on your References page. See how to save pages with the share sheet, or add bookmarks, on the "
+
+    static func externalReferencesHelperLead(shareSheet: Bool) -> String {
+        shareSheet ? externalReferencesHelperLeadShareSheet : externalReferencesHelperLead
+    }
     /// What follows the link: the sentence's full stop. No "Experimental" since
     /// 2026-12-11 (Peter: "It's no longer experimental, I've been using it for months").
     static let externalReferencesHelperEnd = "."

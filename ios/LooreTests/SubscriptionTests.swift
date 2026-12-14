@@ -117,6 +117,55 @@ final class SubscriptionTests: XCTestCase {
         XCTAssertEqual(older.statusText(plan: "free"), "No subscription.")
     }
 
+    /// The Beta walk of 2026-12-12: during the free days Account said "Included
+    /// with your plan (Free)." (they let the account in as a plan set by hand).
+    /// It says what the web's Account says for each state, with no price and no
+    /// place to buy.
+    func testTheFreePeriodInTheSubscriptionRow() throws {
+        let utc = TimeZone(identifier: "UTC")!
+        let user = try decode(CurrentUser.self, #"""
+        {"id": 1, "plan": "free", "payments_enabled": true,
+         "subscription": {"state": "set_by_hand", "status": "none", "plan_set_by_hand": true, "ai_replies": true},
+         "free_period": {"state": "running", "days": 14, "started_at": "2026-12-10T10:00:00Z",
+                         "ends_at": "2026-12-24T10:00:00Z", "ending_soon": false,
+                         "price": {"cents": 3000, "currency": "usd"}}}
+        """#)
+        let sub = try XCTUnwrap(user.subscription)
+        let running = sub.statusText(plan: "free", freePeriod: user.freePeriod, timeZone: utc)
+        XCTAssertEqual(running, "Your free period runs until 24 December. Before it ends, Loore tells you and offers "
+                       + "a subscription. Nothing is charged unless you choose it then.")
+        XCTAssertEqual(sub.statusText(plan: "free"), "Included with your plan (Free).", "without the free period, as before")
+        // Before the start (the web's FreePeriodAccount).
+        let waiting = FreePeriodState(state: "not_started", days: 21)
+        let before = SubscriptionState(status: "none", state: "none", aiReplies: false)
+            .statusText(plan: "free", freePeriod: waiting)
+        XCTAssertEqual(before, "Your 21 free days have not started. Your letter and your first reflection are open; "
+                       + "the rest of Loore opens when you start them.")
+        // After the end, not let in.
+        let ended = FreePeriodState(state: "ended", days: 14, endsAt: user.freePeriod?.endsAt)
+        let after = SubscriptionState(status: "none", state: "none", aiReplies: false)
+            .statusText(plan: "free", freePeriod: ended, timeZone: utc)
+        XCTAssertEqual(after, "Your 14 free days ended on 24 December.")
+        XCTAssertEqual(SubscriptionState(status: "none", state: "none")
+                        .statusText(plan: "free", freePeriod: FreePeriodState(state: "ended", days: 14)),
+                       "Your 14 free days ended.")
+        // A subscription started during or after the days is shown as it is.
+        var subscribed = sub
+        subscribed.level = "standard"
+        subscribed.status = "active"
+        subscribed.currentPeriodEnd = user.freePeriod?.endsAt
+        XCTAssertEqual(subscribed.statusText(plan: "free", freePeriod: user.freePeriod, timeZone: utc),
+                       "Standard. Renews on December 24, 2026.")
+        // No price, no place to buy, in any of them.
+        for text in [running, before, after] {
+            let lower = text.lowercased()
+            for word in ["$", "30", "usd", "price", "checkout", "here", "http", "loore.org", "web", "stripe", "manage",
+                         "included with"] {
+                XCTAssertFalse(lower.contains(word), "\(text) mentions \(word)")
+            }
+        }
+    }
+
     func testA402SubscriptionRequired() {
         let message = "Loore doesn't reply on an account without a subscription. Your writing is saved."
         let error = map(402, #"{"error": "subscription_required", "message": "\#(message)"}"#)

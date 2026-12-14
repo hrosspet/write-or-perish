@@ -40,6 +40,10 @@ struct SignInView: View {
                 aboutLinks
                     .padding(.top, 28)
                     .looreFadeIn(delay: 0.4, offset: 16)
+
+                termsLink
+                    .padding(.top, 18)
+                    .looreFadeIn(delay: 0.4, offset: 16)
             }
             .padding(.horizontal, LooreSpacing.lg)
             .padding(.vertical, 40)
@@ -102,6 +106,21 @@ struct SignInView: View {
         .foregroundStyle(LooreColor.textMuted)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("signIn.about")
+    }
+
+    /// The web login card's "Terms & privacy" (`LoginPage.js`, a link to
+    /// `/terms`, the public terms and privacy page), in the sheet the About
+    /// links open.
+    static let termsLabel = "Terms & privacy"
+    static let termsPath = "/terms"
+
+    private var termsLink: some View {
+        Button(Self.termsLabel) { app.open(.webPage(path: Self.termsPath)) }
+            .buttonStyle(.plain)
+            .font(LooreFont.sans(12.5, .light))
+            .foregroundStyle(LooreColor.textMuted)
+            .underline()
+            .accessibilityIdentifier("signIn.terms")
     }
 
     private var card: some View {

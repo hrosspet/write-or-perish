@@ -76,12 +76,14 @@ def _make_app():
     from backend.routes.voice import voice_bp
     from backend.routes.profile import profile_bp
     from backend.routes.sse import sse_bp
+    from backend.routes.external import external_bp
     app.register_blueprint(nodes_bp, url_prefix="/api/nodes")
     app.register_blueprint(dashboard_bp, url_prefix="/api/dashboard")
     app.register_blueprint(drafts_bp, url_prefix="/api/drafts")
     app.register_blueprint(voice_bp, url_prefix="/api/voice")
     app.register_blueprint(profile_bp, url_prefix="/api/profile")
     app.register_blueprint(sse_bp, url_prefix="/api/sse")
+    app.register_blueprint(external_bp, url_prefix="/api/external")
     return app
 
 
@@ -218,7 +220,8 @@ def fake_tasks(monkeypatch):
     mods = {}
     for name, attrs in {
         "backend.tasks.tts": ["generate_tts_audio",
-                              "generate_tts_audio_for_profile"],
+                              "generate_tts_audio_for_profile",
+                              "generate_tts_audio_for_item"],
         "backend.tasks.llm_completion": ["generate_llm_response"],
     }.items():
         mod = types.ModuleType(name)
@@ -447,6 +450,61 @@ class TestSpeechFollowsAiUsage:
                      f"/api/profile/{profile.id}/tts")
         assert resp.status_code == 202
 
+    @staticmethod
+    def _reference(user, audio_tts_url=None):
+        item = ExternalItem(user_id=user.id, source="web_clip",
+                            external_id=uuid.uuid4().hex, title="A page",
+                            url="https://example.org/page",
+                            audio_tts_url=audio_tts_url)
+        item.set_content("ALICE SAVED PAGE")
+        _db.session.add(item)
+        _db.session.commit()
+        return item
+
+    @pytest.mark.parametrize("account,queued", [
+        ("none", False), ("chat", True), ("train", True)])
+    def test_reference_follows_the_accounts_ai_usage(
+            self, app, data, fake_tasks, account, queued):
+        """A saved reference has no AI usage of its own: the account's
+        Default AI usage decides whether its text goes to the speech
+        model. None is refused before anything is queued, with the
+        refusal's usual shape."""
+        data.alice.default_ai_usage = account
+        _db.session.commit()
+        item = self._reference(data.alice)
+        resp = _call(app, data.alice, "POST",
+                     f"/api/external/items/{item.id}/tts")
+        task = fake_tasks.tts.generate_tts_audio_for_item
+        _db.session.refresh(item)
+        if queued:
+            assert resp.status_code == 202, resp.get_json()
+            task.delay.assert_called_once()
+            return
+        assert resp.status_code == 403
+        assert resp.get_json() == {"error": (
+            "Your Default AI usage is set to None, so no speech can be "
+            "generated. You can change it in Account settings.")}
+        task.delay.assert_not_called()
+        assert item.tts_task_status is None
+        assert item.tts_task_id is None
+
+    def test_reference_speech_already_made_stays_playable(
+            self, app, data, fake_tasks):
+        """Playing stored audio sends nothing to a model: an account set
+        to None still gets it."""
+        data.alice.default_ai_usage = "none"
+        _db.session.commit()
+        item = self._reference(data.alice, audio_tts_url="/media/i.mp3")
+        resp = _call(app, data.alice, "POST",
+                     f"/api/external/items/{item.id}/tts")
+        assert resp.status_code == 200
+        assert resp.get_json()["tts_url"] == "/media/i.mp3"
+        resp = _call(app, data.alice, "GET",
+                     f"/api/external/items/{item.id}/audio")
+        assert resp.status_code == 200
+        assert resp.get_json()["tts_url"] == "/media/i.mp3"
+        fake_tasks.tts.generate_tts_audio_for_item.delay.assert_not_called()
+
     def test_speech_job_checks_ai_usage_when_it_runs(self, app, data):
         """The job refuses a 'none' entry or reply however it was queued,
         and speaks a reply AI may read."""
@@ -534,8 +592,17 @@ class TestSpeechFollowsAiUsage:
             node_type="llm", ai_usage="none"))
         assert speech_allowed(types.SimpleNamespace(
             node_type="llm", ai_usage="chat"))
-        # A saved reference has no ai_usage setting.
-        assert speech_allowed(types.SimpleNamespace(source="clip"))
+        # A saved reference has no ai_usage setting: its account decides.
+
+        def clip(account):
+            return types.SimpleNamespace(source="clip", user=account)
+        assert speech_allowed(clip(types.SimpleNamespace(
+            default_ai_usage="chat")))
+        assert speech_allowed(clip(types.SimpleNamespace(
+            default_ai_usage="train")))
+        assert not speech_allowed(clip(types.SimpleNamespace(
+            default_ai_usage="none")))
+        assert not speech_allowed(clip(None))
 
 
 # ── A node the user cannot see answers like a missing one ───────────────

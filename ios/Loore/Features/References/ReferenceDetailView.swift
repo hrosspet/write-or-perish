@@ -204,6 +204,7 @@ struct ReferenceDetailView: View {
                 // Nothing to listen to while the reference has no text.
                 if !Self.textMissing(item) {
                     SpeakerButton(target: .item(item.id), content: speakerContent(item),
+                                  hasTTS: item.hasTTS,
                                   onTtsGenerated: { self.item?.hasTTS = true })
                         // The 28 pt tap target stays; the layout takes back 5 pt above
                         // and below so the line keeps its height, and the icon sits on

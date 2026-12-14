@@ -12,24 +12,34 @@ struct SpeakerButton: View {
     /// The user's own recording (#438): playable without voice mode, while
     /// payments are on, so a lapsed account keeps listening to what it said.
     var ownRecording = false
+    /// A saved reference whose speech is stored (`has_tts`): it plays whatever
+    /// the account's AI usage, as playing a file sends nothing to a model.
+    var hasTTS = false
     /// Called once new TTS finished generating (the edit dialog then knows the node has audio).
     var onTtsGenerated: (() -> Void)?
 
     @Environment(AppState.self) private var app
 
-    private var noAIAccess: Bool { Self.speechOff(target: target, aiUsage: aiUsage) }
+    private var noAIAccess: Bool {
+        Self.speechOff(target: target, aiUsage: aiUsage,
+                       accountAIUsage: app.user?.defaultAIUsage, hasTTS: hasTTS)
+    }
 
     /// Speech sends the text to a speech model, so the server generates it only
     /// where AI may read (`speech_allowed`): nodes, model replies included, and
-    /// profile versions whose `ai_usage` is chat or train. Saved references have
-    /// no AI usage. An unknown `aiUsage` (nil) does not turn the icon off.
-    static func speechOff(target: ListenTarget, aiUsage: AIUsage?) -> Bool {
+    /// profile versions whose `ai_usage` is chat or train. A saved reference has
+    /// no AI usage of its own: the account's Default AI usage decides, and its
+    /// stored speech still plays. An unknown `aiUsage` (nil) does not turn the
+    /// icon off.
+    static func speechOff(target: ListenTarget, aiUsage: AIUsage?,
+                          accountAIUsage: AIUsage? = nil, hasTTS: Bool = false) -> Bool {
         switch target {
         case .node, .profile:
             guard let aiUsage else { return false }
             return !aiUsage.allowsAI
         case .item:
-            return false
+            guard let accountAIUsage, !hasTTS else { return false }
+            return !accountAIUsage.allowsAI
         }
     }
 

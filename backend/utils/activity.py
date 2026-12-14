@@ -32,6 +32,9 @@ TOUCH_INTERVAL = timedelta(minutes=5)
 UNINFORMATIVE_PREFIXES = ("/api/dashboard", "/api/notifications", "/api/ready",
                           "/api/health", "/api/terms", "/api/changelog",
                           "/api/updates",  # App.js fetches /updates once per load
+                          # The landing, Why Loore and Vision pages ask
+                          # it on opening (routes/public_status).
+                          "/api/public/status",
                           # First letters' reading record: the Voice and
                           # Text pages' signals, sent from wherever the
                           # person is (utils/letter_tracking).

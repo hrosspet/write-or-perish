@@ -111,6 +111,21 @@ final class AppRouteTests: XCTestCase {
         XCTAssertEqual(router.presentedWeb?.kind, .authenticated)
     }
 
+    /// The Beta walk of 2026-12-12: the web's sign-in card links "Terms &
+    /// privacy" and the app's had no such link. It opens the public page in
+    /// the sheet the About links use; a "/terms" or "/privacy" link elsewhere
+    /// opens the same page instead of Home.
+    @MainActor
+    func testTheSignInScreensTermsLinkOpensThePublicPageInTheAboutSheet() {
+        XCTAssertEqual(SignInView.termsLabel, "Terms & privacy")
+        XCTAssertEqual(AppRoute.parse(SignInView.termsPath, environment: env), .webPage(path: "/terms"))
+        XCTAssertEqual(AppRoute.parse("/privacy", environment: env), .webPage(path: "/privacy"))
+        let router = Router()
+        router.open(.webPage(path: SignInView.termsPath), environment: env, commonsAvailable: false)
+        XCTAssertEqual(router.presentedWeb?.url.absoluteString, "https://loore.org/terms")
+        XCTAssertEqual(router.presentedWeb?.kind, .safari, "the sheet Why Loore, Vision and How To open in")
+    }
+
     /// Review M16: `SFSafariViewController` throws for anything but http(s).
     @MainActor
     func testOnlyWebLinksReachTheSafariView() throws {

@@ -7,15 +7,14 @@ import SwiftUI
 /// are icons with spoken labels (#398: the words broke over two lines on a phone).
 struct StreamingMicButton: View {
     let model: NodeFormModel
+    /// The form's dictation: the button can move (into the row pinned above
+    /// the keyboard and back) without ending it.
+    let slot: DictationSlot
 
     @Environment(AppState.self) private var app
-    @State private var dictation: DictationController?
-    /// Ends the dictation when the form goes away for good (#753).
-    @State private var lifetime: DictationLifetime?
-    @State private var sharing = false
-    @State private var sharedFile: URL?
 
     private var online: Bool { NetworkStatus.shared.isOnline }
+    private var dictation: DictationController? { slot.controller }
 
     var body: some View {
         let controller = dictation
@@ -53,8 +52,8 @@ struct StreamingMicButton: View {
                 }
                 if controller?.hasRecording == true {
                     Button {
-                        sharedFile = controller?.writeRecordingFile()
-                        sharing = sharedFile != nil
+                        slot.sharedFile = controller?.writeRecordingFile()
+                        slot.sharing = slot.sharedFile != nil
                     } label: {
                         ButtonIcon(systemName: "arrow.down.circle")
                     }
@@ -64,15 +63,8 @@ struct StreamingMicButton: View {
                 }
             }
         }
-        .sheet(isPresented: $sharing, onDismiss: removeSharedFile) {
-            if let file = sharedFile { ShareSheet(items: [file]) }
-        }
-    }
-
-    /// The saved copy is deleted once the share sheet closes (M2).
-    private func removeSharedFile() {
-        if let sharedFile { PrivateFiles.remove(sharedFile) }
-        sharedFile = nil
+        // "Save audio" is presented by the form (`slot.sharing`), which stays
+        // while this button moves.
     }
 
     /// What VoiceOver says for the record button (its icons are hidden; the
@@ -151,8 +143,30 @@ struct StreamingMicButton: View {
             failed: { message, capped in
                 if message == nil && !capped { model.isRecording = false } else { model.dictationFailed(message, spendCapped: capped) }
             })
-        dictation = controller
-        lifetime = DictationLifetime { controller.leave() }
+        slot.controller = controller
+        slot.lifetime = DictationLifetime { controller.leave() }
         return controller
+    }
+}
+
+/// A writing form's dictation, kept in the form's state rather than in its
+/// Record button, so the button can move between the form and the row pinned
+/// above the keyboard (`PinnedFormActions`) in the middle of a recording. The
+/// form releases it when it goes away for good, and then the dictation leaves
+/// (#753, `DictationLifetime`).
+@MainActor
+@Observable
+final class DictationSlot {
+    var controller: DictationController?
+    /// Ends the dictation when the form goes away for good (#753).
+    @ObservationIgnored var lifetime: DictationLifetime?
+    /// "Save audio": the copy being shared, presented by the form.
+    var sharing = false
+    var sharedFile: URL?
+
+    /// The saved copy is deleted once the share sheet closes (M2).
+    func removeSharedFile() {
+        if let sharedFile { PrivateFiles.remove(sharedFile) }
+        sharedFile = nil
     }
 }

@@ -36,11 +36,13 @@ struct ImportDataSection: View {
 
 extension ImportKind {
     /// What the system file picker offers (web `accept`): the Markdown, Word
-    /// or PDF importer takes a .zip, a .docx, a .doc (refused with a sentence
-    /// before uploading, as the web) and a .pdf; the others a .zip.
+    /// or PDF importer takes a .zip, one Markdown or text file, a .docx, a .doc
+    /// (refused with a sentence before uploading, as the web) and a .pdf; the
+    /// others a .zip.
     var pickerTypes: [UTType] {
         guard self == .markdown else { return [.zip] }
-        return [.zip, .pdf] + ["org.openxmlformats.wordprocessingml.document", "com.microsoft.word.doc"]
+        return [.zip, .plainText, .pdf]
+            + ["net.daringfireball.markdown", "org.openxmlformats.wordprocessingml.document", "com.microsoft.word.doc"]
             .compactMap { UTType($0) }
     }
 }

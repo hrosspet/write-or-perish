@@ -41,8 +41,26 @@ enum ImportFiles {
         switch ext.lowercased() {
         case "pdf": return "application/pdf"
         case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        case "md": return "text/markdown"
+        case "txt": return "text/plain"
         default: return "application/zip"
         }
+    }
+
+    /// One Markdown or text file on its own: one document, as a zip holding
+    /// only it (web `isSingleTextFile`).
+    static func isSingleTextFile(extension ext: String) -> Bool {
+        ["md", "txt"].contains(ext.lowercased())
+    }
+
+    /// The `last_modified` field sent with one Markdown or text file: its
+    /// modification time in milliseconds since 1970 UTC, as the web sends
+    /// `File.lastModified` (the server dates the entry by it, as a zip entry's
+    /// time dates a file in a zip). Nil without one.
+    static func lastModifiedField(of url: URL) -> String? {
+        guard let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        else { return nil }
+        return String(Int64((date.timeIntervalSince1970 * 1000).rounded()))
     }
 
     /// The web's `describeAnalyzeError` for the Markdown / Word / PDF importer:
@@ -207,7 +225,9 @@ enum ImportFiles {
     /// Like the single-file variant, with one file part per `(filename, source)`
     /// under the same field, in the given order (the server concatenates
     /// them).
+    /// `fields`: plain form fields after the files (name, value), in order.
     static func multipartBody(field: String, mimeType: String, parts: [(filename: String, source: URL)],
+                              fields: [(name: String, value: String)] = [],
                               into directory: URL) throws -> (url: URL, contentType: String) {
         let boundary = "LooreBoundary-\(UUID().uuidString)"
         let bodyURL = directory.appendingPathComponent("body.multipart")
@@ -223,6 +243,10 @@ enum ImportFiles {
             while let chunk = try input.read(upToCount: chunkSize), !chunk.isEmpty {
                 try out.write(contentsOf: chunk)
             }
+        }
+        for item in fields {
+            let name = item.name.replacingOccurrences(of: "\"", with: "")
+            try out.write(contentsOf: Data("\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(item.value)".utf8))
         }
         try out.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
         return (bodyURL, "multipart/form-data; boundary=\(boundary)")

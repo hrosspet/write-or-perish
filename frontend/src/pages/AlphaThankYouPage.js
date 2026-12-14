@@ -5,7 +5,7 @@ import { useUser } from "../contexts/UserContext";
 import api from "../api";
 import PrefillConsentCard from "../components/PrefillConsentCard";
 import { emailState } from "../utils/emailState";
-import DeleteAccountDialog from "../components/DeleteAccountDialog";
+import DeleteAccountDialog, { deleteAccountSectionText } from "../components/DeleteAccountDialog";
 import { forgetCohortOnSignOut } from "../utils/cohort";
 import InvitationForSomeoneElse from "../components/cohort/InvitationForSomeoneElse";
 
@@ -449,10 +449,7 @@ function WaitlistDeleteAccount({ user }) {
           ? `Check your email: Loore sent a confirmation link to ${user.email}. `
             + "Nothing changes until you open it and confirm there. "
             + `The link works for ${minutes} minutes.`
-          : "Deletes your account at once and signs you out everywhere. If "
-            + "you change your mind, you can still restore it by signing in "
-            + `within ${days} days; after that it is deleted forever, with `
-            + "everything in it."}
+          : deleteAccountSectionText(!!info.confirm_by_email, days)}
       </p>
       {!linkSent && (info.refusal ? (
         <p style={deleteTextStyle}>{info.refusal.message}</p>

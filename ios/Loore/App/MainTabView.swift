@@ -51,10 +51,14 @@ struct TabStack<Root: View>: View {
             get: { app.router.path(for: tab) },
             set: { app.router.setPath($0, for: tab) }
         )
+        // The free days end soon (#849): a line at the top of each page, under
+        // its navigation bar as the web's under its own; not on Voice or a thread.
         NavigationStack(path: path) {
             root()
+                .safeAreaInset(edge: .top, spacing: 0) { FreePeriodNoticeBar(route: nil) }
                 .navigationDestination(for: AppRoute.self) { route in
                     RouteDestination(route: route)
+                        .safeAreaInset(edge: .top, spacing: 0) { FreePeriodNoticeBar(route: route) }
                 }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { MiniPlayerView() }

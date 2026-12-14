@@ -14,7 +14,9 @@ const backendUrl = process.env.REACT_APP_BACKEND_URL || "";
 
 // An account signed in by email without X (#714): Loore may have prepared
 // an account for this person, keyed by their X account, which only Sign
-// in with X finds. Shown above the levels, before a trial can start. The
+// in with X finds. Shown above the levels, before a trial can start, and
+// only where it can apply: the server says so (prepared_account_question:
+// no X, an email, no letter's free days, nothing of its own). The
 // button is Connect X: an X account with a prepared account leads to the
 // question at /prepared-account; any other is connected here, as Connect
 // X on the Account page does.
@@ -136,7 +138,9 @@ export default function SubscribePage() {
         </p>
       )}
 
-      {user.email && !user.twitter_login && <PreparedAccountLine />}
+      {/* Only where it can apply (the server's prepared_account_question:
+          an empty email account without X that came through no letter). */}
+      {user.prepared_account_question && <PreparedAccountLine />}
 
       {/* "Start from your tweets?" (#697): with payments on, a new account
           comes here, not to the waitlist that asked it before. Renders null

@@ -15,8 +15,34 @@ final class SpeakerAIUsageTests: XCTestCase {
         XCTAssertTrue(SpeakerButton.speechOff(target: .profile(2), aiUsage: .off))
         XCTAssertFalse(SpeakerButton.speechOff(target: .profile(2), aiUsage: .chat))
         XCTAssertFalse(SpeakerButton.speechOff(target: .profile(2), aiUsage: nil))
-        // Saved references have no AI usage.
+        // Saved references have no AI usage of their own: a row's value plays no part.
         XCTAssertFalse(SpeakerButton.speechOff(target: .item(3), aiUsage: .off))
+    }
+
+    func testAReferenceFollowsTheAccountsAIUsage() {
+        // The account's Default AI usage decides; nil (not known) leaves it to the server.
+        XCTAssertTrue(SpeakerButton.speechOff(target: .item(3), aiUsage: nil, accountAIUsage: .off))
+        XCTAssertFalse(SpeakerButton.speechOff(target: .item(3), aiUsage: nil, accountAIUsage: .chat))
+        XCTAssertFalse(SpeakerButton.speechOff(target: .item(3), aiUsage: nil, accountAIUsage: .train))
+        XCTAssertFalse(SpeakerButton.speechOff(target: .item(3), aiUsage: nil, accountAIUsage: nil))
+        // Stored speech still plays: playing a file sends nothing to a model.
+        XCTAssertFalse(SpeakerButton.speechOff(target: .item(3), aiUsage: nil, accountAIUsage: .off, hasTTS: true))
+        // Nodes and profiles keep following their own setting, not the account's.
+        XCTAssertFalse(SpeakerButton.speechOff(target: .node(1), aiUsage: .chat, accountAIUsage: .off))
+        XCTAssertTrue(SpeakerButton.speechOff(target: .node(1), aiUsage: .off, accountAIUsage: .chat))
+    }
+
+    func testNewSpeechForAReferenceIsRefusedBeforeItIsAskedFor() {
+        XCTAssertTrue(ListenFailure.referenceSpeechRefused(.item(3), accountAIUsage: .off))
+        XCTAssertFalse(ListenFailure.referenceSpeechRefused(.item(3), accountAIUsage: .chat))
+        XCTAssertFalse(ListenFailure.referenceSpeechRefused(.item(3), accountAIUsage: .train))
+        XCTAssertFalse(ListenFailure.referenceSpeechRefused(.item(3), accountAIUsage: nil))
+        XCTAssertFalse(ListenFailure.referenceSpeechRefused(.node(1), accountAIUsage: .off))
+        XCTAssertFalse(ListenFailure.referenceSpeechRefused(.profile(2), accountAIUsage: .off))
+        // The server's words (backend/utils/privacy.py SPEECH_REFUSED_ACCOUNT_MESSAGE).
+        XCTAssertEqual(ListenFailure.referenceRefusedMessage,
+                       "Your Default AI usage is set to None, so no speech can be generated. "
+                       + "You can change it in Account settings.")
     }
 
     func testLLMReplyNodeDecodesItsAIUsageForTheSpeaker() throws {

@@ -46,6 +46,7 @@ from backend.utils.news_glean import loore_read_fields
 from backend.utils.spend import require_spend_headroom
 from backend.utils.api_keys import get_openai_chat_key
 from backend.utils.audio_storage import clear_tts_artifacts
+from backend.utils.privacy import speech_allowed, speech_refused_message
 from backend.utils.external_content import x_exchange_code
 from backend.utils.request_size import UPLOAD_MAX_BODY_BYTES, body_limit
 
@@ -399,6 +400,11 @@ def generate_item_tts(item_id):
     refused = refuse_without_paid_features(current_user)
     if refused is not None:
         return refused
+    # New speech sends the text to a model. A reference has no AI usage
+    # of its own: the account's Default AI usage decides, as for a node
+    # its own (speech_allowed). Speech already made stays playable above.
+    if not speech_allowed(item):
+        return jsonify({"error": speech_refused_message(item)}), 403
     if not get_openai_chat_key(current_app.config):
         return jsonify({"error": "TTS not configured (missing API key)"}), 500
 

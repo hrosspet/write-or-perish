@@ -225,6 +225,27 @@ def stays_reason(user):
     return None
 
 
+def subscribe_page_asks(user):
+    """Whether the subscribe page asks "Did someone prepare a Loore account
+    for you? Sign in with X to open it." (the way across, Connect X). Only
+    where it can apply: an account not let in (subscription state "none")
+    that signs in by email, has no X account, came through no letter (an
+    invited person's account is the one prepared for them: it carries the
+    letter's free period) and holds nothing of its own, by the move's own
+    test (stays_reason is None: no writing, nothing others count on, never
+    paid, not kept by an admin). An account that already used Loore (a
+    letter's free days, writing, a payment) is the person's own, and the
+    question does not apply to it. Ids and flags only."""
+    if user is None or not user.email or user.twitter_id:
+        return False
+    if getattr(user, "free_period_source", None):
+        return False
+    from backend.utils.subscriptions import access_state
+    if access_state(user) != "none":
+        return False
+    return stays_reason(user) is None
+
+
 # ── The offer, in the browser's session ────────────────────────────────
 
 def _max_age():

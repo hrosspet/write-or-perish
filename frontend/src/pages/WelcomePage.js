@@ -7,6 +7,15 @@ import PrefillConsentCard from "../components/PrefillConsentCard";
 import { welcomeQuestion } from "../utils/entryPrompt";
 import { useUser } from "../contexts/UserContext";
 
+// The greeting's sentence; with the Beta's wording (BETA_WORDING, the
+// signed-in user's `beta_wording`) it says Beta instead of alpha. The
+// iPhone's Welcome says the same (WelcomeView.introText).
+export function welcomeIntro(betaWording) {
+  return betaWording
+    ? "You're one of the first people here. Loore is in Beta — still changing. Your experience and your feedback shape what Loore becomes."
+    : "You're one of the first people here. This is an alpha — things are raw, evolving, alive. Your experience and your feedback shape what Loore becomes.";
+}
+
 const importButtonStyle = {
   display: "inline-flex", alignItems: "center", gap: "0.4rem",
   background: "transparent", border: "none", padding: 0,
@@ -21,7 +30,8 @@ const importButtonHoverStyle = {
 };
 
 export default function WelcomePage() {
-  const { user } = useUser();
+  const user = useUser()?.user;
+  const beta = user?.beta_wording === true;
   return (
     <div style={{ padding: "0 2rem" }}>
       {/* Hero welcome. Natural height, not a vh-tall centred box: the page
@@ -56,9 +66,7 @@ export default function WelcomePage() {
             lineHeight: 1.8, color: "var(--text-secondary)", maxWidth: 500,
             margin: 0,
           }}>
-            You're one of the first people here. This is an alpha —
-            things are raw, evolving, alive. Your experience and your
-            feedback shape what Loore becomes.
+            {welcomeIntro(beta)}
           </p>
         </Fade>
       </div>

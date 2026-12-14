@@ -7,7 +7,7 @@ import api from "../api";
 import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import { emailState } from "../utils/emailState";
 import DeleteWritingDialog from "../components/DeleteWritingDialog";
-import DeleteAccountDialog from "../components/DeleteAccountDialog";
+import DeleteAccountDialog, { deleteAccountSectionText } from "../components/DeleteAccountDialog";
 import DisconnectXDialog from "../components/DisconnectXDialog";
 import SignOutEverywhereDialog from "../components/SignOutEverywhereDialog";
 import SubscriptionSection from "../components/SubscriptionSection";
@@ -1200,9 +1200,7 @@ function DeleteAccountSection({ id, info, email, linkSent, onOpen, labelStyle, h
       ) : (
         <>
           <p style={bodyStyle}>
-            Deletes your account at once and signs you out everywhere. If you change{" "}
-            your mind, you can still restore it by signing in within {days}{" "}
-            days; after that it is deleted forever, with everything in it.
+            {deleteAccountSectionText(!!info?.confirm_by_email, days)}
           </p>
           {refusal ? (
             <p style={bodyStyle}>{refusal.message}</p>

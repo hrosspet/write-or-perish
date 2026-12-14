@@ -12,7 +12,8 @@ enum ImportKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .claude: return "Import Claude"
         case .chatgpt: return "Import ChatGPT"
-        // A .zip of Markdown, a Word document or a PDF (web, 2026-12-11).
+        // A .zip of Markdown, one Markdown or text file, a Word document or a
+        // PDF (web, 2026-12-11; one .md or .txt since the Beta walk).
         case .markdown: return "Import Markdown, Word (.docx) or PDF"
         case .twitter: return "Import Tweets"
         }
@@ -324,10 +325,12 @@ final class ImportModel {
         var parts: [(filename: String, source: URL)] = [(url.lastPathComponent, url)]
         var field = "zip_file"
         var mime = "application/zip"
+        var fields: [(name: String, value: String)] = []
         var isPDF = false
         if kind == .markdown {
-            // A .zip of Markdown, a Word document or a PDF, as one file (web
-            // `handleImportFile`). An old .doc is refused before any upload.
+            // A .zip of Markdown, one Markdown or text file, a Word document
+            // or a PDF, as one file (web `handleImportFile`). An old .doc is
+            // refused before any upload.
             let name = url.lastPathComponent
             let ext = (name as NSString).pathExtension.lowercased()
             if ext == "doc" {
@@ -336,6 +339,11 @@ final class ImportModel {
             }
             isPDF = ext == "pdf"
             mime = ImportFiles.mimeType(forExtension: ext)
+            // One Markdown or text file goes with its own time (web
+            // `last_modified`), as a zip entry's time dates a file in a zip.
+            if ImportFiles.isSingleTextFile(extension: ext), let time = ImportFiles.lastModifiedField(of: url) {
+                fields = [("last_modified", time)]
+            }
             stage = .analyzing
             do {
                 // A copy inside the app first (a file from Files or iCloud is
@@ -375,10 +383,10 @@ final class ImportModel {
         }
         stage = .analyzing
         do {
-            let (fieldValue, mimeType, uploadParts) = (field, mime, parts)
+            let (fieldValue, mimeType, uploadParts, formFields) = (field, mime, parts, fields)
             let body = try await Task.detached(priority: .userInitiated) {
                 try ImportFiles.multipartBody(field: fieldValue, mimeType: mimeType, parts: uploadParts,
-                                              into: directory)
+                                              fields: formFields, into: directory)
             }.value
             var request = APIRequest(.post, kind.analyzePath)
             request.contentType = body.contentType
