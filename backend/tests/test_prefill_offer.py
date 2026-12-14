@@ -1,0 +1,303 @@
+"""Filling a new account from the person's public tweets, asked only when
+Loore knows it has them (A.202, backend/utils/prefill_offer.py).
+
+Reuses test_prefill_bundles.py's servers (a lab, a bucket directory,
+production apps) and helpers; no network and no model: the check and the
+fetch are recorded by the fixture and run here inline. The Community
+Archive side (the export, its API) is in test_prefill_offer_archive.py.
+"""
+from datetime import datetime, timedelta
+
+from backend.tests.test_prefill_bundles import (  # noqa: F401
+    Node, User, _bundle, _login, _put_bundle, _entry, _run_until_done,
+    _x_user, _yes, db, pb, pbl, world)
+from backend.models import PrefillOffer
+from backend.tests.test_first_question_thread_prefill import (
+    answer_the_first_question as _answer_the_first_question)
+from backend.utils import community_archive as ca
+from backend.utils import prefill_offer as po
+
+
+def _me(client, user_id):
+    _login(client, user_id)
+    resp = client.get("/api/dashboard/", query_string={"profile": "0"})
+    assert resp.status_code == 200
+    return resp.get_json()["user"]
+
+
+def _own_entry(user_id, text="A note I wrote myself."):
+    node = Node(user_id=user_id, human_owner_id=user_id, node_type="user",
+                privacy_level="private", ai_usage="chat")
+    node.set_content(text)
+    db.session.add(node)
+    db.session.commit()
+    return node.id
+
+
+def _no_archive(monkeypatch):
+    """The Community Archive can't be asked here (no export, no key), and
+    asking it fails the test."""
+    def asked(*a, **k):
+        raise AssertionError("the archive was asked")
+    monkeypatch.setattr(ca, "snapshot_holds_account", asked)
+    monkeypatch.setattr(ca, "v1_holds_account", asked)
+    monkeypatch.setattr(po, "archive_reachable", lambda: False)
+
+
+# ── Real writing (A.202 point 5) ─────────────────────────────────────────
+
+def test_real_writing_still_refuses_the_bundle_and_the_person_is_told(world, monkeypatch):
+    """Writing the person brought to the account outside that thread
+    keeps the protection: the Yes is refused, nothing is loaded, and the
+    who-am-I and the progress poll say why ("own_writing"), so the
+    screens tell the person instead of saying nothing. The question is
+    not asked to such an account at all."""
+    _bundle(world, monkeypatch)
+    _no_archive(monkeypatch)
+    prod = world.prod()
+    with prod.app_context():
+        user = _x_user(approved=True)
+        user_id = user.id
+        _answer_the_first_question(user)
+        _own_entry(user_id)
+        assert pbl.own_writing_reason(user_id) == "own_writing"
+        db.session.add(PrefillOffer(user_id=user_id, x_id="1001",
+                                    status="bundle", bundle_profile=True,
+                                    checked_at=datetime.utcnow()))
+        db.session.commit()
+        client = prod.test_client()
+        me = _me(client, user_id)
+        assert me["prefill_offer"] is None and me["prefill_refused"] is None
+        _login(client, user_id)
+        _yes(client)
+        assert _run_until_done(world.dispatched[-1]) == "refused"
+        assert Node.query.filter_by(human_owner_id=user_id,
+                                    provenance="prefill_ca").count() == 0
+        me = _me(client, user_id)
+        assert me["prefill_refused"] == "own_writing"
+        assert me["starting_point"] is None
+        poll = client.get("/api/dashboard/starting-point").get_json()
+        assert poll["prefill_refused"] == "own_writing"
+        # A No: nothing to tell any more.
+        _login(client, user_id)
+        client.put("/api/dashboard/user", json={"prefill_consent": "no"})
+        assert _me(client, user_id)["prefill_refused"] is None
+
+
+# ── The check before the question ────────────────────────────────────────
+
+def test_the_check_finds_the_bundle_before_the_question(world, monkeypatch):
+    """At the visit after an X sign-in the check is sent once, in the
+    background; while it runs the who-am-I says "checking"; it reads the
+    manifest and the exclusion list only, calls no model, loads nothing,
+    and then the question is asked with what the bundle holds."""
+    _bundle(world, monkeypatch)
+    _no_archive(monkeypatch)
+    prod = world.prod()
+    with prod.app_context():
+        user_id = _x_user(approved=True).id
+        client = prod.test_client()
+        me = _me(client, user_id)
+        assert len(world.checks) == 1
+        assert me["prefill_offer"] == {"state": "checking"}
+        assert _me(client, user_id)["prefill_offer"] == {"state": "checking"}
+        assert len(world.checks) == 1        # not sent twice
+        read = []
+        for name in ("read_bytes", "read_range", "list"):
+            real = getattr(type(pb.configured_storage()), name)
+            monkeypatch.setattr(type(pb.configured_storage()), name,
+                                lambda self, *a, _r=real, _n=name:
+                                read.append((_n, a[0])) or _r(self, *a))
+        assert po.run_check(world.checks[0]) == "bundle"
+        assert sorted(read) == [("read_bytes", "bundles/1001/manifest.json"),
+                                ("read_bytes", "excluded/1001.json")]
+        me = _me(client, user_id)
+        assert me["prefill_offer"] == {"state": "ask", "kind": "bundle",
+                                       "profile": True, "intentions": True}
+        assert world.calls == [] and world.dispatched == []
+        assert Node.query.filter_by(human_owner_id=user_id).count() == 0
+        offer = PrefillOffer.query.one()
+        assert (offer.status, offer.source) == ("bundle", "bundle")
+
+
+def test_a_bundle_with_a_profile_and_no_intentions_says_so(world, monkeypatch):
+    _no_archive(monkeypatch)
+    _put_bundle(world, [_entry(i) for i in range(3)])
+    manifest = pb.read_manifest(world.storage, "1001")
+    manifest["counts"] = {"nodes": 3, "profiles": 1, "intentions": 0}
+    pb.write_manifest(world.storage, manifest)
+    prod = world.prod()
+    with prod.app_context():
+        user_id = _x_user(approved=True).id
+        client = prod.test_client()
+        _me(client, user_id)
+        po.run_check(world.checks[0])
+        assert _me(client, user_id)["prefill_offer"] == {
+            "state": "ask", "kind": "bundle", "profile": True,
+            "intentions": False}
+
+
+def test_an_excluded_x_id_is_offered_nothing_and_the_archive_is_not_asked(
+        world, monkeypatch):
+    _bundle(world, monkeypatch)
+    _no_archive(monkeypatch)
+    monkeypatch.setattr(po, "archive_reachable", lambda: True)
+    pb.write_exclusion(world.storage, "1001", "declined")
+    prod = world.prod()
+    with prod.app_context():
+        user_id = _x_user(approved=True).id
+        client = prod.test_client()
+        _me(client, user_id)
+        assert po.run_check(world.checks[0]) == "none"
+        assert PrefillOffer.query.one().error == "excluded"
+        assert _me(client, user_id)["prefill_offer"] is None
+
+
+def test_a_check_that_does_not_answer_in_time_counts_as_nothing(world, monkeypatch):
+    """The flow waits CHECK_WAIT for the answer; after that the question
+    is not asked (the person goes on), and the check is sent again at a
+    visit RECHECK_AFTER later. A late answer still offers it."""
+    _bundle(world, monkeypatch)
+    _no_archive(monkeypatch)
+    prod = world.prod()
+    with prod.app_context():
+        user_id = _x_user(approved=True).id
+        client = prod.test_client()
+        _me(client, user_id)
+        start = datetime.utcnow()
+        monkeypatch.setattr(po, "_now", lambda: start + po.CHECK_WAIT)
+        assert _me(client, user_id)["prefill_offer"] is None
+        assert len(world.checks) == 1
+        monkeypatch.setattr(po, "_now", lambda: start + po.RECHECK_AFTER
+                            + timedelta(seconds=1))
+        _me(client, user_id)
+        assert len(world.checks) == 2
+        assert po.run_check(world.checks[-1]) == "bundle"
+        assert _me(client, user_id)["prefill_offer"]["state"] == "ask"
+
+
+def test_no_check_without_an_x_sign_in_an_open_question_or_ai(world, monkeypatch):
+    _bundle(world, monkeypatch)
+    _no_archive(monkeypatch)
+    prod = world.prod()
+    with prod.app_context():
+        client = prod.test_client()
+        unproven = _x_user(username="u1", twitter_handle=None).id
+        answered = _x_user(username="u2", twitter_id="2002",
+                           twitter_handle="u2", prefill_consent="no").id
+        no_ai = _x_user(username="u3", twitter_id="2003", twitter_handle="u3",
+                        default_ai_usage="none").id
+        for user_id in (unproven, answered, no_ai):
+            assert _me(client, user_id)["prefill_offer"] is None
+        assert world.checks == [] and PrefillOffer.query.count() == 0
+
+
+# ── The Yes and the wait ─────────────────────────────────────────────────
+
+def test_the_wait_follows_the_load_and_ends_after_the_limit(world, monkeypatch):
+    """After the Yes the screen follows the bundle's load ("checking",
+    then "preparing", then "ready"); a load still under way WAIT_LIMIT
+    after the Yes says waited_out, and the person goes on."""
+    _bundle(world, monkeypatch)
+    _no_archive(monkeypatch)
+    prod = world.prod()
+    with prod.app_context():
+        user_id = _x_user(approved=True).id
+        client = prod.test_client()
+        _me(client, user_id)
+        po.run_check(world.checks[0])
+        _login(client, user_id)
+        point = _yes(client).get_json()["user"]["starting_point"]
+        assert point["status"] == "checking" and point["kind"] == "bundle"
+        assert point["waited_out"] is False
+        load_id = world.dispatched[-1]
+        assert pbl.run_load(load_id, max_chunks=1,
+                            dispatch=lambda *a, **k: None) == "continuing"
+        _login(client, user_id)
+        poll = client.get("/api/dashboard/starting-point").get_json()
+        assert poll["starting_point"]["status"] == "preparing"
+        real_now = po._now
+        later = datetime.utcnow() + po.WAIT_LIMIT
+        monkeypatch.setattr(po, "_now", lambda: later)
+        poll = client.get("/api/dashboard/starting-point").get_json()
+        assert poll["starting_point"]["waited_out"] is True
+        monkeypatch.setattr(po, "_now", real_now)
+        assert _run_until_done(load_id) == "done"
+        _login(client, user_id)
+        poll = client.get("/api/dashboard/starting-point").get_json()
+        assert poll["starting_point"]["status"] == "ready"
+        assert poll["starting_point"]["waited_out"] is False
+
+
+def test_ai_usage_none_asks_nothing_and_a_yes_loads_nothing(world, monkeypatch):
+    """No AI means no AI: the check is not made and the question not
+    asked; a Yes from the Account page is refused as before (nothing is
+    fetched or loaded, no model is called)."""
+    _bundle(world, monkeypatch)
+    _no_archive(monkeypatch)
+    prod = world.prod()
+    with prod.app_context():
+        user_id = _x_user(approved=True, default_ai_usage="none").id
+        client = prod.test_client()
+        assert _me(client, user_id)["prefill_offer"] is None
+        _login(client, user_id)
+        _yes(client)
+        for load_id in list(world.dispatched):
+            assert _run_until_done(load_id) in ("refused", "no_bundle")
+        assert world.checks == [] and world.fills == []
+        assert Node.query.filter_by(human_owner_id=user_id).count() == 0
+        assert world.calls == []
+
+
+# ── The empty account ────────────────────────────────────────────────────
+
+def test_an_empty_account_is_told_once_on_home(world, monkeypatch):
+    """Let in with no entries at all: the who-am-I says
+    empty_account_notice until Home has shown it once (POST
+    /api/dashboard/empty-notice). Never while the question is to be
+    asked or the starting point is being prepared, never for an account
+    with entries, never for one not let in."""
+    _no_archive(monkeypatch)
+    prod = world.prod(enabled=False)
+    with prod.app_context():
+        client = prod.test_client()
+        email_user = User(username="mail", email="m@example.invalid",
+                          approved=True, last_seen_at=datetime.utcnow())
+        waiting = User(username="wait", approved=False)
+        writer = User(username="writer", approved=True)
+        db.session.add_all([email_user, waiting, writer])
+        db.session.commit()
+        _own_entry(writer.id)
+        assert _me(client, email_user.id)["empty_account_notice"] is True
+        assert _me(client, waiting.id)["empty_account_notice"] is False
+        assert _me(client, writer.id)["empty_account_notice"] is False
+        _login(client, email_user.id)
+        resp = client.post("/api/dashboard/empty-notice")
+        assert resp.status_code == 200
+        assert resp.get_json()["user"]["empty_account_notice"] is False
+        assert _me(client, email_user.id)["empty_account_notice"] is False
+
+
+def test_no_empty_notice_while_the_question_or_the_load_comes_first(world, monkeypatch):
+    _bundle(world, monkeypatch)
+    _no_archive(monkeypatch)
+    prod = world.prod()
+    with prod.app_context():
+        user_id = _x_user(approved=True).id
+        client = prod.test_client()
+        assert _me(client, user_id)["empty_account_notice"] is False  # checking
+        po.run_check(world.checks[0])
+        assert _me(client, user_id)["empty_account_notice"] is False  # ask
+        _login(client, user_id)
+        _yes(client)
+        assert _me(client, user_id)["empty_account_notice"] is False  # loading
+        assert _run_until_done(world.dispatched[-1]) == "done"
+        assert _me(client, user_id)["empty_account_notice"] is False  # filled
+        # "Not now" on an empty account: Home tells them once.
+        other = _x_user(username="bo", twitter_id="3003", twitter_handle="bo",
+                        approved=True).id
+        _me(client, other)
+        po.run_check(world.checks[-1])
+        _login(client, other)
+        client.put("/api/dashboard/user", json={"prefill_consent": "no"})
+        assert _me(client, other)["empty_account_notice"] is True

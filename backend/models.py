@@ -464,6 +464,9 @@ class User(db.Model, UserMixin):
     # escapable, so "we don't know" is a real state distinct from "no".
     prefill_consent = db.Column(db.String(8), nullable=True)
     prefill_consent_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    # When Home first showed the notice that the account is new and empty
+    # (A.202, utils/prefill_offer.empty_notice): it is shown once.
+    empty_notice_seen_at = db.Column(db.DateTime, nullable=True)
     # An admin's "Keep" on a pre-filled account nobody has claimed (#685,
     # backend/utils/unclaimed_accounts.py): it is not deleted before this
     # time (UTC), e.g. when someone was promised more time. KEEP_FOREVER
@@ -4141,6 +4144,58 @@ class SignupReflection(db.Model):
                            default=datetime.utcnow)
     # The person chose not to answer it now: the page is not shown again.
     dismissed_at = db.Column(db.DateTime, nullable=True)
+
+
+class PrefillOffer(db.Model):
+    """What Loore found for a person who signed in with X, before it asks
+    them whether to fill their account from their public tweets (A.202,
+    backend/utils/prefill_offer.py; docs/PREFILL-BUNDLES.md), and the fill
+    from the Community Archive that a Yes starts when there is no bundle.
+
+    The check (``status``): "checking" while it runs, then "bundle" (the
+    lab prepared material for the X id: tweets and a profile, perhaps
+    intentions; ``bundle_profile`` / ``bundle_intentions``), "tweets" (no
+    bundle, but the Community Archive holds tweets of the X id; ``source``
+    "export" or "api"), "none", or "failed" (the lookup failed or ran out
+    of time; ``error`` a code). It reads only whether material exists: a
+    manifest, an exclusion, a row of the archive's export or one page of
+    one tweet of its API, of which nothing is kept.
+
+    The fill (``fill_status``, case "tweets" only; a bundle is loaded by
+    PrefillBundleLoad): None, "queued", "running", "done", "none" (the
+    archive had no own tweets after all), "stopped" (a no, AI usage None,
+    the account deactivated or deleted meanwhile) or "failed".
+    ``profile_expected``: the tweets reach the first profile build's
+    threshold, so the existing Batch seed drafts the profile.
+
+    Ids, codes, counts and times only; nothing anyone wrote."""
+    __tablename__ = "prefill_offer"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, unique=True, index=True)
+    x_id = db.Column(db.String(64), nullable=False)
+    status = db.Column(db.String(16), nullable=False, default="checking")
+    source = db.Column(db.String(16), nullable=True)
+    bundle_profile = db.Column(db.Boolean, nullable=False, default=False,
+                               server_default=db.text("false"))
+    bundle_intentions = db.Column(db.Boolean, nullable=False, default=False,
+                                  server_default=db.text("false"))
+    error = db.Column(db.String(64), nullable=True)
+    checked_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    found_at = db.Column(db.DateTime, nullable=True)
+    # A Yes given before the check answered (the Account page's select):
+    # the check starts the fill when it finds material.
+    fill_when_found = db.Column(db.Boolean, nullable=False, default=False,
+                                server_default=db.text("false"))
+    fill_status = db.Column(db.String(16), nullable=True)
+    fill_error = db.Column(db.String(64), nullable=True)
+    fill_started_at = db.Column(db.DateTime, nullable=True)
+    fill_finished_at = db.Column(db.DateTime, nullable=True)
+    tweets_created = db.Column(db.Integer, nullable=True)
+    profile_expected = db.Column(db.Boolean, nullable=False, default=False,
+                                 server_default=db.text("false"))
 
 
 class FirstMessageDraft(db.Model):

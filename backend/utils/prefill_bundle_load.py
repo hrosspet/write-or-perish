@@ -683,13 +683,24 @@ def starting_point(user_id):
     """The state of the account's newest load, for the person's screen:
     None, or {"status": "checking" | "preparing" | "ready" | "failed",
     "done", "total"}. A refused or stopped load, one the spam hold
-    stopped, or no bundle, changes nothing for the person."""
-    load = PrefillBundleLoad.query.filter(
+    stopped, or no bundle, changes nothing for the person. (The screens
+    read utils/prefill_offer.starting_point, which adds a fetch of tweets
+    from the Community Archive, A.202.)"""
+    load = shown_load(user_id)
+    return load_point(load) if load is not None else None
+
+
+def shown_load(user_id):
+    """The account's newest load the person's screen follows (not one
+    refused, stopped or held by the spam hold), or None."""
+    return PrefillBundleLoad.query.filter(
         PrefillBundleLoad.user_id == user_id,
         PrefillBundleLoad.status.notin_(("refused", "stopped", HELD)),
     ).order_by(PrefillBundleLoad.id.desc()).first()
-    if load is None:
-        return None
+
+
+def load_point(load):
+    """starting_point's dict for *load*, or None."""
     if load.status in ACTIVE:
         status = "checking" if load.stage == "check" else "preparing"
     else:

@@ -120,6 +120,13 @@ def world(tmp_path, monkeypatch):
     merges = []
     monkeypatch.setattr(pbm, "_dispatch",
                         lambda load_id, countdown=0: merges.append(load_id))
+    # The check before the question and the fetch of tweets (A.202):
+    # recorded, run by the tests that want them (test_prefill_offer.py).
+    from backend.utils import prefill_offer as po
+    checks, fills = [], []
+    monkeypatch.setattr(po, "_dispatch_check", checks.append)
+    monkeypatch.setattr(po, "_dispatch_fill",
+                        lambda offer_id, countdown=0: fills.append(offer_id))
     # Model calls: a stand-in that records each call and answers with a
     # profile; no test reaches a provider.
     import backend.llm_providers as lp
@@ -154,6 +161,8 @@ def world(tmp_path, monkeypatch):
     w.storage = LocalDirStorage(str(bucket))
     w.dispatched = dispatched
     w.merges = merges
+    w.checks = checks
+    w.fills = fills
     w.calls = calls
     w.state = world_state
     w.lab = _make_app(tmp_path / "lab.db", bucket)
