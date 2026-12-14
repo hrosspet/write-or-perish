@@ -57,6 +57,23 @@ final class AudioRouteTests: XCTestCase {
     }
 }
 
+/// The session a microphone recording uses (listening test, 2026-12-14).
+@MainActor
+final class RecordingSessionConfigurationTests: XCTestCase {
+    func testRecordsInModeDefault() {
+        let config = AudioSessionController.recording
+        XCTAssertEqual(config.category, .playAndRecord)
+        XCTAssertEqual(config.mode, .default, "videoChat and measurement lost parts of the voice through a Bluetooth headset")
+    }
+
+    // #424's options stay: the headset's mic over HFP, A2DP output, and the
+    // speaker rather than the earpiece when no headset is connected.
+    func testKeepsTheBluetoothAndSpeakerOptions() {
+        XCTAssertEqual(AudioSessionController.recording.options,
+                       [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker])
+    }
+}
+
 final class RecordingLogTests: XCTestCase {
     private var directory: URL!
 
