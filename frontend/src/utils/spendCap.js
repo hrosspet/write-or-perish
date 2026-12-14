@@ -150,8 +150,8 @@ function monthDayYear(date) {
   return `${MONTH_NAMES[date.getUTCMonth()]} ${date.getUTCDate()}, ${date.getUTCFullYear()}`;
 }
 
-// The day the cap opens again as the server sent it, or null: none sent,
-// or one already past in a long session.
+// The day the cap resets as the server sent it, or null: none sent, or
+// one already past in a long session.
 function knownLiftDate(now) {
   if (!_liftsOn) return null;
   const [y, m, d] = _liftsOn.split('-').map(Number);
@@ -162,14 +162,15 @@ function knownLiftDate(now) {
 export function spendCapBannerMessage(now = new Date()) {
   if (_freePeriodMessage) return _freePeriodMessage;
   if (_liftsWithPayment) return SPEND_CAP_UNTIL_PAYMENT_MESSAGE;
-  // Payments on: the day it opens again for this account, as the server's
-  // sentence names it (the first of next month, a later first after a
+  // Payments on: the day new AI requests are paused until for this
+  // account (only they pause, not Loore; Peter, 2026-12-14), as the
+  // server's sentence names it (the first of next month, a later first after a
   // carry, or the day the next paid period starts; the first-visit
   // stories, 2026-12-14). Without a date from the server, the month.
   if (paymentsEnabled()) {
     const known = knownLiftDate(now);
     return known
-      ? `${capSentence()} It opens again on ${monthDayYear(known)}.`
+      ? `You've reached your monthly limit on AI use. New AI requests are paused until ${monthDayYear(known)}.`
       : `${capSentence()} It resets at the start of next month.`;
   }
   const lifts = spendCapLiftDate(now);
