@@ -1531,7 +1531,7 @@ a poll's response, and the spend-cap fields the server already sends.
   with its reply skipped) names that day (its words as changed on 14
   December below); without a day, or with a day already past, "It resets at
   the start of next month." as before. The refused press's toast names the
-  same day ("until it resets on February 20."). A free period's ceiling
+  same day (its words as changed after the review, below). A free period's ceiling
   (`spend_cap_lifts_with_founder` + `spend_cap_message` on the user and a
   saved entry's answer, `lifts_with_founder` + `message` on a 402) shows the
   server's sentence in the banner, and the toasts say "You've reached the
@@ -1579,15 +1579,13 @@ The web branch changed the same day (`fix/first-visit-from-stories`,
   again, and dates in words are month first: "Dec 14, 2026" (version chips,
   search, Commons, artifacts, prompts, quotes, Updates, Profile's "Data
   through", the X card, the clipper tokens), "November 5, 2026" (Account's
-  Subscription row), "October 1" (the limit's toast). The two forms that
-  were day first before this PR follow: the deletion dates ("January 10,
-  2027", every deletion page and the restore offer,
-  `AccountRestoreModel.formatDate`) and the free period's days ("December
-  24": the dialog's end, the Subscription row, the notice;
-  `FreePeriodText.dayMonth`). The web's `formatDeletionDate` follows the
-  browser (month first in en-US); its `freePeriod.js` `dayMonth` still
-  writes en-GB "24 December", so the free period's days now differ from the
-  web's until the web changes them too.
+  Subscription row), "October 1, 2026" (the limit's toast, after the
+  review). The two forms that were day first before this PR follow: the
+  deletion dates ("January 10, 2027", every deletion page and the restore
+  offer, `AccountRestoreModel.formatDate`) and the free period's days
+  ("December 24": the dialog's end, the Subscription row, the notice;
+  `FreePeriodText.dayMonth`), as the web's (month first everywhere since
+  its 0f7fdc2b).
 - **No "Loore will reply to this entry."** in the simple writing form
   ("that Loore replies to your messages is a reasonable default. No info
   should be said about it"). Its model property and tests are gone; "This
@@ -1637,6 +1635,29 @@ The web branch changed the same day (`fix/first-visit-from-stories`,
   `ReferencesPlusTest` +1 each (the header and its switching; the two
   reply-line tests removed), `BetaWalkScreensTest` +2 (the waiting list with
   and without an address).
+
+### After the review of the round (14 December)
+
+- **The limit's toast** says the banner's words and date, as the web's
+  `spendCapToastMessage` (2dfb65e1): "You've reached your monthly limit on
+  AI use, so you can't start a new recording. New AI requests are paused
+  until February 20, 2027." (or upload audio, glean). `SpendCap.resetDateText`
+  gives the year, as the web's `spendCapResetDate`: the server's day, else
+  the first of next month (UTC).
+- **An untouched new entry follows the account's defaults.** Text mode's
+  form is kept until it is sent, and read the defaults only when it was
+  made: a default changed in Account in the meantime did not reach it, and
+  Record stayed off after Default AI usage left None.
+  `NodeFormModel.followAccountDefaults` now reads them when the form
+  appears and, while it is on screen, whenever the user changes. A value
+  picked by hand in the selector stays; replies and edits are left alone.
+- **Not changed:** "Log" in References' header opens the Log tab at its
+  root, which closes a thread left open on that tab (the review's third,
+  optional finding; left as it is).
+- **Tests:** core `SpendCapTest` (the toast's words and the year),
+  `WriteNewEntryTest` +4 (a kept form follows a change Public → Private and
+  sends Private, also while on screen; Record opens again; a hand-picked
+  value stays; replies and edits unaffected).
 
 ## Differences from the iPhone app
 
