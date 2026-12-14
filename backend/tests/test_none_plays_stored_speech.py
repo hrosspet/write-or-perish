@@ -32,8 +32,6 @@ ACCOUNT_SENTENCE = (
     "Your Default AI usage is set to None, so no speech can be generated. "
     "You can change it in Account settings.")
 ROW_SENTENCE = "AI usage is set to none here, so no speech can be generated."
-# Another person's account refused it: words that name no setting.
-NOT_SENT_SENTENCE = "Loore can't read this entry aloud."
 
 
 def _set_account(user, value):
@@ -73,8 +71,9 @@ class TestSpeechRule:
         ("chat", "none", None, False, ACCOUNT_SENTENCE),
         ("chat", "none", "owner", False, ACCOUNT_SENTENCE),
         ("chat", "chat", "none", False, ACCOUNT_SENTENCE),
-        # Another person's account refused it: their setting is not named.
-        ("chat", "none", "chat", False, NOT_SENT_SENTENCE),
+        # Another person's account refused it: the answer for an entry
+        # marked None, so their account is not told.
+        ("chat", "none", "chat", False, ROW_SENTENCE),
     ])
     def test_row_owner_and_asker(self, app, data, row, owner, asker,
                                  allowed, sentence):
@@ -153,7 +152,7 @@ class TestNoNewSpeech:
                       privacy_level="public")
         resp = _call(app, data.bob, "POST", f"/api/nodes/{entry.id}/tts")
         assert resp.status_code == 403
-        assert resp.get_json() == {"error": NOT_SENT_SENTENCE}
+        assert resp.get_json() == {"error": ROW_SENTENCE}
         fake_tasks.tts.generate_tts_audio.delay.assert_not_called()
 
     def test_a_profile_of_an_account_set_to_none(self, app, data,
@@ -431,12 +430,71 @@ class TestOwnersSettingStaysPrivate:
         assert answers[0] == answers[1]
         assert "ALICE PUBLIC WORDS" in json.dumps(answers[1])
 
-    def test_a_refusal_names_no_setting_of_theirs(self, app, data):
-        from backend.utils.llm_nodes import NOT_SENT_CODE, reply_refusal
+    def _two_entries(self, data):
+        """Alice's public entry marked None (her account allows AI), and
+        her public entry marked Chat while her account is set to None."""
+        marked = _node(data.alice, "ALICE MARKED NONE",
+                       privacy_level="public", ai_usage="none")
+        by_account = _node(data.alice, "ALICE CHAT, ACCOUNT NONE",
+                           privacy_level="public", ai_usage="chat")
+        return marked, by_account
+
+    def _for_bob(self, app, data, method, url, account, **kwargs):
+        _set_account(data.alice, account)
+        resp = _call(app, data.bob, method, url, **kwargs)
+        return resp.status_code, resp.get_json()
+
+    @pytest.mark.parametrize("method,path,kwargs", [
+        ("POST", "/api/nodes/{id}/tts", {}),
+        ("POST", "/api/nodes/{id}/llm", {"json": {}}),
+        ("GET", "/api/voice/availability?parent={id}", {}),
+    ])
+    def test_a_reader_cannot_tell_the_account_from_the_mark(
+            self, app, data, fake_tasks, method, path, kwargs):
+        """Speech, a reply (also a Glean from a thread, which asks
+        reply_refusal) and Voice answer Bob the same for both entries."""
+        marked, by_account = self._two_entries(data)
+        a = self._for_bob(app, data, method, path.format(id=marked.id),
+                          "chat", **kwargs)
+        b = self._for_bob(app, data, method, path.format(id=by_account.id),
+                          "none", **kwargs)
+        assert a == b
+        if path.endswith("/tts"):
+            assert a == (403, {"error": ROW_SENTENCE})
+        elif path.endswith("/llm"):
+            # LLM Response is the owner's own: refused alike before AI
+            # usage is asked.
+            assert a[0] == 403
+        else:
+            assert a[1]["code"] == "ai_usage_none"
+            assert a[1]["scope"] == "thread"
+        fake_tasks.tts.generate_tts_audio.delay.assert_not_called()
+        fake_tasks.llm_completion.generate_llm_response.delay \
+            .assert_not_called()
+
+    def test_the_reply_rule_answers_alike(self, app, data):
+        """reply_refusal, which LLM Response, Text mode, Glean from a
+        thread and Voice ask: the same refusal for both entries."""
+        from backend.utils.llm_nodes import reply_refusal, voice_turn_refusal
+        marked, by_account = self._two_entries(data)
+        _set_account(data.alice, "chat")
+        a = reply_refusal(marked, data.bob.id, "chat")
+        va = voice_turn_refusal(data.bob, marked)
         _set_account(data.alice, "none")
-        theirs = _node(data.alice, "ALICE PUBLIC WORDS",
-                       privacy_level="public")
-        refused = reply_refusal(theirs, data.bob.id, "chat")
-        assert refused.code == NOT_SENT_CODE
-        assert "None" not in refused.message
-        assert "AI usage" not in refused.message
+        b = reply_refusal(by_account, data.bob.id, "chat")
+        vb = voice_turn_refusal(data.bob, by_account)
+        assert (a.code, a.scope, a.message) == (b.code, b.scope, b.message)
+        assert (va.code, va.scope, va.message) == (vb.code, vb.scope, vb.message)
+
+    def test_a_quote_reads_the_same_to_a_model(self, app, data):
+        from backend.utils.quotes import resolve_quotes
+        marked, by_account = self._two_entries(data)
+        _set_account(data.alice, "chat")
+        text_a, _ = resolve_quotes(f"{{quote:{marked.id}}}", data.bob.id,
+                                   for_llm=True)
+        _set_account(data.alice, "none")
+        text_b, _ = resolve_quotes(f"{{quote:{by_account.id}}}", data.bob.id,
+                                   for_llm=True)
+        assert (text_a.replace(str(marked.id), "N")
+                == text_b.replace(str(by_account.id), "N"))
+        assert "ALICE" not in text_a + text_b

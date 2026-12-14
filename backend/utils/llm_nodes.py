@@ -36,12 +36,6 @@ REPLY_REFUSED_MESSAGE = (
 ACCOUNT_REFUSED_MESSAGE = (
     "Your account's AI usage is set to None, so nothing is sent to an AI. "
     "You can change this on your Account page.")
-# Another person's entry whose account is set to None is the one being
-# answered: refused in words that do not name their setting, and with a code
-# of its own (an entry's mark is shown to readers; "AI usage None" on an
-# entry marked Chat would tell them about the account).
-NOT_SENT_CODE = "not_sent"
-NOT_SENT_MESSAGE = "Loore can't send this entry to an AI, so it doesn't reply here."
 VOICE_REFUSED_ACCOUNT_MESSAGE = (
     "Voice mode needs AI to listen and reply. Your Default AI usage is set "
     "to None, so Loore keeps your entries away from AI. You can change it "
@@ -64,19 +58,10 @@ class AIUsageRefused(Exception):
 
     code = AI_USAGE_NONE_CODE
 
-    def __init__(self, message=REPLY_REFUSED_MESSAGE, scope="thread",
-                 code=None):
+    def __init__(self, message=REPLY_REFUSED_MESSAGE, scope="thread"):
         super().__init__(message)
         self.message = message
         self.scope = scope
-        if code is not None:
-            self.code = code
-
-
-def not_sent_refusal():
-    """The refusal when the entry being answered belongs to another
-    person whose account is set to None (_Chain.owner_blocked)."""
-    return AIUsageRefused(NOT_SENT_MESSAGE, "thread", code=NOT_SENT_CODE)
 
 
 def ai_usage_refused_response(exc=None):
@@ -373,9 +358,6 @@ class _Chain:
                         NodeContextArtifact.artifact_type == "prompt")
                 .all())
         self.rendered = read_reply_ids(self.nodes)
-        # Set by unreadable(): the node it found belongs to another person
-        # whose account is set to None.
-        self.owner_blocked = False
         self.reads = set()
         for i, n in enumerate(self.nodes):
             if not _is_llm(n):
@@ -413,7 +395,6 @@ class _Chain:
             shown_as_deleted,
         )
         from backend.utils.public_threads import passes_through
-        self.owner_blocked = False
         below = None
         for i, n in enumerate(self.nodes):
             seen = (can_user_see_node_or_tombstone if i == 0
@@ -430,8 +411,10 @@ class _Chain:
                 return n
             # The account's None also holds for its entries when someone
             # else asks in the same thread: the entry being answered is
-            # refused; further up, the context builder leaves such entries
-            # out (tasks/llm_completion._load_node_chain).
+            # refused exactly as one marked 'none' (same answer, so a
+            # reader learns nothing of the account); further up, the
+            # context builder leaves such entries out quietly
+            # (tasks/llm_completion._load_node_chain).
             if i == 0 and not shown_as_deleted(n, user_id):
                 from backend.utils.privacy import (
                     node_owner_id, owners_without_ai,
@@ -441,7 +424,6 @@ class _Chain:
                 # (reply_refusal, voice_turn_refusal).
                 if (owner is not None and owner != user_id
                         and owners_without_ai({owner})):
-                    self.owner_blocked = True
                     return n
         return None
 
@@ -783,7 +765,7 @@ def reply_refusal(parent_node, user_id, ai_usage=None, chain=None):
         return None
     chain = chain or _Chain(parent_node)
     if chain.unreadable(user_id) is not None:
-        return not_sent_refusal() if chain.owner_blocked else AIUsageRefused()
+        return AIUsageRefused()
     return None
 
 
@@ -887,8 +869,6 @@ def voice_turn_refusal(user, parent_node=None, ai_usage=None):
         return None
     chain = _Chain(parent_node)
     if chain.unreadable(user.id) is not None:
-        if chain.owner_blocked:
-            return not_sent_refusal()
         return AIUsageRefused(VOICE_REFUSED_THREAD_MESSAGE, "thread")
     if reply_ai_usage(parent_node, user, chain=chain) not in AI_ALLOWED:
         return AIUsageRefused(VOICE_REFUSED_ACCOUNT_MESSAGE, "account")
