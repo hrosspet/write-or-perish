@@ -283,7 +283,7 @@ final class AppState {
         // Which cap it is (#438): the trial's or the free month's lifts with
         // the first payment, and the texts say so.
         SpendCap.liftsWithPayment = newUser.spendBlocked && newUser.spendCapLiftsWithPayment
-        // The day it opens again, for the texts the app writes itself.
+        // The day it resets, for the texts the app writes itself.
         SpendCap.liftsOn = newUser.spendBlocked ? newUser.spendCapLiftsOn : nil
         // A free period's ceiling: the server's sentence (web `markSpendBlocked`).
         SpendCap.freePeriodMessage = newUser.spendBlocked ? newUser.freePeriodCapMessage : nil
@@ -809,7 +809,7 @@ final class AppState {
     /// Marks the session as capped and shows the banner (web `notifySpendBlocked`),
     /// for cost actions refused before they start. An answer that saved the
     /// writing but skipped the reply passes which cap it is (#438, a free
-    /// period's with its sentence) and the day it opens again; a press refused
+    /// period's with its sentence) and the day it resets; a press refused
     /// here passes nothing and keeps what is known.
     func notifySpendBlocked(liftsWithPayment: Bool? = nil, liftsOn: Date? = nil, freePeriodMessage: String? = nil) {
         spendCapped = true

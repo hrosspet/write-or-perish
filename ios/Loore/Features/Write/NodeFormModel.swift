@@ -66,7 +66,7 @@ struct NodeFormResult {
     var spendCapped = false
     /// The cap only the first payment lifts (#438), from the answer.
     var spendCapLiftsWithPayment = false
-    /// The day the cap opens again, from the answer.
+    /// The day the cap resets, from the answer.
     var spendCapLiftsOn: Date?
     /// A free period's cap: the server's sentence, from the answer.
     var spendCapFreePeriodMessage: String?

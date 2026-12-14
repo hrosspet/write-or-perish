@@ -46,7 +46,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     /// only the first payment lifts, not the month (`spend_cap_lifts_with_payment`,
     /// sent only then).
     var spendCapLiftsWithPayment: Bool
-    /// A capped account's day the limit opens again (`spend_cap_lifts_on`,
+    /// A capped account's day the limit resets (`spend_cap_lifts_on`,
     /// "YYYY-MM-DD", UTC); nil when not capped or the first payment lifts it.
     var spendCapLiftsOn: Date?
     /// First letters: the cap is the free period's (`spend_cap_lifts_with_founder`),

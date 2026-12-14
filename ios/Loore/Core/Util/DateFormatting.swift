@@ -52,7 +52,7 @@ enum LooreDateFormat {
 
 /// Ports of `frontend/src/utils/spendCap.js` (per-user monthly spend cap, #85).
 enum SpendCap {
-    /// The day the cap opens again for this account, as the server sent it
+    /// The day the cap resets for this account, as the server sent it
     /// (UTC midnight): the user's `spend_cap_lifts_on`, a 402's `lifts_on`, a
     /// saved entry's `spend_cap_lifts_on`. The first of next month, a later
     /// first after a carry over a whole month's limit (#594), or for a
@@ -66,7 +66,7 @@ enum SpendCap {
         return liftsOn
     }
 
-    /// The cap opens again on the server's day when it sent one, else on the
+    /// The cap resets on the server's day when it sent one, else on the
     /// first day of the next month in UTC (the server's month).
     static func resetDate(now: Date = Date()) -> Date {
         if let known = knownLiftDate(now: now) { return known }
@@ -82,12 +82,13 @@ enum SpendCap {
 
     /// The banner's text while payments are on, when the server sent no message
     /// (a press refused in the app, an entry saved with its reply skipped): the
-    /// server's own sentence, "It opens again on February 20, 2027." with the
-    /// day it sent (the first-visit stories, 2026-12-14); without a day, the
-    /// start of next month as before.
+    /// server's own sentence with the day it sent, "You've reached your monthly
+    /// limit on AI use. New AI requests are paused until February 20, 2027."
+    /// (web `spendCapBannerMessage`; Peter, 2026-12-14: only new AI requests
+    /// pause, not Loore). Without a day, the start of next month as before.
     static func paidCapMessage(now: Date = Date()) -> String {
         guard let day = knownLiftDate(now: now) else { return APIError.paidSpendCapMessage }
-        return "You've reached your monthly usage limit. It opens again on \(liftDayText(day))."
+        return "You've reached your monthly limit on AI use. New AI requests are paused until \(liftDayText(day))."
     }
 
     /// "February 20, 2027" (UTC, the server's day): month first with the English

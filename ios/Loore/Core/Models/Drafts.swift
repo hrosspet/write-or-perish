@@ -279,7 +279,7 @@ struct SaveAsNodeResponse: Decodable, Sendable {
     /// The cap is one only the first payment lifts (#438: the trial's, the
     /// free month's), not the month's.
     var spendCapLiftsWithPayment: Bool
-    /// The day the cap opens again (`spend_cap_lifts_on`), when capped.
+    /// The day the cap resets (`spend_cap_lifts_on`), when capped.
     var spendCapLiftsOn: Date?
     /// First letters: the free period's cap and the server's sentence for it.
     var spendCapLiftsWithFounder: Bool
@@ -354,7 +354,7 @@ struct TextmodeStartResponse: Decodable, Sendable {
     /// The cap is one only the first payment lifts (#438: the trial's, the
     /// free month's), not the month's.
     var spendCapLiftsWithPayment: Bool
-    /// The day the cap opens again (`spend_cap_lifts_on`), when capped.
+    /// The day the cap resets (`spend_cap_lifts_on`), when capped.
     var spendCapLiftsOn: Date?
     /// First letters: the free period's cap and the server's sentence for it.
     var spendCapLiftsWithFounder: Bool
