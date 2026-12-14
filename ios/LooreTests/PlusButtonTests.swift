@@ -302,7 +302,16 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         try signIn(privacy: "private", aiUsage: "none")
         shown.followAccountDefaults()
         XCTAssertEqual(shown.aiUsage, .off)
-        XCTAssertEqual(shown.audioDisabledReason, NodeFormModel.aiOffReason)
+        // The account is None now: the Account page is the place, also in the
+        // full form (PR 917), and the kept form offers no request.
+        XCTAssertTrue(shown.accountAIOff)
+        XCTAssertFalse(shown.aiOn)
+        XCTAssertEqual(shown.audioDisabledReason, NodeFormModel.aiOffReasonAccount)
+        // Back to Chat: the form offers requests again.
+        try signIn(privacy: "private", aiUsage: "chat")
+        shown.followAccountDefaults()
+        XCTAssertFalse(shown.accountAIOff)
+        XCTAssertTrue(shown.aiOn)
 
         // Picked in the selector (even the default's own value): it stays.
         try signIn(privacy: "public", aiUsage: "chat")
@@ -313,6 +322,7 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         picked.followAccountDefaults()
         XCTAssertEqual(picked.privacy, .public)
         XCTAssertEqual(picked.aiUsage, .chat)
+        XCTAssertFalse(picked.aiOn, "the account's None stops every request (PR 917)")
     }
 
     /// A reply and an edit do not follow the account's defaults.
