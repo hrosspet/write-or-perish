@@ -82,12 +82,14 @@ test('signed out: the levels, their amounts from the server, the free days', asy
   const free = screen.getByRole('region', { name: 'Free days' });
   expect(free).toHaveTextContent('The first 14 days are free, once per account.');
   expect(free).toHaveTextContent(
-    'If you were invited with a letter, your free days need no card and start when you choose. '
+    'With an invitation, your free days need no card and start when you choose. '
     + 'Before they end, Loore tells you and offers a subscription. Nothing is charged unless you choose it then.');
   // Peter's words (2026-12-14), the switch off.
   expect(free).toHaveTextContent(
-    'Without a letter, you can join the waiting list. When you are let in, you get the same free days, with no card.');
+    'Without an invitation, you can join the waiting list. When you are let in, you get the same free days, with no card.');
   expect(free).not.toHaveTextContent(/card is charged|once per card|trial/);
+  // No letter is named on a public page (Peter, 2026-12-14).
+  expect(container).not.toHaveTextContent(/letter/i);
   const paying = screen.getByRole('region', { name: 'Paying and cancelling' });
   expect(paying).toHaveTextContent('A subscription is paid monthly and renews until you cancel it.');
   expect(paying).toHaveTextContent(
@@ -153,7 +155,7 @@ test('a person whose free days are their own sees their days, with no card', asy
   expect(free).toHaveTextContent(
     'Your 21 free days need no card. Before they end, Loore tells you and offers a subscription. '
     + 'Nothing is charged unless you choose it then.');
-  expect(free).not.toHaveTextContent('Without a letter');
+  expect(free).not.toHaveTextContent('Without an invitation');
   expect(free).not.toHaveTextContent('14');
   expect(screen.getByRole('link', { name: 'Loore' })).toHaveAttribute('href', '/');
 });
@@ -194,16 +196,17 @@ test('letters off with days sent anyway: the days, nothing about letters or card
   expect(free).not.toHaveTextContent(/card/);
 });
 
-test('the switch on: without a letter, the same free days start at sign-up, with no card', async () => {
+test('the switch on: without an invitation, the same free days start at sign-up, with no card', async () => {
   // Peter's words (2026-12-14), the switch on.
   mockAnswer = ok({ ...ANSWER, open_sign_up: true });
   page();
   const free = await screen.findByRole('region', { name: 'Free days' });
   expect(free).toHaveTextContent(
-    'If you were invited with a letter, your free days need no card and start when you choose. '
+    'With an invitation, your free days need no card and start when you choose. '
     + 'Before they end, Loore tells you and offers a subscription. Nothing is charged unless you choose it then.');
   expect(free).toHaveTextContent(
-    'Without a letter, the same free days start when you sign up, with no card.');
+    'Without an invitation, the same free days start when you sign up, with no card.');
+  expect(free).not.toHaveTextContent(/letter/i);
   expect(free).not.toHaveTextContent('waiting list');
   expect(free).not.toHaveTextContent(/card is charged|trial/);
 });
@@ -212,5 +215,5 @@ test('an older server\'s uninvited_without_card is not read', async () => {
   mockAnswer = ok({ ...ANSWER, uninvited_without_card: true });
   page();
   const free = await screen.findByRole('region', { name: 'Free days' });
-  expect(free).toHaveTextContent('Without a letter, you can join the waiting list.');
+  expect(free).toHaveTextContent('Without an invitation, you can join the waiting list.');
 });

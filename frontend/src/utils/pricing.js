@@ -66,22 +66,24 @@ export function freeDaysText(days) {
   return `The first ${days} days are free, once per account.`;
 }
 
-// With letters on this server.
-export const LETTER_FREE_DAYS_TEXT = 'If you were invited with a letter, '
-  + 'your free days need no card and start when you choose.';
+// With letters on this server. A public page names no letter (Peter,
+// 2026-12-14: "we don't mention the letter anywhere publicly on Loore…
+// Say instead Without invitation"): it says invitation.
+export const LETTER_FREE_DAYS_TEXT = 'With an invitation, your free days '
+  + 'need no card and start when you choose.';
 
 // The free period's promise, as the dialog and the Account page put it.
 export const BEFORE_THEY_END_TEXT = 'Before they end, Loore tells you and '
   + 'offers a subscription. Nothing is charged unless you choose it then.';
 
-// Without a letter (Peter's words, 2026-12-14): let in at sign-up while
-// the server's UNINVITED_FREE_PERIOD is on, the waiting list first while
-// it is off; the same free days, with no card, either way.
-export const NO_LETTER_OPEN_TEXT = 'Without a letter, the same free days '
-  + 'start when you sign up, with no card.';
-export const NO_LETTER_WAITING_TEXT = 'Without a letter, you can join the '
-  + 'waiting list. When you are let in, you get the same free days, with '
-  + 'no card.';
+// Without an invitation (Peter's words, 2026-12-14): let in at sign-up
+// while the server's UNINVITED_FREE_PERIOD is on, the waiting list first
+// while it is off; the same free days, with no card, either way.
+export const NO_LETTER_OPEN_TEXT = 'Without an invitation, the same free '
+  + 'days start when you sign up, with no card.';
+export const NO_LETTER_WAITING_TEXT = 'Without an invitation, you can join '
+  + 'the waiting list. When you are let in, you get the same free days, '
+  + 'with no card.';
 
 // The free days' sentences for someone without free days of their own,
 // from what this server gives: [[sentence, ...], ...], one list a
