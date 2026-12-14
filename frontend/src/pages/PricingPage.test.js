@@ -88,6 +88,15 @@ test('signed out: the levels, their amounts from the server, the free days', asy
   expect(paying).toHaveTextContent('A subscription is paid monthly and renews until you cancel it.');
   expect(paying).toHaveTextContent(
     'A cancelled subscription runs to the end of the period you paid for.');
+  // Under the levels, the monthly limit, without an amount (the
+  // first-visit stories, 2026-12-14).
+  const limit = screen.getByTestId('pricing-monthly-limit');
+  expect(limit).toHaveTextContent(
+    'Each level has a monthly limit on AI use, set well above everyday use. If you reach it, '
+    + 'Loore tells you, and it resets at the start of the next month.');
+  expect(limit.textContent).not.toMatch(/\d|\$/);
+  expect(supporter.compareDocumentPosition(limit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(limit.compareDocumentPosition(free) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   // The lower price is asked for, never named; no badge, no "popular".
   expect(container).not.toHaveTextContent('Reduced');
   expect(container).not.toHaveTextContent('$12');

@@ -51,6 +51,12 @@ export const PAGE_TITLE = 'Pricing';
 // After a level's amount, as Settings says it.
 export const PRICE_AFTER = ' a month, plus tax where it applies.';
 
+// Under the levels (the first-visit stories, 2026-12-14; public wording,
+// live only on Peter's word): that a limit exists, without amounts.
+export const MONTHLY_LIMIT_TEXT = 'Each level has a monthly limit on AI use, '
+  + 'set well above everyday use. If you reach it, Loore tells you, and it '
+  + 'resets at the start of the next month.';
+
 export const FREE_DAYS_HEADING = 'Free days';
 export const PAYING_HEADING = 'Paying and cancelling';
 

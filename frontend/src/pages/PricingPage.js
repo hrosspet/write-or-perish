@@ -6,9 +6,9 @@ import {
   LOWER_PRICE_BEFORE, formatPrice,
 } from '../utils/subscription';
 import {
-  BEFORE_THEY_END_TEXT, FREE_DAYS_HEADING, LOAD_FAILED, PAGE_TITLE,
-  PAYING_HEADING, PAYING_TEXT, PRICE_AFTER, STRIPE_PAGE_TEXT, fetchPricing,
-  freeDaysParagraphs, ownFreeDays, ownFreeDaysText, readPricing,
+  BEFORE_THEY_END_TEXT, FREE_DAYS_HEADING, LOAD_FAILED, MONTHLY_LIMIT_TEXT,
+  PAGE_TITLE, PAYING_HEADING, PAYING_TEXT, PRICE_AFTER, STRIPE_PAGE_TEXT,
+  fetchPricing, freeDaysParagraphs, ownFreeDays, ownFreeDaysText, readPricing,
 } from '../utils/pricing';
 
 // /pricing: the prices as a public page (Peter, 2026-12-11: "only the
@@ -101,6 +101,8 @@ function Prices({ pricing, ownDays }) {
           </section>
         ))}
       </div>
+      {/* Under the levels: that each has a monthly limit, no amounts. */}
+      <p style={lowerStyle} data-testid="pricing-monthly-limit">{MONTHLY_LIMIT_TEXT}</p>
       {pricing.contact && (
         <p style={lowerStyle}>
           {LOWER_PRICE_BEFORE}
