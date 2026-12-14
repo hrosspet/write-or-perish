@@ -543,15 +543,17 @@ def _finish_x_sign_in(user, new_account, invite, username):
     # which ends "nobody has signed in").
     from backend.utils.prepared_accounts import leave_alpha_at_sign_in
     leave_alpha_at_sign_in(user)
+    # Record the sign-in itself, before its session starts, not only the
+    # app requests that follow: "has anyone ever signed into this account"
+    # (a placeholder has not) must not depend on the app loading
+    # afterwards, and a sign-in whose record cannot be written does not
+    # start (activity.record_sign_in). Time only, no path: the Activity
+    # tab's "where they last were" is an area of the app, and the app's
+    # bootstrap calls would not overwrite "/auth/login" until the person
+    # opened something.
+    from backend.utils.activity import record_sign_in
+    record_sign_in(user)
     login_user(user, remember=True)
-    # Record the sign-in itself, not only the app requests that follow:
-    # "has anyone ever signed into this account" (a placeholder has not)
-    # must not depend on the app loading afterwards. Time only, no path:
-    # the Activity tab's "where they last were" is an area of the app, and
-    # the app's bootstrap calls would not overwrite "/auth/login" until
-    # the person opened something.
-    from backend.utils.activity import touch_last_seen
-    touch_last_seen(user, None)
     # What Loore has for this X account (a bundle, or tweets in the
     # Community Archive), looked up in the background now, so that it is
     # known before the person is asked whether to fill their account
@@ -756,12 +758,14 @@ def _finish_email_sign_in(user, email, next_url, invite):
     # A.180), before the sign-in is recorded.
     from backend.utils.prepared_accounts import leave_alpha_at_sign_in
     leave_alpha_at_sign_in(user)
+    # Record the sign-in itself before its session starts, as the X sign-in
+    # does: whether anyone ever signed in decides whether a pre-filled
+    # account is deleted after its period (#685) and which models build a
+    # prepared account's profile (Peter, 2026-12-14), and must not depend
+    # on the app loading afterwards (activity.record_sign_in).
+    from backend.utils.activity import record_sign_in
+    record_sign_in(user)
     login_user(user, remember=True)
-    # Record the sign-in itself, as the X sign-in does: whether anyone ever
-    # signed in decides whether a pre-filled account is deleted after its
-    # period (#685), and must not depend on the app loading afterwards.
-    from backend.utils.activity import touch_last_seen
-    touch_last_seen(user, None)
 
     if next_url and is_safe_redirect_url(next_url):
         return f"{frontend_url}{next_url}"

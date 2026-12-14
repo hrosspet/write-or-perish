@@ -975,8 +975,12 @@ def _load_header(load, user, header, token, x_api=False):
         # time in the bundle; the 90 days of an account nobody claims
         # count from here, also when it is loaded again.
         user.prefilled_at = _now()
-    # As load_user.py: no profile build of a loaded account crosses
-    # providers on its own (#589's public-only rule, #687).
+    # As load_user.py: the public-only rule (#589, #687) never counts a
+    # loaded account as public. While nobody has used the account, its
+    # builds take Peter's choice for prepared accounts anyway, Luna for
+    # the windows and Opus for the merges (profile_providers.
+    # prepared_and_unused, 2026-12-14); after the first sign-in the
+    # person's own rules apply: their provider, unless they agree to both.
     user.profile_private_read = True
     # As every pre-fill: a bootstrapped corpus is built on the Batch path.
     user.profile_force_batch = True

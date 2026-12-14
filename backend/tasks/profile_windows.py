@@ -43,22 +43,29 @@ Which models read the writing (Peter, 2026-11-05), chosen per pass
 - More than one window, writing that may reach only the user's provider:
   the version and merge models of the provider of the user's chat model
   (Haiku 5.5 and Opus 5.5, or GPT-6 Luna and GPT-6.1 Sol at high effort).
-- Every entry the build can read is public (a pre-fill, the lab) or the
-  user agreed to both providers (User.profile_both_providers): GPT-6 Luna
-  writes the versions and Opus 5.5 merges them, whatever the number of
-  windows (``profile_models_for`` with ``cross``).
+- An account Loore prepared in advance that no person has used
+  (profile_providers.prepared_and_unused; Peter, 2026-12-14), every entry
+  the build can read is public (a pre-fill, the lab), or the user agreed
+  to both providers (User.profile_both_providers): GPT-6 Luna writes the
+  versions and Opus 5.5 merges them, whatever the number of windows
+  (``profile_models_for`` with ``cross``).
 - A regular update of a merged set, one window to read: the user's chat
   model writes a chained update of the set's newest profile (the update
   prompt, as main's chained path), which stands in the window's place, and
   the same model runs the group and final merges after it
   (``chained_update_base``, ``chained_models_for``).
 
-Without public-only writing or the user's consent, a user's writing
-reaches only models of their own chat model's provider: checked at boot,
-per pass, and again for every request before it is sent (_Submission).
-The consent is read from the database at each check, and a pass that may
-cross providers checks it again before each slice goes out, so a user who
-withdraws their yes (#599) gets their own provider from that moment.
+Without an unused prepared account, public-only writing or the user's
+consent, a user's writing reaches only models of their own chat model's
+provider: checked at boot, per pass, and again for every request before
+it is sent (_Submission). The consent and the account's use are read
+from the database at each check, and a pass that may cross providers
+checks them again before each slice and each token count goes to the
+other provider, so a user who withdraws their yes (#599), or signs in to
+a prepared account for the first time, gets their own provider from that
+moment: the windows not yet sent are read again by their own provider's
+model in the next pass, and the windows already sent are collected and
+merged by that provider's merge model.
 
 A pass also reads the account again before each window's render and
 token count, each merge, each skip row and each slice
@@ -116,7 +123,7 @@ from backend.utils.profile_versions import (
     WINDOW_TYPES, current_profile_query)
 from backend.utils.profile_providers import (  # noqa: F401 (re-exported)
     PREFILL_ORIGIN, PUBLIC_PROVENANCES, agreed_to_both, note_private_read,
-    writing_is_public_only)
+    prepared_and_unused, writing_is_public_only)
 from backend.utils import refusal_backoff, run_locks, soft_limit
 from backend.utils.tokens import approximate_token_count, format_date_metadata
 # Module references (see profile_batch's note): exports and profile_batch
@@ -283,11 +290,17 @@ def _users_provider(user):
 
 
 def cross_provider_allowed(user):
-    """Whether this user's build may use both providers' models: they
-    agreed (User.profile_both_providers, #599, read from the database at
-    the time of the check, so a no counts from the next check), or their
-    writing is public only (``writing_is_public_only``)."""
-    return agreed_to_both(user) or writing_is_public_only(user)
+    """Whether this user's build may use both providers' models, and so
+    takes the cross-provider pair (GPT-6 Luna for the windows, Opus 5.5
+    for the merges). First, before the public or private test, an account
+    Loore prepared in advance that no person has used
+    (``prepared_and_unused``; Peter, 2026-12-14: his choice for such
+    accounts). For any other account the rules of 2026-11-05: they agreed
+    (User.profile_both_providers, #599), or their writing is public only
+    (``writing_is_public_only``). Read from the database at the time of
+    the check, so a first sign-in or a no counts from the next check."""
+    return (prepared_and_unused(user) or agreed_to_both(user)
+            or writing_is_public_only(user))
 
 
 def allowed_providers(user, models):
@@ -768,8 +781,9 @@ def pass_models(user, state, chained_base, cross):
     steps of a from-scratch build that fits one window on it, unless the
     writing may reach both providers (``one_window_pass``); else the
     version and merge models of ``profile_models_for``: the user's
-    provider's pair, or Luna and Opus for public-only writing or a user
-    who agreed to both providers, whatever the number of windows."""
+    provider's pair, or Luna and Opus where ``cross_provider_allowed``
+    (an unused prepared account, public-only writing, a user who agreed
+    to both providers), whatever the number of windows."""
     if chained_base is not None or (
             not state.due and state.windows
             and state.windows[-1].generation_type == CHAINED_TYPE):
@@ -2060,7 +2074,7 @@ def next_work(user, keys, deadline, wait_for_imports=True, task_id=None):
             db.session.commit()
         return "idle"
     # The models of this pass and the providers the writing may reach
-    # (Peter, 2026-11-05).
+    # (Peter, 2026-11-05; an unused prepared account, 2026-12-14).
     cross = cross_provider_allowed(user)
     # A pass over writing that is not public-only marks the user for good.
     if not user.profile_private_read:
