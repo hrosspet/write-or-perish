@@ -3192,6 +3192,8 @@ def test_acceptance_offers_a_period_that_has_not_started(app):
     assert _fp(app) == {"state": "not_started", "days": 14,
                         "started_at": None, "ends_at": None,
                         "ending_soon": False,
+                        # Ended while no payment can be taken (A.201).
+                        "kept_open": False,
                         "price": {"cents": 3000, "currency": "usd"},
                         "source": "cohort",
                         "paths": letter}
