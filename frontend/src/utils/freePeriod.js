@@ -191,7 +191,7 @@ export const NOT_NOW_NOTE_LETTER = '"Not now" takes you back to your letter. '
 // 2026-12-12): "Not now" leaves the person where they are.
 export const NOT_NOW_NOTE_HERE = '"Not now" keeps you here. Loore asks '
   + 'again the next time you open another part.';
-// Without a letter to go back to (an account with no letter's link, and an
+// With no letter to go back to (an account with no letter's link, and an
 // uninvited person, who has no letter and no first reflection before the
 // start): "Not now" leads to Account.
 export const NOT_NOW_NOTE_ACCOUNT = '"Not now" takes you to your Account '
