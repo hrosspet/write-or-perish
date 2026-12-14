@@ -396,7 +396,7 @@ def let_in_when_ready(user):
         return False
     user.approved = True
     user.approved_at = _now()
-    approval.approved_by_hand(user)
+    approval.approved_by_hand(user, by_admin=False)
     return True
 
 

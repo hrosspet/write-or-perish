@@ -396,6 +396,34 @@ def _move_trial_card(user, prepared):
         {TrialCard.user_id: prepared.id}, synchronize_session=False)
 
 
+def carry_free_period(user, prepared):
+    """One person, one free period (Peter, 2026-12-14; #849: one free run
+    per account): a free period the email account *user* started (running
+    or ended) goes to *prepared* when it has none of its own, with the same
+    days, start and end, as a period without a letter (source "signup",
+    which holds while COHORT_V1 is on; the email account's letter, if it
+    had one, is not *prepared*'s). So the prepared account is not offered
+    another 14 days (free_period.offer_to_uninvited reads only its own
+    row), and a letter open for its X account then gives no second period
+    either (free_period.offer: one per account). A period offered and not
+    started carries nothing: no period was had. And when the admin had
+    approved *user* by hand, *prepared* keeps that record, so its owner's
+    sign-in does not put the person back on the waiting list
+    (free_period.hold_prepared_at_sign_in). Ids and times only. Does not
+    commit. Returns True when a period was carried over."""
+    from backend.utils.free_period import SOURCE_SIGNUP
+    if (getattr(user, "approved_by_hand_at", None) is not None
+            and prepared.approved_by_hand_at is None):
+        prepared.approved_by_hand_at = user.approved_by_hand_at
+    if prepared.free_period_source or user.free_period_started_at is None:
+        return False
+    prepared.free_period_source = SOURCE_SIGNUP
+    prepared.free_period_days = user.free_period_days
+    prepared.free_period_started_at = user.free_period_started_at
+    prepared.free_period_ends_at = user.free_period_ends_at
+    return True
+
+
 def _move_referral(user, prepared):
     """Who invited the person (#439) goes with them, unless somebody
     invited the prepared account already (the first inviter is kept)."""
@@ -447,12 +475,15 @@ def open_prepared(user, prepared, *, twitter_id, delete_this_account,
         raise MoveRefused("changed", _CHANGED)
     result = {"deleted": False, "email_moved": None, "trial_ended": False}
     if not delete_this_account:
+        # The email account stays the person's, with its period as it is.
+        carry_free_period(user, prepared)
         db.session.commit()
         logger.info("User %s opened the prepared account %s; the email "
                     "account stays", user.id, prepared.id)
         return result
     result["trial_ended"] = _end_trial(user, config)
     moved_marks = _move_trial_card(user, prepared)
+    carry_free_period(user, prepared)
     _move_referral(user, prepared)
     result["email_moved"] = _move_email(user, prepared)
     schedule_account_deletion(user, requested_by_id=user.id, source="self")

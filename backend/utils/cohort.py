@@ -788,10 +788,14 @@ def activate_came_through(user, now=None):
                           code="cohort_account_blocked")
     if status == "let_in":
         return False
+    from backend.utils.approval import never_approved
+    was_waiting = never_approved(user)
     user.approved = True
     user.approved_at = now or datetime.utcnow()
     approved_by_hand(user)
-    convert_if_alpha(user)
+    # Never approved before: the free period, not the alpha testers'
+    # month, while free periods exist (subscriptions.convert_if_alpha).
+    convert_if_alpha(user, was_waiting=was_waiting)
     db.session.commit()
     return True
 

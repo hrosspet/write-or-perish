@@ -496,6 +496,15 @@ class User(db.Model, UserMixin):
     # after the day's count has fallen. Cleared when the account is
     # approved. NULL: never held that way.
     approval_hold_at = db.Column(db.DateTime, nullable=True)
+    # When the admin last approved this account by hand (Activate, Activate
+    # & Welcome, Activate in Cohorts: utils/approval.approved_by_hand).
+    # Not set by a pre-fill's or a bundle load's approval, nor by the gate.
+    # An account prepared in advance that the admin activated by hand is
+    # let in at its owner's first sign-in; one the pre-fill alone approved
+    # waits there while UNINVITED_FREE_PERIOD is off (Peter, 2026-12-14;
+    # utils/free_period.hold_prepared_at_sign_in). NULL: never, or before
+    # the column existed.
+    approved_by_hand_at = db.Column(db.DateTime, nullable=True)
     # First letters (experiment, COHORT_V1): this account signed in with X
     # from the page of an invitation made for someone else, and waits for
     # the founder (utils/cohort.note_link_sign_in). The invitation's id (no

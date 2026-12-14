@@ -689,13 +689,24 @@ def current_free_month():
     return (row.alpha_free_start, row.alpha_free_until) if row else None
 
 
-def convert_if_alpha(user, config=None, now=None):
+def convert_if_alpha(user, config=None, now=None, was_waiting=False):
     """Once the free month has been given, an account that comes in on
     the "alpha" plan later (approved after a wait, or restored from a
     deletion it was waiting on when the command ran) gets the same month,
     with the same dates, as the command would have given it. Does not
     commit: the caller's change and this go together. Returns True when
-    it converted the account."""
+    it converted the account.
+
+    *was_waiting*: the admin's Activate let in an account that was never
+    approved (utils/approval.never_approved, asked before the approval),
+    so it never used Loore. With COHORT_V1 and payments on it is no alpha
+    tester (Peter, 2026-12-14: whoever the admin lets in from the waiting
+    list gets the free period without a card): it leaves "alpha" for
+    "free" without the month, as the gate's let_in does, and is offered
+    the free period (utils/free_period.offer_to_uninvited; its letter's
+    rule if it has one). This replaces the month of #438 for that case
+    only; an account approved before (an alpha tester, one deactivated
+    and activated again) keeps its rule."""
     if user is None or not payments_enabled(config):
         return False
     if (user.plan != "alpha" or not user.approved or user.is_admin
@@ -708,6 +719,11 @@ def convert_if_alpha(user, config=None, now=None):
     from backend.utils.prepared_accounts import leave_alpha
     if leave_alpha(user, config):
         return False
+    if was_waiting:
+        from backend.utils.free_period import periods_without_letter
+        if periods_without_letter(config):
+            user.plan = "free"
+            return False
     month = current_free_month()
     if month is None:
         return False

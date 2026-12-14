@@ -842,6 +842,130 @@ def test_no_checkout_carries_trial_days_and_the_alpha_month_is_unchanged(
     assert abs(data["trial_end"] - until) <= 1
 
 
+# ── The review's findings (2026-12-14) ──────────────────────────────────
+
+def _alpha_month_given(over=True):
+    """An alpha tester the month command gave the month to (over, or
+    still running), so subscriptions.current_free_month has its dates."""
+    now = datetime.utcnow()
+    start = now - timedelta(days=60 if over else 5)
+    until = start + timedelta(days=30)
+    tester = User(username="tess", approved=True, plan="free",
+                  accepted_terms_version=TERMS, accepted_terms_at=now,
+                  alpha_free_granted_at=start, alpha_free_start=start,
+                  alpha_free_until=until)
+    _db.session.add(tester)
+    _db.session.commit()
+    return tester
+
+
+@pytest.mark.parametrize("over", [True, False])
+def test_an_alpha_era_waiting_account_activated_gets_the_free_period(
+        real_app, over):  # noqa: F811
+    """An account from the alpha's waiting list (plan "alpha", never
+    approved, no letter), held with the switch off: the admin's Activate
+    makes it "free" without the alpha testers' month (it never used
+    Loore), so it is offered the start dialog, with no card, whether the
+    month is over or still running."""
+    _alpha_month_given(over=over)
+    wren = _new(username="wren", email="wren@x.com", plan="alpha")
+    _held_on_the_waiting_list(real_app, wren)
+    wren = _activate(real_app, wren)
+    assert (wren.plan, wren.alpha_free_granted_at) == ("free", None)
+    assert wren.approved_by_hand_at is not None
+    _offered_the_dialog(real_app, wren)
+
+
+def test_the_other_activations_of_a_waiting_alpha_account_agree(
+        real_app, monkeypatch):  # noqa: F811
+    """Activate & Welcome and Activate in Cohorts (someone at another
+    person's letter link) do the same."""
+    import backend.routes.admin as admin_routes
+    monkeypatch.setattr(admin_routes, "send_welcome_email",
+                        lambda *a, **k: None)
+    _alpha_month_given()
+    admin = User(username="theadmin", approved=True, is_admin=True,
+                 accepted_terms_version=TERMS,
+                 accepted_terms_at=datetime.utcnow())
+    _db.session.add(admin)
+    _db.session.commit()
+    wren = _new(username="wren", email="wren@x.com", plan="alpha")
+    r = _client(real_app, admin).post(
+        f"/api/admin/users/{wren.id}/activate_and_welcome", json={})
+    assert r.status_code == 200, r.get_json()
+    wren = _db.session.get(User, wren.id)
+    assert (wren.plan, wren.alpha_free_granted_at) == ("free", None)
+    _offered_the_dialog(real_app, wren)
+    from backend.utils import cohort as ch
+    inv = _letter_for("rose", x_id="9100")
+    vera = _new(username="vera", email="vera@x.com", plan="alpha",
+                twitter_id="9102", twitter_handle="vera")
+    assert ch.came_through(vera, inv) is True
+    assert ch.activate_came_through(_db.session.get(User, vera.id)) is True
+    vera = _db.session.get(User, vera.id)
+    assert (vera.plan, vera.alpha_free_granted_at) == ("free", None)
+    _offered_the_dialog(real_app, vera)
+
+
+def test_a_real_alpha_tester_keeps_the_alpha_rule(real_app):  # noqa: F811
+    """An account approved during the alpha, deactivated and activated
+    again, still gets the alpha testers' month (#438); and without
+    COHORT_V1 (no free periods) a never-approved "alpha" account does too,
+    as before."""
+    _alpha_month_given(over=False)
+    old = _new(username="old", email="old@x.com", plan="alpha",
+               deactivated_at=datetime.utcnow() - timedelta(days=40),
+               approved_at=datetime.utcnow() - timedelta(days=200))
+    old = _activate(real_app, old)
+    assert old.alpha_free_granted_at is not None and old.plan == "free"
+    assert _me(real_app, old)["free_period"] is None
+    real_app.config["COHORT_V1"] = False
+    wait = _new(username="wait", email="wait@x.com", plan="alpha")
+    wait = _activate(real_app, wait)
+    assert wait.alpha_free_granted_at is not None
+
+
+def test_activate_and_welcome_lets_a_prepared_account_in_at_its_sign_in(
+        real_app, monkeypatch):  # noqa: F811
+    """The switch off: the welcome email says the account is approved, so
+    the owner's first sign-in through its link is not put on the waiting
+    list; a plain Activate is the same. Approved by the pre-fill alone, it
+    waits (the control)."""
+    import backend.routes.admin as admin_routes
+    monkeypatch.setattr(admin_routes, "send_welcome_email",
+                        lambda *a, **k: None)
+    admin = User(username="theadmin", approved=True, is_admin=True,
+                 accepted_terms_version=TERMS,
+                 accepted_terms_at=datetime.utcnow())
+    _db.session.add(admin)
+    _db.session.commit()
+    cara = _prepared(email="cara@x.com")
+    assert cara.approved_by_hand_at is None
+    r = _client(real_app, admin).post(
+        f"/api/admin/users/{cara.id}/activate_and_welcome", json={})
+    assert r.status_code == 200, r.get_json()
+    cara = _signs_in(cara)
+    assert cara.approved is True and cara.approval_hold_at is None
+    _offered_the_dialog(real_app, _accepts_terms(cara))
+    # Plain Activate before the owner's first sign-in (a pre-fill made
+    # while payments were off approves nothing).
+    dora = _prepared(username="dora", twitter_id="7002",
+                     twitter_handle="dora", prefilled_handle="dora",
+                     approved=False, approved_at=None)
+    dora = _activate(real_app, dora)
+    dora = _signs_in(dora)
+    assert dora.approved is True and dora.approval_hold_at is None
+    # The pre-fill's own approval is no approval by hand.
+    from backend.routes.admin import _approve_with_prefill
+    erin = _prepared(username="erin", twitter_id="7003",
+                     twitter_handle="erin", prefilled_handle="erin",
+                     approved=False, approved_at=None)
+    _approve_with_prefill(erin)
+    erin = _db.session.get(User, erin.id)
+    assert erin.approved is True and erin.approved_by_hand_at is None
+    assert _signs_in(erin).approved is False
+
+
 # ── The question's audio: one file, never a speech request ──────────────
 
 def test_the_question_has_no_audio_until_the_file_is_there(

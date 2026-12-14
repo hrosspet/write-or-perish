@@ -490,13 +490,22 @@ def hold_prepared_at_sign_in(user, now=None):
     which then offers it the free period (offer_to_uninvited). Not an
     admin, not one with access of its own or a free run used (an alpha
     tester, a plan set by hand such as "pro", a subscription), not one
-    blocked, held as spam or being deleted. Every sign-in finisher asks
-    it before the sign-in is recorded (prepared_accounts.
-    leave_alpha_at_sign_in, after an "alpha" plan nobody used became
-    "free"). Commits when it held the account. Returns True then."""
+    blocked, held as spam or being deleted. Not one the admin activated by
+    hand (``approved_by_hand_at``: Activate, Activate & Welcome, whose
+    email says the account is approved), switch on or off, and not one
+    with a free period of its own (offered by a letter, or carried over
+    from the person's email account: prepared_accounts.open_prepared).
+    Every sign-in finisher asks it before the sign-in is recorded
+    (prepared_accounts.leave_alpha_at_sign_in, after an "alpha" plan
+    nobody used became "free"). Commits when it held the account. Returns
+    True then."""
     if user is None or not getattr(user, "approved", False):
         return False
     if getattr(user, "is_admin", False):
+        return False
+    if getattr(user, "approved_by_hand_at", None) is not None:
+        return False
+    if getattr(user, "free_period_source", None):
         return False
     from backend.utils.trial_alerts import prepared_ahead
     if not prepared_ahead(user):

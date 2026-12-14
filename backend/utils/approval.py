@@ -196,13 +196,20 @@ def let_in(user, now=None, config=None, automatic=True):
     return True
 
 
-def approved_by_hand(user):
+def approved_by_hand(user, by_admin=True, now=None):
     """The admin approved *user* by hand (Activate, Activate & Welcome, a
     pre-fill while payments are on): no longer an account the gate let in
-    by itself, nor one waiting to be unblocked. Does not commit."""
+    by itself, nor one waiting to be unblocked. *by_admin*: the admin's own
+    Activate (or the founder's letter or Activate in Cohorts), recorded in
+    ``approved_by_hand_at``; False for a pre-fill's or a bundle load's
+    approval. Such a record lets a prepared account in at its owner's
+    first sign-in while UNINVITED_FREE_PERIOD is off (Peter, 2026-12-14;
+    free_period.hold_prepared_at_sign_in). Does not commit."""
     user.let_in_at = None
     user.approved_before_block = None
     user.approval_hold_at = None
+    if by_admin:
+        user.approved_by_hand_at = now or datetime.utcnow()
 
 
 def block(user, now=None):
