@@ -2,9 +2,10 @@ import Foundation
 
 /// Ports of `frontend/src/utils/date.js`: the web's two date styles.
 /// - Date-only surfaces: "today" / "yesterday" / "12 Sep 2026" (day first, see `longDay`).
-/// - Date+time surfaces (node footers, Log cards): "yyyy/mm/dd HH:MM", local, 24-hour.
+/// - Date+time surfaces (node footers, Log cards): "14 Dec 2026, 09:05", local, 24-hour.
 enum LooreDateFormat {
-    /// "yyyy/mm/dd" in `timeZone` (local by default).
+    /// "yyyy/mm/dd" in `timeZone` (local by default). Only for file names (an
+    /// export's day, which sorts); a person reads `shortDay`.
     static func ymd(_ date: Date, timeZone: TimeZone = .current) -> String {
         let c = calendar(timeZone).dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d/%02d/%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
@@ -56,11 +57,13 @@ enum LooreDateFormat {
         return formatter.string(from: date)
     }
 
-    /// `formatDateTime(iso)`: "yyyy/mm/dd HH:MM" local time, no seconds.
+    /// `formatDateTime(iso)`: "14 Dec 2026, 09:05", day first (`shortDay`), local
+    /// time, 24-hour, no seconds; the web's form since the first-visit stories
+    /// (2026-12-14).
     static func dateTime(_ date: Date?, fallback: String = "", timeZone: TimeZone = .current) -> String {
         guard let date else { return fallback }
         let c = calendar(timeZone).dateComponents([.hour, .minute], from: date)
-        return "\(ymd(date, timeZone: timeZone)) " + String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+        return "\(shortDay(date, timeZone: timeZone)), " + String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
     }
 
     /// Home greeting by local hour (`HomePage.js`): <12 morning, <18 afternoon, else evening.

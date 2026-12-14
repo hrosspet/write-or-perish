@@ -96,13 +96,19 @@ final class DateFormattingTests: XCTestCase {
     }
 
     func testDateTimeWithoutSeconds() {
-        XCTAssertEqual(LooreDateFormat.dateTime(local(2026, 9, 12, 9, 5, 30, tz: prague), timeZone: prague), "2026/09/12 09:05")
+        XCTAssertEqual(LooreDateFormat.dateTime(local(2026, 9, 12, 9, 5, 30, tz: prague), timeZone: prague), "12 Sep 2026, 09:05")
     }
 
     func testDateTimeRendersInLocalZone() {
         // A UTC timestamp shows in the viewer's zone (the web's reason for appending "Z").
         let date = LooreDate.parse("2026-09-12T22:30:00Z")
-        XCTAssertEqual(LooreDateFormat.dateTime(date, timeZone: prague), "2026/09/13 00:30")
+        XCTAssertEqual(LooreDateFormat.dateTime(date, timeZone: prague), "13 Sep 2026, 00:30")
+    }
+
+    // The first-visit stories (2026-12-14): the web's "14 Dec 2026, 09:05".
+    func testDateTimeIsDayFirstWithTheTimeAfterAComma() {
+        XCTAssertEqual(LooreDateFormat.dateTime(local(2026, 12, 14, 9, 5, tz: prague), timeZone: prague), "14 Dec 2026, 09:05")
+        XCTAssertEqual(LooreDateFormat.dateTime(local(2027, 1, 5, 23, 59, tz: prague), timeZone: prague), "5 Jan 2027, 23:59")
     }
 
     func testEmptyInputReturnsFallback() {

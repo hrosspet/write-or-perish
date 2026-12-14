@@ -104,7 +104,7 @@ struct ReferenceSourcesSection: View {
                 help("X disconnected \(x.handle.map { "(@\($0)) " } ?? "")— access was revoked or expired. Reconnect to resume nightly bookmark sync.")
                 Button("Reconnect X") { connectingX = true }.buttonStyle(FilledSmallButtonStyle())
             } else if let x = xStatus, x.connected {
-                help("Connected as @\(x.handle ?? "")" + (x.lastSyncedAt.map { " · last synced \(LooreDateFormat.ymd($0, timeZone: TimeZone(identifier: "UTC")!).replacingOccurrences(of: "/", with: "-"))" } ?? ""))
+                help("Connected as @\(x.handle ?? "")" + (day(x.lastSyncedAt).map { " · last synced \($0)" } ?? ""))
                 Button(syncing ? "Syncing…" : "Sync bookmarks") { syncX() }
                     .buttonStyle(FilledSmallButtonStyle())
                     .disabled(busy)
@@ -270,8 +270,10 @@ struct ReferenceSourcesSection: View {
             .accessibilityIdentifier("references.status")
     }
 
+    /// "14 Dec 2026" in the person's own time, as the web's `formatDay` (the
+    /// web showed the raw "2026-12-14" before the first-visit stories).
     private func day(_ date: Date?) -> String? {
-        date.map { LooreDateFormat.ymd($0, timeZone: TimeZone(identifier: "UTC")!).replacingOccurrences(of: "/", with: "-") }
+        date.map { LooreDateFormat.shortDay($0) }
     }
 
     // MARK: Calls
