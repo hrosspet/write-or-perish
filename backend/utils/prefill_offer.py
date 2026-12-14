@@ -614,11 +614,12 @@ def empty_notice(user):
     from backend.utils.subscriptions import access_state
     if user is None or user.empty_notice_seen_at is not None:
         return False
+    # First the one query that settles it for nearly every account.
+    if has_entries(user.id):
+        return False
     if not counts_as_approved(user) or access_state(user) == "none":
         return False
     if fp.state(user) == "not_started":
-        return False
-    if has_entries(user.id):
         return False
     if offer_payload(user) is not None:
         return False

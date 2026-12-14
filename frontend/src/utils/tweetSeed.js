@@ -2,7 +2,7 @@
 // question (PrefillConsentCard), asked only when Loore knows it has the
 // tweets (the server's `prefill_offer`), and the answer, which the person
 // can change on the Account page both ways. The iPhone app has the same
-// words (PrefillOffer.swift, AccountModel.tweetSeedHelp): change both
+// words (PrefillText.swift, AccountModel.tweetSeedHelp): change both
 // together.
 //
 // What a no does (backend utils/privacy): no pre-fill runs for the
