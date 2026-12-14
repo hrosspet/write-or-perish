@@ -1000,15 +1000,32 @@ SPEND_CAP_MESSAGE = ("You've reached your monthly usage limit for the free "
 SPEND_CAP_MESSAGE_PAID = "You've reached your monthly usage limit."
 
 
+def _day_month_year(day):
+    """"14 January 2027": day first, the month's English name (the web
+    and the pricing page read dates day first)."""
+    return f"{day.day} {day.strftime('%B')} {day.year}"
+
+
 def spend_cap_message(lifts_on=None, now=None, by_period=False):
-    """The 402's text. It names the date only when the cap lifts later than
-    the start of next month (a carry over a whole month's limit, #594).
-    For an account counted per paid period (``by_period``) it names the
-    day the next period starts, or no reset when the subscription ends
-    with this period."""
+    """The 402's text. While payments are on it names the day the limit
+    opens again for this account (*lifts_on*, spend_cap_lift_date: the
+    first of next month, a later first after a carry over a whole month's
+    limit, or for an account counted per paid period, ``by_period``, the
+    day the next period starts), day first (the first-visit stories,
+    2026-12-14: the pricing page says "Loore tells you when it opens
+    again"). Without a date: no reset for a subscription that ends with
+    this period, else the start of next month. While payments are off
+    (the free alpha) it names the date only when the cap lifts later than
+    the start of next month (#594)."""
     from backend.utils.subscriptions import payments_enabled
-    first = SPEND_CAP_MESSAGE_PAID if payments_enabled() else \
-        SPEND_CAP_MESSAGE
+    if payments_enabled():
+        if lifts_on is not None:
+            return (f"{SPEND_CAP_MESSAGE_PAID} It opens again on "
+                    f"{_day_month_year(lifts_on)}.")
+        if by_period:
+            return SPEND_CAP_MESSAGE_PAID
+        return f"{SPEND_CAP_MESSAGE_PAID} It resets at the start of next month."
+    first = SPEND_CAP_MESSAGE
     if by_period:
         if lifts_on is None:
             return first
