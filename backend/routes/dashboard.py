@@ -162,6 +162,11 @@ def _serialize_current_user():
             current_app.config.get("SEMANTIC_SEARCH_AGENTIC", True)),
         "external_content_enabled": bool(
             current_user.external_content_enabled),
+        # The clipper's Chrome Web Store page (CLIPPER_WEB_STORE_URL),
+        # "" while it is not in the store: the References page's clipper
+        # card links to it, or says it is not there yet.
+        "clipper_web_store_url": current_app.config.get(
+            "CLIPPER_WEB_STORE_URL") or "",
         # Glean (#435): available = inside the rollout gate (Account
         # shows the switch); enabled = the switch's effective value,
         # which every Glean card and button keys off.

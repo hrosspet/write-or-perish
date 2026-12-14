@@ -5,7 +5,8 @@
 // Text mode do without craft mode) and sends what they would have shown.
 // Each case sends one entry from the full form (craft mode on, nothing
 // touched) and one from the simplified form, with the same account and the
-// same remembered choices, and the requests must be the same.
+// same stored switches, and the requests must be the same. Privacy and AI
+// usage come from the account's defaults in both (Peter, 2026-12-14).
 let mockUser;
 jest.mock('../contexts/UserContext', () => ({ useUser: () => ({ user: mockUser }) }));
 jest.mock('../contexts/ToastContext', () => ({ useToast: () => ({ addToast: jest.fn() }) }));
@@ -25,7 +26,7 @@ jest.mock('../api', () => ({
 import React, { createRef } from 'react';
 import { render, screen, fireEvent, act, cleanup } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import NodeForm, { AUDIO_NEEDS_AI_ACCOUNT, AUDIO_NEEDS_AI_CRAFT, ENTRY_WILL_BE_PUBLIC } from './NodeForm';
+import NodeForm, { AUDIO_NEEDS_AI_ACCOUNT, ENTRY_WILL_BE_PUBLIC } from './NodeForm';
 
 beforeEach(() => {
   localStorage.clear();
@@ -65,8 +66,7 @@ async function sendEntry(simplified) {
   return { calls, controls };
 }
 
-// Both forms read the remembered choices, and the full one writes back
-// what it showed; each starts from the same storage.
+// Both forms start from the same storage.
 async function bothForms(remembered = {}) {
   const set = () => {
     localStorage.clear();
@@ -88,12 +88,11 @@ const cases = [
     { loore_agentic_reply: 'false', loore_auto_generate: 'false' }],
   ['remembered: Agentic Reply on, Auto-generate off', { default_ai_usage: 'chat' },
     { loore_agentic_reply: 'true', loore_auto_generate: 'false' }],
-  ['remembered choices: Train, Private', { default_ai_usage: 'none' },
-    { loore_last_ai_usage: 'train', loore_last_privacy_level: 'private' }],
-  ['remembered AI usage None over an account default of Chat', { default_ai_usage: 'chat' },
-    { loore_last_ai_usage: 'none' }],
+  ['last-used values an earlier version kept: Train, Public, over None, Private',
+    { default_ai_usage: 'none', default_privacy_level: 'private' },
+    { loore_last_ai_usage: 'train', loore_last_privacy_level: 'public' }],
   ['an account whose default privacy is Public', { default_ai_usage: 'chat', default_privacy_level: 'public' }, {}],
-  ['a remembered Circles (no longer offered)', { default_ai_usage: 'chat', default_privacy_level: 'private' },
+  ['a Circles an earlier version kept (no longer offered)', { default_ai_usage: 'chat', default_privacy_level: 'private' },
     { loore_last_privacy_level: 'circles' }],
 ];
 
@@ -120,6 +119,14 @@ test('Default AI usage None stays None, private, with no reply asked for', async
   expect(body.auto_generate).toBeUndefined();
 });
 
+test('last-used values an earlier version kept are not read: the account\'s None and Private are sent', async () => {
+  mockUser = { id: 1, username: 'u', default_ai_usage: 'none', default_privacy_level: 'private' };
+  const { full, simple } = await bothForms({ loore_last_ai_usage: 'train', loore_last_privacy_level: 'public' });
+  [full, simple].forEach(({ calls }) => {
+    expect(calls).toEqual([['/nodes/', expect.objectContaining({ ai_usage: 'none', privacy_level: 'private' })]]);
+  });
+});
+
 test('a fresh account with Chat: the agentic path with Auto-generate on, as prefilled', async () => {
   mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
   const { simple } = await bothForms();
@@ -140,48 +147,46 @@ test('Auto-generate off as remembered: no reply', async () => {
   expect(simple.calls.map(([url]) => url)).toEqual(['/nodes/']);
 });
 
-// The review of PR 885: the simplified form stored the account's defaults
-// the first time it opened, so a later change in Account never reached
-// entries written there. A form without the controls stores nothing.
-describe('the simplified form remembers nothing', () => {
-  const renderSimplified = () => render(
+// A new entry starts from the account's defaults, with or without craft
+// mode (Peter, 2026-12-14: "the account defaults are always taken in this
+// simplified view"; "in the craft mode the visible settings should also be
+// populated from account defaults, not from last setting used"). Nothing
+// is stored for the next entry.
+describe('a new entry starts from the account\'s defaults', () => {
+  const renderForm = (simplified) => render(
     <MemoryRouter>
-      <NodeForm parentId={null} allowAgenticPrompt hidePowerFeatures onSuccess={jest.fn()} />
+      <NodeForm parentId={null} allowAgenticPrompt hidePowerFeatures={simplified} onSuccess={jest.fn()} />
     </MemoryRouter>,
   );
 
   test('opened once with Chat and Public, then Account set to None and Private: the next entry is private, None', async () => {
     mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'public' };
-    renderSimplified();          // opened and closed without sending
+    renderForm(true);            // opened and closed without sending
     cleanup();
-    expect(localStorage.getItem('loore_last_privacy_level')).toBeNull();
-    expect(localStorage.getItem('loore_last_ai_usage')).toBeNull();
-
     mockUser = { id: 1, username: 'u', default_ai_usage: 'none', default_privacy_level: 'private' };
     const { calls } = await sendEntry(true);
     expect(calls).toEqual([['/nodes/', expect.objectContaining({ privacy_level: 'private', ai_usage: 'none' })]]);
-    expect(localStorage.getItem('loore_last_privacy_level')).toBeNull();
   });
 
-  test('the full form still remembers what it shows, and the simplified form reads it', async () => {
+  test('craft mode: the selectors start at the defaults, not at what the last entry used', async () => {
     mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
-    render(
-      <MemoryRouter>
-        <NodeForm parentId={null} allowAgenticPrompt onSuccess={jest.fn()} />
-      </MemoryRouter>,
-    );
+    renderForm(false);
+    expect(screen.getByDisplayValue(/Private · Only I can see this/)).toBeInTheDocument();
+    expect(screen.getByDisplayValue(/Chat · AI can use for responses/)).toBeInTheDocument();
     fireEvent.change(screen.getByDisplayValue(/Chat · AI can use for responses/), { target: { value: 'train' } });
+    fireEvent.change(screen.getByDisplayValue(/Private · Only I can see this/), { target: { value: 'public' } });
     cleanup();
-    expect(localStorage.getItem('loore_last_ai_usage')).toBe('train');
-    localStorage.setItem('loore_agentic_reply', 'false');
-    localStorage.setItem('loore_auto_generate', 'false');
+    expect(localStorage.getItem('loore_last_ai_usage')).toBeNull();
+    expect(localStorage.getItem('loore_last_privacy_level')).toBeNull();
+    renderForm(false);
+    expect(screen.getByDisplayValue(/Private · Only I can see this/)).toBeInTheDocument();
+    expect(screen.getByDisplayValue(/Chat · AI can use for responses/)).toBeInTheDocument();
+    cleanup();
     const { calls } = await sendEntry(true);
-    expect(calls).toEqual([['/nodes/', expect.objectContaining({ ai_usage: 'train', privacy_level: 'private' })]]);
+    expect(calls).toEqual([['/textmode/start', expect.objectContaining({ ai_usage: 'chat', privacy_level: 'private' })]]);
   });
-});
 
-describe('a remembered Circles cannot block Send', () => {
-  test('the simplified form sends the account default instead (Circles is refused by /textmode/start)', async () => {
+  test('a Circles an earlier version kept is not read: Private is sent (/textmode/start refuses Circles)', async () => {
     mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
     localStorage.setItem('loore_last_privacy_level', 'circles');
     const { calls } = await sendEntry(true);
@@ -190,12 +195,38 @@ describe('a remembered Circles cannot block Send', () => {
 
   test('the full form does not offer Circles', () => {
     mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
+    renderForm(false);
+    expect(screen.getByRole('option', { name: /Circles/ })).toBeDisabled();
+  });
+});
+
+// Unchanged: a reply follows the thread it replies to, and an edit shows
+// the entry's own settings, whatever the account's defaults are.
+describe('replies and edits keep their own source', () => {
+  test('a reply takes the parent\'s privacy and AI usage', async () => {
+    mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'public' };
+    mockGet.mockImplementation((url) => (url === '/nodes/5'
+      ? Promise.resolve({ data: { privacy_level: 'private', ai_usage: 'train', user: { id: 1 } } })
+      : Promise.reject({ response: { status: 404 } })));
     render(
       <MemoryRouter>
-        <NodeForm parentId={null} allowAgenticPrompt onSuccess={jest.fn()} />
+        <NodeForm parentId={5} parentPrivacyLevel="private" onSuccess={jest.fn()} />
       </MemoryRouter>,
     );
-    expect(screen.getByRole('option', { name: /Circles/ })).toBeDisabled();
+    expect(await screen.findByDisplayValue(/Train · AI can use for training/)).toBeInTheDocument();
+    expect(screen.getByDisplayValue(/Private · Only I can see this/)).toBeInTheDocument();
+  });
+
+  test('an edit shows the entry\'s own settings', () => {
+    mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
+    render(
+      <MemoryRouter>
+        <NodeForm editMode nodeId={7} initialContent="Old" initialPrivacyLevel="public"
+          initialAiUsage="none" onSuccess={jest.fn()} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByDisplayValue(/Public · Anyone can see this/)).toBeInTheDocument();
+    expect(screen.getByDisplayValue(/None · No AI access/)).toBeInTheDocument();
   });
 });
 
@@ -213,13 +244,6 @@ describe('why Record and Upload are off, in the simplified form', () => {
     mockUser = { id: 1, username: 'u', default_ai_usage: 'none' };
     renderForm(true);
     expect(uploadReason()).toBe(AUDIO_NEEDS_AI_ACCOUNT);
-  });
-
-  test('from a choice made with craft mode on: craft mode', () => {
-    mockUser = { id: 1, username: 'u', default_ai_usage: 'chat' };
-    localStorage.setItem('loore_last_ai_usage', 'none');
-    renderForm(true);
-    expect(uploadReason()).toBe(AUDIO_NEEDS_AI_CRAFT);
   });
 
   test('the full form keeps naming its own AI Usage control', () => {
@@ -248,11 +272,14 @@ describe('the line that says a new entry will be public', () => {
     expect(line().compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  test('simplified form, Public remembered from the full form: the line', () => {
+  test('simplified form, Public chosen in an earlier full form: not carried over, no line', () => {
     mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
+    render(form({ hidePowerFeatures: false }));
+    fireEvent.change(screen.getByDisplayValue(/Private · Only I can see this/), { target: { value: 'public' } });
+    cleanup();
     localStorage.setItem('loore_last_privacy_level', 'public');
     render(form({ hidePowerFeatures: true }));
-    expect(line()).toHaveTextContent('This entry will be public.');
+    expect(line()).toBeNull();
   });
 
   test('Private: no line', () => {
@@ -285,7 +312,7 @@ describe('the line that says a new entry will be public', () => {
     mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'public' };
     render(
       <MemoryRouter>
-        <NodeForm parentId={null} hidePowerFeatures hideAudioUpload aiUsageFromGlobalDefault
+        <NodeForm parentId={null} hidePowerFeatures hideAudioUpload
           onSubmitOverride={jest.fn()} onSuccess={jest.fn()} />
       </MemoryRouter>,
     );

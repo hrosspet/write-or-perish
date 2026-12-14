@@ -51,6 +51,16 @@ export const PAGE_TITLE = 'Pricing';
 // After a level's amount, as Settings says it.
 export const PRICE_AFTER = ' a month, plus tax where it applies.';
 
+// Under the levels (the first-visit stories, 2026-12-14; public wording,
+// live only on Peter's word): that a limit exists, without amounts. Only
+// new AI requests pause at the limit, not Loore (Peter, 2026-12-14). When
+// the limit resets differs (the calendar month, or a subscriber's paid
+// period), so the sentence names no moment; the limit's own message names
+// the date (utils/spendCap, the server's spend_cap_message).
+export const MONTHLY_LIMIT_TEXT = 'Each level has a monthly limit on AI use, '
+  + 'set well above everyday use. If you reach it, new AI requests pause '
+  + 'until the limit resets, and Loore tells you the date.';
+
 export const FREE_DAYS_HEADING = 'Free days';
 export const PAYING_HEADING = 'Paying and cancelling';
 
@@ -76,8 +86,8 @@ export const NEW_ACCOUNT_FREE_DAYS_TEXT = "A new account's free days need "
   + 'no card and start when you choose.';
 
 // The free period's promise, as the dialog and the Account page put it.
-export const BEFORE_THEY_END_TEXT = 'Before they end, Loore tells you and '
-  + 'offers a subscription. Nothing is charged unless you choose it then.';
+export const BEFORE_THEY_END_TEXT = 'Before they end, Loore tells you; when '
+  + 'they end, it offers a subscription. Nothing is charged unless you choose it then.';
 
 // The card trial: after the letters' sentence, or alone without letters.
 export const CARD_FREE_DAYS_TEXT = 'Without a letter, the free days start '

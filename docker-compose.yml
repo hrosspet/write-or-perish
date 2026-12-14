@@ -91,6 +91,8 @@ services:
       - EXTERNAL_REFERENCES_DEFAULT_ON=${EXTERNAL_REFERENCES_DEFAULT_ON:-false}
       # The pages say Beta instead of Alpha (off by default).
       - BETA_WORDING=${BETA_WORDING:-false}
+      # The clipper's Chrome Web Store page (https; empty by default).
+      - CLIPPER_WEB_STORE_URL=${CLIPPER_WEB_STORE_URL:-}
       - X_CLIENT_ID=${X_CLIENT_ID:-}
       - X_CLIENT_SECRET=${X_CLIENT_SECRET:-}
       - X_REDIRECT_URI=${X_REDIRECT_URI:-}

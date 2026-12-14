@@ -81,13 +81,22 @@ test('signed out: the levels, their amounts from the server, the free days', asy
   expect(free).toHaveTextContent('The first 14 days are free, once per account; with a card, also once per card.');
   expect(free).toHaveTextContent(
     'If you were invited with a letter, your free days need no card and start when you choose. '
-    + 'Before they end, Loore tells you and offers a subscription. Nothing is charged unless you choose it then.');
+    + 'Before they end, Loore tells you; when they end, it offers a subscription. Nothing is charged unless you choose it then.');
   expect(free).toHaveTextContent(
     'Without a letter, the free days start with a subscription: your card is charged when they end, unless you cancel before.');
   const paying = screen.getByRole('region', { name: 'Paying and cancelling' });
   expect(paying).toHaveTextContent('A subscription is paid monthly and renews until you cancel it.');
   expect(paying).toHaveTextContent(
     'A cancelled subscription runs to the end of the period you paid for.');
+  // Under the levels, the monthly limit, without an amount (the
+  // first-visit stories, 2026-12-14).
+  const limit = screen.getByTestId('pricing-monthly-limit');
+  expect(limit).toHaveTextContent(
+    'Each level has a monthly limit on AI use, set well above everyday use. If you reach it, '
+    + 'new AI requests pause until the limit resets, and Loore tells you the date.');
+  expect(limit.textContent).not.toMatch(/\d|\$/);
+  expect(supporter.compareDocumentPosition(limit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(limit.compareDocumentPosition(free) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   // The lower price is asked for, never named; no badge, no "popular".
   expect(container).not.toHaveTextContent('Reduced');
   expect(container).not.toHaveTextContent('$12');
@@ -147,7 +156,7 @@ test('a person whose free days are their own sees their days, with no card', asy
   page();
   const free = await screen.findByRole('region', { name: 'Free days' });
   expect(free).toHaveTextContent(
-    'Your 21 free days need no card. Before they end, Loore tells you and offers a subscription. '
+    'Your 21 free days need no card. Before they end, Loore tells you; when they end, it offers a subscription. '
     + 'Nothing is charged unless you choose it then.');
   expect(free).not.toHaveTextContent('Without a letter');
   expect(free).not.toHaveTextContent('14');
@@ -188,7 +197,7 @@ test('new accounts without a letter need no card either (the uninvited sign-up\'
   const free = await screen.findByRole('region', { name: 'Free days' });
   expect(free).toHaveTextContent(
     "A new account's free days need no card and start when you choose. "
-    + 'Before they end, Loore tells you and offers a subscription. Nothing is charged unless you choose it then.');
+    + 'Before they end, Loore tells you; when they end, it offers a subscription. Nothing is charged unless you choose it then.');
   expect(free).not.toHaveTextContent(/letter/i);
   expect(free).not.toHaveTextContent('your card is charged');
 });

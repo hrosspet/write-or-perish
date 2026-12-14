@@ -108,8 +108,10 @@ def default_days():
 
 
 def shows_price():
-    """O1 (open): the web dialog names Standard's price."""
-    return bool(_config().get("FREE_PERIOD_DIALOG_SHOWS_PRICE", True))
+    """Whether the web dialog (and the first reflection's prompt) names
+    Standard's price. Off by default (Peter, 2026-12-13: only the pricing
+    page names prices)."""
+    return bool(_config().get("FREE_PERIOD_DIALOG_SHOWS_PRICE", False))
 
 
 def uninvited_free_days_without_card(config=None):
@@ -300,11 +302,11 @@ def price_sentence():
     dialog's own words, O1): the price when the dialog names it."""
     words = price_words()
     if words:
-        return ("Before the days end, Loore tells them and offers a "
-                f"subscription, {words} a month plus tax where it "
-                "applies.")
-    return ("Loore is a paid product: before the days end, it tells them "
-            "the price and offers a subscription.")
+        return ("Before the days end, Loore tells them; when they end, "
+                f"it offers a subscription, {words} a month plus tax "
+                "where it applies.")
+    return ("Loore is a paid product: before the days end, it tells them; "
+            "when they end, it offers a subscription.")
 
 
 # The first reflection's prompt's line on cost while payments are off: the
@@ -1153,8 +1155,8 @@ def refuse_before_start(user, req):
 
 # ── After the period ended ────────────────────────────────────────────
 #
-# The dialog says "Your letter and your first reflection are yours either
-# way". An account whose period ended (state "ended") and that has no
+# The dialog says "You can read your letter and your first reflection
+# either way". An account whose period ended (state "ended") and that has no
 # subscription is in the subscription gate's state "none". Its letter is
 # open there already (utils/cohort.open_without_subscription: the letter's
 # page and GET /api/cohort/me). Its first reflection's thread stays

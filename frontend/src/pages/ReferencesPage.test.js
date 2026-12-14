@@ -626,3 +626,47 @@ describe('Save a reference from the plus', () => {
     });
   });
 });
+
+// External references switched off (the first-visit stories, 2026-12-14):
+// the dialog says that a saved link or PDF is kept, and when Loore
+// searches it; saving works as before.
+describe('Save a reference with External references off', () => {
+  const OFF_LINE = 'External references are off. What you save here is kept, and Loore '
+    + 'searches and quotes it only after you turn them on in Account.';
+  const open = async () => {
+    listOf([]);
+    renderPage();
+    await screen.findByText(/A reference is something written by someone else/);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save a reference' })[0]);
+    return screen.getByRole('dialog', { name: 'Save a reference' });
+  };
+
+  test('off: the line under the link field, Account linking to its switch', async () => {
+    mockUser = { id: 1, approved: true, external_content_available: true, external_content_enabled: false };
+    const dialog = await open();
+    const line = within(dialog).getByTestId('references-off-line');
+    expect(line).toHaveTextContent(OFF_LINE);
+    expect(within(line).getByRole('link', { name: 'Account' })).toHaveAttribute('href', '/account#references');
+    // Under the link field, above the PDF part, once.
+    expect(screen.getByTestId('save-link').compareDocumentPosition(line)
+      & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(line.compareDocumentPosition(screen.getByTestId('save-reference-pdf'))
+      & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(dialog).getAllByText(/External references are off/)).toHaveLength(1);
+    // Saving stays as it is.
+    expect(within(dialog).getByRole('button', { name: 'Save' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Choose a PDF' })).toBeInTheDocument();
+  });
+
+  test('on: no line', async () => {
+    mockUser = { id: 1, approved: true, external_content_available: true, external_content_enabled: true };
+    const dialog = await open();
+    expect(within(dialog).queryByTestId('references-off-line')).toBeNull();
+  });
+
+  test('where the switch does not exist: no line', async () => {
+    mockUser = { id: 1, approved: true, external_content_available: false, external_content_enabled: false };
+    const dialog = await open();
+    expect(within(dialog).queryByTestId('references-off-line')).toBeNull();
+  });
+});

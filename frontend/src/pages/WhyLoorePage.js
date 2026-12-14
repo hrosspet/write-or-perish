@@ -243,7 +243,7 @@ export default function WhyLoorePage() {
                 lineHeight: 1.6, color: "var(--text-muted)", maxWidth: 420,
                 margin: 0, textWrap: "balance",
               }}>
-                Loore is built by Peter Hrosso. You can write to him on X:{" "}
+                Loore is built by Sage. You can write to him on X:{" "}
                 <a href={FOUNDER_X_URL} target="_blank" rel="noopener noreferrer"
                   style={{ color: "var(--accent)", textDecoration: "none" }}>
                   @hrosspet

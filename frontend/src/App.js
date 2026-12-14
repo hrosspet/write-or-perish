@@ -155,8 +155,16 @@ function App() {
   // the modal opens so ⌘K searches whatever the page in front of you lists.
   const [searchScope, setSearchScope] = useState('archive');
   const nodeFormRef = useRef(null);
-  const [showTerms, setShowTerms] = useState(false);
   const { user, setUser, markHasOwnEntries } = useUser();
+  // The terms dialog: for an account whose terms are not accepted or out
+  // of date. Not for an account the admin blocked (payments on, #697): it
+  // can use nothing the terms are for. Read from the user as it is now,
+  // not set by an effect after it changes: the letter's reflection cards
+  // agree to the terms and then open the thread or Voice at once, and
+  // the dialog must not show there for a moment (the first-visit stories,
+  // 2026-12-14). A letter's page and the public terms, privacy and
+  // pricing pages show no dialog (below).
+  const showTerms = !!(user && !user.terms_up_to_date && !user.account_blocked);
   const navigate = useNavigate();
   // The page this load arrived on, kept for a new account's steps (#704).
   useRememberArrival();
@@ -188,20 +196,6 @@ function App() {
   const [askProviders, closeAskProviders] = useBothProvidersQuestion(
     quiet ? null : user, pathname,
     showTerms || !!updates || showNewEntry || showSearch || !!openingNode);
-
-  // When the user info is loaded, check if they have accepted the terms.
-  useEffect(() => {
-    if (user) {
-      // Show terms modal if not accepted or if terms version is outdated.
-      // Not for an account the admin blocked (payments on, #697): it can
-      // use nothing the terms are for.
-      if (!user.terms_up_to_date && !user.account_blocked) {
-        setShowTerms(true);
-      } else {
-        setShowTerms(false);
-      }
-    }
-  }, [user]);
 
   const openSearch = (scope) => {
     setSearchScope(scope);
@@ -267,7 +261,6 @@ function App() {
           <TermsModal
             onAccepted={() => {
               setUser({ ...user, terms_up_to_date: true });
-              setShowTerms(false);
             }}
           />
         )}
@@ -280,8 +273,8 @@ function App() {
           {/* A sign-in link opened while signed in to another account (A.153). */}
           <Route path="/switch-account" element={<SwitchAccountPage />} />
           {/* First letters (#849): after the free period ended, the first
-              reflection's thread stays readable ("Your letter and your
-              first reflection are yours either way"); any other node
+              reflection's thread stays readable ("You can read your letter
+              and your first reflection either way"); any other node
               shows the subscribe page. */}
           {freePeriodEnded(user) && (
             <Route path="/node/:id" element={<EndedReflectionRoute />} />
@@ -340,7 +333,6 @@ function App() {
         <TermsModal
           onAccepted={() => {
             setUser({ ...user, terms_up_to_date: true });
-            setShowTerms(false);
             // If user is not approved, redirect to beta-thank-you page
             if (!user.approved) {
               navigate('/beta-thank-you');

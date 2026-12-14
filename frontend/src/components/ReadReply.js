@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import api from '../api';
 import { useToast } from '../contexts/ToastContext';
-import { formatDateTime, parseTimestamp } from '../utils/date';
+import { formatDateTime, formatMonthDay } from '../utils/date';
 
 /**
  * A Community Archive read reply on the thread page.
@@ -26,9 +26,8 @@ import { formatDateTime, parseTimestamp } from '../utils/date';
 
 const count = (n) => Number(n || 0).toLocaleString('en-US');
 
-// "3 November", the reader's local date of the newest tweet.
-const dayMonth = (iso) => parseTimestamp(iso)
-  .toLocaleDateString('en-GB', { day: 'numeric', month: 'long' });
+// "November 3", the reader's local date of the newest tweet.
+const dayMonth = (iso) => formatMonthDay(iso);
 
 /**
  * The sentence a stale read adds (#688): the archive had nothing newer

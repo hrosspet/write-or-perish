@@ -752,7 +752,15 @@ _MARKETING_META = {
         "Thank you — Loore",
         "Thanks for your interest in the Loore Beta.",
     ),
+    # The prices (the first-visit stories, 2026-12-14): the title the page
+    # sets for itself (pages/PricingPage.js). The page sets no description
+    # of its own, so the shell's default stays.
+    "/pricing": ("Pricing — Loore", None),
 }
+
+# The web app's own description (frontend/public/index.html), for a page
+# without one of its own: render_page removes the shell's tags.
+_SHELL_DESCRIPTION = "Uncover your lore. Unleash your hidden potential."
 
 
 def _marketing_page(path):
@@ -761,7 +769,7 @@ def _marketing_page(path):
     canonical = origin if path == "/" else f"{origin}{path}"
     return _html(render_page({
         "title": title,
-        "description": description,
+        "description": description or _SHELL_DESCRIPTION,
         "canonical": canonical,
     }))
 
@@ -794,6 +802,14 @@ def marketing_howto():
 @public_pages_bp.route("/login")
 def marketing_login():
     return _marketing_page("/login")
+
+
+# The prices: the web app's page (it goes where an unknown address goes
+# while payments are off, and the server has no prices then); its title
+# here, for links shared before a browser runs the page.
+@public_pages_bp.route("/pricing")
+def marketing_pricing():
+    return _marketing_page("/pricing")
 
 
 @public_pages_bp.route("/beta-thank-you")

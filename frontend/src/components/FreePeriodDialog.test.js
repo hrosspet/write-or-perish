@@ -24,7 +24,7 @@ const FP = {
   ending_soon: false, price: { cents: 3000, currency: 'usd' },
   paths: { letter: '/invitation/abc', reflection: '/node/12' },
 };
-// 10 December 2026, at noon in the person's own time.
+// December 10, 2026, at noon in the person's own time.
 const NOW = new Date(2026, 11, 10, 12, 0);
 
 const renderDialog = (props = {}) => {
@@ -40,12 +40,12 @@ test('the design\'s words, with the price, the marks and the end date', () => {
   const dialog = screen.getByRole('dialog', { name: 'Start your 14 free days' });
   expect(dialog).toHaveAttribute('aria-modal', 'true');
   expect(dialog).toHaveTextContent(
-    'Your letter and your first reflection are yours either way. The rest of '
+    'You can read your letter and your first reflection either way. The rest of '
     + 'Loore opens when you start your free period: 14 days of everything, with no card.');
   expect(dialog).toHaveTextContent('Today');
-  expect(dialog).toHaveTextContent('Ends 24 December');
+  expect(dialog).toHaveTextContent('Ends December 24');
   expect(dialog).toHaveTextContent(
-    'Before the days end, Loore tells you and offers a subscription, $30 a month '
+    'Before the days end, Loore tells you. When they end, it offers a subscription, $30 a month '
     + 'plus tax where it applies. Nothing is charged unless you choose it then.');
   expect(dialog.querySelectorAll('i')).toHaveLength(14);
   expect(screen.getByRole('button', { name: 'Start the 14 days' })).toBeInTheDocument();
@@ -58,7 +58,7 @@ test('without a price (O1\'s other answer), and the length from the server', () 
   const dialog = screen.getByRole('dialog', { name: 'Start your 21 free days' });
   expect(dialog).toHaveTextContent(NO_PRICE_TEXT);
   expect(dialog).not.toHaveTextContent('$');
-  expect(dialog).toHaveTextContent('Ends 31 December');
+  expect(dialog).toHaveTextContent('Ends December 31');
   expect(dialog.querySelectorAll('i')).toHaveLength(21);
   expect(screen.getByRole('button', { name: 'Start the 21 days' })).toBeInTheDocument();
 });
@@ -158,7 +158,7 @@ test('which pages open before the start, and where "Not now" leads', () => {
   expect(notNowPath({ ...FP, paths: { letter: '/invitation/abc', reflection: null } }, null, null))
     .toBe('/invitation/abc');
   expect(notNowPath(null, null, { code: 'xyz' })).toBe('/invitation/xyz');
-  expect(endDayText(14, new Date(2026, 11, 25))).toBe('8 January');
+  expect(endDayText(14, new Date(2026, 11, 25))).toBe('January 8');
   expect(freePeriodNotStarted({ free_period: FP })).toBe(true);
   expect(freePeriodNotStarted({ free_period: { ...FP, state: 'running' } })).toBe(false);
   expect(freePeriodNotStarted({ free_period: null })).toBe(false);

@@ -139,8 +139,11 @@ TTS_VOICE = "alloy"
 
 # OpenAI's TTS MP3 is 128 kbps CBR: bytes received = seconds of audio
 # received (measured on prod and local chunk files). The realtime
-# engine's PCM is encoded at the same rate, so every MP3 Loore stores
-# keeps 16,000 bytes a second.
+# engine's PCM is encoded at the same rate, and so are a part re-encoded
+# with a chapter's closing silence and the joined file of a reply (every
+# pydub export names TTS_MP3_BITRATE: without it the encoder falls to
+# 32 kbps for 24 kHz mono), so every MP3 Loore stores keeps 16,000 bytes
+# a second.
 TTS_MP3_BYTES_PER_SEC = 16000
 TTS_MP3_BITRATE = "128k"
 
@@ -311,7 +314,7 @@ def synthesize_to_file(client, text, path, section_end=False, mark=None):
     if section_end:
         segment = segment + AudioSegment.silent(
             duration=CHAPTER_END_SILENCE_MS)
-        segment.export(str(path), format="mp3")
+        segment.export(str(path), format="mp3", bitrate=TTS_MP3_BITRATE)
     return segment
 
 
@@ -985,7 +988,10 @@ def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
             db.session.commit()
 
             combined = sum(segments)
-            combined.export(final_path, format="mp3")
+            # At the parts' rate: the encoder's default for 24 kHz mono
+            # is 32 kbps, and a replay would sound worse than the parts.
+            combined.export(final_path, format="mp3",
+                            bitrate=TTS_MP3_BITRATE)
             encrypt_file(str(final_path))
     finally:
         if engine is not None:

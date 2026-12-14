@@ -34,7 +34,7 @@ import WelcomePage from './WelcomePage';
 import { forgetBetaWording } from '../hooks/useBetaWording';
 
 const NOTE = 'Loore is in Beta. It is a paid product, with a free period to try it first.';
-const FOUNDER = 'Loore is built by Peter Hrosso. You can write to him on X: @hrosspet.';
+const FOUNDER = 'Loore is built by Sage. You can write to him on X: @hrosspet.';
 const ALPHA_WELCOME = "You're one of the first people here. This is an alpha — things are raw, evolving, alive. Your experience and your feedback shape what Loore becomes.";
 const BETA_WELCOME = "You're one of the first people here. Loore is in Beta — still changing. Your experience and your feedback shape what Loore becomes.";
 

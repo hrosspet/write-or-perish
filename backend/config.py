@@ -575,6 +575,15 @@ class Config:
         "EXTERNAL_REFERENCES_DEFAULT_ON", "false").lower() in (
         "1", "true", "yes")
 
+    # The Chrome clipper's page in the Chrome Web Store (Peter,
+    # 2026-12-14). Empty (the default): the References page's clipper card
+    # says "The clipper is not in the Chrome Web Store yet." Set: the card
+    # links "Install the clipper from the Chrome Web Store" to it. Sent to
+    # the web in GET /api/dashboard (clipper_web_store_url). https only,
+    # checked at boot (validate_clipper_settings).
+    CLIPPER_WEB_STORE_URL = (os.environ.get("CLIPPER_WEB_STORE_URL")
+                             or "").strip()
+
     # The Beta's wording (Peter, 2026-11-24, of the places that still say
     # Alpha: "yes, this should all change with the Beta launch"). On: the
     # landing, Why Loore and Vision pages' button says "Join the Beta",
@@ -617,11 +626,13 @@ class Config:
     # PAYMENTS_ENABLED are on). OPEN QUESTIONS for Peter, built with these
     # defaults:
     # - whether the web dialog names Standard's price
-    #   (SUBSCRIPTION_PRICE_CENTS_STANDARD); off, it says that Loore is a
-    #   paid product and tells the price before the days end. The iPhone
-    #   app never names a price.
+    #   (SUBSCRIPTION_PRICE_CENTS_STANDARD). Default off (Peter,
+    #   2026-12-13: only the pricing page names prices): the dialog says
+    #   that Loore is a paid product, tells the person before the days end
+    #   and offers a subscription when they end, and links to the pricing
+    #   page. "true" names the price. The iPhone app never names one.
     FREE_PERIOD_DIALOG_SHOWS_PRICE = os.environ.get(
-        "FREE_PERIOD_DIALOG_SHOWS_PRICE", "true").lower() in (
+        "FREE_PERIOD_DIALOG_SHOWS_PRICE", "false").lower() in (
         "1", "true", "yes")
     # - the first reflection before the start: the person's turns counted
     #   from the reply that said the prepared question, and the minutes of

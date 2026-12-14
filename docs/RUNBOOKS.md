@@ -1078,32 +1078,44 @@ The web app's packages are looked up in two groups:
   dependencies in `frontend/package.json` (`dependencies` and
   `optionalDependencies`) through the lock's dependency graph, resolved
   the way Node resolves them (a copy nested under a package before the top
-  one), without `react-scripts` and what only it brings in. A package that
-  both an app dependency and `react-scripts` use counts as shipping. So do
-  `webpack`, `@babel/runtime` and `regenerator-runtime`, in every installed
-  copy: the build writes their code into every bundle (`ALWAYS_SHIPPED`
-  in `backend/utils/npm_lock.py`); an advisory that matters only while
-  building one of them emails too. This group's findings are emailed
-  exactly like the Python ones; each names the app dependency it ships
-  with. Test libraries listed in `dependencies` (`@testing-library/*`)
-  count here too, although they do not reach the built app.
+  one), without `react-scripts`, the four test libraries
+  (`@testing-library/dom`, `@testing-library/jest-dom`,
+  `@testing-library/react`, `@testing-library/user-event`) and what only
+  they bring in. The test libraries are listed in `dependencies`, but only
+  the tests import them (`TEST_TOOL_ROOTS` in `backend/utils/npm_lock.py`;
+  `frontend/package.json` is left as it is). A package that both an app
+  dependency and `react-scripts` or a test library use counts as shipping.
+  So do `webpack`, `@babel/runtime` and `regenerator-runtime`, in every
+  installed copy: the build writes their code into every bundle
+  (`ALWAYS_SHIPPED` in `backend/utils/npm_lock.py`); an advisory that
+  matters only while building one of them emails too. This group's
+  findings are emailed exactly like the Python ones; each names the app
+  dependency it ships with.
 - **Build tooling**: everything else in the lock: `react-scripts` and its
-  tree (compiler, bundler, test runner, dev server) and anything only
-  `devDependencies` bring in. Its advisories matter only while the app is
-  built, so they never send an email by themselves. An email that goes out
+  tree (compiler, bundler, test runner, dev server), the test libraries'
+  trees and anything only `devDependencies` bring in. Its advisories
+  matter only while the app is built, so they send no email by themselves,
+  except a report of a malicious package (below). An email that goes out
   for another reason, and `flask dependency-check`, show them as one line:
-  "Build tooling of the web app (react-scripts and the packages only it
-  brings in; N checked): A advisories for P packages", where A counts
-  distinct advisories and P the installed package versions they affect.
-  OSV's batch answer carries no severity, so there is no count by
-  severity. `flask dependency-check --build-tooling` lists them, one line
-  per package with the advisory ids.
+  "Build tooling of the web app (react-scripts, the test libraries and the
+  packages only they bring in; N checked): A advisories for P packages",
+  where A counts distinct advisories and P the installed package versions
+  they affect. OSV's batch answer carries no severity, so there is no
+  count by severity. `flask dependency-check --build-tooling` lists them,
+  one line per package with the advisory ids.
 
-When the build tooling line says some of its advisories are reports of a
-malicious package (OSV ids starting `MAL-`), do not wait for a routine
-update: the build runs that code on GitHub's machines and its output
-ships. Run `flask dependency-check --build-tooling` on the server to see
-which package, and remove or replace it as for a web finding below.
+A report of a malicious package in the build tooling (OSV ids starting
+`MAL-`) has an email of its own: "A package in the web app's build
+tooling is reported as malicious", to the same `SPEND_ALERT_EMAIL`, only
+on production, as the other emails. It names each package, its version
+and the report's link. It is sent when a report appears that the last
+such email did not name, and once a week while any remain; a report that
+is gone sends nothing, and one that comes back is new again. The
+findings email keeps counting them in its build tooling line. Do not wait
+for a routine update: the build runs that code on GitHub's machines and
+its output ships. Remove or replace the package as for a web finding
+below; `flask dependency-check --build-tooling` on the server lists the
+build tooling's advisories.
 
 Each part keeps its own last successful lookup. When one part's lookup
 fails (OSV unreachable, an error answer, its lock missing or unreadable),
@@ -1203,3 +1215,32 @@ When OSV lists no fixed release yet, there is nothing to update; the
 weekly reminder comes until a fix is released or the package is replaced.
 `DEPENDENCY_CHECK_ENABLED=false` in the server's environment, then a
 restart of the Celery workers, turns the daily check off (both parts).
+
+## The clipper in the Chrome Web Store
+
+The References page's Chrome clipper card follows one setting,
+`CLIPPER_WEB_STORE_URL`, read by the web service at start and sent to the
+web app in `GET /api/dashboard` (`clipper_web_store_url`).
+
+| Setting | Default | What it does |
+|---|---|---|
+| `CLIPPER_WEB_STORE_URL` | empty | Empty: the card says "The clipper is not in the Chrome Web Store yet." Set: the card links "Install the clipper from the Chrome Web Store" to this address, followed by the step that connects the clipper to Loore. The developer install steps stay under "For developers" either way |
+
+Anything but an https address with a host stops the app at boot
+(`validate_clipper_settings` in `backend/__init__.py`), so a typo shows as
+a failed deploy rather than as a broken link.
+
+Once the clipper's store page is public:
+
+1. Add its address to the server's environment file:
+
+   ```bash
+   CLIPPER_WEB_STORE_URL=https://chromewebstore.google.com/detail/<the clipper's id>
+   ```
+
+2. Restart the web service (or deploy).
+3. Check: the References page, with External references on, shows the
+   link in the Chrome clipper card (reload once: the page reads the
+   setting when it loads the account).
+
+To go back, remove the line and restart.

@@ -1490,7 +1490,7 @@ function AdminPanel() {
                 ${(u.current_month_spending_usd || 0).toFixed(2)}
                 {u.spend_period_start && (
                   <span
-                    title={`Counted against the limit in the paid period since ${new Date(u.spend_period_start).toLocaleDateString()}`}
+                    title={`Counted against the limit in the paid period since ${formatDate(u.spend_period_start, { relative: false })}`}
                     style={{ color: "var(--text-muted)", marginLeft: "6px", fontSize: "0.85em" }}
                   >
                     (period ${(u.spend_period_usd || 0).toFixed(2)})

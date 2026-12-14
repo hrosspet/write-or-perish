@@ -44,8 +44,8 @@ services:
       - PAYMENTS_ENABLED=${PAYMENTS_ENABLED:-false}
       - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}
       - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-}
-      # The app's own default is true (unset and "true" are the same).
-      - FREE_PERIOD_DIALOG_SHOWS_PRICE=${FREE_PERIOD_DIALOG_SHOWS_PRICE:-true}
+      # The app's own default is false (unset and "false" are the same).
+      - FREE_PERIOD_DIALOG_SHOWS_PRICE=${FREE_PERIOD_DIALOG_SHOWS_PRICE:-false}
       # Empty: the app's defaults (5 turns, 120 minutes).
       - FIRST_REFLECTION_TURNS=${FIRST_REFLECTION_TURNS:-}
       - FIRST_REFLECTION_AUDIO_MINUTES=${FIRST_REFLECTION_AUDIO_MINUTES:-}
@@ -84,7 +84,7 @@ services:
       # Stripe and stop a deleted account's renewal).
       - PAYMENTS_ENABLED=${PAYMENTS_ENABLED:-false}
       - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}
-      - FREE_PERIOD_DIALOG_SHOWS_PRICE=${FREE_PERIOD_DIALOG_SHOWS_PRICE:-true}
+      - FREE_PERIOD_DIALOG_SHOWS_PRICE=${FREE_PERIOD_DIALOG_SHOWS_PRICE:-false}
       - FIRST_REFLECTION_TURNS=${FIRST_REFLECTION_TURNS:-}
       - FIRST_REFLECTION_AUDIO_MINUTES=${FIRST_REFLECTION_AUDIO_MINUTES:-}
       - UNINVITED_FREE_PERIOD=${UNINVITED_FREE_PERIOD:-false}

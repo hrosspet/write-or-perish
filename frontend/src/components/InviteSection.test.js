@@ -53,7 +53,9 @@ test('one invite a month, made for one person', async () => {
   mockGet.mockResolvedValue({ data: NONE });
   mockPost.mockResolvedValue({ data: OPEN });
   render(<InviteSection />);
-  expect(await screen.findByText(/you both get \$7\.50 off your next payment/)).toBeInTheDocument();
+  expect(await screen.findByText(/you both get a free week/)).toBeInTheDocument();
+  // No amount here: prices are named on the pricing page only.
+  expect(document.body).not.toHaveTextContent(/\$|7\.50/);
   expect(screen.getByText(/invite one person a month/)).toBeInTheDocument();
   const field = screen.getByLabelText("Your friend's X handle or email address");
   fireEvent.change(field, { target: { value: ' @Ben_X ' } });
@@ -84,7 +86,7 @@ test("this month's invite used: when the next one comes, no counter", async () =
   mockGet.mockResolvedValue({ data: USED });
   render(<InviteSection />);
   expect(await screen.findByText(
-    /You've used this month's invite\. A new one is available on (December 1|1 December)\./,
+    /You've used this month's invite\. A new one is available on December 1\./,
   )).toBeInTheDocument();
   expect(screen.queryByText('Make invite')).toBeNull();
 });

@@ -101,7 +101,8 @@ def test_connect_then_exchange_gives_an_ordinary_clipper_token(app, client):
     assert data["username"] == "tester"
     assert data["token"].startswith("loore_")
     today = datetime.utcnow()
-    assert data["name"] == f"Chrome clipper, connected {today.day} {today:%b %Y}"
+    assert data["name"] == (f"Chrome clipper, connected {today:%b} {today.day}, "
+                            f"{today.year}")
 
     row = ApiToken.query.one()
     assert row.scope == "external:write" and row.name == data["name"]

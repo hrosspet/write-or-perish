@@ -252,6 +252,9 @@ function PollItem({ poll, onDone }) {
 
   const drafting = response?.status === "drafting";
   const draftModel = poll.draft_terms?.model || "the AI";
+  // The draft in the form names the model that wrote it (the server's
+  // generated_by_name); only without one, the model a new draft would use.
+  const draftedBy = response?.generated_by_name || draftModel;
   const draftSource =
     DATA_SOURCE_LABELS[poll.draft_terms?.data_source] ||
     DATA_SOURCE_LABELS.derived;
@@ -346,7 +349,7 @@ function PollItem({ poll, onDone }) {
         <div>
           {response?.generated_by && response?.content === text && (
             <p style={{ ...mutedNoteStyle, margin: "0.6rem 0 0" }}>
-              Drafted by {draftModel} from {draftSource} — please review
+              Drafted by {draftedBy} from {draftSource} — please review
               and edit before sending.
             </p>
           )}

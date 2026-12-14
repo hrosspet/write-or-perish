@@ -130,8 +130,8 @@ enum FreePeriodText {
         + "opens when you start your free period: "
     static func introStrong(days: Int) -> String { "\(days) days of everything, with no card." }
 
-    static let afterwards = "Loore is a paid product. Before the days end, it tells you the price and offers "
-        + "a subscription. Nothing is charged unless you choose it then."
+    static let afterwards = "Loore is a paid product. Before the days end, it tells you; when they end, "
+        + "it offers a subscription. Nothing is charged unless you choose it then."
 
     static func startLabel(days: Int) -> String { "Start the \(days) days" }
     static let notNowLabel = "Not now"
@@ -180,12 +180,11 @@ enum FreePeriodText {
     // MARK: Account's Subscription row (web `utils/freePeriod.js`)
 
     /// The free days run (web `freePeriodRunningText`, which has no price).
-    /// The web's "offers a subscription here" points at its Account page;
-    /// the app offers none and names no place to buy (`NoSubscriptionView`),
-    /// so the sentence ends the clause without "here".
+    /// The web's sentence names no place to buy either; the app names none
+    /// (`NoSubscriptionView`).
     static func accountRunning(endsAt: Date?, timeZone: TimeZone = .current) -> String {
         let day = endsAt.map { dayMonth($0, timeZone: timeZone) } ?? "its last day"
-        return "Your free period runs until \(day). Before it ends, Loore tells you and offers a subscription. "
+        return "Your free period runs until \(day). When it ends, Loore offers a subscription. "
             + "Nothing is charged unless you choose it then."
     }
 

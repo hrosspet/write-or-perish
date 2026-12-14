@@ -150,6 +150,21 @@ def validate_tts_settings(config):
             f"TTS_READ_CHECK_RETRIES={retries!r} must be 0 or more.")
 
 
+def validate_clipper_settings(config):
+    """Refuse to boot on a CLIPPER_WEB_STORE_URL that is not an https
+    address with a host (the check SENTINEL_SITE gets): the References
+    page links to it as the place to install the clipper. Empty is fine:
+    the card then says the clipper is not in the Chrome Web Store yet."""
+    raw = (config.get("CLIPPER_WEB_STORE_URL") or "").strip()
+    if not raw:
+        return
+    from urllib.parse import urlsplit
+    parts = urlsplit(raw)
+    if parts.scheme != "https" or not parts.hostname:
+        raise RuntimeError(
+            "CLIPPER_WEB_STORE_URL must be an https address, or empty.")
+
+
 _encryption_off_noted = False
 
 
@@ -544,6 +559,7 @@ def create_app():
     note_encryption_off()
     validate_default_model(app.config, warn=_warn_once(app.logger))
     validate_tts_settings(app.config)
+    validate_clipper_settings(app.config)
     # Payments (#438): never on in production with a sandbox key.
     from backend.utils.subscriptions import check_payments_config
     _payments_off = check_payments_config(app.config)

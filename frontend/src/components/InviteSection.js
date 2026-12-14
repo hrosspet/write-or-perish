@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import api from "../api";
-import { formatDay, formatPrice } from "../utils/subscription";
+import { formatDay } from "../utils/subscription";
+import { formatMonthDay } from "../utils/date";
 
 // The invite on the Account page (#439). It sits here and nowhere else: no
 // reminders, no counts, no names (Peter, 2026-10-02/09). One personal
@@ -62,11 +63,9 @@ const inputStyle = {
   minWidth: 0,
 };
 
-// "1 December": the day the next month's invite comes (UTC).
+// "December 1": the day the next month's invite comes (UTC).
 function dayAndMonth(isoDay) {
-  const d = new Date(`${isoDay}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return isoDay;
-  return d.toLocaleDateString(undefined, { day: "numeric", month: "long", timeZone: "UTC" });
+  return formatMonthDay(`${isoDay}T00:00:00Z`, { fallback: isoDay, timeZone: "UTC" });
 }
 
 export default function InviteSection() {
@@ -123,9 +122,9 @@ export default function InviteSection() {
     }
   };
 
-  const credit = state && state.credit
-    ? formatPrice(state.credit.cents, state.credit.currency || "usd")
-    : null;
+  // Only whether a credit is on offer; the amount is named on no page but
+  // the pricing page (Peter, 2026-12-13), and that page does not state it.
+  const hasCredit = !!(state && state.credit);
   const invite = state && state.invite;
   const who = invite ? (invite.kind === "x" ? `@${invite.to}` : invite.to) : null;
 
@@ -134,7 +133,7 @@ export default function InviteSection() {
       <div style={labelStyle}>Invite a friend</div>
       <div style={textStyle}>
         You can invite one person a month: someone you think Loore is right for.
-        {credit ? ` When they make their first payment, you both get ${credit} off your next payment.` : ""}
+        {hasCredit ? " When they make their first payment, you both get a free week." : ""}
       </div>
       {invite ? (
         <>
@@ -185,7 +184,7 @@ export default function InviteSection() {
       ) : null}
       {error && <div role="status" style={{ ...helperStyle, color: "var(--error, #c0392b)" }}>{error}</div>}
       <div style={helperStyle}>
-        Your friend signs up as anyone does. You'll get a note when the credit arrives.
+        Your friend signs up as anyone does. You'll get a note when the free week arrives.
       </div>
     </div>
   );

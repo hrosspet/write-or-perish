@@ -998,17 +998,38 @@ SPEND_CAP_MESSAGE = ("You've reached your monthly usage limit for the free "
                      "alpha.")
 # While payments are on (#438) the limit is not the free alpha's.
 SPEND_CAP_MESSAGE_PAID = "You've reached your monthly usage limit."
+# While payments are on and the day is known: only new AI requests pause,
+# Loore stays open (Peter, 2026-12-14: "Only new AI requests are paused").
+SPEND_CAP_PAUSED_UNTIL = ("You've reached your monthly limit on AI use. New "
+                          "AI requests are paused until {date}.")
+
+
+def _month_day_year(day):
+    """"January 14, 2027": month first, the month's English name, as the
+    web writes dates in words."""
+    return f"{day.strftime('%B')} {day.day}, {day.year}"
 
 
 def spend_cap_message(lifts_on=None, now=None, by_period=False):
-    """The 402's text. It names the date only when the cap lifts later than
-    the start of next month (a carry over a whole month's limit, #594).
-    For an account counted per paid period (``by_period``) it names the
-    day the next period starts, or no reset when the subscription ends
-    with this period."""
+    """The 402's text. While payments are on it names the day the limit
+    resets for this account (*lifts_on*, spend_cap_lift_date: the first of
+    next month, a later first after a carry over a whole month's limit, or
+    for an account counted per paid period, ``by_period``, the day the
+    next period starts), month first, as the day new AI requests are
+    paused until (the first-visit stories, 2026-12-14: the pricing page
+    says "Loore tells you the date"). Without a date: no reset for a subscription that ends with
+    this period, else the start of next month. While payments are off
+    (the free alpha) it names the date only when the cap lifts later than
+    the start of next month (#594)."""
     from backend.utils.subscriptions import payments_enabled
-    first = SPEND_CAP_MESSAGE_PAID if payments_enabled() else \
-        SPEND_CAP_MESSAGE
+    if payments_enabled():
+        if lifts_on is not None:
+            return SPEND_CAP_PAUSED_UNTIL.format(
+                date=_month_day_year(lifts_on))
+        if by_period:
+            return SPEND_CAP_MESSAGE_PAID
+        return f"{SPEND_CAP_MESSAGE_PAID} It resets at the start of next month."
+    first = SPEND_CAP_MESSAGE
     if by_period:
         if lifts_on is None:
             return first

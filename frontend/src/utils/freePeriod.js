@@ -7,6 +7,7 @@
 // on, for an account without access of its own.
 import api from '../api';
 import { formatPrice } from './subscription';
+import { formatMonthDay } from './date';
 
 // The window event api.js raises on a 402 `free_period_not_started`: the
 // backstop that opens the dialog wherever a call outside the letter and
@@ -61,8 +62,9 @@ export function opensBeforeStart(pathname, search = '') {
   return OPEN_PAGES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 
-// The period's last day as the dialog shows it ("24 December"): today, in
-// the person's own time, plus the days. With *iso*, that moment's day.
+// The period's last day as the dialog shows it ("December 24", month
+// first as every date in words on the web): today, in the person's own
+// time, plus the days. With *iso*, that moment's day.
 export function endDayText(days, now = new Date()) {
   const end = new Date(now.getTime());
   end.setDate(end.getDate() + (Number(days) || 0));
@@ -70,12 +72,7 @@ export function endDayText(days, now = new Date()) {
 }
 
 export function dayMonth(date) {
-  try {
-    return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long' })
-      .format(date);
-  } catch (e) {
-    return date.toDateString();
-  }
+  return formatMonthDay(date) || date.toDateString();
 }
 
 // The end of a period that runs or ran, in the person's own time.
@@ -102,8 +99,11 @@ export function dialogTitle(days) {
   return `Start your ${days} free days`;
 }
 
-export const DIALOG_INTRO = 'Your letter and your first reflection are yours '
-  + 'either way. The rest of Loore opens when you start your free period: ';
+// "You can read" (the first-visit stories, 2026-12-14): after the free
+// days end, the first reflection is open for reading, not for writing.
+export const DIALOG_INTRO = 'You can read your letter and your first '
+  + 'reflection either way. The rest of Loore opens when you start your '
+  + 'free period: ';
 
 export function dialogIntroStrong(days) {
   return `${days} days of everything, with no card.`;
@@ -116,13 +116,13 @@ export function priceWords(price) {
   return formatPrice(price.cents, price.currency || 'usd');
 }
 
-export const PRICE_BEFORE = 'Before the days end, Loore tells you and offers '
-  + 'a subscription, ';
+export const PRICE_BEFORE = 'Before the days end, Loore tells you. When '
+  + 'they end, it offers a subscription, ';
 export const PRICE_AFTER = ' plus tax where it applies. Nothing is charged '
   + 'unless you choose it then.';
 export const NO_PRICE_TEXT = 'Loore is a paid product. Before the days end, '
-  + 'it tells you the price and offers a subscription. Nothing is charged '
-  + 'unless you choose it then.';
+  + 'it tells you; when they end, it offers a subscription. Nothing is '
+  + 'charged unless you choose it then.';
 // After either sentence, the web dialog's link to the public prices
 // (/pricing, in a new tab).
 export const PRICING_LINK_LABEL = 'See pricing';
@@ -162,8 +162,8 @@ export const START_FAILED = "Couldn't start your free period. Please try again."
 // free days (#849; no card before or during them, D5).
 export function freePeriodRunningText(fp) {
   const day = endsOnText(fp);
-  return `Your free period runs until ${day || 'its last day'}. Before it `
-    + 'ends, Loore tells you and offers a subscription here. Nothing is '
+  return `Your free period runs until ${day || 'its last day'}. When it `
+    + 'ends, Loore offers a subscription. Nothing is '
     + 'charged unless you choose it then.';
 }
 
@@ -178,8 +178,8 @@ export const ENDED_TITLE = 'Your free days have ended';
 const ENDED_OPENS = 'Loore opens again as soon as a subscription starts.';
 export const ENDED_LINE = `${ENDED_OPENS} What you wrote is kept, and you `
   + 'can download it below.';
-// After the end, the first reflection stays readable (the dialog: "Your
-// letter and your first reflection are yours either way"); where the reply
+// After the end, the first reflection stays readable (the dialog: "You can
+// read your letter and your first reflection either way"); where the reply
 // form was, the subscribe page's own words and the way to it.
 export const ENDED_REFLECTION_LINE = `${ENDED_TITLE}. ${ENDED_OPENS}`;
 export const ENDED_REFLECTION_BUTTON = 'Subscribe';
