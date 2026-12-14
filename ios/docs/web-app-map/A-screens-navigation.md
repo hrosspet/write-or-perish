@@ -347,10 +347,10 @@ Common page chrome for app pages: centered column, `max-width` 720px (Log, Refer
 - Static long-form content with `Fade` reveals and `CtaButton`s ("Join the Alpha →" to `/login?returnUrl=%2F`, "Read the full vision →"). Vision sections: Effortless *journaling*, AI that helps you *see yourself*, Your lore becomes an *offering*, Find your *people* (Intention Market). How To: "The Basics" tips (◇◈✦⬡◆▣ glyphs) + workflow cards (Daily prioritization, Walk-and-reflect, Chat with your archive, Import and discover) with step chips joined by →. No API calls.
 
 #### Alpha thank-you `/alpha-thank-you` — `pages/AlphaThankYouPage.js`
-- Logged out → `/landing`. "You're part of this now." + thank-you paragraph.
+- Logged out → `/landing`. "You are on the waiting list" + "Loore is open by invitation for now. We will write to you when a place opens." (no email address: "… Sign in again later to see whether a place has opened."; PR 883, 2026-12-14; before: "You're part of this now." + a thank-you paragraph).
 - Email card: form "GET NOTIFIED" (no email & nothing pending, or editing) → `POST /dashboard/email {email}` (one request at a time); pending card ("We sent a confirmation link to {pending}. Open it to finish — until then we have no way to reach you." / expired variant) with **Send it again** / **Send a new link** and **Use a different address** (+ "Keep {pending}"), hint "Nothing after a few minutes? Check the spelling. An address that already signs in to Loore can't be added here."
 - `PrefillConsentCard` ("WHILE YOU WAIT"): only X-login users with no answer; "Start from what you've already written?" + **Yes, seed from my tweets** / **Not now** → `PUT /dashboard/user {prefill_consent:'yes'|'no'}`.
-- "WHAT HAPPENS NEXT" 01/02/03 list; italic closing line; "Read the vision →".
+- "WHAT HAPPENS NEXT" 01/02 list (the step "We'll send you an email when your spot opens up. It shouldn't be long." removed by PR 883); italic closing line; "Read the vision →".
 
 #### Public page `/@username` — `pages/PublicSharePage.js`
 - `GET /share/public/{username}` → `{username, shares[] {id, public_node_id, permalink, share_type, content, published_at, pinned}, canonical}`. Shell max 640px. H1 username; cards (type eyebrow, markdown, date, pin icon); tap → thread. Empty "{username}'s public entries will appear here as they share thoughts with Loore." Not found "Nothing here."
