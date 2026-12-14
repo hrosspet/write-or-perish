@@ -156,10 +156,10 @@ final class FreePeriodTests: StubbedAppTestCase {
         let prague = try XCTUnwrap(TimeZone(identifier: "Europe/Prague"))
         // 23:30 UTC on 10 December is already the 11th in Prague.
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-10T23:30:00Z"))
-        XCTAssertEqual(FreePeriodText.endText(days: 14, from: now, timeZone: prague), "Ends 25 December")
+        XCTAssertEqual(FreePeriodText.endText(days: 14, from: now, timeZone: prague), "Ends December 25")
         let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
-        XCTAssertEqual(FreePeriodText.endText(days: 14, from: now, timeZone: utc), "Ends 24 December")
-        XCTAssertEqual(FreePeriodText.endText(days: 30, from: now, timeZone: utc), "Ends 9 January")
+        XCTAssertEqual(FreePeriodText.endText(days: 14, from: now, timeZone: utc), "Ends December 24")
+        XCTAssertEqual(FreePeriodText.endText(days: 30, from: now, timeZone: utc), "Ends January 9")
     }
 
     // MARK: The plain screen (the Beta walk of 2026-12-12)
@@ -253,10 +253,10 @@ final class FreePeriodTests: StubbedAppTestCase {
         func text(_ fp: FreePeriodState?, dismissed: String? = nil, top: AppRoute? = nil) -> String? {
             FreePeriodNotice.text(fp, dismissedFor: dismissed, route: top, timeZone: utc)
         }
-        XCTAssertEqual(text(fp), "Your free period ends on 24 December.")
-        XCTAssertEqual(text(fp, top: .log), "Your free period ends on 24 December.")
-        XCTAssertEqual(text(fp, top: .account(anchor: nil)), "Your free period ends on 24 December.")
-        XCTAssertEqual(text(fp, top: .textMode(glean: false)), "Your free period ends on 24 December.",
+        XCTAssertEqual(text(fp), "Your free period ends on December 24.")
+        XCTAssertEqual(text(fp, top: .log), "Your free period ends on December 24.")
+        XCTAssertEqual(text(fp, top: .account(anchor: nil)), "Your free period ends on December 24.")
+        XCTAssertEqual(text(fp, top: .textMode(glean: false)), "Your free period ends on December 24.",
                        "the web's /textmode is not a conversation page")
         XCTAssertNil(text(fp, top: .thread(id: 4, awaitLLM: nil)), "never over a thread")
         XCTAssertNil(text(fp, top: .voice(parentId: nil, resumeLLMId: nil)), "never over Voice")

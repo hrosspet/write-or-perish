@@ -123,6 +123,20 @@ final class DateFormattingTests: XCTestCase {
         XCTAssertNil(ReferenceSourcesSection.dayText(nil))
     }
 
+    /// Dates in words, month first (web `formatLongDate` / `formatMonthDay`,
+    /// Peter, 2026-12-14): English, no leading zero, in the named time zone.
+    func testDatesInWordsAreMonthFirst() {
+        XCTAssertEqual(LooreDateFormat.longDate(local(2026, 11, 5, tz: prague), timeZone: prague), "November 5, 2026")
+        XCTAssertEqual(LooreDateFormat.monthDay(local(2026, 12, 24, tz: prague), timeZone: prague), "December 24")
+        // 23:30 UTC on 31 December is already 1 January in Prague.
+        let instant = local(2026, 12, 31, 23, 30, tz: TimeZone(identifier: "UTC")!)
+        XCTAssertEqual(LooreDateFormat.longDate(instant, timeZone: TimeZone(identifier: "UTC")!), "December 31, 2026")
+        XCTAssertEqual(LooreDateFormat.longDate(instant, timeZone: prague), "January 1, 2027")
+        // A Buddhist-calendar zone or region does not change the year.
+        let bangkok = TimeZone(identifier: "Asia/Bangkok")!
+        XCTAssertEqual(LooreDateFormat.longDate(local(2027, 1, 5, tz: bangkok), timeZone: bangkok), "January 5, 2027")
+    }
+
     func testGreetingByHour() {
         XCTAssertEqual(LooreDateFormat.greeting(at: local(2026, 9, 30, 7, tz: prague), timeZone: prague), "Good morning")
         XCTAssertEqual(LooreDateFormat.greeting(at: local(2026, 9, 30, 12, tz: prague), timeZone: prague), "Good afternoon")
@@ -141,17 +155,19 @@ final class SpendCapTests: XCTestCase {
     }
 
     func testResetDateIsFirstOfNextUTCMonth() {
-        XCTAssertEqual(SpendCap.resetDateText(now: utc(2026, 9, 30, 23, 30)), "October 1")
-        XCTAssertEqual(SpendCap.resetDateText(now: utc(2026, 12, 15)), "January 1")
+        XCTAssertEqual(SpendCap.liftDayText(SpendCap.resetDate(now: utc(2026, 9, 30, 23, 30))), "October 1, 2026")
+        XCTAssertEqual(SpendCap.liftDayText(SpendCap.resetDate(now: utc(2026, 12, 15))), "January 1, 2027")
         XCTAssertEqual(SpendCap.resetDate(now: utc(2026, 12, 15)), utc(2027, 1, 1))
     }
 
+    /// The web's `spendCapToastMessage` (2dfb65e1): the banner's words and day.
     func testToastNamesTheRefusedAction() {
         let now = utc(2026, 9, 23)
         XCTAssertTrue(SpendCap.toastMessage(.record, now: now).contains("start a new recording"))
         XCTAssertTrue(SpendCap.toastMessage(.upload, now: now).contains("upload audio"))
         XCTAssertEqual(SpendCap.toastMessage(.record, now: now),
-                       "You've reached your monthly usage limit, so you can't start a new recording until it resets on October 1.")
+                       "You've reached your monthly limit on AI use, so you can't start a new recording. "
+                       + "New AI requests are paused until October 1, 2026.")
     }
 
     func testRecognisesOnlyTheSpendCap402() {

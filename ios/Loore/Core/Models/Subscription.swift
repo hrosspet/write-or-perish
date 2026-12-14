@@ -154,11 +154,8 @@ struct SubscriptionState: Decodable, Equatable, Sendable {
         }
     }
 
+    /// "January 5, 2027", the server's UTC day (web `subscription.formatDay`, `formatLongDate`).
     static func day(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US")
-        f.timeZone = TimeZone(identifier: "UTC")
-        f.dateFormat = "MMMM d, yyyy"
-        return f.string(from: date)
+        LooreDateFormat.longDate(date, timeZone: TimeZone(identifier: "UTC")!)
     }
 }

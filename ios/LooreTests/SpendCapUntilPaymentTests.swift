@@ -49,7 +49,7 @@ final class SpendCapUntilPaymentTests: XCTestCase {
         _ = map(trial402)
         _ = map(monthly402)
         XCTAssertFalse(SpendCap.liftsWithPayment)
-        XCTAssertTrue(SpendCap.toastMessage(.record).hasPrefix("You've reached your monthly usage limit"))
+        XCTAssertTrue(SpendCap.toastMessage(.record).hasPrefix("You've reached your monthly limit on AI use"))
         XCTAssertEqual(APIError.spendCapFallbackMessage, APIError.paidSpendCapMessage)
     }
 
@@ -109,16 +109,20 @@ final class SpendCapPausedUntilTests: XCTestCase {
         SpendCap.liftsOn = utc(2027, 2, 20)
         XCTAssertEqual(SpendCap.paidCapMessage(now: utc(2027, 1, 14)),
                        "You've reached your monthly limit on AI use. New AI requests are paused until February 20, 2027.")
-        // The toast the app writes for a refused press names the same day.
+        // The toast the app writes for a refused press: the banner's words and
+        // day (web `spendCapToastMessage`, 2dfb65e1).
         XCTAssertEqual(SpendCap.toastMessage(.record, now: utc(2027, 1, 14)),
-                       "You've reached your monthly usage limit, so you can't start a new recording until it resets on February 20.")
+                       "You've reached your monthly limit on AI use, so you can't start a new recording. "
+                       + "New AI requests are paused until February 20, 2027.")
     }
 
     func testWithoutADayOrWithAPastOneTheMonthAsBefore() {
         XCTAssertEqual(SpendCap.paidCapMessage(now: utc(2027, 1, 14)), APIError.paidSpendCapMessage)
         SpendCap.liftsOn = utc(2027, 1, 1)
         XCTAssertEqual(SpendCap.paidCapMessage(now: utc(2027, 1, 14)), APIError.paidSpendCapMessage)
-        XCTAssertEqual(SpendCap.resetDateText(now: utc(2027, 1, 14)), "February 1")
+        // The toast names the first of next month (UTC), as the web's does.
+        XCTAssertTrue(SpendCap.toastMessage(.upload, now: utc(2027, 1, 14))
+            .hasSuffix("New AI requests are paused until February 1, 2027."))
     }
 
     func testThe402TheUserAndTheAnswersCarryTheDay() throws {
@@ -207,7 +211,7 @@ final class SpendCapFreePeriodTests: XCTestCase {
         _ = map(free402)
         _ = map(monthly402)
         XCTAssertNil(SpendCap.freePeriodMessage)
-        XCTAssertTrue(SpendCap.toastMessage(.record).hasPrefix("You've reached your monthly usage limit"))
+        XCTAssertTrue(SpendCap.toastMessage(.record).hasPrefix("You've reached your monthly limit on AI use"))
     }
 
     func testTheUserAndTheAnswersCarryTheSentence() throws {

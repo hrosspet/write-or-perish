@@ -277,19 +277,12 @@ enum AccountDeletion {
         "on X, open Settings and privacy, then Security and account access, " +
         "Apps and sessions, Connected apps, choose Loore and revoke its permissions."
 
-    /// The day a deletion happens, "5 November 2026": the web's
-    /// `formatDeletionDate` ("e.g. 5 November 2026"), day before month as the
-    /// free period's dates are written (`FreePeriodText.dayMonth`, the web's
-    /// en-GB `dayMonth`). It said "November 5, 2026" until the Beta walk of
-    /// 2026-12-12.
-    static func formatDate(_ date: Date?, locale: Locale = Locale(identifier: "en_GB"),
-                           timeZone: TimeZone = .current) -> String {
+    /// The day a deletion happens, "November 5, 2026": the web's
+    /// `formatDeletionDate` (`formatLongDate`), month first as every date in
+    /// words (Peter, 2026-12-14), in the person's own time.
+    static func formatDate(_ date: Date?, timeZone: TimeZone = .current) -> String {
         guard let date else { return "" }
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = timeZone
-        formatter.setLocalizedDateFormatFromTemplate("MMMMdyyyy")
-        return formatter.string(from: date)
+        return LooreDateFormat.longDate(date, timeZone: timeZone)
     }
 
     /// The grace period's end if the deletion started now (the web's

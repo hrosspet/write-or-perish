@@ -874,7 +874,7 @@ final class VoiceTurnTests: XCTestCase {
         await wait("idle") { turn.state == .idle }
         XCTAssertTrue(recorder.calls.isEmpty)
         XCTAssertEqual(notices.capped, 1)
-        XCTAssertTrue(notices.toasts.first?.hasPrefix("You've reached your monthly usage limit") == true)
+        XCTAssertTrue(notices.toasts.first?.hasPrefix("You've reached your monthly limit on AI use") == true)
     }
 
     // AI usage `none` (server code ai_usage_none): the screen explains, nothing records.

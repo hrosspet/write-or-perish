@@ -35,6 +35,32 @@ enum LooreDateFormat {
         return "\(ymd(date, timeZone: timeZone)) " + String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
     }
 
+    // Dates inside a sentence (web `formatLongDate` / `formatMonthDay`; Peter,
+    // 2026-12-14: dates in words are month first everywhere): the month spelled
+    // out, English whatever the phone's language or region, the Gregorian
+    // calendar, an explicit pattern. `timeZone`: the person's own day by
+    // default; UTC for a day the server counts in UTC (the monthly limit, a
+    // subscription's period).
+
+    /// "November 5, 2026".
+    static func longDate(_ date: Date, timeZone: TimeZone = .current) -> String {
+        inWords(date, "MMMM d, yyyy", timeZone)
+    }
+
+    /// "November 5", where the sentence leaves the year out.
+    static func monthDay(_ date: Date, timeZone: TimeZone = .current) -> String {
+        inWords(date, "MMMM d", timeZone)
+    }
+
+    private static func inWords(_ date: Date, _ pattern: String, _ timeZone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = calendar(timeZone)
+        formatter.timeZone = timeZone
+        formatter.dateFormat = pattern
+        return formatter.string(from: date)
+    }
+
     /// Home greeting by local hour (`HomePage.js`): <12 morning, <18 afternoon, else evening.
     static func greeting(at date: Date = Date(), timeZone: TimeZone = .current) -> String {
         let hour = calendar(timeZone).component(.hour, from: date)
@@ -91,23 +117,10 @@ enum SpendCap {
         return "You've reached your monthly limit on AI use. New AI requests are paused until \(liftDayText(day))."
     }
 
-    /// "February 20, 2027" (UTC, the server's day): month first with the English
-    /// month name, as the server's sentence and the web's `monthDayYear` write it.
+    /// "February 20, 2027" (UTC, the server's day), as the server's sentence and
+    /// the web's `formatLongDate(…, {timeZone: 'UTC'})` write it.
     static func liftDayText(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.dateFormat = "MMMM d, yyyy"
-        return formatter.string(from: date)
-    }
-
-    /// "October 1" (month long, day numeric, UTC), like `toLocaleDateString(undefined, {month:'long', day:'numeric', timeZone:'UTC'})`.
-    static func resetDateText(now: Date = Date(), locale: Locale = Locale(identifier: "en_US")) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.setLocalizedDateFormatFromTemplate("MMMMd")
-        return formatter.string(from: resetDate(now: now))
+        LooreDateFormat.longDate(date, timeZone: TimeZone(identifier: "UTC")!)
     }
 
     enum Action { case record, upload, glean }
@@ -136,7 +149,9 @@ enum SpendCap {
         return message
     }
 
-    /// The toast that answers a refused record, upload or glean press (#341, #435).
+    /// The toast that answers a refused record, upload or glean press (#341, #435;
+    /// web `spendCapToastMessage`): for the monthly limit the banner's words and
+    /// day, the server's day or else the first of next month (UTC).
     static func toastMessage(_ action: Action, now: Date = Date()) -> String {
         let what: String
         switch action {
@@ -150,7 +165,8 @@ enum SpendCap {
         if liftsWithPayment {
             return "You've reached your usage limit, so you can't \(what) until your first payment."
         }
-        return "You've reached your monthly usage limit, so you can't \(what) until it resets on \(resetDateText(now: now))."
+        return "You've reached your monthly limit on AI use, so you can't \(what). "
+            + "New AI requests are paused until \(liftDayText(resetDate(now: now)))."
     }
 
     /// True only for the 402 every capped endpoint returns.

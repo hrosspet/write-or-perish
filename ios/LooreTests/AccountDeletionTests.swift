@@ -65,20 +65,21 @@ final class DeleteAccountModelTests: AccountDeletionTestCase {
         XCTAssertEqual(model.sectionText, "Deletes your account at once and signs you out everywhere. If you change your mind, you can still restore it by signing in within 30 days; after that it is deleted forever, with everything in it.")
     }
 
-    /// The Beta walk of 2026-12-12: the dialog wrote "January 10, 2027" where the
-    /// web writes "10 January 2027" (`formatDeletionDate`: "e.g. 5 November 2026").
-    func testTheDeletionDateIsWrittenDayMonthYearAsOnTheWeb() throws {
+    /// Month first, as the web's `formatDeletionDate` (`formatLongDate`, Peter,
+    /// 2026-12-14: dates in words are month first everywhere).
+    func testTheDeletionDateIsWrittenMonthFirstAsOnTheWeb() throws {
         let utc = TimeZone(identifier: "UTC")!
         XCTAssertEqual(AccountDeletion.formatDate(LooreDate.parse("2027-01-10T12:00:00Z"), timeZone: utc),
-                       "10 January 2027")
+                       "January 10, 2027")
         XCTAssertEqual(AccountDeletion.formatDate(LooreDate.parse("2026-11-05T08:00:00Z"), timeZone: utc),
-                       "5 November 2026")
+                       "November 5, 2026")
         XCTAssertEqual(AccountDeletion.formatDate(nil), "")
         try signIn()
         let model = model()
         // 2026-10-09 12:00 UTC + 30 days, in the device's own zone (as the web).
         let expected = AccountDeletion.formatDate(LooreDate.parse("2026-11-08T12:00:00Z"))
-        XCTAssertTrue(expected.hasSuffix("November 2026"), expected)
+        XCTAssertTrue(expected.hasPrefix("November "), expected)
+        XCTAssertTrue(expected.hasSuffix(", 2026"), expected)
         XCTAssertTrue(model.dialogParagraphs[1].contains("until \(expected) (30 days)"))
         XCTAssertEqual(model.confirmSubtitle,
                        "Signs you out now. If you change your mind, you can still restore it until \(expected).")

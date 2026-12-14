@@ -161,8 +161,8 @@ enum FreePeriodText {
 
     static let startFailed = "Couldn't start your free period. Please try again."
 
-    /// "Ends 24 December": the person's local today plus the days, day and
-    /// month as the design writes them.
+    /// "Ends December 24": the person's local today plus the days, month first
+    /// as the web writes it (Peter, 2026-12-14).
     static func endText(days: Int, from now: Date = Date(), timeZone: TimeZone = .current) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
@@ -170,13 +170,9 @@ enum FreePeriodText {
         return "Ends \(dayMonth(end, timeZone: timeZone))"
     }
 
-    /// "24 December" (the web's `dayMonth`, en-GB), in the person's own time.
+    /// "December 24" (the web's `dayMonth`, `formatMonthDay`), in the person's own time.
     static func dayMonth(_ date: Date, timeZone: TimeZone = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_GB")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "d MMMM"
-        return formatter.string(from: date)
+        LooreDateFormat.monthDay(date, timeZone: timeZone)
     }
 
     // MARK: Account's Subscription row (web `utils/freePeriod.js`)
