@@ -1,8 +1,10 @@
 import React from 'react';
 import { Section, errorStyle, textStyle } from './cohortUi';
 import {
-  ModeCards, OpenError, SESSION_TEXT, replyFailed, termsDue, useOpenReflection,
+  ModeCards, OpenError, SESSION_TEXT, reflectionReadOnly, replyFailed, termsDue,
+  useOpenReflection,
 } from './sessions';
+import { ChoiceCard, ChoiceRow } from './ChoiceCards';
 import TermsLinks, { AGREE_ON_START_LEAD } from '../TermsLinks';
 
 // The way on from the letter (Peter, 2026-12-01): a private reflection on
@@ -17,12 +19,19 @@ import TermsLinks, { AGREE_ON_START_LEAD } from '../TermsLinks';
 // card that starts or continues it first agrees to them (useOpenReflection)
 // and then calls `onTermsAccepted`, which updates the app's user. Not for
 // me agrees to nothing.
+//
+// After the free days ended without a subscription (sessions.
+// reflectionReadOnly, the thread page's own condition), a begun reflection
+// is open for reading only: one card opens its thread, with Not for me
+// beside it.
 
 export const CHOICE_TEXT = {
   question: 'Loore has a question prepared for you.',
   noQuestion: 'Loore has a question for you to start with.',
   onlyYou: 'Only you can read this conversation.',
   reflectionBegun: 'Your private reflection. Only you can read it.',
+  readReflection: 'Read your reflection',
+  readOnly: 'Your private reflection, open for reading. Only you can read it.',
 };
 
 const termsLineStyle = {
@@ -45,11 +54,29 @@ export function ReflectionChoice({
   const thread = inv.reflection || {};
   const started = !!thread.node_id;
   const failed = replyFailed(thread);
-  const due = termsDue(user);
+  const readOnly = started && reflectionReadOnly(user);
+  // Reading agrees to nothing.
+  const due = termsDue(user) && !readOnly;
   const { open, busy, error, termsError } = useOpenReflection(onChanged, {
     due, onAccepted: onTermsAccepted,
   });
   const lead = inv.has_question ? CHOICE_TEXT.question : CHOICE_TEXT.noQuestion;
+  if (readOnly) {
+    const readPath = (thread.open && thread.open.text)
+      || `/node/${thread.tip_node_id || thread.node_id}`;
+    return (
+      <Section>
+        <ChoiceRow>
+          <ChoiceCard kind="text" label={CHOICE_TEXT.readReflection}
+            disabled={!!busy} onClick={() => open('text', readPath)} />
+          {trailing}
+        </ChoiceRow>
+        <p style={{ ...textStyle, textAlign: 'center', maxWidth: 'none' }}>
+          {CHOICE_TEXT.readOnly}
+        </p>
+      </Section>
+    );
+  }
   return (
     <Section>
       <ModeCards verb={!started ? 'Reflect' : failed ? 'Try again' : 'Continue'}

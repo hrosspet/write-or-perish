@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import api from '../../api';
 import { errorStyle } from './cohortUi';
 import { errorSentence } from '../../utils/cohort';
+import { freePeriodEnded } from '../../utils/freePeriod';
+import { notLetIn } from '../../utils/subscription';
 import { ChoiceCard, ChoiceRow } from './ChoiceCards';
 
 // The private reflection an invited person starts from their letter: it
@@ -25,6 +27,16 @@ export const SESSION_TEXT = {
 // agrees to them.
 export function termsDue(user) {
   return !!(user && !user.terms_up_to_date && !user.account_blocked);
+}
+
+// The free days ended without a subscription (#849): the first reflection
+// stays the person's to read, and its thread page shows "Your free days
+// have ended" where the reply form was. The same condition as the thread
+// page's (NodeDetail's reflectionEnded): the account is not let in and
+// its free period ended. One that subscribed since, or whose
+// subscription then ended ("lapsed"), writes as before.
+export function reflectionReadOnly(user) {
+  return notLetIn(user) && freePeriodEnded(user);
 }
 
 // The thread's last AI reply failed (the opening, or a later one): the

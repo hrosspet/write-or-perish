@@ -601,6 +601,66 @@ test('the reflection begun: Continue opens it where it is, without a new request
   expect(screen.getByTestId('where')).toHaveTextContent('/voice?parent=44');
 });
 
+// After the free days ended without a subscription: the thread is open
+// for reading only (the thread page says "Your free days have ended"
+// where the reply form was), and the card says so.
+const endedUser = (extra = {}) => ({
+  id: 5, username: 'mara', approved: true, terms_up_to_date: true, voice_mode_enabled: true,
+  payments_enabled: true, subscription: { state: 'none', ai_replies: false },
+  free_period: { state: 'ended', days: 14, started_at: '2026-11-20T10:00:00Z', ends_at: '2026-12-04T10:00:00Z' },
+  ...extra,
+});
+
+test('free days ended: Read your reflection opens the thread; no Continue, no Voice', async () => {
+  accepted();
+  mockUser = endedUser();
+  routes.get['/cohort/me'].invitation.reflection = {
+    node_id: 40, tip_node_id: 44, tip_is_ai: true, tip_status: 'completed',
+    open: { text: '/node/44', voice: '/voice?parent=44' },
+  };
+  await renderPage();
+  const row = document.querySelector('.loore-choice-row');
+  expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual([
+    'Read your reflection', 'Not for me',
+  ]);
+  expect(screen.queryByRole('button', { name: /Continue/ })).toBeNull();
+  expect(screen.getByText(
+    'Your private reflection, open for reading. Only you can read it.')).toBeInTheDocument();
+  expect(screen.queryByText('Your private reflection. Only you can read it.')).toBeNull();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Read your reflection' }));
+  });
+  expect(mockPost).not.toHaveBeenCalled();
+  expect(screen.getByTestId('where')).toHaveTextContent('/node/44');
+});
+
+test('free days ended, terms out of date: reading agrees to nothing and shows no terms line', async () => {
+  accepted();
+  mockUser = endedUser({ terms_up_to_date: false });
+  routes.get['/cohort/me'].invitation.reflection = {
+    node_id: 40, tip_node_id: 44, tip_is_ai: true, tip_status: 'completed',
+    open: { text: '/node/44', voice: '/voice?parent=44' },
+  };
+  await renderPage();
+  expect(screen.queryByTestId('reflection-terms-line')).toBeNull();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Read your reflection' }));
+  });
+  expect(mockPost).not.toHaveBeenCalled();
+});
+
+test('subscribed since the free days ended: Continue as before', async () => {
+  accepted();
+  mockUser = endedUser({ subscription: { state: 'active', ai_replies: true } });
+  routes.get['/cohort/me'].invitation.reflection = {
+    node_id: 40, tip_node_id: 44, tip_is_ai: true, tip_status: 'completed',
+    open: { text: '/node/44', voice: '/voice?parent=44' },
+  };
+  await renderPage();
+  expect(screen.getByRole('button', { name: 'Continue in text' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Read your reflection' })).toBeNull();
+});
+
 test('a failed opening says so and asks for it again', async () => {
   accepted();
   routes.get['/cohort/me'].invitation.reflection = {
