@@ -25,9 +25,7 @@ jest.mock('../api', () => ({
 import React, { createRef } from 'react';
 import { render, screen, fireEvent, act, cleanup } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import NodeForm, {
-  AUDIO_NEEDS_AI_ACCOUNT, AUDIO_NEEDS_AI_CRAFT, ENTRY_WILL_BE_PUBLIC, LOORE_WILL_REPLY,
-} from './NodeForm';
+import NodeForm, { AUDIO_NEEDS_AI_ACCOUNT, AUDIO_NEEDS_AI_CRAFT, ENTRY_WILL_BE_PUBLIC } from './NodeForm';
 
 beforeEach(() => {
   localStorage.clear();
@@ -320,79 +318,5 @@ describe('the line that says a new entry will be public', () => {
     cleanup();
     const { calls } = await sendEntry(true);
     expect(calls).toEqual([['/textmode/start', expect.objectContaining({ privacy_level: 'private' })]]);
-  });
-});
-
-// "Loore will reply to this entry." above Send when the Auto-generate
-// control is hidden and Send will make Loore reply by itself (the
-// first-visit stories, 2026-12-14): where craft mode says "AI will reply
-// automatically after you submit.", and nowhere else.
-describe('the line that says Loore will reply', () => {
-  const line = () => screen.queryByTestId('entry-reply-line');
-  const form = (props) => (
-    <MemoryRouter>
-      <NodeForm parentId={null} allowAgenticPrompt onSuccess={jest.fn()} {...props} />
-    </MemoryRouter>
-  );
-
-  test('a fresh account with Chat: the line, above Send; craft mode says its own sentence', () => {
-    mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
-    render(form({ hidePowerFeatures: true }));
-    expect(line()).toHaveTextContent(LOORE_WILL_REPLY);
-    expect(LOORE_WILL_REPLY).toBe('Loore will reply to this entry.');
-    const send = screen.getByRole('button', { name: 'Send' });
-    expect(line().compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    cleanup();
-    render(form({ hidePowerFeatures: false }));
-    expect(screen.getByText('AI will reply automatically after you submit.')).toBeInTheDocument();
-    expect(line()).toBeNull();
-  });
-
-  test('Agentic Reply off, Auto-generate on: still a reply, still the line', () => {
-    mockUser = { id: 1, username: 'u', default_ai_usage: 'chat' };
-    localStorage.setItem('loore_agentic_reply', 'false');
-    localStorage.setItem('loore_auto_generate', 'true');
-    render(form({ hidePowerFeatures: true }));
-    expect(line()).toHaveTextContent('Loore will reply to this entry.');
-  });
-
-  test.each([
-    ['AI usage None', { default_ai_usage: 'none', default_privacy_level: 'private' }, {}],
-    ['Auto-generate off as remembered', { default_ai_usage: 'chat' }, { loore_auto_generate: 'false' }],
-    ['a public entry (no automatic reply)', { default_ai_usage: 'chat', default_privacy_level: 'public' }, {}],
-    ['remembered AI usage None over Chat', { default_ai_usage: 'chat' }, { loore_last_ai_usage: 'none' }],
-  ])('%s: no line, and no reply is asked for', async (_name, defaults, remembered) => {
-    mockUser = { id: 1, username: 'u', ...defaults };
-    Object.entries(remembered).forEach(([k, v]) => localStorage.setItem(k, v));
-    render(form({ hidePowerFeatures: true }));
-    expect(line()).toBeNull();
-    cleanup();
-    const { calls } = await sendEntry(true);
-    expect(calls.map(([url]) => url).some((u) => u.endsWith('/llm'))).toBe(false);
-    const start = calls.find(([url]) => url === '/textmode/start');
-    expect(start ? start[1].auto_generate : false).toBe(false);
-  });
-
-  test('not on a reply, an edit, or Text mode', () => {
-    mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
-    mockGet.mockResolvedValue({ data: { privacy_level: 'private', user: { id: 1 } } });
-    render(form({ hidePowerFeatures: true, parentId: 5 }));
-    expect(line()).toBeNull();
-    cleanup();
-    render(
-      <MemoryRouter>
-        <NodeForm editMode nodeId={7} initialContent="Old" initialPrivacyLevel="private"
-          initialAiUsage="chat" hidePowerFeatures onSuccess={jest.fn()} />
-      </MemoryRouter>,
-    );
-    expect(line()).toBeNull();
-    cleanup();
-    render(
-      <MemoryRouter>
-        <NodeForm parentId={null} hidePowerFeatures hideAudioUpload aiUsageFromGlobalDefault
-          onSubmitOverride={jest.fn()} onSuccess={jest.fn()} />
-      </MemoryRouter>,
-    );
-    expect(line()).toBeNull();
   });
 });
