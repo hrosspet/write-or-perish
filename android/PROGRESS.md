@@ -1713,6 +1713,10 @@ place to buy; dates in words are month first.
   brought nothing in. Home shows "Your Loore is new and empty. …" with
   Import and a close button to an account the server says is empty, once
   (marked on this phone per account, `POST /api/dashboard/empty-notice`).
+  Before it shows, Home reads the user again while the one it holds says
+  the account is empty, so an entry written since (the first answer, a
+  reply, a Voice turn) keeps it away (review of PR 920; the iPhone and the
+  web the same).
 - **AI usage None** (PR 917, from `fix/none-plays-stored-speech`; correct
   before and after its server). Stored speech and recordings play and
   download in an entry or account set to None: the speaker is off only
@@ -1730,7 +1734,7 @@ place to buy; dates in words are month first.
   follows the server's answer as before.
 - **Tests:** core `FreePeriodWithoutPaymentsTest` (5), `FirstQuestionTest`
   (8), `AccountAIOffTest` (13), `OnboardingTest` (the old card's test
-  replaced; +8), `AccountTest` +1, `AppStateTest` (the terms read the user
+  replaced; +9), `AccountTest` +1, `AppStateTest` (the terms read the user
   again), `WriteNewEntryTest` (Record's reason with the account at None);
   app `NodeAudioButtonsTest` +5, `FirstVisitScreensTest` (5).
 

@@ -46,18 +46,31 @@ struct EmptyAccountNotice: View {
                 .accessibilityIdentifier("home.emptyNotice")
             }
         }
-        .onAppear { decide() }
+        .task { await decide() }
     }
 
-    private func decide() {
+    private func decide() async {
         guard open == nil else { return }
-        let account = app.user?.id
-        let shows = app.user?.emptyAccountNotice == true && !Self.seenHere(account)
+        let shows = await Self.shows(app)
         open = shows
-        if shows {
-            Self.markSeen(account)
-            Self.tellServer(app)
+        if shows { Self.tellServer(app) }
+    }
+
+    /// Whether Home shows it now; when it does, it is marked seen on this
+    /// phone. While the user the app holds says the account is empty, the
+    /// user is read again first: it may be older than an entry written since
+    /// (an answer to the first question, a reply, a Voice turn), and the
+    /// server's "no entries" is the one that holds now (review of PR 920). A
+    /// read that fails keeps what the app had.
+    static func shows(_ app: AppState, defaults: UserDefaults = .standard) async -> Bool {
+        guard let before = app.user, before.emptyAccountNotice, !seenHere(before.id, defaults: defaults) else {
+            return false
         }
+        await app.loadUser()
+        guard let user = app.user, user.id == before.id, user.emptyAccountNotice,
+              !seenHere(user.id, defaults: defaults) else { return false }
+        markSeen(user.id, defaults: defaults)
+        return true
     }
 
     /// Shown once on this phone too (the web keeps the same mark), so Home

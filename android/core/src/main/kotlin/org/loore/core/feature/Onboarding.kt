@@ -279,10 +279,20 @@ object EmptyAccountNotice {
 
     fun markSeen(account: Int?, prefs: org.loore.core.state.DevicePrefs) = prefs.setBool(seenKey(account), true)
 
-    /** Whether Home shows it now (decided when Home first shows); when it does, it is marked seen on this phone. */
-    fun decide(app: AppState): Boolean {
+    /**
+     * Whether Home shows it now (decided when Home first shows); when it does,
+     * it is marked seen on this phone. While the user the app holds says the
+     * account is empty, the user is read again first: it may be older than an
+     * entry written since (an answer to the first question, a reply, a Voice
+     * turn), and the server's "no entries" is the one that holds now (review
+     * of PR 920). A read that fails keeps what the app had.
+     */
+    suspend fun decide(app: AppState): Boolean {
+        val before = app.user.value ?: return false
+        if (!before.emptyAccountNotice || seenHere(before.id, app.prefs)) return false
+        app.loadUser()
         val user = app.user.value ?: return false
-        if (!user.emptyAccountNotice || seenHere(user.id, app.prefs)) return false
+        if (user.id != before.id || !user.emptyAccountNotice || seenHere(user.id, app.prefs)) return false
         markSeen(user.id, app.prefs)
         return true
     }

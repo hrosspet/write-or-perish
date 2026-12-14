@@ -335,18 +335,69 @@ class OnboardingTest : StubbedAppTest() {
     /** A.202: the empty-account notice is shown once on this phone, per account, and tells the server. */
     @Test
     fun theEmptyNoticeIsShownOnceAndTellsTheServer() = test {
+        // A truly empty account: the user read again still says so.
+        val empty = """{"user":{"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"timezone":"UTC","empty_account_notice":true}}"""
+        backend.stub { r -> if (r.path == "/api/dashboard/") json(200, empty) else json(200, """{"user":{"id":5,"username":"seowriter","approved":true}}""") }
         signIn(mapOf("empty_account_notice" to JsonPrimitive(true)))
         assertFalse(EmptyAccountNotice.seenHere(5, prefs))
         assertTrue(EmptyAccountNotice.decide(app))
+        assertEquals("read again before it is shown", listOf("GET /api/dashboard/"), calls)
         assertTrue(EmptyAccountNotice.seenHere(5, prefs))
         assertFalse(EmptyAccountNotice.seenHere(8, prefs))
         assertFalse("Home built again before the user is read again", EmptyAccountNotice.decide(app))
-        backend.stub { json(200, """{"user":{"id":5,"username":"seowriter","approved":true}}""") }
+        assertEquals("seen: not read again", 1, calls.count { it == "GET /api/dashboard/" })
         EmptyAccountNotice.tellServer(app)
-        assertEquals(listOf("POST /api/dashboard/empty-notice"), calls)
+        assertEquals("POST /api/dashboard/empty-notice", calls.last())
         signIn()
         assertFalse("the server does not say so", EmptyAccountNotice.decide(app))
+        assertEquals("nothing to read again", 1, calls.count { it == "GET /api/dashboard/" })
         backend.stub { json(500, "{}") }
         EmptyAccountNotice.tellServer(app) // offline or refused: nothing thrown
+    }
+
+    /**
+     * Review of PR 920: the person answers the first question, writes a reply
+     * and goes to Home. The user the app held still said the account was
+     * empty; Home reads it again and shows nothing.
+     */
+    @Test
+    fun afterTheFirstAnswerAndAReplyHomeSaysNothing() = test {
+        val question = """{"text":"Q?","pending":true}"""
+        val running = """{"state":"running","days":14,"source":"signup","question":$question}"""
+        app.useForTesting(
+            CurrentUser.from(
+                org.loore.core.json.LooreJson.parseObject(
+                    """{"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"timezone":"UTC",
+                       "empty_account_notice":true,"free_period":$running}""",
+                ),
+            ),
+        )
+        var wrote = false
+        backend.stub { r ->
+            when (r.call) {
+                "POST /api/free-period/reflection" -> json(
+                    201,
+                    """{"created":true,"question_node_id":12,"free_period":{"state":"running","days":14,"source":"signup","question":{"text":"Q?","node_id":12,"pending":false}}}""",
+                )
+                "POST /api/nodes/" -> {
+                    wrote = true
+                    json(201, """{"id":13,"privacy_level":"private"}""")
+                }
+                "GET /api/dashboard/" ->
+                    json(200, """{"user":{"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"timezone":"UTC","empty_account_notice":${!wrote}}}""")
+                else -> json(404, """{"error":"No draft"}""")
+            }
+        }
+        FirstQuestionModel(app).answer(byVoice = false)
+        assertTrue("the app still holds the old answer", app.user.value!!.emptyAccountNotice)
+        val reply = NodeFormModel(NodeFormConfig(parentId = 12), app, scope)
+        reply.start()
+        reply.content = "My first answer."
+        reply.submit()
+        assertTrue(eventually { wrote })
+        assertFalse("Home: no notice", EmptyAccountNotice.decide(app))
+        assertFalse(EmptyAccountNotice.seenHere(5, prefs))
+        assertFalse(calls.contains("POST /api/dashboard/empty-notice"))
+        assertFalse(app.user.value!!.emptyAccountNotice)
     }
 }

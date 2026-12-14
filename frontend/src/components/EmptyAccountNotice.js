@@ -29,12 +29,35 @@ function seenHere(userId) {
 export default function EmptyAccountNotice() {
   const { user, setUser } = useUser();
   // Decided when Home opens: the server stops saying so once it is shown.
-  const [open, setOpen] = useState(() => !!(user && user.empty_account_notice
-    && !seenHere(user.id)));
+  // While the user this page holds says the account is empty, it is read
+  // again first (null meanwhile): it may be older than an entry written
+  // since (an answer to the first question, a reply, a Voice turn), and the
+  // server's "no entries" is the one that holds now (review of PR 920). A
+  // read that fails keeps what the page had.
+  const [open, setOpen] = useState(() => (
+    user && user.empty_account_notice && !seenHere(user.id) ? null : false));
   const told = useRef(false);
 
   useEffect(() => {
-    if (!open || told.current) return;
+    if (open !== null) return undefined;
+    let cancelled = false;
+    const id = user && user.id;
+    Promise.resolve(api.get("/dashboard", { params: { profile: 0 } }))
+      .then((res) => (res && res.data && res.data.user) || null)
+      .catch(() => null)
+      .then((fresh) => {
+        if (cancelled) return;
+        const current = fresh || user;
+        // Decided first, so the user replaced next does not read it again.
+        setOpen(!!(current && current.id === id && current.empty_account_notice
+          && !seenHere(id)));
+        if (fresh && setUser) setUser(fresh);
+      });
+    return () => { cancelled = true; };
+  }, [open, user, setUser]);
+
+  useEffect(() => {
+    if (open !== true || told.current) return;
     told.current = true;
     try {
       window.localStorage.setItem(SEEN_KEY, String(user && user.id));
@@ -49,7 +72,7 @@ export default function EmptyAccountNotice() {
     }).catch(() => {});
   }, [open, user, setUser]);
 
-  if (!open) return null;
+  if (open !== true) return null;
   return (
     <div role="note" data-testid="empty-account-notice" style={{
       position: "relative", maxWidth: 560, width: "100%", boxSizing: "border-box",
