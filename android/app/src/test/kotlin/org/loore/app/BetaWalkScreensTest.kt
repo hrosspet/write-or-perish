@@ -167,6 +167,30 @@ class BetaWalkScreensTest {
         compose.onNodeWithText("Open your letter").assertDoesNotExist()
     }
 
+    /**
+     * The waiting list's words (Peter, 2026-12-14; the web's PR 883): its heading and sentence,
+     * with an address and without one; the screen's actions stay.
+     */
+    @Test
+    fun theWaitingListWithAnAddressSaysLooreWillWrite() =
+        showWaitingList("me@example.com", "Loore is open by invitation for now. We will write to you when a place opens.")
+
+    @Test
+    fun theWaitingListWithoutAnAddressSaysToSignInAgainLater() =
+        showWaitingList(null, "Loore is open by invitation for now. Sign in again later to see whether a place has opened.")
+
+    private fun showWaitingList(email: String?, body: String) {
+        val app = app(CurrentUser(id = 5, username = "ana", approved = false, termsUpToDate = true, email = email))
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { org.loore.app.feature.gates.WaitlistScreen(app) } }
+        compose.onNodeWithTag("waitlist.title").assertTextEquals("You are on the waiting list")
+        compose.onNodeWithTag("waitlist.body").assertTextEquals(body)
+        compose.onNodeWithText("You're part of this now.").assertDoesNotExist()
+        compose.onAllNodesWithText("shouldn't be long", substring = true).assertCountEquals(0)
+        // The screen's actions stay.
+        compose.onNodeWithText("Read the vision →").assertExists()
+        compose.onNodeWithText("Logout").assertExists()
+    }
+
     /** On a phone References explains Loore in the share sheet, not the desktop clipper's install steps (the iPhone's #899). */
     @Test
     fun referencesExplainTheShareSheetInPlaceOfTheClipper() {

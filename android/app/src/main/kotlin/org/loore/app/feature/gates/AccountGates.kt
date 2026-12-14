@@ -46,6 +46,7 @@ import org.loore.app.feature.more.rememberExport
 import org.loore.core.feature.AccountRestoreModel
 import org.loore.core.feature.DataExport
 import org.loore.core.feature.FreePeriodStartModel
+import org.loore.core.feature.WaitlistText
 import org.loore.core.model.FreePeriodText
 import org.loore.core.nav.WebPresentation
 import org.loore.core.nav.AppRoute
@@ -180,15 +181,17 @@ fun AccountNotActiveScreen(app: AppState) {
 }
 
 /**
- * The waiting page (`WaitlistView`, web `/beta-thank-you`): the waiting
- * text, the prefill consent card (and the starting point after a Yes), what
- * happens meanwhile, the vision, account deletion, About and Logout. The
- * "Get notified" email form is not built yet.
+ * The waiting page (`WaitlistView`, web `/beta-thank-you`): "You are on the
+ * waiting list" and its sentence (web PR 883's words, [WaitlistText]), the
+ * prefill consent card (and the starting point after a Yes), what happens
+ * meanwhile, the vision, account deletion, About and Logout. The "Get
+ * notified" email form is not built yet.
  */
 @Composable
 fun WaitlistScreen(app: AppState) {
     val c = Loore.colors
     val scope = rememberCoroutineScope()
+    val user by app.user.collectAsState()
     Column(
         Modifier.fillMaxSize().background(c.bgDeep).safeDrawingPadding().verticalScroll(rememberScrollState()).testTag("waitlist"),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -198,10 +201,10 @@ fun WaitlistScreen(app: AppState) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             LooreLogo(size = 40.dp, modifier = Modifier.alpha(0.6f).padding(bottom = 32.dp))
-            Text("You're part of this now.", style = LooreType.serif(36f), color = c.textPrimary, textAlign = TextAlign.Center,
-                modifier = Modifier.padding(bottom = 24.dp).semantics { heading() })
-            Text(WAITING_TEXT, style = LooreType.sans(16.8f).copy(lineHeight = 29.sp), color = c.textSecondary, textAlign = TextAlign.Center,
-                modifier = Modifier.padding(bottom = 48.dp))
+            Text(WaitlistText.TITLE, style = LooreType.serif(36f), color = c.textPrimary, textAlign = TextAlign.Center,
+                modifier = Modifier.padding(bottom = 24.dp).semantics { heading() }.testTag("waitlist.title"))
+            Text(WaitlistText.body(user), style = LooreType.sans(16.8f).copy(lineHeight = 29.sp), color = c.textSecondary,
+                textAlign = TextAlign.Center, modifier = Modifier.padding(bottom = 48.dp).testTag("waitlist.body"))
             Column(Modifier.padding(bottom = 40.dp)) { PrefillConsentCard(app) }
             Text(
                 "In the meantime — you might notice yourself already paying closer attention to the story you're living. That's the process beginning.",
@@ -233,10 +236,6 @@ private fun DownloadYourData(app: AppState) {
         modifier = Modifier.testTag("export.download"),
     )
 }
-
-/** `BetaRelease.waitingText`. */
-const val WAITING_TEXT =
-    "Thank you for signing up for the Loore Beta. We're letting people in gradually — to keep things intimate and to give each person the attention they deserve as they begin."
 
 /**
  * First letters (#849): the screen that starts the free period (port of the
