@@ -208,6 +208,10 @@ enum FreePeriodText {
     static let endedTitle = "Your free days have ended"
     static let endedLine = "Loore opens again as soon as a subscription starts. What you wrote is kept, and you "
         + "can download it below."
+    /// Under "Open your letter" on that screen (2026-12-14): after the end the
+    /// letter and the first reflection stay readable on the web, as the start
+    /// dialog says ("You can read your letter and your first reflection either way").
+    static let letterStaysReadable = "Your letter and your first reflection stay readable on the web."
 
     /// After the end (web `freePeriodEndedText` up to its comma): the web goes
     /// on ", so the first payment is due at checkout", which names where to buy;

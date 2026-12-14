@@ -300,4 +300,31 @@ final class FreePeriodTests: StubbedAppTestCase {
             }
         }
     }
+
+    /// After the end the dialog's promise holds ("You can read your letter and
+    /// your first reflection either way"): the ended screen opens the letter in
+    /// Safari, built as the start screen's, only when the person has one.
+    func testAfterTheEndTheScreenOpensTheLetter() async throws {
+        let ended = try decode(CurrentUser.self, Self.userJSON(freePeriod: #"""
+        {"state": "ended", "days": 14, "started_at": "2026-12-10T10:00:00Z", "ends_at": "2026-12-24T10:00:00Z",
+         "ending_soon": false, "price": null}
+        """#))
+        XCTAssertTrue(NoSubscriptionView.showsLetter(user: ended))
+        XCTAssertFalse(NoSubscriptionView.showsLetter(user: try decode(CurrentUser.self, Self.userJSON(freePeriod: nil))))
+        XCTAssertFalse(NoSubscriptionView.showsLetter(user: try decode(CurrentUser.self, Self.userJSON(freePeriod: Self.running))))
+        XCTAssertEqual(FreePeriodText.letterStaysReadable, "Your letter and your first reflection stay readable on the web.")
+        // After the end the user carries no paths: the letter comes from the server's answer.
+        app.useForTesting(api: app.api, user: ended)
+        let screen = FreePeriodScreenModel(app: app)
+        XCTAssertNil(screen.letterURL, "no letter known: no button")
+        StubURLProtocol.install { _ in .json(200, Self.freePeriodAnswer(limitReached: false)) }
+        await screen.load()
+        XCTAssertEqual(calls, ["GET /api/free-period"])
+        XCTAssertEqual(screen.letterURL, app.environment.frontendURL(path: "/invitation/PDMiVFbeSD_nfX7W1DdL8LZRtmlm9-75"))
+        // A server that sends no letter (not the account's own invitation): none.
+        let other = FreePeriodScreenModel(app: app)
+        StubURLProtocol.install { _ in .json(200, #"{"free_period": null, "reflection": null}"#) }
+        await other.load()
+        XCTAssertNil(other.letterURL)
+    }
 }
