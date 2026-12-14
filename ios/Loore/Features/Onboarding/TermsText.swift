@@ -34,7 +34,7 @@ enum TermsText {
         .paragraph("**The direction we build in.** A good question is worth more to you than a good answer. Loore does not always work that way yet. It is where we are heading."),
         .paragraph("**If we fall short.** Tell us. This statement is part of our terms, and you can leave with everything you wrote at any time."),
         .sectionTitle("1. Who runs Loore"),
-        .paragraph("Loore (loore.org and the Loore iPhone app) is run by [OPERATOR NAME], [LEGAL FORM], company ID (IČO) [COMPANY ID], [ADDRESS], Czech Republic. In these terms, \"we\" and \"Loore\" mean the operator."),
+        .paragraph("Loore (loore.org and the Loore iPhone app) is run by [OPERATOR NAME], a private individual, [ADDRESS], Czech Republic. In these terms, \"we\" and \"Loore\" mean the operator."),
         .paragraph("Write to us at [info@loore.org](mailto:info@loore.org)."),
         .sectionTitle("2. What Loore is"),
         .paragraph("Loore is a journal you write or speak into, with an AI that reads what you allow and reflects with you. By using Loore, you agree to these terms."),

@@ -16,7 +16,7 @@
     { "type": "rule" },
 
     { "type": "sectionTitle", "id": "who", "text": "1. Who is responsible" },
-    { "type": "paragraph", "text": "Loore is run by [OPERATOR NAME], [LEGAL FORM], company ID (IČO) [COMPANY ID], [ADDRESS], Czech Republic. We decide what happens to the personal data described here: we are its controller." },
+    { "type": "paragraph", "text": "Loore is run by [OPERATOR NAME], a private individual, [ADDRESS], Czech Republic. We decide what happens to the personal data described here: we are its controller." },
     { "type": "paragraph", "text": "For anything about your data, write to [info@loore.org](mailto:info@loore.org). We answer within one month." },
 
     { "type": "sectionTitle", "id": "what", "text": "2. What we keep, and why" },

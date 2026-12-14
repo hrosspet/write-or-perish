@@ -35,7 +35,7 @@
     { "type": "paragraph", "text": "**If we fall short.** Tell us. This statement is part of our terms, and you can leave with everything you wrote at any time." },
 
     { "type": "sectionTitle", "text": "1. Who runs Loore" },
-    { "type": "paragraph", "text": "Loore (loore.org and the Loore iPhone app) is run by [OPERATOR NAME], [LEGAL FORM], company ID (IČO) [COMPANY ID], [ADDRESS], Czech Republic. In these terms, \"we\" and \"Loore\" mean the operator." },
+    { "type": "paragraph", "text": "Loore (loore.org and the Loore iPhone app) is run by [OPERATOR NAME], a private individual, [ADDRESS], Czech Republic. In these terms, \"we\" and \"Loore\" mean the operator." },
     { "type": "paragraph", "text": "Write to us at [info@loore.org](mailto:info@loore.org)." },
 
     { "type": "sectionTitle", "text": "2. What Loore is" },
