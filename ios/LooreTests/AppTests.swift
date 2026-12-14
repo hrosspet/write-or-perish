@@ -126,6 +126,16 @@ final class AppRouteTests: XCTestCase {
         XCTAssertEqual(router.presentedWeb?.kind, .safari, "the sheet Why Loore, Vision and How To open in")
     }
 
+    /// The first-visit stories (2026-12-14, the web's PR 910): a newcomer from a
+    /// letter is not "back", and email signs in with a link.
+    @MainActor
+    func testTheSignInCardSpeaksToNewcomersAndNamesBothWays() {
+        XCTAssertEqual(SignInView.heading, "Sign in to Loore")
+        XCTAssertEqual(SignInView.subline, "With X, or with a link sent to your email.")
+        XCTAssertEqual(SignInView.xProvidersNote, "Signing in to X with Apple or Google does not work inside the app yet.")
+        XCTAssertTrue(SignInView.xNewAccountNote.hasPrefix("Sign in with X makes a new account"))
+    }
+
     /// Review M16: `SFSafariViewController` throws for anything but http(s).
     @MainActor
     func testOnlyWebLinksReachTheSafariView() throws {
