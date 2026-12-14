@@ -302,6 +302,7 @@ final class AudioSessionController {
             do {
                 try session.setPreferredInput(description)
                 recordingLog.note("preferred input again (\(when)): \(port.type.rawValue) “\(port.name)”")
+                RecordingSetupMonitor.shared.noteHeadsetMicRePreferred()
             } catch {
                 recordingLog.note("preferred input refused (\(when)): \(Self.describe(error))")
             }

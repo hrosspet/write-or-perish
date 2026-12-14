@@ -105,6 +105,12 @@ struct RecordingSetupTestView: View {
                         factRow(row.0, row.1)
                     }
                 }
+                if let line = monitor.headsetMicRePreferredLine {
+                    Text(line)
+                        .font(LooreFont.sans(14, .light))
+                        .foregroundStyle(LooreColor.textPrimary)
+                        .accessibilityIdentifier("recordingSetup.headsetRePreferred")
+                }
                 if let microphone = monitor.microphone {
                     heading("Microphone (\(microphone.source))", at: microphone.at)
                         .padding(.top, 8)

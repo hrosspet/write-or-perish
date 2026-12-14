@@ -291,6 +291,9 @@ final class RecordingSetupMonitor {
     private(set) var isRecording = false
     private(set) var session: RecordingSessionFacts?
     private(set) var microphone: RecordingMicrophoneFacts?
+    /// Times PR 911's keeper asked iOS again for the headset's mic and iOS
+    /// accepted, in the running (or last) recording; nil before a recording.
+    private(set) var headsetMicRePreferred: Int?
     var checking = false
     var checkMessage: String?
 
@@ -298,6 +301,20 @@ final class RecordingSetupMonitor {
         activeSetup = setup
         isRecording = true
         microphone = nil
+        headsetMicRePreferred = 0
+    }
+
+    func noteHeadsetMicRePreferred() {
+        headsetMicRePreferred = (headsetMicRePreferred ?? 0) + 1
+    }
+
+    /// The test screen's line; nil before a recording and for a setup that
+    /// does not ask for the headset's mic ("iPhone microphone").
+    var headsetMicRePreferredLine: String? {
+        guard let count = headsetMicRePreferred, activeSetup.configuration().preferredInput == .headset else {
+            return nil
+        }
+        return "Headset microphone re-preferred: \(count) \(count == 1 ? "time" : "times") this recording"
     }
 
     func recordingEnded() {

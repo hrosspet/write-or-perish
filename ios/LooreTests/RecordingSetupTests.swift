@@ -160,6 +160,30 @@ final class RecordingSetupTests: XCTestCase {
         XCTAssertTrue(before.hasHeadsetInput)
         XCTAssertTrue(AudioRoute.headsetMicLost(from: before, to: AudioRoute(inputs: [builtIn], outputs: [speaker])))
         XCTAssertEqual(AudioRoute.preferredHeadsetInput(current: before, available: [builtIn, hq]), hq)
+        XCTAssertTrue(AudioRoute.phoneMicDespiteHeadset(current: AudioRoute(inputs: [builtIn], outputs: [speaker]),
+                                                        available: [builtIn, hq]),
+                      "PR 911's log line also counts the high-quality route's mic")
+    }
+
+    // MARK: PR 911's re-prefer count on the test screen
+
+    @MainActor
+    func testHeadsetMicRePreferredLine() {
+        let monitor = RecordingSetupMonitor()
+        XCTAssertNil(monitor.headsetMicRePreferredLine, "no recording yet")
+        monitor.recordingStarted(.defaultMode)
+        XCTAssertEqual(monitor.headsetMicRePreferredLine, "Headset microphone re-preferred: 0 times this recording")
+        monitor.noteHeadsetMicRePreferred()
+        XCTAssertEqual(monitor.headsetMicRePreferredLine, "Headset microphone re-preferred: 1 time this recording")
+        monitor.noteHeadsetMicRePreferred()
+        monitor.recordingEnded()
+        XCTAssertEqual(monitor.headsetMicRePreferredLine, "Headset microphone re-preferred: 2 times this recording",
+                       "kept after Stop for the last recording")
+        monitor.recordingStarted(.todays)
+        XCTAssertEqual(monitor.headsetMicRePreferredLine, "Headset microphone re-preferred: 0 times this recording",
+                       "a new recording counts from zero")
+        monitor.recordingStarted(.iPhoneMicrophone)
+        XCTAssertNil(monitor.headsetMicRePreferredLine, "iPhone microphone does not re-prefer the headset's mic")
     }
 }
 
