@@ -6,6 +6,7 @@ import {
 } from './sessions';
 import { ChoiceCard, ChoiceRow } from './ChoiceCards';
 import TermsLinks, { AGREE_ON_START_LEAD } from '../TermsLinks';
+import { FirstReflectionEnded } from '../FirstReflectionClosed';
 
 // The way on from the letter (Peter, 2026-12-01): a private reflection on
 // a question prepared for the person, by voice or in text, as the small
@@ -23,7 +24,8 @@ import TermsLinks, { AGREE_ON_START_LEAD } from '../TermsLinks';
 // After the free days ended without a subscription (sessions.
 // reflectionReadOnly, the thread page's own condition), a begun reflection
 // is open for reading only: one card opens its thread, with Not for me
-// beside it.
+// beside it. One never begun cannot start: the thread page's "Your free
+// days have ended" notice with Subscribe, and Not for me.
 
 export const CHOICE_TEXT = {
   question: 'Loore has a question prepared for you.',
@@ -54,13 +56,28 @@ export function ReflectionChoice({
   const thread = inv.reflection || {};
   const started = !!thread.node_id;
   const failed = replyFailed(thread);
-  const readOnly = started && reflectionReadOnly(user);
-  // Reading agrees to nothing.
-  const due = termsDue(user) && !readOnly;
+  const ended = reflectionReadOnly(user);
+  const readOnly = started && ended;
+  // Reading, or the way to subscribe, agrees to nothing.
+  const due = termsDue(user) && !ended;
   const { open, busy, error, termsError } = useOpenReflection(onChanged, {
     due, onAccepted: onTermsAccepted,
   });
   const lead = inv.has_question ? CHOICE_TEXT.question : CHOICE_TEXT.noQuestion;
+  if (ended && !started) {
+    // Never begun, and the free days have ended: the server refuses a
+    // start (`no_subscription`), so no reflection cards; the thread
+    // page's own notice instead, "Your free days have ended. Loore opens
+    // again as soon as a subscription starts." with Subscribe (the first-
+    // visit stories, 2026-12-14). Not for me still declines the
+    // invitation and offers to delete what was prepared.
+    return (
+      <Section>
+        <FirstReflectionEnded style={{ maxWidth: 'none' }} />
+        {trailing && <ChoiceRow>{trailing}</ChoiceRow>}
+      </Section>
+    );
+  }
   if (readOnly) {
     const readPath = (thread.open && thread.open.text)
       || `/node/${thread.tip_node_id || thread.node_id}`;

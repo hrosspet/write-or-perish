@@ -649,6 +649,43 @@ test('free days ended, terms out of date: reading agrees to nothing and shows no
   expect(mockPost).not.toHaveBeenCalled();
 });
 
+test('free days ended, the reflection never begun: no cards, the ended notice with Subscribe, and Not for me', async () => {
+  accepted();
+  mockUser = endedUser({ terms_up_to_date: false });
+  routes.post[`/invitation/${CODE}/decline`] = { state: 'declined', delete_at_once: true };
+  await renderPage();
+  // No way to start a reflection the server would refuse.
+  expect(screen.queryByRole('button', { name: /^Reflect/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Read your reflection' })).toBeNull();
+  expect(screen.queryByText(/Loore has a question/)).toBeNull();
+  expect(screen.queryByTestId('reflection-terms-line')).toBeNull();
+  // The thread page's own notice and its way to subscribe.
+  const notice = screen.getByTestId('first-reflection-ended');
+  expect(notice).toHaveTextContent(
+    'Your free days have ended. Loore opens again as soon as a subscription starts.');
+  const subscribe = within(notice).getByRole('link', { name: 'Subscribe' });
+  expect(subscribe).toHaveAttribute('href', '/');
+  // Not for me still declines, and then offers to delete what was prepared.
+  const row = document.querySelector('.loore-choice-row');
+  expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Not for me']);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Not for me' }));
+  });
+  expect(mockPost.mock.calls.map(([url]) => url)).toEqual([`/invitation/${CODE}/decline`]);
+  expect(screen.getByText(INVITATION_TEXT.declined)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: INVITATION_TEXT.deleteButton })).toBeInTheDocument();
+});
+
+test('free days ended, the reflection never begun: Subscribe leads to the subscribe page\'s address', async () => {
+  accepted();
+  mockUser = endedUser();
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('link', { name: 'Subscribe' }));
+  });
+  expect(screen.getByTestId('where')).toHaveTextContent(/^\/$/);
+});
+
 test('subscribed since the free days ended: Continue as before', async () => {
   accepted();
   mockUser = endedUser({ subscription: { state: 'active', ai_replies: true } });
