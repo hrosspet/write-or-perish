@@ -272,6 +272,8 @@ private struct PollItemView: View {
 
     private var drafting: Bool { response?.status == "drafting" }
     private var draftModel: String { poll.draftTerms?.model ?? "the AI" }
+    /// The draft in the form names the model that wrote it (web `draftedBy`).
+    private var draftedBy: String { response?.draftedBy(fallback: draftModel) ?? draftModel }
     private var draftSource: String {
         Self.dataSourceLabels[poll.draftTerms?.dataSource ?? ""] ?? Self.dataSourceLabels["derived"]!
     }
@@ -295,7 +297,7 @@ private struct PollItemView: View {
             }
             if writing && !drafting {
                 if response?.generatedBy != nil && response?.content == text {
-                    note("Drafted by \(draftModel) from \(draftSource) — please review and edit before sending.")
+                    note("Drafted by \(draftedBy) from \(draftSource) — please review and edit before sending.")
                         .padding(.top, 10)
                 }
                 TextField("", text: $text, prompt: loorePrompt("Your answer…"), axis: .vertical)

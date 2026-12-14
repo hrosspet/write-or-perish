@@ -302,6 +302,22 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(payload.notifications.first?.meta?.version, 7)
         XCTAssertEqual(payload.polls.first?.draftTerms?.dataSource, "recent_window")
         XCTAssertEqual(payload.polls.first?.response?.status, "drafting")
+        XCTAssertNil(payload.polls.first?.response?.generatedByName)
+    }
+
+    /// The first-visit stories (2026-12-14): "Drafted by" names the model that
+    /// wrote the draft, not the one a new draft would use now.
+    func testThePollDraftNamesTheModelThatWroteIt() throws {
+        let written = try decode(PollResponse.self, #"""
+        {"status": "draft", "content": "Voice on walks.", "generated_by": "gpt-5.6-astra", "generated_by_name": "GPT-5.6 Astra"}
+        """#)
+        XCTAssertEqual(written.generatedByName, "GPT-5.6 Astra")
+        XCTAssertEqual(written.draftedBy(fallback: "Claude Opus 5.5"), "GPT-5.6 Astra")
+        // An older server sends no name: the model a new draft would use, as before.
+        let older = try decode(PollResponse.self, #"{"status": "draft", "content": "x", "generated_by": "claude-opus-5.5"}"#)
+        XCTAssertEqual(older.draftedBy(fallback: "Claude Opus 5.5"), "Claude Opus 5.5")
+        let blank = PollResponse(status: "draft", content: "x", generatedBy: "m", generatedByName: " ")
+        XCTAssertEqual(blank.draftedBy(fallback: "the AI"), "the AI")
     }
 
     func testDraftsAndRecording() throws {
