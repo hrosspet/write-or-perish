@@ -16,6 +16,22 @@ enum SaveLinkCopy {
     static let textFilledIn = "Saved. The text is in now."
     static let unreachable = "Loore could not be reached. Try again."
     static let xBookmarksNote = "For tweets, bookmarking on X also works: bookmarks come in every night."
+
+    /// With the account's External references switch off (web
+    /// `REFERENCES_OFF_*`, the first-visit stories, 2026-12-14): what is saved
+    /// is kept, and nothing else said that Loore leaves it out of its searches.
+    /// "Account" opens the switch.
+    static let referencesOffBefore = "External references are off. What you save here is kept, and Loore "
+        + "searches and quotes it only after you turn them on in "
+    static let referencesOffLink = "Account"
+    static let referencesOffAfter = "."
+
+    /// Only where the switch exists (`external_content_available`) and is off
+    /// (web `referencesOff`).
+    static func referencesOff(_ user: CurrentUser?) -> Bool {
+        guard let user else { return false }
+        return user.externalContentAvailable && !user.externalContentEnabled
+    }
     static let pasteTheText = "Paste the text"
 
     /// A refusal that arrived after the sheet was closed, as a toast on
@@ -368,6 +384,9 @@ struct SaveReferenceSheet: View {
     var pdf: PdfReferenceModel?
     var onSavePdf: () -> Void = {}
     var onOpenImport: () -> Void = {}
+    /// The account's External references switch is off (`SaveLinkCopy.referencesOff`).
+    var referencesOff = false
+    var onOpenAccount: () -> Void = {}
 
     static let title = "Save a reference"
 
@@ -376,7 +395,11 @@ struct SaveReferenceSheet: View {
             VStack(alignment: .leading, spacing: 20) {
                 SheetTitleBar(title: Self.title) { model.sheetOpen = false }
                 VStack(alignment: .leading, spacing: 28) {
-                    SaveLinkField(model: model, xConnected: xConnected, onSave: onSave)
+                    VStack(alignment: .leading, spacing: 10) {
+                        SaveLinkField(model: model, xConnected: xConnected, onSave: onSave)
+                        // Once, under the link field: it holds for the PDF part too.
+                        if referencesOff { referencesOffLine }
+                    }
                     if let pdf {
                         PdfReferencePart(model: pdf, onSave: onSavePdf, onOpenImport: onOpenImport)
                     }
@@ -388,6 +411,21 @@ struct SaveReferenceSheet: View {
         .background(LooreColor.bgCard.ignoresSafeArea())
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+    }
+
+    private var referencesOffLine: some View {
+        (Text(SaveLinkCopy.referencesOffBefore)
+         + Text("[\(SaveLinkCopy.referencesOffLink)](loore-app://account)").foregroundColor(LooreColor.accent)
+         + Text(SaveLinkCopy.referencesOffAfter))
+            .font(LooreFont.sans(13.6, .light))
+            .foregroundStyle(LooreColor.textSecondary)
+            .lineSpacing(4)
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(\.openURL, OpenURLAction { _ in
+                onOpenAccount()
+                return .handled
+            })
+            .accessibilityIdentifier("saveLink.referencesOff")
     }
 }
 

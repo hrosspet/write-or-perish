@@ -44,6 +44,8 @@ struct ReferencesView: View {
     @State private var pdf = PdfReferenceModel()
     /// The sheet's "Import page" link: the page opens once the sheet has closed.
     @State private var importAfterSheet = false
+    /// "Account" in the sheet's references-off line: the switch, after the sheet closes.
+    @State private var accountAfterSheet = false
     @State private var xConnected = false
     /// A card to scroll to after a save: a new one just far enough to show it,
     /// one saved before (listed) to the centre.
@@ -139,6 +141,10 @@ struct ReferencesView: View {
                 importAfterSheet = false
                 app.open(.importData)
             }
+            if accountAfterSheet {
+                accountAfterSheet = false
+                app.open(.account(anchor: "references"))
+            }
         }) {
             SaveReferenceSheet(model: saveLink, xConnected: xConnected, onSave: {
                 Task {
@@ -152,6 +158,9 @@ struct ReferencesView: View {
                 }
             }, onOpenImport: {
                 importAfterSheet = true
+                saveLink.sheetOpen = false
+            }, referencesOff: SaveLinkCopy.referencesOff(app.user), onOpenAccount: {
+                accountAfterSheet = true
                 saveLink.sheetOpen = false
             })
         }
