@@ -4,7 +4,7 @@ import React, {
 import { Link, Navigate, useParams } from 'react-router-dom';
 import api from '../api';
 import { useUser } from '../contexts/UserContext';
-import TermsModal from '../components/TermsModal';
+import TermsLinks from '../components/TermsLinks';
 import { LetterCover, RevealMarkdown } from '../components/cohort/LetterView';
 import { LetterQuotes, splitQuotes } from '../components/cohort/LetterQuotes';
 import { ReflectionChoice } from '../components/cohort/ReflectionChoice';
@@ -36,9 +36,12 @@ import {
 // it only to the account that accepted the invitation, from GET
 // /api/cohort/me). Signing in with X from here comes back here, to the
 // place the reader left (utils/cohort.readingPlace): the page accepts the
-// invitation (after the terms), and the private part appears in place,
-// followed by the private reflection (ReflectionChoice) with Not for me
-// beside it.
+// invitation, and the private part appears in place, followed by the
+// private reflection (ReflectionChoice) with Not for me beside it. No terms
+// dialog stands before the letter (the first-visit stories, 2026-12-14): a
+// line under Sign in with X links them, and starting the reflection agrees
+// to them (ReflectionChoice); every other page still shows the dialog
+// (App).
 // Not for me is offered only after the sign-in (Peter, 2026-12-04: anyone
 // holding the link could otherwise decline someone else's invitation); the
 // server refuses it signed out.
@@ -543,8 +546,11 @@ export default function InvitationPage() {
     })
     .catch(() => {}), [setUser]);
 
-  // Accepting the invitation: the invited account, signed in, after the
-  // terms. The private part then comes from /api/cohort/me.
+  // Accepting the invitation: the invited account, signed in. No terms
+  // step stands before it (the first-visit stories, 2026-12-14): the terms
+  // are agreed to when the reflection starts (ReflectionChoice), and every
+  // other page still asks for them (App). The private part then comes from
+  // /api/cohort/me.
   const claim = useCallback(async () => {
     setClaiming(true);
     setError('');
@@ -562,16 +568,15 @@ export default function InvitationPage() {
     setClaiming(false);
   }, [code, refreshUser]);
 
-  const termsDue = !!(user && !user.terms_up_to_date && !user.account_blocked);
   const invitedOpen = !!(invitation && invitation.state === 'open' && viewer && viewer.invited);
   // Back from Sign in with X (the code was kept when it started): accept
-  // at once, once the terms are accepted.
+  // at once.
   useEffect(() => {
-    if (!invitedOpen || termsDue || claimTried.current) return;
+    if (!invitedOpen || claimTried.current) return;
     if (pendingCohortCode() !== code) return;
     claimTried.current = true;
     claim();
-  }, [invitedOpen, termsDue, code, claim]);
+  }, [invitedOpen, code, claim]);
 
   // Back from Sign in with X: the end of the part read goes back where it
   // was on the screen (utils/cohort.readingPlaceTop), once the letter is
@@ -667,14 +672,16 @@ export default function InvitationPage() {
     markLetterShown(code, 'public');
     setPublicDone(true);
   }, [code]);
+  // A reflection's card agreed to the terms (ReflectionChoice): the app's
+  // user says so before the thread or Voice page opens, so App shows no
+  // acceptance dialog there.
+  const onTermsAccepted = useCallback(() => {
+    if (setUser) setUser((prev) => (prev ? { ...prev, terms_up_to_date: true } : prev));
+  }, [setUser]);
   const onPrivateDone = useCallback(() => {
     markLetterShown(code, 'private');
     setPrivateDone(true);
   }, [code]);
-
-  const terms = termsDue && (
-    <TermsModal onAccepted={() => { if (setUser) setUser({ ...user, terms_up_to_date: true }); }} />
-  );
 
   if (!invitation) return <Frame />;
 
@@ -813,6 +820,7 @@ export default function InvitationPage() {
         {(privateDone || !privateText) && (
           <div className="loore-invitation-choice loore-invitation-after">
             <ReflectionChoice inv={mine} user={user} onChanged={loadMine}
+              onTermsAccepted={onTermsAccepted}
               trailing={(
                 <ChoiceCard kind="decline" label={INVITATION_TEXT.notForMe}
                   onClick={decline} disabled={busy} />
@@ -869,7 +877,7 @@ export default function InvitationPage() {
       <div className="loore-invitation-actions">
         {signedIn ? (
           <button type="button" className="loore-invitation-btn loore-invitation-start"
-            onClick={claim} disabled={claiming || termsDue}>
+            onClick={claim} disabled={claiming}>
             {claiming ? INVITATION_TEXT.opening
               : hasPrivate ? INVITATION_TEXT.readRest : INVITATION_TEXT.continueSignedIn}
           </button>
@@ -883,6 +891,11 @@ export default function InvitationPage() {
         )}
       </div>
     );
+    // Under Sign in with X: where the terms are, in a new tab. Nothing is
+    // asked here; the reflection's cards say when they are agreed to.
+    const termsLine = !signedIn && (
+      <TermsLinks className="loore-invitation-note" testId="letter-terms-links" />
+    );
     after = (
       <div className="loore-invitation-after">
         {hasPrivate ? covered(
@@ -891,11 +904,13 @@ export default function InvitationPage() {
               {signedIn ? coverLineSignedIn() : coverLine(handle)}
             </p>
             {actions}
+            {termsLine}
           </>,
         ) : (
           <>
             {!signedIn && <p className="loore-invitation-explain">{noPrivateLine()}</p>}
             {actions}
+            {termsLine}
           </>
         )}
       </div>
@@ -907,7 +922,6 @@ export default function InvitationPage() {
   // 2026-12-04).
   return (
     <Frame hidden={restoring}>
-      {terms}
       <LinkPreviews table={previews && previews.links} notes={previews && previews.notes}
         onShow={onPreview}>
         <h1>A letter from {founder}</h1>
