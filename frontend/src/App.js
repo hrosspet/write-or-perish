@@ -269,9 +269,9 @@ function App() {
             onAccepted={() => {
               setUser({ ...user, terms_up_to_date: true });
               setShowTerms(false);
-              // The server offers an uninvited account its free period only
-              // once the terms are accepted: read the user again, so the
-              // dialog comes instead of this page's trial with a card.
+              // The server offers an account without a letter its free
+              // period only once the terms are accepted: read the user
+              // again, so the dialog comes instead of this page.
               reloadUser();
             }}
           />

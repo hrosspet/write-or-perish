@@ -67,7 +67,8 @@ test('an ended subscription that never paid shows the not-let-in wording', async
   mockGet.mockResolvedValue({ data: { subscription: ended, levels: LEVELS } });
   render(<MemoryRouter><SubscribePage /></MemoryRouter>);
   expect(screen.getByText(/no active subscription yet/)).toBeInTheDocument();
-  expect(await screen.findByText(/free trial was used/)).toBeInTheDocument();
+  expect(await screen.findByText('The first payment is due at checkout.')).toBeInTheDocument();
+  expect(screen.queryByText(/trial/)).toBeNull();
   expect(screen.queryByText(/has ended/)).toBeNull();
   expect(screen.queryByText(/writing, reading and export stay/)).toBeNull();
 });

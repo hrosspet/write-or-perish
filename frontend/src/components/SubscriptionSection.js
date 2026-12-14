@@ -20,11 +20,11 @@ import {
 
 const LIVE = ["trialing", "active", "past_due"];
 
-// One trial per card (#697): a trial whose card had one on another
-// account was cancelled before anything was charged.
-export const TRIAL_CARD_REFUSED_TEXT = "This card has already been used for a "
-  + "free trial, so there is no trial here. You can still subscribe "
-  + "without one: the first payment is due at checkout.";
+// No checkout carries trial days (Peter, 2026-12-14: "we decided against
+// card before the free period"): the free days are the free period, with
+// no card, so whoever sees the levels pays at checkout (an alpha tester
+// during their free month aside).
+export const FIRST_PAYMENT_AT_CHECKOUT_TEXT = "The first payment is due at checkout.";
 
 const RETURN_NOTICES = {
   success: { type: "success", text: "Thank you. Your subscription is starting; this page shows it in a moment." },
@@ -252,14 +252,10 @@ export default function SubscriptionSection({ user, setUser }) {
             <>
               {statusLine && <div style={{ ...textStyle, marginBottom: "8px" }}>{statusLine}</div>}
               <div style={{ ...textStyle, color: "var(--text-secondary)", marginBottom: "10px" }}>
-                {sub.trial_available && sub.trial_days
-                  ? `The first ${sub.trial_days} days are free. Your card is charged when they end, unless you cancel before.`
-                  : sub.state === "none" && sub.trial_card_refused
-                    ? TRIAL_CARD_REFUSED_TEXT
-                  : sub.state === "none" && freePeriodEnded(user)
-                    ? freePeriodEndedText(user.free_period)
+                {sub.state === "none" && freePeriodEnded(user)
+                  ? freePeriodEndedText(user.free_period)
                   : sub.state === "none"
-                    ? "This account's free trial was used, so the first payment is due at checkout."
+                    ? FIRST_PAYMENT_AT_CHECKOUT_TEXT
                     : "Subscribe to keep AI replies, Voice mode and profile updates."}
               </div>
             </>

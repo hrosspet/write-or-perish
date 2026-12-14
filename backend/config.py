@@ -291,8 +291,11 @@ class Config:
     # AI as a Service, cloud based, personal use.
     STRIPE_PRODUCT_TAX_CODE = (
         os.environ.get("STRIPE_PRODUCT_TAX_CODE") or "txcd_10105001")
-    # Free days before the first payment, with a card (Peter, 2026-11-12:
-    # two weeks). Once per account: a second subscription has none.
+    # The free period's length in days (Peter, 2026-11-12: two weeks): an
+    # invited person's when the cohort names none, and the period of a
+    # person without a letter (utils/free_period.default_days). No longer
+    # a card trial: no checkout carries trial days (Peter, 2026-12-14: "we
+    # decided against card before the free period").
     SUBSCRIPTION_TRIAL_DAYS = int(
         os.environ.get("SUBSCRIPTION_TRIAL_DAYS") or "14")
     # Monthly model-cost ceiling of a subscribed account, in USD (Peter,
@@ -308,8 +311,11 @@ class Config:
         "SUBSCRIPTION_SPEND_LIMIT_USD_SUPPORTER", 100.0)
     SUBSCRIPTION_SPEND_LIMIT_USD_DISCOUNTED = float_from_env(
         "SUBSCRIPTION_SPEND_LIMIT_USD_DISCOUNTED", 50.0)
-    # Model cost a trial may use in all, whatever the level: nothing has
-    # been paid yet. Counted from the trial's start, not per month. From
+    # Model cost a free period may use in all (an invited person's, and the
+    # one without a letter unless SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD is
+    # set), and a subscription still in a card trial started before
+    # 2026-12-14, whatever the level: nothing has been paid yet. Counted
+    # from the period's or trial's start, not per month. From
     # the first successful payment the level's ceiling applies, and the
     # first paid period counts from the trial's start, trial usage
     # included. 0: no separate trial ceiling. Peter, 2026-11-12: "let's go
@@ -631,23 +637,20 @@ class Config:
         os.environ.get("FIRST_REFLECTION_TURNS") or "5")
     FIRST_REFLECTION_AUDIO_MINUTES = int(
         os.environ.get("FIRST_REFLECTION_AUDIO_MINUTES") or "120")
-    # The same free period for people who sign up uninvited (Peter,
-    # 2026-12-11: "The same rule for everyone"; backend/utils/
-    # signup_reflection.py): the same dialog right after sign-up and the
-    # terms, SUBSCRIPTION_TRIAL_DAYS with no card, then the question Loore
-    # prepares for everyone inside the period, in place of the subscribe
-    # page's trial with a card. Nothing before the start. Dark, default
-    # off, and only with COHORT_V1 and PAYMENTS_ENABLED on.
+    # People without a letter (Peter, 2026-12-11: "The same rule for
+    # everyone"; 2026-12-14: no card before the free period; backend/utils/
+    # free_period.py D8, signup_reflection.py). With COHORT_V1 and
+    # PAYMENTS_ENABLED on, an approved account without a letter gets the
+    # same dialog as an invited person, SUBSCRIPTION_TRIAL_DAYS with no
+    # card, then the question Loore prepares for everyone inside the
+    # period; no checkout carries trial days. This switch decides how such
+    # a person gets in. On: let in at sign-up, the dialog right after the
+    # terms (the waiting list only from OUTSIDE_TRIALS_HOLD_PER_DAY new
+    # accounts a day). Off (the default): the waiting list from the first
+    # sign-up, a prepared account without a letter too; the admin's
+    # Activate lets them in to the same dialog.
     UNINVITED_FREE_PERIOD = os.environ.get(
         "UNINVITED_FREE_PERIOD", "false").lower() in ("1", "true", "yes")
-    # The moment the switch goes on (ISO date-time, UTC unless it names a
-    # zone, e.g. 2026-12-20T09:00:00Z): only accounts that arrive (are let
-    # in, or approved by hand) at or after it are offered the period; the
-    # others keep the subscribe page. Empty with the switch on: nobody is
-    # offered it, and the app logs a warning at start. Set it together
-    # with UNINVITED_FREE_PERIOD.
-    UNINVITED_FREE_PERIOD_SINCE = (
-        os.environ.get("UNINVITED_FREE_PERIOD_SINCE") or "").strip()
     # HEURISTIC: the model-cost ceiling of their period, counted from its
     # start. Unset, 0 or negative: SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD, the
     # same for everyone (never "no ceiling"; a lower one for uninvited

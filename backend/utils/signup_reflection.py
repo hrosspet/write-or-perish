@@ -7,14 +7,18 @@ get the decision to start free period right after they sign up. The cost
 of the first reflection is not that high in expectation, but it should
 count towards their free limit".
 
-Dark behind UNINVITED_FREE_PERIOD, on top of COHORT_V1 and
-PAYMENTS_ENABLED. With it off nothing here runs.
+Since 2026-12-14 ("we decided against card before the free period") it
+runs with COHORT_V1 and PAYMENTS_ENABLED on, for every approved account
+without a letter; UNINVITED_FREE_PERIOD decides only whether such a
+person is let in at sign-up (on) or waits for the admin first (off;
+utils/free_period D8).
 
-* The offer (free_period.offer_to_uninvited): an account let in (the
-  request gate's waiting list from OUTSIDE_TRIALS_HOLD_PER_DAY applies
-  first), with no access of its own and no free run used, is offered a
-  period of SUBSCRIPTION_TRIAL_DAYS at its first request once it has
-  accepted the terms. Before the start nothing of Loore is open for it
+* The offer (free_period.offer_to_uninvited): an account let in or
+  approved by the admin (the request gate's waiting list applies first),
+  with no letter, no access of its own and no free run used, a prepared
+  one too, is offered a period of SUBSCRIPTION_TRIAL_DAYS at its first
+  request once it has accepted the terms. Before the start nothing of
+  Loore is open for it
   (no first reflection either): the clients show the dialog that starts
   the period, and Account.
 * The question (pending): once the period runs, the person is shown the

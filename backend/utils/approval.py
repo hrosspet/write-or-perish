@@ -1,18 +1,23 @@
 """The admin's approval while payments are on (#697).
 
 Peter, 2026-11-13: "waiting for my approval is a bad first UX". With
-payments on, the trial with a card is the filter and nobody waits for the
-admin. With payments off, nothing here changes anything for an account
-that could exist before this change: it waits for the admin's approval
-(``User.approved``) as it always did.
+payments on, the trial with a card was the filter and nobody waited for
+the admin. Since 2026-12-14 there is no card trial ("we decided against
+card before the free period"): with COHORT_V1 on, the free period with no
+card takes its place, and UNINVITED_FREE_PERIOD decides whether a person
+without a letter is let in at sign-up (below). With payments off,
+nothing here changes anything for an account that could exist before
+this change: it waits for the admin's approval (``User.approved``) as it
+always did.
 
 With payments on:
 
 * An account that was never approved is let in at its first request (the
-  app's before_request, ``let_in``). It is approved like any other account
-  (``let_in_at`` records that the gate did it) and goes on to the step
-  where it starts the trial: an account that never had a subscription sees
-  only the subscribe page (utils/subscriptions).
+  app's before_request, ``let_in``), unless the waiting list holds it
+  (below). It is approved like any other account (``let_in_at`` records
+  that the gate did it) and goes on to the free period's dialog
+  (utils/free_period), or, with COHORT_V1 off, to the subscribe page
+  (utils/subscriptions).
 * Whitelisting an X handle or starting a pre-fill approves the account
   ahead of its owner (``let_in`` from routes/admin, not automatic): it is
   ready at their first sign-in. No welcome email is sent by it.
@@ -38,7 +43,15 @@ With payments on:
   waits for the admin's approval as every account does while payments are
   off: the same 403 text, the same waiting page in both apps, the same
   "New signup" email asking for approval, and Activate in the Users tab.
-  An account prepared in advance and one already approved are never held.
+  An account prepared in advance and one already approved are never held
+  by that number.
+* With COHORT_V1 on and UNINVITED_FREE_PERIOD off (Peter, 2026-12-14),
+  every new account without a letter waits from its first request, a
+  prepared one too (utils/free_period.waits_without_letter; one the
+  pre-fill approved ahead joins the waiting list at its first sign-in,
+  free_period.hold_prepared_at_sign_in). Approved by the admin, an
+  account without a letter gets the free period's dialog, with no card
+  (free_period.offer_to_uninvited).
 
 With payments off again, an account the gate let in by itself, without the
 paid set and never paid, waits for approval like a new one

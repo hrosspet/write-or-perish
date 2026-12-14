@@ -208,10 +208,11 @@ def refuse_not_let_in(user):
     from flask import request
     if user is None or not getattr(user, "approved", False):
         return None
-    # An account that signed up uninvited is offered the free period that
-    # starts in the dialog, in place of the subscribe page's trial with a
-    # card (Peter, 2026-12-11; UNINVITED_FREE_PERIOD, off by default: then
-    # nothing here runs and no query is made).
+    # An approved account without a letter is offered the free period
+    # that starts in the dialog, with no card, never the subscribe page
+    # (Peter, 2026-12-11 and 2026-12-14; COHORT_V1 on, whatever
+    # UNINVITED_FREE_PERIOD says: that switch only decides whether such
+    # an account is let in at sign-up or waits for the admin first).
     from backend.utils.free_period import offer_to_uninvited
     offer_to_uninvited(user)
     if open_without_subscription(request.method, request.path):
@@ -806,28 +807,33 @@ def is_pricing_request(method, path):
 def public_prices(config=None):
     """What the public pricing page shows: the levels anyone may choose
     without a code, their monthly amounts before tax and their currency,
-    the free days (SUBSCRIPTION_TRIAL_DAYS: a subscription's trial, and a
-    free period whose source names no length of its own) and the address
-    to ask for a lower price. And which kinds of free days this server
-    gives, so the page says only what is true here: ``letters`` (COHORT_V1:
-    an invited person's free days need no card) and ``uninvited_without_
-    card`` (a new account without a letter needs no card either; utils/
-    free_period.uninvited_free_days_without_card, True exactly while the
-    uninvited sign-up's offer runs).
+    the free days and the address to ask for a lower price. And which
+    kinds of free days this server gives, so the page says only what is
+    true here: ``letters`` (COHORT_V1: the free period, with no card, for
+    an invited person and, once let in, for a person without a letter)
+    and ``open_sign_up`` (UNINVITED_FREE_PERIOD: a person without a letter
+    is let in at sign-up and gets the free days then; off, they join the
+    waiting list first; utils/free_period.open_sign_up).
+    ``free_days``: the free period's default length
+    (SUBSCRIPTION_TRIAL_DAYS) while there are free periods (COHORT_V1),
+    else 0: no checkout carries trial days (Peter, 2026-12-14), so a
+    server without letters gives no free days.
     The same answer for everyone: nothing of any account. The discounted
     level is left out: its price is opened by a code and shown nowhere
     (Peter, 2026-11-12)."""
-    from backend.utils.free_period import uninvited_free_days_without_card
+    from backend.utils.free_period import open_sign_up
     cfg = _config(config)
+    letters = bool(cfg.get("COHORT_V1"))
     return {
         "currency": (cfg.get("SUBSCRIPTION_CURRENCY") or "usd").lower(),
         "levels": [{"level": level,
                     "amount_cents": level_price_cents(level, cfg)}
                    for level in OFFERED_LEVELS],
-        "free_days": int(cfg.get("SUBSCRIPTION_TRIAL_DAYS") or 0),
+        "free_days": (int(cfg.get("SUBSCRIPTION_TRIAL_DAYS") or 0)
+                      if letters else 0),
         "contact_email": cfg.get("SUBSCRIPTION_CONTACT_EMAIL"),
-        "letters": bool(cfg.get("COHORT_V1")),
-        "uninvited_without_card": bool(uninvited_free_days_without_card(cfg)),
+        "letters": letters,
+        "open_sign_up": bool(open_sign_up(cfg)),
     }
 
 
@@ -845,10 +851,12 @@ def subscription_state(user, config=None):
         "current_period_end": iso_utc(user.subscription_period_end),
         "trial_end": iso_utc(user.subscription_trial_end),
         "cancel_at_period_end": bool(user.subscription_cancel_at_period_end),
-        # An alpha tester's free month takes the trial's place, as does a
-        # free period the person started (#849).
-        "trial_available": (not user.subscription_trial_used and not alpha
-                            and user.free_period_started_at is None),
+        # No checkout carries trial days (Peter, 2026-12-14: "we decided
+        # against card before the free period"; stripe_billing.
+        # checkout_session_params): always False, kept for clients that
+        # read it (the web and older iPhone builds show "The first N days
+        # are free" only when it is True).
+        "trial_available": False,
         "trial_days": int(cfg.get("SUBSCRIPTION_TRIAL_DAYS") or 0),
         # A trial was cancelled because its card had one on another
         # account (#697): the page says so, and that a subscription

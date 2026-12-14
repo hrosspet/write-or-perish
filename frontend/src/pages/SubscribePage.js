@@ -14,8 +14,8 @@ const backendUrl = process.env.REACT_APP_BACKEND_URL || "";
 
 // An account signed in by email without X (#714): Loore may have prepared
 // an account for this person, keyed by their X account, which only Sign
-// in with X finds. Shown above the levels, before a trial can start, and
-// only where it can apply: the server says so (prepared_account_question:
+// in with X finds. Shown above the levels (and on the waiting page,
+// AlphaThankYouPage), and only where it can apply: the server says so (prepared_account_question:
 // no X, an email, no letter's free days, nothing of its own). The
 // button is Connect X: an X account with a prepared account leads to the
 // question at /prepared-account; any other is connected here, as Connect
@@ -23,7 +23,7 @@ const backendUrl = process.env.REACT_APP_BACKEND_URL || "";
 export const PREPARED_ACCOUNT_LINE =
   "Did someone prepare a Loore account for you? Sign in with X to open it.";
 
-function PreparedAccountLine() {
+export function PreparedAccountLine() {
   return (
     <div style={{
       background: "var(--bg-card)", border: "1px solid var(--border)",
@@ -56,8 +56,9 @@ function PreparedAccountLine() {
 
 // Payments on (#438; Peter, 2026-11-12: "people shouldn't be let in until
 // they have a subscription"): an account that never had a subscription sees
-// only this page, whatever the address. The levels, the code field and the
-// trial; signing out; downloading its data; deleting the account. The
+// only this page, whatever the address. The levels and the code field (no
+// trial days: Peter, 2026-12-14); signing out; downloading its data;
+// deleting the account. The
 // server answers every other
 // route with no_subscription, so nothing else could load anyway. Only this
 // page for now (Peter, 2026-11-12: "the initiation experience still remains

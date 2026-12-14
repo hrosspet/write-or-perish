@@ -29,7 +29,9 @@ EXPECTED = {
     "contact_email": "info@loore.org",
     # The fixture has COHORT_V1 on: letters exist on this server.
     "letters": True,
-    "uninvited_without_card": False,
+    # UNINVITED_FREE_PERIOD off (the default): a person without a letter
+    # joins the waiting list first.
+    "open_sign_up": False,
 }
 
 
@@ -84,68 +86,41 @@ def test_the_numbers_follow_the_settings(app):
         "free_days": 10,
         "contact_email": "prices@example.org",
         "letters": True,
-        "uninvited_without_card": False,
+        "open_sign_up": False,
     }
 
 
-def test_the_kinds_of_free_days_follow_the_switches(app, monkeypatch):
-    # Letters off on this server: the page says nothing about them.
-    app.config["COHORT_V1"] = False
-    body = _signed_out(app).get("/api/pricing").get_json()
-    assert body["letters"] is False
-    assert body["uninvited_without_card"] is False
-    # The uninvited sign-up's free period (#883) sets its hook.
-    app.config["COHORT_V1"] = True
-    monkeypatch.setattr(
-        "backend.utils.free_period.uninvited_free_days_without_card",
-        lambda config=None: True)
-    body = _signed_out(app).get("/api/pricing").get_json()
-    assert body["letters"] is True
-    assert body["uninvited_without_card"] is True
-
-
-def test_new_accounts_need_no_card_exactly_while_the_uninvited_offer_runs(app):
-    """#883: the hook is the uninvited sign-up's offer's own condition:
-    UNINVITED_FREE_PERIOD with COHORT_V1 and payments on, and its moment
-    set and reached. GET /api/pricing says so in both states."""
-    from datetime import datetime, timedelta
-    from backend.utils.free_period import uninvited_free_days_without_card
+def test_the_kinds_of_free_days_follow_the_switches(app):
+    """Peter, 2026-12-14: no card trial. Free days exist only with letters
+    (COHORT_V1): without them the page has none to name (free_days 0).
+    ``open_sign_up`` is UNINVITED_FREE_PERIOD with COHORT_V1 and payments
+    on: a person without a letter is let in at sign-up; off, they join the
+    waiting list first. The same free days either way."""
+    from backend.utils.free_period import open_sign_up
     c = _signed_out(app)
-    # The switch off (the default): the card trial's sentence.
-    assert uninvited_free_days_without_card(app.config) is False
-    assert c.get("/api/pricing").get_json()["uninvited_without_card"] is False
-    # On, with its moment set and reached: no card.
-    app.config["UNINVITED_FREE_PERIOD"] = True
-    app.config["UNINVITED_FREE_PERIOD_SINCE"] = "2026-01-01T00:00:00Z"
-    assert uninvited_free_days_without_card(app.config) is True
+    # Letters off on this server: no free days, nothing about letters.
+    app.config["COHORT_V1"] = False
     body = c.get("/api/pricing").get_json()
-    assert body["uninvited_without_card"] is True and body["letters"] is True
-    # Each condition of the offer off: the card trial's sentence again.
-    later = (datetime.utcnow() + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    for key, value in (("UNINVITED_FREE_PERIOD_SINCE", ""),
-                       ("UNINVITED_FREE_PERIOD_SINCE", "not a date"),
-                       ("UNINVITED_FREE_PERIOD_SINCE", later),
-                       ("COHORT_V1", False),
-                       ("PAYMENTS_ENABLED", False),
-                       ("UNINVITED_FREE_PERIOD", False)):
-        saved = app.config[key]
-        app.config[key] = value
-        assert uninvited_free_days_without_card(app.config) is False, (key, value)
-        if key != "PAYMENTS_ENABLED":
-            assert c.get("/api/pricing").get_json()[
-                "uninvited_without_card"] is False, (key, value)
-        app.config[key] = saved
-    # The offer itself agrees: an account let in now is offered the period
-    # while the page says no card.
-    from backend.extensions import db as _db
-    from backend.models import User
-    from backend.utils import free_period
-    sam = User(username="sam", approved=True, accepted_terms_version="2.0",
-               accepted_terms_at=datetime.utcnow(), plan="free",
-               let_in_at=datetime.utcnow(), email="sam@example.com")
-    _db.session.add(sam)
-    _db.session.commit()
-    assert free_period.offer_to_uninvited(sam) is True
+    assert (body["letters"], body["open_sign_up"], body["free_days"]) == \
+        (False, False, 0)
+    app.config["UNINVITED_FREE_PERIOD"] = True
+    assert c.get("/api/pricing").get_json()["open_sign_up"] is False
+    # Letters on, the switch off: the waiting list.
+    app.config["COHORT_V1"] = True
+    app.config["UNINVITED_FREE_PERIOD"] = False
+    assert open_sign_up(app.config) is False
+    body = c.get("/api/pricing").get_json()
+    assert (body["letters"], body["open_sign_up"], body["free_days"]) == \
+        (True, False, 14)
+    # The switch on: let in at sign-up.
+    app.config["UNINVITED_FREE_PERIOD"] = True
+    assert open_sign_up(app.config) is True
+    body = c.get("/api/pricing").get_json()
+    assert (body["letters"], body["open_sign_up"], body["free_days"]) == \
+        (True, True, 14)
+    # Payments off: never (and the route answers 404 then).
+    app.config["PAYMENTS_ENABLED"] = False
+    assert open_sign_up(app.config) is False
 
 
 def test_the_discounted_price_is_not_in_it(app):

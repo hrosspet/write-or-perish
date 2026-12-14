@@ -16,11 +16,22 @@ Peter, 2026-12-10 (docs/experiments/FIRST-LETTERS.md, "The free period"):
   readable.
 * D5. No card before or during the period. At its end the person is told
   and offered the subscription; nothing converts by itself.
-* D6. The same rule for people who sign up uninvited (Peter, 2026-12-11:
+* D6. The same rule for people without a letter (Peter, 2026-12-11:
   "The same rule for everyone"): the period lives on the account
   (User.free_period_*), and a source only offers it and says whether its
-  offer still holds. See SOURCES; the uninvited sign-up's own parts are
-  utils/signup_reflection.py, dark behind UNINVITED_FREE_PERIOD.
+  offer still holds. See SOURCES; the uninvited period's own parts are
+  utils/signup_reflection.py.
+* D8. No card before the free period (Peter, 2026-12-14: "we decided
+  against card before the free period"): no checkout carries trial days
+  (utils/stripe_billing), and an approved account without a letter, with
+  no free run used, is offered the period whatever the switch below says
+  (offer_to_uninvited). UNINVITED_FREE_PERIOD decides only how such a
+  person gets in: on, they are let in at sign-up ("with the switch on
+  they should get the free period without the card"), up to the daily
+  number of the waiting list (utils/trial_alerts); off, they wait for the
+  admin from the first sign-up ("with the switch off uninvited people
+  should go to the waiting list"; waits_without_letter), a prepared
+  account without a letter too (hold_prepared_at_sign_in).
 * D7. Invitations accepted before #849 keep their cohort's Free until
   (utils/cohort.free_access reads it for an account with no source).
 
@@ -54,8 +65,8 @@ logger = logging.getLogger(__name__)
 # ── The sources ─────────────────────────────────────────────────────────
 # A source offers an account its period (User.free_period_source) and says
 # whether the offer still holds: "cohort", an invitation of the first
-# letters accepted; "signup", an account that signed up uninvited (offered
-# at its first request once let in, offer_to_uninvited; no first
+# letters accepted; "signup", an account without a letter (offered at its
+# first request once let in or approved, offer_to_uninvited; no first
 # reflection before the start: its question comes once the period runs,
 # utils/signup_reflection).
 SOURCE_COHORT = "cohort"
@@ -149,25 +160,21 @@ def shows_price():
     return bool(_config().get("FREE_PERIOD_DIALOG_SHOWS_PRICE", True))
 
 
-def uninvited_free_days_without_card(config=None):
-    """Whether a new account that signs up without a letter is offered its
-    free days without a card (D6): exactly while the uninvited sign-up's
-    offer is made (offer_to_uninvited): UNINVITED_FREE_PERIOD and
-    COHORT_V1 on (signup_enabled), PAYMENTS_ENABLED on, and
-    UNINVITED_FREE_PERIOD_SINCE set and reached (an account arriving now
-    is one the offer is for). Otherwise False: such an account gets the
-    subscribe page's trial with a card. The public pricing page reads it
-    (subscriptions.public_prices, ``uninvited_without_card``): True, it
-    says a new account's free days need no card, in place of the card
-    trial's sentence."""
+def open_sign_up(config=None):
+    """Whether a person without a letter is let in at sign-up (D8):
+    UNINVITED_FREE_PERIOD and COHORT_V1 on (signup_enabled), and
+    PAYMENTS_ENABLED on. Then the free days start when they sign up, with
+    no card (the dialog right after the terms), and the waiting list holds
+    only from the day's number (utils/trial_alerts). False with the switch
+    off (payments and COHORT_V1 on): they join the waiting list, and get
+    the same free days once the admin lets them in. The public pricing
+    page reads it
+    (subscriptions.public_prices, ``open_sign_up``)."""
     cfg = config if config is not None else _config()
     if not signup_enabled(cfg):
         return False
     from backend.utils.subscriptions import payments_enabled
-    if not payments_enabled(cfg):
-        return False
-    since = signup_since(cfg)
-    return since is not None and since <= _now()
+    return bool(payments_enabled(cfg))
 
 
 def _now():
@@ -190,52 +197,41 @@ def own_access(user):
 
 
 def signup_enabled(config=None):
-    """The uninvited sign-up's free period is on: UNINVITED_FREE_PERIOD and
-    COHORT_V1 (PAYMENTS_ENABLED is asked where it applies). Off by
-    default; off, nothing of it runs and no query is made."""
+    """The switch for people without a letter is on: UNINVITED_FREE_PERIOD
+    and COHORT_V1 (PAYMENTS_ENABLED is asked where it applies). Off by
+    default. On, such a person is let in at sign-up (up to the waiting
+    list's daily number); off, they wait for the admin (D8)."""
     cfg = config if config is not None else _config()
     return bool(cfg.get("UNINVITED_FREE_PERIOD")) and bool(
         cfg.get("COHORT_V1"))
 
 
-def parse_since(raw):
-    """UNINVITED_FREE_PERIOD_SINCE as a naive UTC datetime: an ISO date or
-    date-time ("2026-12-20", "2026-12-20T09:00", "...Z", "...+01:00"), or
-    None when it is empty or not one."""
-    if not raw or not isinstance(raw, str):
-        return None
-    text = raw.strip()
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        moment = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if moment.tzinfo is not None:
-        from datetime import timezone
-        moment = moment.astimezone(timezone.utc).replace(tzinfo=None)
-    return moment
-
-
-def signup_since(config=None):
-    """The moment from which accounts are offered the uninvited sign-up's
-    period: those let in at or after it (UNINVITED_FREE_PERIOD_SINCE, set
-    to when the switch goes on). None: nobody is offered it (the app says
-    so once at start, signup_config_warning)."""
+def periods_without_letter(config=None):
+    """An approved account without a letter is offered the free period
+    (D8): COHORT_V1 and PAYMENTS_ENABLED on, whatever UNINVITED_FREE_PERIOD
+    says. No query."""
     cfg = config if config is not None else _config()
-    return parse_since(cfg.get("UNINVITED_FREE_PERIOD_SINCE"))
+    if not cfg.get("COHORT_V1"):
+        return False
+    from backend.utils.subscriptions import payments_enabled
+    return bool(payments_enabled(cfg))
 
 
-def signup_config_warning(config):
-    """The warning the app logs once at start when the switch is on and
-    UNINVITED_FREE_PERIOD_SINCE is empty or not a date: then nobody is
-    offered the period. None otherwise."""
-    if not signup_enabled(config) or signup_since(config) is not None:
-        return None
-    return ("UNINVITED_FREE_PERIOD is on but UNINVITED_FREE_PERIOD_SINCE is "
-            "empty or not an ISO date-time: no account is offered the "
-            "uninvited free period. Set it to the moment the switch goes "
-            "on.")
+def waits_without_letter(user, config=None):
+    """With payments and COHORT_V1 on and UNINVITED_FREE_PERIOD off (Peter,
+    2026-12-14: "with the switch off uninvited people should go to the
+    waiting list"): *user* has no letter (none bound to it, none open for
+    its X account: has_letter), so an account that was never approved
+    waits for the admin from its first request, a prepared one too
+    (utils/trial_alerts.held_at_gate). False with the switch on (the
+    daily number decides then), with payments or COHORT_V1 off, and for
+    an account with a letter. At most two indexed queries, and none
+    unless the switch is off with payments and COHORT_V1 on."""
+    if user is None or not periods_without_letter(config):
+        return False
+    if signup_enabled(config):
+        return False
+    return not has_letter(user)
 
 
 class ReflectionCaps:
@@ -314,20 +310,17 @@ TERMS_MESSAGE = "Accept Loore's terms first."
 def offer_holds(user):
     """The source that offered *user*'s period still offers it: for a
     cohort, COHORT_V1 is on and a live invitation is bound to the account
-    (the founder's Close or a "Not for me" ends it); for the uninvited
-    sign-up, its switch is on, or, once the person started the period,
-    COHORT_V1 is (turning UNINVITED_FREE_PERIOD off offers no new period
-    and holds none that has not started, but ends no period that runs:
-    the person was told its days). False for no source."""
+    (the founder's Close or a "Not for me" ends it); for an account
+    without a letter, COHORT_V1 is on, started or not (D8: the period is
+    offered whatever UNINVITED_FREE_PERIOD says, so turning that switch
+    off withdraws no offer and ends no period). False for no source."""
     source = getattr(user, "free_period_source", None)
     if source == SOURCE_COHORT:
         from backend.utils import cohort as ch
         return ch.cohort_enabled() and ch.has_live_invitation(user.id)
     if source == SOURCE_SIGNUP:
-        if getattr(user, "free_period_started_at", None) is not None:
-            from backend.utils.cohort import cohort_enabled
-            return cohort_enabled()
-        return signup_enabled()
+        from backend.utils.cohort import cohort_enabled
+        return cohort_enabled()
     return False
 
 
@@ -432,53 +425,43 @@ def start(user, now=None):
 
 
 def offer_to_uninvited(user):
-    """The uninvited sign-up's offer (Peter, 2026-12-11: "The same rule
-    for everyone"), asked by the request gate for every request of an
-    approved account while payments are on (subscriptions.
-    refuse_not_let_in), before anything else of the gate: an account let
-    in (the waiting list from OUTSIDE_TRIALS_HOLD_PER_DAY holds a new
-    account before it is approved, utils/trial_alerts), not blocked or
-    held as spam, not being deleted, with no access of its own
-    (own_access), no free run used (free_run_used: a subscription's
+    """The offer to an account without a letter (Peter, 2026-12-11: "The
+    same rule for everyone"; 2026-12-14: no card before the free period),
+    asked by the request gate for every request of an approved account
+    while payments are on (subscriptions.refuse_not_let_in), before
+    anything else of the gate: an account let in or approved by the admin
+    (the waiting list holds one before that: utils/trial_alerts, and
+    waits_without_letter while UNINVITED_FREE_PERIOD is off), not blocked
+    or held as spam, not being deleted, with no access of its own
+    (own_access: an admin, a plan set by hand, an alpha tester's month, a
+    subscription), no free run used (free_run_used: a subscription's
     trial, an alpha tester's month, a payment), no period offered before,
-    that arrived after the switch went on (let in, or approved by hand,
-    at or after UNINVITED_FREE_PERIOD_SINCE; none while it is unset), with
-    the current terms accepted, not prepared in advance (a Community
-    Archive account: its letter gives it the period) and with no
+    with the current terms accepted, and with no letter (has_letter: an
     invitation of the first letters bound to it in any state, or open for
-    it (its letter's own rule applies, the founder's Close included), is
-    offered SUBSCRIPTION_TRIAL_DAYS: where the subscribe page offered a
-    trial with a card, the dialog that starts the period comes instead
-    (Peter, 2026-12-11: "right after they sign up"; the first question
-    comes once it runs, utils/signup_reflection).
+    its X account, whose own rule applies, the founder's Close included)
+    is offered SUBSCRIPTION_TRIAL_DAYS: the dialog that starts the period
+    comes, never the subscribe page ("approved" + "no letter" + "never had
+    a free period" + "no subscription": D8). An account prepared in
+    advance is offered it too (Peter, 2026-12-14), and so is one let in
+    before this rule. The first question comes once the period runs
+    (utils/signup_reflection).
     One conditional update (two requests at once offer it once). Nothing,
-    and no query, while UNINVITED_FREE_PERIOD, COHORT_V1 or
-    PAYMENTS_ENABLED is off. Commits. Returns True when offered now."""
-    if user is None or not signup_enabled():
+    and no query, while COHORT_V1 or PAYMENTS_ENABLED is off. Commits.
+    Returns True when offered now."""
+    if user is None or getattr(user, "free_period_source", None):
         return False
-    if getattr(user, "free_period_source", None):
-        return False
-    from backend.utils.subscriptions import payments_enabled
-    if not payments_enabled():
+    if not periods_without_letter():
         return False
     if getattr(user, "deleted_at", None) is not None:
         return False
     if own_access(user) or free_run_used(user):
-        return False
-    since = signup_since()
-    arrived = (getattr(user, "let_in_at", None)
-               or getattr(user, "approved_at", None))
-    if since is None or arrived is None or arrived < since:
         return False
     from backend.utils.approval import counts_as_approved
     if not counts_as_approved(user):
         return False
     if not terms_accepted(user):
         return False
-    from backend.utils.trial_alerts import prepared_ahead
-    if prepared_ahead(user):
-        return False
-    if _bound_or_invited(user):
+    if has_letter(user):
         return False
     user = getattr(user, "_get_current_object", lambda: user)()
     offered = User.query.filter(
@@ -492,6 +475,57 @@ def offer_to_uninvited(user):
     from backend.utils.cohort import forget_cohort_cache
     forget_cohort_cache()
     return bool(offered)
+
+
+def hold_prepared_at_sign_in(user, now=None):
+    """The first sign-in to an account prepared in advance (a Community
+    Archive or X pre-fill, a bundle load: trial_alerts.prepared_ahead)
+    that nobody has signed in to (prepared_accounts.is_prepared), with no
+    letter, while UNINVITED_FREE_PERIOD is off with payments and COHORT_V1
+    on (waits_without_letter): such an account was usually approved ahead
+    of its owner, by the pre-fill, so the request gate would not hold it.
+    It joins the waiting list now, as a new account does ("a prepared
+    account without a letter is held too", Peter, 2026-12-14): not
+    approved, held (``approval_hold_at``) until the admin's Activate,
+    which then offers it the free period (offer_to_uninvited). Not an
+    admin, not one with access of its own or a free run used (an alpha
+    tester, a plan set by hand such as "pro", a subscription), not one
+    blocked, held as spam or being deleted. Every sign-in finisher asks
+    it before the sign-in is recorded (prepared_accounts.
+    leave_alpha_at_sign_in, after an "alpha" plan nobody used became
+    "free"). Commits when it held the account. Returns True then."""
+    if user is None or not getattr(user, "approved", False):
+        return False
+    if getattr(user, "is_admin", False):
+        return False
+    from backend.utils.trial_alerts import prepared_ahead
+    if not prepared_ahead(user):
+        return False
+    from backend.utils.prepared_accounts import is_prepared
+    if not is_prepared(user):
+        return False
+    if own_access(user) or free_run_used(user):
+        return False
+    from backend.utils.approval import counts_as_approved
+    if not counts_as_approved(user):
+        return False
+    if not waits_without_letter(user):
+        return False
+    now = now or _now()
+    user.approved = False
+    user.approval_hold_at = now
+    user.let_in_at = None
+    db.session.commit()
+    logger.info("Prepared account %s without a letter waits for approval "
+                "(UNINVITED_FREE_PERIOD off)", user.id)
+    return True
+
+
+def has_letter(user):
+    """*user* has a letter: an invitation of the first letters bound to
+    it (any state), or one nobody accepted yet open for its X account
+    (_bound_or_invited). Ids and handles only."""
+    return _bound_or_invited(user)
 
 
 def _bound_or_invited(user):

@@ -49,10 +49,9 @@ services:
       # Empty: the app's defaults (5 turns, 120 minutes).
       - FIRST_REFLECTION_TURNS=${FIRST_REFLECTION_TURNS:-}
       - FIRST_REFLECTION_AUDIO_MINUTES=${FIRST_REFLECTION_AUDIO_MINUTES:-}
-      # The uninvited sign-up's period (read once PR 883 is in; unread
-      # before, so harmless).
+      # People without a letter (PR 883): off, they wait for the admin;
+      # on, they are let in at sign-up to the free period's dialog.
       - UNINVITED_FREE_PERIOD=${UNINVITED_FREE_PERIOD:-false}
-      - UNINVITED_FREE_PERIOD_SINCE=${UNINVITED_FREE_PERIOD_SINCE:-}
       - SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD=${SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD:-}
       # Server-rendered public pages read the built SPA shell.
       - FRONTEND_BUILD_DIR=/app/frontend/build-staging
@@ -88,7 +87,6 @@ services:
       - FIRST_REFLECTION_TURNS=${FIRST_REFLECTION_TURNS:-}
       - FIRST_REFLECTION_AUDIO_MINUTES=${FIRST_REFLECTION_AUDIO_MINUTES:-}
       - UNINVITED_FREE_PERIOD=${UNINVITED_FREE_PERIOD:-false}
-      - UNINVITED_FREE_PERIOD_SINCE=${UNINVITED_FREE_PERIOD_SINCE:-}
       - SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD=${SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD:-}
     deploy:
       resources:

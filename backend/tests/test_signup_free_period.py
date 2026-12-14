@@ -1,4 +1,4 @@
-"""The free period for people who sign up uninvited (Peter, 2026-12-11:
+"""The free period for people without a letter (Peter, 2026-12-11:
 "The same rule for everyone", then the same day: "uninvited users should
 get the decision to start free period right after they sign up. The cost
 of the first reflection is not that high in expectation, but it should
@@ -7,12 +7,20 @@ reflection before the start ("the length cap needs to be there for both
 invited and not invited people"), which since that change applies to the
 invited person's.
 
-utils/signup_reflection.py and the "signup" source of utils/free_period.
-Dark behind UNINVITED_FREE_PERIOD, on top of COHORT_V1 and
-PAYMENTS_ENABLED. Built on the real app (the gate is create_app()'s
-before_request), as test_free_period_gate.py.
+Peter, 2026-12-14: "we decided again[st] card before the free period" ·
+"with the switch off uninvited people should go to the waiting list" ·
+"with the switch on they should get the free period without the card" ·
+a prepared account without a letter gets the same start dialog when the
+switch is on. So: no checkout carries trial days; an approved account
+without a letter is offered the free period whatever the switch says;
+UNINVITED_FREE_PERIOD decides only whether such a person is let in at
+sign-up or waits for the admin first.
+
+utils/signup_reflection.py and the "signup" source of utils/free_period,
+with COHORT_V1 and PAYMENTS_ENABLED on. Built on the real app (the gate
+is create_app()'s before_request), as test_free_period_gate.py.
 """
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import event
@@ -29,21 +37,19 @@ from backend.tests.test_free_period_gate import (  # noqa: F401
 QUESTION_START = "What brought you here, at this point in your life?"
 
 
-SWITCHED_ON = "2026-01-01T00:00:00Z"
 TERMS = "2.0"   # routes/terms.CURRENT_TERMS_VERSION
 
 
 @pytest.fixture
 def app_on(real_app):  # noqa: F811
     real_app.config["UNINVITED_FREE_PERIOD"] = True
-    real_app.config["UNINVITED_FREE_PERIOD_SINCE"] = SWITCHED_ON
     return real_app
 
 
 def _sam(**kw):
     """An account that signed up by itself and was let in by the gate
-    while payments are on, after the switch went on, the current terms
-    accepted: no subscription, no invitation."""
+    while payments are on, the current terms accepted: no subscription,
+    no invitation."""
     fields = dict(username="sam", approved=True,
                   accepted_terms_version=TERMS,
                   accepted_terms_at=datetime.utcnow(),
@@ -81,55 +87,58 @@ def _started(app, **kw):
     return _db.session.get(User, sam.id)
 
 
-# ── Off: nothing changes ────────────────────────────────────────────────
+# ── Off: the waiting list first, then the same dialog ─────────────────
 
-def test_with_the_switch_off_the_subscribe_page_is_as_before(real_app):  # noqa: F811
-    """UNINVITED_FREE_PERIOD off (the default): the uninvited account gets
-    the subscribe page with its card trial exactly as before: the same
-    402, no free period in the who-am-I, nothing written, and the offer
-    makes no query."""
+def test_with_the_switch_off_an_approved_account_without_a_letter_gets_the_dialog(
+        real_app):  # noqa: F811
+    """UNINVITED_FREE_PERIOD off (the default): an approved account without
+    a letter (let in earlier, or approved by the admin) is offered the
+    same free period, with no card, never the subscribe page (Peter,
+    2026-12-14). No trial is available at checkout."""
     assert not real_app.config.get("UNINVITED_FREE_PERIOD")
     sam = _sam()
     c = _client(real_app, sam)
+    me = _me(real_app, sam)
+    fp = me["free_period"]
+    assert (fp["state"], fp["source"], fp["days"]) == ("not_started",
+                                                       "signup", 14)
+    assert me["subscription"]["trial_available"] is False
     r = c.get("/api/updates")
     assert r.status_code == 402
-    assert r.get_json() == {"error": "no_subscription",
-                            "message": "This account has no active "
-                                       "subscription yet."}
-    me = _me(real_app, sam)
-    assert me["free_period"] is None
-    assert me["subscription"]["state"] == "none"
-    assert me["subscription"]["trial_available"] is True
-    assert _db.session.get(User, sam.id).free_period_source is None
-    # The question's routes are closed to it, as any other.
-    for path in ("/api/free-period/reflection",
-                 "/api/free-period/question/dismiss"):
-        r = c.post(path, json={"mode": "text"})
-        assert r.status_code == 402, path
-        assert r.get_json()["error"] == "no_subscription", path
-    assert SignupReflection.query.count() == 0
-
-    from backend.utils import free_period
-    statements = []
-
-    def count(*_a, **_k):
-        statements.append(1)
-    event.listen(_db.engine, "before_cursor_execute", count)
-    try:
-        assert free_period.offer_to_uninvited(sam) is False
-    finally:
-        event.remove(_db.engine, "before_cursor_execute", count)
-    assert statements == []
+    assert r.get_json() == {"error": "free_period_not_started",
+                            "message": "Start your free period to open Loore."}
+    r = c.post("/api/free-period/start", json={})
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["free_period"]["state"] == "running"
+    assert c.get("/api/updates").status_code == 200
 
 
 def test_without_payments_or_cohorts_nothing_is_offered(app_on):
+    """COHORT_V1 or payments off: no offer, no hold for want of a letter,
+    and no query made for either."""
     from backend.utils import free_period
     sam = _sam()
-    app_on.config["PAYMENTS_ENABLED"] = False
-    assert free_period.offer_to_uninvited(sam) is False
-    app_on.config["PAYMENTS_ENABLED"] = True
-    app_on.config["COHORT_V1"] = False
-    assert free_period.offer_to_uninvited(sam) is False
+    new = _sam(username="new", email="new@x.com", approved=False,
+               let_in_at=None)
+    # Loaded now, so the count below sees only the rules' own queries.
+    _db.session.refresh(sam)
+    _db.session.refresh(new)
+    for key in ("PAYMENTS_ENABLED", "COHORT_V1"):
+        for switch in (True, False):
+            app_on.config["UNINVITED_FREE_PERIOD"] = switch
+            app_on.config[key] = False
+            statements = []
+
+            def count(*_a, **_k):
+                statements.append(1)
+            event.listen(_db.engine, "before_cursor_execute", count)
+            try:
+                assert free_period.offer_to_uninvited(sam) is False
+                assert free_period.waits_without_letter(new) is False
+            finally:
+                event.remove(_db.engine, "before_cursor_execute", count)
+            assert statements == [], (key, switch)
+            app_on.config[key] = True
     assert _db.session.get(User, sam.id).free_period_source is None
 
 
@@ -388,7 +397,12 @@ def test_at_the_end_the_subscribe_page(app_on):
     assert free_period.offer_to_uninvited(user) is False
 
 
-def test_turning_the_switch_off_ends_no_running_period(app_on):
+def test_turning_the_switch_off_ends_no_running_period_and_withdraws_no_offer(
+        app_on):
+    """The switch decides how a person without a letter gets in, not
+    whether an approved one has the period: off again, a running period
+    runs, and one offered and not started is still offered (the dialog,
+    never the subscribe page)."""
     from backend.utils import free_period
     started = _started(app_on)
     waiting = _sam(username="wait", email="w@example.com")
@@ -397,11 +411,10 @@ def test_turning_the_switch_off_ends_no_running_period(app_on):
     started = _db.session.get(User, started.id)
     assert free_period.state(started) == "running"
     assert _client(app_on, started).get("/api/updates").status_code == 200
-    # One not started is no longer held: the subscribe page, as before.
     not_started = _db.session.get(User, waiting.id)
-    assert free_period.state(not_started) is None
+    assert free_period.state(not_started) == "not_started"
     assert _client(app_on, waiting).get("/api/updates").get_json()[
-        "error"] == "no_subscription"
+        "error"] == "free_period_not_started"
 
 
 # ── Who is not offered it ───────────────────────────────────────────────
@@ -440,19 +453,29 @@ def test_who_is_not_offered_it(app_on):
         "the alpha plan": _sam(username="alp", email="p@x.com", plan="alpha"),
         "not approved": _sam(username="wai", email="n@x.com", approved=False),
         "held as spam": _sam(username="spa", email="s@x.com", spam=True),
-        "prepared in advance": _sam(username="pre", email="r@x.com",
-                                    prefilled_handle="pre",
-                                    prefilled_at=datetime.utcnow()),
         "older terms": _sam(username="old", email="o@x.com",
                             accepted_terms_version="1.0"),
-        "let in before the switch": _sam(
-            username="early", email="e@x.com",
-            let_in_at=datetime(2025, 12, 31, 23, 0),
-            approved_at=datetime(2025, 12, 31, 23, 0)),
+        "an alpha tester": _sam(username="tester", email="at@x.com",
+                                alpha_free_granted_at=datetime.utcnow()),
+        "the pro plan": _sam(username="pro", email="pr@x.com", plan="pro"),
+        "being deleted": _sam(username="gone", email="g@x.com",
+                              deleted_at=datetime.utcnow()),
+        "paid once": _sam(username="paid", email="pd@x.com",
+                          subscription_ever_paid=True),
     }
     for why, user in cases.items():
         assert free_period.offer_to_uninvited(user) is False, why
         assert _db.session.get(User, user.id).free_period_source is None, why
+    # Offered since 2026-12-14: an account prepared in advance (a
+    # Community Archive one) without a letter, and one let in long ago
+    # that never subscribed and never had a free period.
+    prepared = _sam(username="pre", email="r@x.com", prefilled_handle="pre",
+                    prefilled_at=datetime.utcnow())
+    early = _sam(username="early", email="e@x.com",
+                 let_in_at=datetime(2025, 12, 31, 23, 0),
+                 approved_at=datetime(2025, 12, 31, 23, 0))
+    for user in (prepared, early):
+        assert free_period.offer_to_uninvited(user) is True, user.username
     # A declined letter for another X account changes nothing.
     other = _sam(username="other", email="x@x.com", twitter_id="9003",
                  twitter_handle="other")
@@ -463,37 +486,28 @@ def test_who_is_not_offered_it(app_on):
     assert free_period.offer_to_uninvited(other) is True
 
 
-def test_the_offer_is_for_accounts_that_arrive_after_the_switch(app_on):
-    """UNINVITED_FREE_PERIOD_SINCE: accounts let in (or approved by hand)
-    at or after it are offered the period; the others keep the subscribe
-    page. Unset with the switch on, nobody is, and the app says so once
-    at start."""
+def test_an_account_let_in_before_is_offered_the_period_whatever_the_switch(
+        real_app):  # noqa: F811
+    """Peter, 2026-12-14: "approved" + "no letter" + "never had a free
+    period" + "no subscription" always leads to the start dialog. There
+    is no moment from which accounts are offered it any more
+    (UNINVITED_FREE_PERIOD_SINCE is gone): an account let in by the gate
+    long ago, and one approved by hand, are offered it, the switch on or
+    off."""
     from backend.utils import free_period
-    app_on.config["UNINVITED_FREE_PERIOD_SINCE"] = ""
-    unset = _sam(username="unset", email="u@x.com")
-    assert free_period.offer_to_uninvited(unset) is False
-    assert "UNINVITED_FREE_PERIOD_SINCE" in free_period.signup_config_warning(
-        app_on.config)
-    app_on.config["UNINVITED_FREE_PERIOD_SINCE"] = "not a date"
-    assert free_period.offer_to_uninvited(unset) is False
-    app_on.config["UNINVITED_FREE_PERIOD_SINCE"] = SWITCHED_ON
-    assert free_period.signup_config_warning(app_on.config) is None
-    assert free_period.offer_to_uninvited(unset) is True
-    # Activated by hand after the switch (no let_in_at): offered.
-    by_hand = _sam(username="hand", email="hd@x.com", let_in_at=None,
-                   approved_at=datetime.utcnow())
-    assert free_period.offer_to_uninvited(by_hand) is True
-    # The moment's forms.
-    assert free_period.parse_since("2026-12-20") == datetime(2026, 12, 20)
-    assert free_period.parse_since("2026-12-20T10:00:00+01:00") == \
-        datetime(2026, 12, 20, 9, 0)
-    assert free_period.parse_since("2026-12-20T09:00:00Z") == \
-        datetime(2026, 12, 20, 9, 0)
-    assert free_period.parse_since(None) is None
-    # Off: no warning whatever the moment.
-    app_on.config["UNINVITED_FREE_PERIOD"] = False
-    app_on.config["UNINVITED_FREE_PERIOD_SINCE"] = ""
-    assert free_period.signup_config_warning(app_on.config) is None
+    for switch in (False, True):
+        real_app.config["UNINVITED_FREE_PERIOD"] = switch
+        long_ago = _sam(username=f"old{switch}", email=f"o{switch}@x.com",
+                        let_in_at=datetime(2026, 11, 20),
+                        approved_at=datetime(2026, 11, 20))
+        by_hand = _sam(username=f"hand{switch}", email=f"h{switch}@x.com",
+                       let_in_at=None, approved_at=datetime(2026, 11, 1))
+        for user in (long_ago, by_hand):
+            fp = _me(real_app, user)["free_period"]
+            assert (fp["state"], fp["source"]) == ("not_started", "signup"), \
+                (switch, user.username)
+    assert "UNINVITED_FREE_PERIOD_SINCE" not in real_app.config
+    assert not hasattr(free_period, "signup_since")
 
 
 def test_the_start_needs_the_current_terms(app_on):
@@ -510,9 +524,9 @@ def test_the_start_needs_the_current_terms(app_on):
 
 
 def test_the_waiting_list_holds_a_new_account_before_any_offer(app_on):
-    """From OUTSIDE_TRIALS_HOLD_PER_DAY places in 24 hours a new account
-    waits for the admin's approval at its first request: no offer, no
-    thread, nothing that costs."""
+    """The switch on: from OUTSIDE_TRIALS_HOLD_PER_DAY places in 24 hours a
+    new account waits for the admin's approval at its first request: no
+    offer, no thread, nothing that costs."""
     app_on.config["OUTSIDE_TRIALS_HOLD_PER_DAY"] = 1
     _sam(username="first", email="f@x.com")   # a place taken today
     new = User(username="new", approved=False, accepted_terms_version="x",
@@ -543,6 +557,289 @@ def test_an_invitation_accepted_before_the_start_takes_its_place(app_on):
     started = _started(app_on, username="go", email="g@x.com")
     assert started.free_period_source == "signup"
     assert not free_period.take_over_for_invitation(started, 21)
+
+
+# ── Three people × the switch (Peter, 2026-12-14) ───────────────────────
+# (a) invited by a letter; (b) prepared in advance, no letter; (c) no
+# prepared account, no letter. "Uninvited" is (b) and (c). Approved by the
+# admin, (b) and (c) get the same dialog, with no card, the switch on or
+# off; the switch decides only whether they wait for that approval.
+
+def _new(**kw):
+    """A new account at its first request: never approved, the current
+    terms accepted (the offer needs them)."""
+    fields = dict(username="nina", approved=False,
+                  accepted_terms_version=TERMS,
+                  accepted_terms_at=datetime.utcnow(), plan="free",
+                  email="nina@example.com")
+    fields.update(kw)
+    user = User(**fields)
+    _db.session.add(user)
+    _db.session.commit()
+    return user
+
+
+def _prepared(**kw):
+    """An account a Community Archive pre-fill made ready ahead of its
+    owner (prefilled_*), keyed by its X id. *approved*: the pre-fill
+    approved it ahead (payments on), as routes/admin does; nobody has
+    signed in to it."""
+    fields = dict(username="cara", approved=True, approved_at=datetime.utcnow(),
+                  plan="free", twitter_id="7001", twitter_handle="cara",
+                  prefilled_handle="cara", prefilled_at=datetime.utcnow())
+    fields.update(kw)
+    user = User(**fields)
+    _db.session.add(user)
+    _db.session.commit()
+    return user
+
+
+def _accepts_terms(user):
+    user = _db.session.get(User, user.id)
+    user.accepted_terms_version = TERMS
+    user.accepted_terms_at = datetime.utcnow()
+    _db.session.commit()
+    return user
+
+
+def _signs_in(user):
+    """What every sign-in finisher asks before the sign-in is recorded
+    (routes/auth, routes/account_deletion)."""
+    from backend.utils.prepared_accounts import leave_alpha_at_sign_in
+    leave_alpha_at_sign_in(_db.session.get(User, user.id))
+    return _db.session.get(User, user.id)
+
+
+def _activate(app, user):
+    """The admin's Activate on the Users tab."""
+    admin = User.query.filter_by(username="theadmin").first()
+    if admin is None:
+        admin = User(username="theadmin", approved=True, is_admin=True,
+                     accepted_terms_version=TERMS,
+                     accepted_terms_at=datetime.utcnow())
+        _db.session.add(admin)
+        _db.session.commit()
+    r = _client(app, admin).post(f"/api/admin/users/{user.id}/toggle")
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["approved"] is True
+    return _db.session.get(User, user.id)
+
+
+def _held_on_the_waiting_list(app, user):
+    me = _me(app, user)
+    assert me["approved"] is False
+    assert me.get("account_blocked") is False
+    r = _client(app, user).get("/api/updates")
+    assert r.status_code == 403
+    assert r.get_json() == {"error": "Your account is not approved. Please "
+                                     "wait for approval."}
+    held = _db.session.get(User, user.id)
+    assert held.approved is False and held.approval_hold_at is not None
+    assert held.free_period_source is None
+    return held
+
+
+def _offered_the_dialog(app, user):
+    fp = _me(app, user)["free_period"]
+    assert (fp["state"], fp["source"], fp["days"]) == ("not_started",
+                                                       "signup", 14)
+    assert _client(app, user).get("/api/updates").get_json()["error"] == \
+        "free_period_not_started"
+
+
+def _letter_for(handle, x_id=None):
+    founder = User.query.filter_by(username="founder").first()
+    if founder is None:
+        founder = User(username="founder", approved=True, is_admin=True)
+        _db.session.add(founder)
+        _db.session.flush()
+    cohort = Cohort(name=f"For {handle}", owner_user_id=founder.id,
+                    free_days=14)
+    _db.session.add(cohort)
+    _db.session.flush()
+    inv = CohortInvitation(cohort_id=cohort.id, code=(handle * 32)[:32],
+                           x_handle=handle, x_id=x_id)
+    _db.session.add(inv)
+    _db.session.commit()
+    return inv
+
+
+def test_switch_off_a_new_account_without_a_letter_waits_from_the_first(
+        real_app):  # noqa: F811
+    """(c), the switch off: the waiting list at the first request, the
+    first of the day too (not from the 20th). Nothing is offered while it
+    waits. The admin's Activate: the same dialog, with no card, at the
+    next request."""
+    assert not real_app.config.get("UNINVITED_FREE_PERIOD")
+    from backend.utils import trial_alerts
+    assert trial_alerts.outside_places_since(
+        datetime.utcnow() - timedelta(days=1)) == 0
+    nina = _new()
+    _held_on_the_waiting_list(real_app, nina)
+    # Still waiting at the next request; no waiting-list email for it.
+    _held_on_the_waiting_list(real_app, nina)
+    assert TrialAlert.query.count() == 0
+    nina = _activate(real_app, nina)
+    _offered_the_dialog(real_app, nina)
+    me = _me(real_app, nina)
+    assert me["approved"] is True
+    assert me["subscription"]["trial_available"] is False
+
+
+def test_switch_off_a_prepared_account_without_a_letter_waits_too(
+        real_app):  # noqa: F811
+    """(b), the switch off: a prepared account the pre-fill approved ahead
+    joins the waiting list at its owner's first sign-in; one never
+    approved is held at its first request, under the day's number too.
+    The admin's Activate: the same dialog as (c)."""
+    cara = _signs_in(_prepared())
+    assert cara.approved is False and cara.approval_hold_at is not None
+    assert cara.let_in_at is None
+    cara = _accepts_terms(cara)
+    _held_on_the_waiting_list(real_app, cara)
+    cara = _activate(real_app, cara)
+    _offered_the_dialog(real_app, cara)
+    # A second sign-in holds nothing: someone has signed in to it now.
+    from backend.utils.activity import touch_last_seen
+    touch_last_seen(_db.session.get(User, cara.id), None)
+    _db.session.commit()
+    again = _signs_in(cara)
+    assert again.approved is True
+    # Prepared and never approved (a pre-fill while payments were off):
+    # held at its first request.
+    dora = _prepared(username="dora", twitter_id="7002",
+                     twitter_handle="dora", prefilled_handle="dora",
+                     approved=False, approved_at=None,
+                     accepted_terms_version=TERMS,
+                     accepted_terms_at=datetime.utcnow())
+    _held_on_the_waiting_list(real_app, dora)
+
+
+def test_switch_off_the_invited_person_is_unchanged(real_app):  # noqa: F811
+    """(a), the switch off: an account with a letter open for its X
+    account is let in at its first request as before, and a prepared one
+    with a letter is not held at its sign-in; neither is offered the
+    period without a letter (its letter's rule applies)."""
+    from backend.utils import free_period
+    _letter_for("ivy", x_id="8001")
+    ivy = _new(username="ivy", email="ivy@x.com", twitter_id="8001",
+               twitter_handle="ivy")
+    me = _me(real_app, ivy)
+    assert me["approved"] is True
+    ivy = _db.session.get(User, ivy.id)
+    assert ivy.approval_hold_at is None and ivy.let_in_at is not None
+    assert ivy.free_period_source is None
+    assert free_period.offer_to_uninvited(ivy) is False
+    _letter_for("iris")
+    iris = _prepared(username="iris", twitter_id="8002",
+                     twitter_handle="iris", prefilled_handle="iris")
+    iris = _signs_in(iris)
+    assert iris.approved is True and iris.approval_hold_at is None
+    assert free_period.offer_to_uninvited(_accepts_terms(iris)) is False
+
+
+def test_switch_on_both_kinds_without_a_letter_get_the_dialog(app_on):
+    """The switch on: (c) is let in at its first request and offered the
+    dialog, and counts toward the day's number; (b) gets exactly the same
+    dialog, is not held at its sign-in and does not count (prepared
+    accounts are exempt from the day's number, as before)."""
+    from backend.utils import trial_alerts
+    since = datetime.utcnow() - timedelta(days=1)
+    nina = _new()
+    me = _me(app_on, nina)
+    assert me["approved"] is True
+    _offered_the_dialog(app_on, nina)
+    assert trial_alerts.outside_places_since(since) == 1
+    cara = _signs_in(_prepared())
+    assert cara.approved is True and cara.approval_hold_at is None
+    _offered_the_dialog(app_on, _accepts_terms(cara))
+    dora = _prepared(username="dora", twitter_id="7002",
+                     twitter_handle="dora", prefilled_handle="dora",
+                     approved=False, approved_at=None,
+                     accepted_terms_version=TERMS,
+                     accepted_terms_at=datetime.utcnow())
+    _offered_the_dialog(app_on, dora)
+    dora = _db.session.get(User, dora.id)
+    assert dora.let_in_at is not None
+    assert trial_alerts.outside_places_since(since) == 1
+
+
+def test_switch_on_the_daily_number_holds_c_not_b_and_approval_offers(
+        app_on):
+    """The switch on, from OUTSIDE_TRIALS_HOLD_PER_DAY places: (c) waits;
+    (b) is not held; the admin's Activate gives (c) the same dialog."""
+    app_on.config["OUTSIDE_TRIALS_HOLD_PER_DAY"] = 1
+    _sam(username="first", email="f@x.com")   # a place taken today
+    nina = _new()
+    _held_on_the_waiting_list(app_on, nina)
+    dora = _prepared(username="dora", twitter_id="7002",
+                     twitter_handle="dora", prefilled_handle="dora",
+                     approved=False, approved_at=None,
+                     accepted_terms_version=TERMS,
+                     accepted_terms_at=datetime.utcnow())
+    _offered_the_dialog(app_on, dora)
+    nina = _activate(app_on, nina)
+    _offered_the_dialog(app_on, nina)
+
+
+def test_the_material_loading_lets_no_one_past_the_waiting_list(
+        real_app):  # noqa: F811
+    """The switch off: a held account whose own material loads after its
+    Yes (a bundle load) is not let in by the load; the admin decides."""
+    from backend.utils import prefill_bundle_load as pbl
+    nina = _new()
+    _held_on_the_waiting_list(real_app, nina)
+    nina = _db.session.get(User, nina.id)
+    assert pbl.let_in_when_ready(nina) is False
+    assert nina.approved is False
+    # The switch on: the load lets it in, as before.
+    real_app.config["UNINVITED_FREE_PERIOD"] = True
+    assert pbl.let_in_when_ready(nina) is True
+
+
+def test_a_link_for_someone_else_still_leads_to_the_waiting_list(
+        real_app):  # noqa: F811
+    """Opening another person's letter link (cohort.came_through): the
+    waiting list, as before; approved by the founder, the same dialog."""
+    from backend.utils import cohort as ch
+    inv = _letter_for("rose", x_id="9100")
+    nina = _new(twitter_id="9101", twitter_handle="nina")
+    assert ch.came_through(nina, inv) is True
+    _held_on_the_waiting_list(real_app, nina)
+    nina = _activate(real_app, nina)
+    _offered_the_dialog(real_app, nina)
+
+
+def test_no_checkout_carries_trial_days_and_the_alpha_month_is_unchanged(
+        real_app):  # noqa: F811
+    """Peter, 2026-12-14: "we decided against card before the free
+    period". No checkout carries trial days: not for a new account, not
+    after a free period, not for an invited one. An alpha tester's free
+    month is their own rule, unchanged: subscribing during it, the first
+    payment is due when it ends (trial_end)."""
+    from backend.utils import stripe_billing
+    from backend.utils.subscriptions import alpha_checkout_trial_end
+    cases = [_sam(), _started(real_app, username="ran", email="ran@x.com"),
+             _new(username="ivy", email="ivy@x.com")]
+    for user in cases:
+        data = stripe_billing.checkout_session_params(
+            user, "standard", "price_standard", real_app.config)[
+            "subscription_data"]
+        assert "trial_period_days" not in data, user.username
+        assert "trial_end" not in data, user.username
+    now = datetime.utcnow()
+    tester = _sam(username="tester", email="at@x.com", plan="free",
+                  alpha_free_granted_at=now - timedelta(days=2),
+                  alpha_free_start=now - timedelta(days=1),
+                  alpha_free_until=now + timedelta(days=29))
+    assert alpha_checkout_trial_end(tester, real_app.config) is not None
+    data = stripe_billing.checkout_session_params(
+        tester, "standard", "price_standard", real_app.config)[
+        "subscription_data"]
+    assert "trial_period_days" not in data
+    until = int(tester.alpha_free_until.replace(
+        tzinfo=timezone.utc).timestamp())
+    assert abs(data["trial_end"] - until) <= 1
 
 
 # ── The question's audio: one file, never a speech request ──────────────

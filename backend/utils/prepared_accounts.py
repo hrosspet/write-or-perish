@@ -135,9 +135,14 @@ def leave_alpha_at_sign_in(user):
     """Every sign-in finisher asks this before ``login_user`` and before
     the sign-in is recorded (which ends "nobody has signed in"): X, the
     email link (web and iPhone, the invite question's email branch
-    included) and a restore. Commits when the account moved."""
+    included) and a restore. Commits when the account moved. Then, with
+    UNINVITED_FREE_PERIOD off, a prepared account without a letter joins
+    the waiting list (free_period.hold_prepared_at_sign_in; Peter,
+    2026-12-14)."""
     if leave_alpha(user):
         db.session.commit()
+    from backend.utils.free_period import hold_prepared_at_sign_in
+    hold_prepared_at_sign_in(user)
 
 
 def holds_writing(user_id):

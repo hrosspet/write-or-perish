@@ -36,9 +36,18 @@ only the trials already started would let in any number of accounts in
 the minutes before their trials begin. An account that is let in is
 never put back: the count is taken once, at its first request.
 
-Never held: an account prepared in advance; an account that is approved
-already (by the admin, or let in earlier); anything while payments are
-off.
+Never held by the day's number: an account prepared in advance; an
+account that is approved already (by the admin, or let in earlier);
+anything while payments are off.
+
+With payments and COHORT_V1 on and UNINVITED_FREE_PERIOD off (Peter,
+2026-12-14: "with the switch off uninvited people should go to the
+waiting list"), every new account without a letter waits from its first
+request, a prepared one too (free_period.waits_without_letter; a prepared
+account the pre-fill approved ahead is held at its first sign-in,
+free_period.hold_prepared_at_sign_in). No card trial starts any more
+(no checkout carries trial days), so with the switch on the places are
+the accounts the gate let in.
 
 An alpha tester's free month reaches Stripe as a trial too; it is given
 by hand and is not counted.
@@ -174,6 +183,19 @@ def held_at_gate(user, now=None, config=None):
     # The account itself, not flask-login's proxy for it.
     user = getattr(user, "_get_current_object", lambda: user)()
     if waits_for_approval(user):
+        return True
+    # UNINVITED_FREE_PERIOD off (Peter, 2026-12-14: "with the switch off
+    # uninvited people should go to the waiting list"): every account
+    # without a letter waits from the first sign-up, a prepared one too;
+    # no count, and not the waiting-list email (its text is about the
+    # day's number; the admin's "New signup" email asks for the approval).
+    from backend.utils.free_period import waits_without_letter
+    if waits_without_letter(user, config):
+        now = now or datetime.utcnow()
+        user.approval_hold_at = now
+        db.session.commit()
+        logger.info("New account %s without a letter waits for approval "
+                    "(UNINVITED_FREE_PERIOD off)", user.id)
         return True
     limit = hold_from(config)
     if limit <= 0 or prepared_ahead(user):

@@ -183,7 +183,9 @@ test('before the start, every page shows the dialog, with no letter and no first
 test('Not now goes to Account, which names no letter', () => {
   mockUser = sam();
   renderAt('/log');
-  expect(dialog()).toHaveTextContent('"Not now" takes you to your account.');
+  // One sentence for every "Not now" that leads to Account (train 4's).
+  expect(dialog()).toHaveTextContent(
+    '"Not now" takes you to your Account page. Loore asks again the next time you open another part.');
   fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
   expect(where()).toBe('/account');
   expect(screen.getByText(/Your 14 free days have not started. Loore opens when you start them./))

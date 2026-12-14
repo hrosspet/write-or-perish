@@ -471,7 +471,12 @@ def _trial_on(app, gw, user, customer, sub_id, pm_id, fingerprint, event_id):
 
 
 class TestTrial:
-    def test_the_prepared_account_can_still_start_a_trial(self, app, gateway):
+    def test_the_trial_ends_and_the_cards_mark_moves(self, app, gateway):
+        """A trial the email account started before 2026-12-14 ends with
+        the move, and the card's mark moves with the person. The prepared
+        account's own checkout carries no trial days (Peter, 2026-12-14:
+        "we decided against card before the free period"); a trialing
+        subscription with that card is not refused for it."""
         anna_x = _prepared()
         anna = _email_account()
         _trial_on(app, gateway, anna, "cus_e", "sub_e", "pm_e", "fp_card_1",
@@ -494,11 +499,10 @@ class TestTrial:
         # The card's mark moved with the person.
         assert TrialCard.query.one().user_id == anna_x.id
 
-        # The prepared account's checkout offers the trial, and it starts
-        # with the same card.
+        # The prepared account's checkout carries no trial days.
         params = stripe_billing.checkout_session_params(
             _fresh(anna_x), "standard", "price_standard")
-        assert params["subscription_data"]["trial_period_days"] > 0
+        assert "trial_period_days" not in params["subscription_data"]
         _trial_on(app, gateway, _fresh(anna_x), "cus_p", "sub_p", "pm_p",
                   "fp_card_1", "evt_2")
         assert gateway.subscriptions["sub_p"]["status"] == "trialing"

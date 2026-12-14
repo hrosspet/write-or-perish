@@ -1247,7 +1247,7 @@ function AdminPanel() {
         `Whitelisted @${u.username} as ${who}, X id ${u.twitter_id} (${source}); `
         + (u.approved
           // Payments on (#697): whitelisting is the approval.
-          ? "ready at their first sign-in, at the trial step."
+          ? "ready at their first sign-in."
           : "unapproved until you approve them.")
       );
       fetchUsers();
