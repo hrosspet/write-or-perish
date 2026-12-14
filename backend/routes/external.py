@@ -403,8 +403,9 @@ def generate_item_tts(item_id):
     # New speech sends the text to a model. A reference has no AI usage
     # of its own: the account's Default AI usage decides, as for a node
     # its own (speech_allowed). Speech already made stays playable above.
-    if not speech_allowed(item):
-        return jsonify({"error": speech_refused_message(item)}), 403
+    if not speech_allowed(item, current_user):
+        return jsonify({"error": speech_refused_message(
+            item, current_user)}), 403
     if not get_openai_chat_key(current_app.config):
         return jsonify({"error": "TTS not configured (missing API key)"}), 500
 

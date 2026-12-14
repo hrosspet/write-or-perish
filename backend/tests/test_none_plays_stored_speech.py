@@ -1,0 +1,442 @@
+"""AI usage None: nothing new is asked of a provider, and everything
+already stored stays playable.
+
+Peter, 2026-12-14: "account ai usage None means no AI requests go out.
+Already created AI content should be able to be viewed / heard".
+
+- New speech (privacy.speech_allowed) needs the row's own AI usage, its
+  owner's account and the asking account to allow AI. Refused requests
+  queue nothing; the jobs ask again when they run.
+- Speech and recordings already stored are served to an entry or an
+  account set to None: serving a stored file sends nothing to a provider.
+- A Voice turn's reply is spoken, so an account set to None starts no
+  Voice turn, also in a thread whose entries are Chat.
+- The hard line: with AI usage None no request goes to a provider for
+  speech, a reply or a transcription. Every provider client the routes
+  could reach is replaced by one that fails the test when it is made.
+
+Uses the app and fixtures of test_storage_ids_and_route_scope.py: the real
+routes on in-memory sqlite, the Celery task modules faked.
+"""
+from unittest.mock import MagicMock
+
+import pytest
+
+from backend.tests.test_storage_ids_and_route_scope import (  # noqa: F401
+    app, data, fake_tasks, _call, _load_tts_tasks, _node, _write,
+)
+from backend.extensions import db as _db
+from backend.models import ExternalItem, UserProfile
+
+ACCOUNT_SENTENCE = (
+    "Your Default AI usage is set to None, so no speech can be generated. "
+    "You can change it in Account settings.")
+ROW_SENTENCE = "AI usage is set to none here, so no speech can be generated."
+# Another person's account refused it: words that name no setting.
+NOT_SENT_SENTENCE = "Loore can't read this entry aloud."
+
+
+def _set_account(user, value):
+    user.default_ai_usage = value
+    _db.session.commit()
+
+
+@pytest.fixture
+def no_provider(monkeypatch):
+    """Making a provider client fails the test: the OpenAI and Anthropic
+    client classes (looked up on their modules) and the spoken clips'
+    speech call. The Celery tasks are faked (fake_tasks), so a route that
+    queued a job is caught by the task mocks instead."""
+    def refuse(*args, **kwargs):
+        raise AssertionError("a request to a provider was prepared")
+    import openai
+    monkeypatch.setattr(openai, "OpenAI", refuse)
+    try:
+        import anthropic
+        monkeypatch.setattr(anthropic, "Anthropic", refuse)
+    except ImportError:  # pragma: no cover - the backend requires it
+        pass
+    from backend.utils import announcement_audio
+    monkeypatch.setattr(announcement_audio, "_synthesize", refuse)
+    return refuse
+
+
+# ── The rule ─────────────────────────────────────────────────────────────
+
+class TestSpeechRule:
+
+    @pytest.mark.parametrize("row,owner,asker,allowed,sentence", [
+        ("chat", "chat", None, True, None),
+        ("train", "chat", "chat", True, None),
+        ("none", "chat", None, False, ROW_SENTENCE),
+        ("none", "none", "none", False, ROW_SENTENCE),
+        ("chat", "none", None, False, ACCOUNT_SENTENCE),
+        ("chat", "none", "owner", False, ACCOUNT_SENTENCE),
+        ("chat", "chat", "none", False, ACCOUNT_SENTENCE),
+        # Another person's account refused it: their setting is not named.
+        ("chat", "none", "chat", False, NOT_SENT_SENTENCE),
+    ])
+    def test_row_owner_and_asker(self, app, data, row, owner, asker,
+                                 allowed, sentence):
+        from backend.utils.privacy import (
+            speech_allowed, speech_refused_message)
+        _set_account(data.alice, owner)
+        entry = _node(data.alice, "ALICE ENTRY", ai_usage=row)
+        if asker == "owner":
+            requester = data.alice
+        elif asker is None:
+            requester = None
+        else:
+            _set_account(data.bob, asker)
+            requester = data.bob
+        assert speech_allowed(entry, requester) is allowed
+        if sentence:
+            assert speech_refused_message(entry, requester) == sentence
+
+    def test_a_reply_follows_the_person_it_was_written_for(self, app, data):
+        """A model's reply belongs to the model's account; the person it
+        was written for decides."""
+        from backend.utils.privacy import speech_allowed
+        entry = _node(data.alice, "ALICE ENTRY")
+        reply = _node(data.llm, "MODEL REPLY", parent=entry, node_type="llm",
+                      human_owner=data.alice, llm_model="gpt-5")
+        assert speech_allowed(reply)
+        _set_account(data.alice, "none")
+        assert not speech_allowed(reply)
+
+    def test_a_reference_and_a_profile_follow_the_account(self, app, data):
+        from backend.utils.privacy import speech_allowed
+        item = ExternalItem(user_id=data.alice.id, source="web_clip",
+                            external_id="x" * 64, title="A page",
+                            url="https://example.org/page")
+        item.set_content("A PAGE")
+        profile = UserProfile(user_id=data.alice.id, generated_by="user",
+                              tokens_used=0, ai_usage="chat")
+        profile.set_content("ALICE PROFILE")
+        _db.session.add_all([item, profile])
+        _db.session.commit()
+        assert speech_allowed(item) and speech_allowed(profile)
+        _set_account(data.alice, "none")
+        assert not speech_allowed(item)
+        assert not speech_allowed(profile)
+
+
+# ── New speech is refused ────────────────────────────────────────────────
+
+class TestNoNewSpeech:
+
+    def test_a_chat_entry_of_an_account_set_to_none(self, app, data,
+                                                    fake_tasks):
+        _set_account(data.alice, "none")
+        entry = _node(data.alice, "ALICE CHAT ENTRY", ai_usage="chat")
+        resp = _call(app, data.alice, "POST", f"/api/nodes/{entry.id}/tts")
+        assert resp.status_code == 403
+        assert resp.get_json() == {"error": ACCOUNT_SENTENCE}
+        fake_tasks.tts.generate_tts_audio.delay.assert_not_called()
+        _db.session.refresh(entry)
+        assert entry.tts_task_status is None
+
+    def test_an_asker_set_to_none_on_another_persons_public_entry(
+            self, app, data, fake_tasks):
+        _set_account(data.bob, "none")
+        entry = _node(data.alice, "ALICE PUBLIC ENTRY",
+                      privacy_level="public")
+        resp = _call(app, data.bob, "POST", f"/api/nodes/{entry.id}/tts")
+        assert resp.status_code == 403
+        assert resp.get_json() == {"error": ACCOUNT_SENTENCE}
+        fake_tasks.tts.generate_tts_audio.delay.assert_not_called()
+
+    def test_the_owner_set_to_none_is_not_named_to_another_person(
+            self, app, data, fake_tasks):
+        _set_account(data.alice, "none")
+        entry = _node(data.alice, "ALICE PUBLIC ENTRY",
+                      privacy_level="public")
+        resp = _call(app, data.bob, "POST", f"/api/nodes/{entry.id}/tts")
+        assert resp.status_code == 403
+        assert resp.get_json() == {"error": NOT_SENT_SENTENCE}
+        fake_tasks.tts.generate_tts_audio.delay.assert_not_called()
+
+    def test_a_profile_of_an_account_set_to_none(self, app, data,
+                                                 fake_tasks):
+        _set_account(data.alice, "none")
+        profile = UserProfile(user_id=data.alice.id, generated_by="user",
+                              tokens_used=0, ai_usage="chat")
+        profile.set_content("ALICE PROFILE")
+        _db.session.add(profile)
+        _db.session.commit()
+        resp = _call(app, data.alice, "POST",
+                     f"/api/profile/{profile.id}/tts")
+        assert resp.status_code == 403
+        assert resp.get_json() == {"error": ACCOUNT_SENTENCE}
+        task = fake_tasks.tts.generate_tts_audio_for_profile
+        task.delay.assert_not_called()
+
+    def test_the_job_asks_again_when_it_runs(self, app, data):
+        """Queued while the account allowed AI, switched to None before
+        the job ran (or asked for by someone set to None): no speech."""
+        tts = _load_tts_tasks(app)
+        speak = MagicMock(return_value="/media/new.mp3")
+        tts._generate_tts_chunks = speak
+
+        entry = _node(data.alice, "ALICE CHAT ENTRY", ai_usage="chat")
+        _set_account(data.alice, "none")
+        result = tts.generate_tts_audio(None, entry.id, str(app.audio_root),
+                                        requesting_user_id=data.alice.id)
+        assert result["status"] == "refused"
+        speak.assert_not_called()
+        _db.session.refresh(entry)
+        assert entry.tts_task_status == "failed"
+
+        _set_account(data.alice, "chat")
+        _set_account(data.bob, "none")
+        public = _node(data.alice, "ALICE PUBLIC", privacy_level="public")
+        result = tts.generate_tts_audio(None, public.id, str(app.audio_root),
+                                        requesting_user_id=data.bob.id)
+        assert result["status"] == "refused"
+        speak.assert_not_called()
+
+        profile = UserProfile(user_id=data.alice.id, generated_by="user",
+                              tokens_used=0, ai_usage="chat")
+        profile.set_content("ALICE PROFILE")
+        _db.session.add(profile)
+        _db.session.commit()
+        _set_account(data.alice, "none")
+        result = tts.generate_tts_audio_for_profile(
+            None, profile.id, str(app.audio_root),
+            requesting_user_id=data.alice.id)
+        assert result["status"] == "refused"
+        speak.assert_not_called()
+
+        # The account allows AI again: the entry is spoken.
+        _set_account(data.alice, "chat")
+        result = tts.generate_tts_audio(None, entry.id, str(app.audio_root),
+                                        requesting_user_id=data.alice.id)
+        assert result["status"] == "completed"
+        speak.assert_called_once()
+
+
+# ── Stored speech and recordings stay playable ───────────────────────────
+
+class TestStoredAudioPlays:
+
+    @pytest.mark.parametrize("entry_usage,account", [
+        ("none", "chat"), ("none", "none"), ("chat", "none")])
+    def test_stored_speech_is_served(self, app, data, fake_tasks,
+                                     no_provider, entry_usage, account):
+        _set_account(data.alice, account)
+        entry = _node(data.alice, "ALICE ENTRY", ai_usage=entry_usage)
+        rel = f"user/{data.alice.id}/node/{entry.id}/tts.mp3"
+        _write(app, rel)
+        entry.audio_tts_url = f"/media/{rel}"
+        _db.session.commit()
+
+        audio = _call(app, data.alice, "GET", f"/api/nodes/{entry.id}/audio")
+        assert audio.status_code == 200
+        assert audio.get_json()["tts_url"] == f"/media/{rel}"
+        post = _call(app, data.alice, "POST", f"/api/nodes/{entry.id}/tts")
+        assert post.status_code == 200
+        assert post.get_json()["tts_url"] == f"/media/{rel}"
+        fake_tasks.tts.generate_tts_audio.delay.assert_not_called()
+
+    def test_a_recording_of_an_entry_set_to_none_is_served(
+            self, app, data, fake_tasks, no_provider):
+        _set_account(data.alice, "none")
+        entry = _node(data.alice, "ALICE VOICE NOTE", ai_usage="none")
+        rel = f"user/{data.alice.id}/node/{entry.id}/original.mp4"
+        _write(app, rel)
+        entry.audio_original_url = f"/media/{rel}"
+        _db.session.commit()
+        audio = _call(app, data.alice, "GET", f"/api/nodes/{entry.id}/audio")
+        assert audio.status_code == 200
+        assert audio.get_json()["original_url"] == f"/media/{rel}"
+        fake_tasks.tts.generate_tts_audio.delay.assert_not_called()
+
+    def test_a_reply_with_stored_speech_in_an_account_set_to_none(
+            self, app, data, fake_tasks, no_provider):
+        _set_account(data.alice, "none")
+        entry = _node(data.alice, "ALICE ENTRY", ai_usage="none")
+        reply = _node(data.llm, "MODEL REPLY", parent=entry, node_type="llm",
+                      human_owner=data.alice, llm_model="gpt-5",
+                      ai_usage="chat")
+        rel = f"user/{data.alice.id}/node/{reply.id}/tts.mp3"
+        _write(app, rel)
+        reply.audio_tts_url = f"/media/{rel}"
+        _db.session.commit()
+        audio = _call(app, data.alice, "GET", f"/api/nodes/{reply.id}/audio")
+        assert audio.status_code == 200
+        assert audio.get_json()["tts_url"] == f"/media/{rel}"
+
+    def test_a_profile_with_stored_speech(self, app, data, fake_tasks,
+                                          no_provider):
+        _set_account(data.alice, "none")
+        profile = UserProfile(user_id=data.alice.id, generated_by="user",
+                              tokens_used=0, ai_usage="none",
+                              audio_tts_url="/media/p.mp3",
+                              tts_task_status="completed")
+        profile.set_content("ALICE PROFILE")
+        _db.session.add(profile)
+        _db.session.commit()
+        resp = _call(app, data.alice, "POST",
+                     f"/api/profile/{profile.id}/tts")
+        assert resp.status_code == 200
+        assert resp.get_json()["tts_url"] == "/media/p.mp3"
+        task = fake_tasks.tts.generate_tts_audio_for_profile
+        task.delay.assert_not_called()
+
+    def test_a_job_with_speech_already_made_makes_none(self, app, data):
+        tts = _load_tts_tasks(app)
+        speak = MagicMock(return_value="/media/new.mp3")
+        tts._generate_tts_chunks = speak
+        _set_account(data.alice, "none")
+        entry = _node(data.alice, "ALICE ENTRY", ai_usage="none")
+        entry.audio_tts_url = "/media/kept.mp3"
+        _db.session.commit()
+        result = tts.generate_tts_audio(None, entry.id, str(app.audio_root),
+                                        requesting_user_id=data.alice.id)
+        assert result["tts_url"] == "/media/kept.mp3"
+        speak.assert_not_called()
+
+
+# ── Voice ────────────────────────────────────────────────────────────────
+
+class TestVoiceInAnAccountSetToNone:
+
+    def test_no_voice_turn_in_a_chat_thread(self, app, data, fake_tasks):
+        _set_account(data.alice, "none")
+        entry = _node(data.alice, "ALICE CHAT ENTRY", ai_usage="chat")
+        resp = _call(app, data.alice, "POST",
+                     f"/api/voice/from-node/{entry.id}", json={})
+        assert resp.status_code == 403, resp.get_json()
+        body = resp.get_json()
+        assert body["code"] == "ai_usage_none"
+        assert body["scope"] == "account"
+        fake_tasks.llm_completion.generate_llm_response.delay \
+            .assert_not_called()
+
+        avail = _call(app, data.alice, "GET",
+                      f"/api/voice/availability?parent={entry.id}")
+        assert avail.get_json()["allowed"] is False
+        assert avail.get_json()["scope"] == "account"
+
+    def test_an_account_that_allows_ai_still_continues(self, app, data):
+        entry = _node(data.alice, "ALICE CHAT ENTRY", ai_usage="chat")
+        avail = _call(app, data.alice, "GET",
+                      f"/api/voice/availability?parent={entry.id}")
+        assert avail.get_json()["allowed"] is True
+
+
+# ── The hard line ────────────────────────────────────────────────────────
+
+class TestNothingLeavesForNone:
+    """With AI usage None no request goes to a provider: no speech, no
+    reply, no transcription is queued, and no provider client is made."""
+
+    def test_an_entry_set_to_none(self, app, data, fake_tasks, no_provider):
+        entry = _node(data.alice, "ALICE NO-AI ENTRY", ai_usage="none")
+        tts = _call(app, data.alice, "POST", f"/api/nodes/{entry.id}/tts")
+        assert tts.status_code == 403
+        llm = _call(app, data.alice, "POST", f"/api/nodes/{entry.id}/llm",
+                    json={"model": "gpt-5"})
+        assert llm.status_code == 403
+        rec = _call(app, data.alice, "POST", "/api/drafts/streaming/init",
+                    json={"ai_usage": "none", "parent_id": entry.id})
+        assert rec.status_code == 403
+        voice = _call(app, data.alice, "POST",
+                      f"/api/voice/from-node/{entry.id}", json={})
+        assert voice.status_code == 403
+        fake_tasks.tts.generate_tts_audio.delay.assert_not_called()
+        fake_tasks.llm_completion.generate_llm_response.delay \
+            .assert_not_called()
+
+    def test_an_account_set_to_none(self, app, data, fake_tasks,
+                                    no_provider):
+        """Peter, 2026-12-14: "account ai usage None means no AI requests go
+        out", whatever an entry is marked: speech, replies, Voice and
+        recordings are refused for entries at None, Chat and Train."""
+        _set_account(data.alice, "none")
+        entry = _node(data.alice, "ALICE NO-AI ENTRY", ai_usage="none")
+        chat = _node(data.alice, "ALICE OLDER CHAT ENTRY", ai_usage="chat")
+        train = _node(data.alice, "ALICE OLDER TRAIN ENTRY",
+                      ai_usage="train")
+        for node in (entry, chat, train):
+            resp = _call(app, data.alice, "POST",
+                         f"/api/nodes/{node.id}/tts")
+            assert resp.status_code == 403
+            resp = _call(app, data.alice, "POST",
+                         f"/api/nodes/{node.id}/llm", json={})
+            assert resp.status_code == 403
+            resp = _call(app, data.alice, "POST",
+                         f"/api/voice/from-node/{node.id}", json={})
+            assert resp.status_code == 403
+        for usage in ("chat", "train"):
+            for url in ("/api/drafts/streaming/init",
+                        "/api/nodes/streaming/init"):
+                resp = _call(app, data.alice, "POST", url,
+                             json={"ai_usage": usage})
+                assert resp.status_code == 403
+                assert resp.get_json()["scope"] == "account"
+        fresh = _call(app, data.alice, "POST", "/api/drafts/streaming/init",
+                      json={"ai_usage": "none", "label": "Voice"})
+        assert fresh.status_code == 403
+        fake_tasks.tts.generate_tts_audio.delay.assert_not_called()
+        fake_tasks.llm_completion.generate_llm_response.delay \
+            .assert_not_called()
+
+    def test_the_spoken_refusal_is_never_made_for_none(
+            self, app, data, no_provider, tmp_path, monkeypatch):
+        """The sentence a refused Voice turn says: an account set to None
+        gets the clip already on disk, never a new one."""
+        from backend.utils import announcement_audio
+        monkeypatch.setenv("AUDIO_STORAGE_PATH", str(tmp_path))
+        monkeypatch.setattr(announcement_audio, "_tts_settings",
+                            lambda: ("gpt-4o-mini-tts", "alloy"))
+        _set_account(data.alice, "none")
+        resp = _call(app, data.alice, "GET",
+                     "/api/voice/refusal/ai_usage_none.mp3")
+        assert resp.status_code == 503
+        from backend.utils.announcement_audio import (
+            REFUSAL, _clip_dir, clip_key)
+        folder = _clip_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        name = f"refusal-ai_usage_none-{clip_key('ai_usage_none', REFUSAL)}"
+        (folder / f"{name}.mp3").write_bytes(b"ID3 stored")
+        (folder / f"{name}.json").write_text('{"duration": 2.0}')
+        resp = _call(app, data.alice, "GET",
+                     "/api/voice/refusal/ai_usage_none.mp3")
+        assert resp.status_code == 200
+        assert resp.data == b"ID3 stored"
+
+
+# ── Another person's account setting stays theirs ────────────────────────
+
+class TestOwnersSettingStaysPrivate:
+
+    def test_the_quote_route_says_nothing_of_the_owners_account(
+            self, app, data):
+        """What a reader gets for a quoted entry of someone else is the
+        same whether that person's account is set to None or not."""
+        import json
+        theirs = _node(data.alice, "ALICE PUBLIC WORDS",
+                       privacy_level="public")
+        mine = _node(data.bob, f"Bob quotes {{quote:{theirs.id}}}")
+        answers = []
+        for account in ("chat", "none"):
+            _set_account(data.alice, account)
+            resp = _call(app, data.bob, "GET",
+                         f"/api/nodes/{mine.id}/resolve-quotes")
+            assert resp.status_code == 200, resp.get_json()
+            body = resp.get_json()
+            assert "owner_ai_off" not in json.dumps(body)
+            answers.append(body)
+        assert answers[0] == answers[1]
+        assert "ALICE PUBLIC WORDS" in json.dumps(answers[1])
+
+    def test_a_refusal_names_no_setting_of_theirs(self, app, data):
+        from backend.utils.llm_nodes import NOT_SENT_CODE, reply_refusal
+        _set_account(data.alice, "none")
+        theirs = _node(data.alice, "ALICE PUBLIC WORDS",
+                       privacy_level="public")
+        refused = reply_refusal(theirs, data.bob.id, "chat")
+        assert refused.code == NOT_SENT_CODE
+        assert "None" not in refused.message
+        assert "AI usage" not in refused.message

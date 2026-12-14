@@ -37,7 +37,7 @@ from backend.utils.error_privacy import (
     REPLY_NOT_STARTED_TEXT, TRANSCRIPTION_FAILED_TEXT, describe_exception,
 )
 from backend.utils.recording_ai_usage import (
-    mark_not_transcribed, may_transcribe, voice_note_content,
+    mark_not_transcribed, node_may_transcribe, voice_note_content,
 )
 
 logger = get_task_logger(__name__)
@@ -191,7 +191,7 @@ def transcribe_audio(self, node_id: int, audio_file_path: str, filename: str = N
         # No AI means no AI (#665): the entry may have been set to None
         # since this was queued. Asked here, right before the audio would
         # go to the provider; the audio stays with the entry.
-        if not may_transcribe(node.ai_usage):
+        if not node_may_transcribe(node):
             mark_not_transcribed(node, filename)
             db.session.commit()
             logger.info("Node %s: not transcribed, AI usage is None", node_id)

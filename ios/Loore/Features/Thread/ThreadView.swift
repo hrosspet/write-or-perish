@@ -192,7 +192,7 @@ private struct ThreadContent: View {
                     } action: { model.startVoice() }
                     .disabled(model.voiceLoading)
                     .accessibilityHint("Continue this conversation by voice")
-                    if craftMode && node.aiUsage != .off {
+                    if craftMode && node.aiUsage != .off && !model.accountAIOff {
                         // A circles thread: off and locked; the stored choice is kept
                         // (public threads have no header controls at all).
                         let locked = model.isSharedThread
@@ -257,6 +257,7 @@ private struct ThreadContent: View {
                     .accessibilityLabel(model.pinTitle)
                     NodeAudioControls(nodeId: node.id, content: node.content, isPublic: node.privacyLevel == .public,
                                       aiUsage: node.aiUsage, hasTTS: node.hasTTS,
+                                      hasRecording: node.hasOriginalAudio,
                                       onTtsGenerated: { model.ttsGenerated() },
                                       ownRecording: app.user?.paymentsEnabled == true && node.hasOriginalAudio
                                           && node.user?.id == app.user?.id)

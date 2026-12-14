@@ -126,3 +126,36 @@ test('a refused recording file is not saved and its words are shown', async () =
     'File not found', 6000));
   expect(saved).toEqual([]);
 });
+
+// Peter, 2026-12-14: "Already created AI content should be able to be
+// viewed / heard". A download only fetches stored files: with AI usage None
+// it is off only where nothing is stored.
+describe('AI usage none', () => {
+  test('nothing stored: the button is off and asks for nothing', () => {
+    const { container } = render(
+      <DownloadAudioIcon nodeId={7} isPublic={false} aiUsage="none" />,
+    );
+    const button = container.querySelector('button');
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('title', 'Download disabled — No AI access');
+    fireEvent.click(button);
+    expect(mockGet).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['stored speech', { hasTts: true }, { tts_url: '/media/user/1/node/7/tts.mp3' }, 'node-7-tts.mp3'],
+    ['a stored recording', { hasRecording: true },
+      { original_url: '/media/user/1/node/7/original.mp4' }, 'node-7-recording.mp4'],
+  ])('%s is saved', async (_what, props, data, filename) => {
+    mockGet.mockResolvedValue({ status: 200, data });
+    serve({ 'tts.mp3': answer(200, {}), 'original.mp4': answer(200, {}) });
+    const { container } = render(
+      <DownloadAudioIcon nodeId={7} isPublic={false} aiUsage="none" {...props} />,
+    );
+    const button = container.querySelector('button');
+    expect(button).not.toBeDisabled();
+    expect(button).toHaveAttribute('title', 'Download audio');
+    fireEvent.click(button);
+    await waitFor(() => expect(saved).toEqual([filename]));
+  });
+});

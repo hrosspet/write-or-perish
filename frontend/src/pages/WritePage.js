@@ -5,7 +5,7 @@ import NodeOpeningSpinner from '../components/NodeOpeningSpinner';
 import useNodePrefetch from '../hooks/useNodePrefetch';
 import { useUser } from '../contexts/UserContext';
 import { useToast } from '../contexts/ToastContext';
-import { isAiAllowed } from '../utils/aiUsage';
+import { ACCOUNT_AI_OFF_TEXT, accountAiOff, isAiAllowed } from '../utils/aiUsage';
 import api from '../api';
 import { isSharedPrivacy } from "../utils/sharedThread";
 import { entryQuestion } from '../utils/entryPrompt';
@@ -39,9 +39,10 @@ export default function WritePage() {
     // switch ai_usage to 'none' (or anything outside AI_ALLOWED) get a
     // graceful fallback to a plain entry instead of the agentic flow —
     // no LLM fires, the note is saved, user lands on the new node.
-    if (!isAiAllowed(ai_usage)) {
+    if (!isAiAllowed(ai_usage) || accountAiOff(user)) {
       addToast(
-        'Turning off auto-generate. AI usage on some nodes is turned off.',
+        accountAiOff(user) ? ACCOUNT_AI_OFF_TEXT
+          : 'Turning off auto-generate. AI usage on some nodes is turned off.',
         8000,
       );
       const res = streaming_session_id
@@ -83,9 +84,10 @@ export default function WritePage() {
   // here and sends them with the upload (#342). Same fallback as above
   // when AI usage is off.
   const uploadReplyOptions = ({ ai_usage, privacy_level }) => {
-    if (!isAiAllowed(ai_usage)) {
+    if (!isAiAllowed(ai_usage) || accountAiOff(user)) {
       addToast(
-        'Turning off auto-generate. AI usage on some nodes is turned off.',
+        accountAiOff(user) ? ACCOUNT_AI_OFF_TEXT
+          : 'Turning off auto-generate. AI usage on some nodes is turned off.',
         8000,
       );
       return {};

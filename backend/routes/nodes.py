@@ -30,7 +30,7 @@ from backend.utils.privacy import (
     owner_hidden,
     is_node_owner,
     speech_allowed,
-    SPEECH_REFUSED_MESSAGE,
+    speech_refused_message,
     PrivacyLevel,
     AIUsage
 )
@@ -651,7 +651,7 @@ def create_node():
         # No AI means no AI (#665): an entry set to None is never sent to
         # be transcribed. Refused before the file is stored.
         from backend.utils.recording_ai_usage import recording_refused_response
-        refused = recording_refused_response(ai_usage)
+        refused = recording_refused_response(ai_usage, current_user)
         if refused is not None:
             return refused
 
@@ -2561,9 +2561,12 @@ def generate_tts(node_id):
         return spend_cap_response(current_user)
 
     # New speech sends the text to a model: not for a node whose
-    # ai_usage is 'none', a model's reply included.
-    if not speech_allowed(node):
-        return jsonify({"error": SPEECH_REFUSED_MESSAGE}), 403
+    # ai_usage is 'none', a model's reply included, nor where the owner's
+    # or the asking account's Default AI usage is None (Peter,
+    # 2026-12-14). Speech already made is answered above.
+    if not speech_allowed(node, current_user):
+        return jsonify({"error": speech_refused_message(
+            node, current_user)}), 403
 
     # Check if OpenAI API key is configured
     api_key = get_openai_chat_key(current_app.config)
@@ -3066,7 +3069,7 @@ def init_chunked_upload():
     # No AI means no AI (#665): refused before the entry and the chunk
     # folder exist. Finalize asks again (the entry can be edited meanwhile).
     from backend.utils.recording_ai_usage import recording_refused_response
-    refused = recording_refused_response(ai_usage)
+    refused = recording_refused_response(ai_usage, current_user)
     if refused is not None:
         return refused
 
@@ -3411,9 +3414,9 @@ def finalize_chunked_upload():
         # transcribed; the entry and its transcription status say why.
         db.session.refresh(node)
         from backend.utils.recording_ai_usage import (
-            mark_not_transcribed, may_transcribe,
+            mark_not_transcribed, node_may_transcribe,
         )
-        transcribe = may_transcribe(node.ai_usage)
+        transcribe = node_may_transcribe(node)
 
         # Update node with audio info
         rel_path = target_path.relative_to(AUDIO_STORAGE_ROOT)
@@ -3558,7 +3561,7 @@ def init_streaming_transcription():
     # No AI means no AI (#665): refused before the entry and the chunk
     # folder exist. Each chunk asks again.
     from backend.utils.recording_ai_usage import recording_refused_response
-    refused = recording_refused_response(ai_usage)
+    refused = recording_refused_response(ai_usage, current_user)
     if refused is not None:
         return refused
 
@@ -3763,9 +3766,9 @@ def upload_audio_chunk(node_id):
     # No AI means no AI (#665): the entry may have been set to None since
     # the recording started. The chunk stays stored and is not queued.
     from backend.utils.recording_ai_usage import (
-        NOT_TRANSCRIBED_TEXT, mark_chunks_not_transcribed, may_transcribe,
+        NOT_TRANSCRIBED_TEXT, mark_chunks_not_transcribed, node_may_transcribe,
     )
-    if not may_transcribe(node.ai_usage):
+    if not node_may_transcribe(node):
         mark_chunks_not_transcribed([transcript_chunk])
         db.session.commit()
         current_app.logger.info(

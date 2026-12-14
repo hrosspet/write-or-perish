@@ -584,14 +584,23 @@ class TestSpeechFollowsAiUsage:
 
     def test_speech_rule(self, app, data):
         from backend.utils.privacy import speech_allowed
+        # The row's own setting, its owner's account allowing AI.
+        owner = types.SimpleNamespace(default_ai_usage="chat")
         assert not speech_allowed(types.SimpleNamespace(
-            node_type="user", ai_usage="none"))
+            node_type="user", ai_usage="none", user=owner))
         assert speech_allowed(types.SimpleNamespace(
+            node_type="user", ai_usage="chat", user=owner))
+        assert not speech_allowed(types.SimpleNamespace(
+            node_type="llm", ai_usage="none", user=owner))
+        assert speech_allowed(types.SimpleNamespace(
+            node_type="llm", ai_usage="chat", user=owner))
+        # An account set to None gets no new speech, whatever the row's
+        # setting (Peter, 2026-12-14); a row with no owner gets none.
+        assert not speech_allowed(types.SimpleNamespace(
+            node_type="user", ai_usage="chat",
+            user=types.SimpleNamespace(default_ai_usage="none")))
+        assert not speech_allowed(types.SimpleNamespace(
             node_type="user", ai_usage="chat"))
-        assert not speech_allowed(types.SimpleNamespace(
-            node_type="llm", ai_usage="none"))
-        assert speech_allowed(types.SimpleNamespace(
-            node_type="llm", ai_usage="chat"))
         # A saved reference has no ai_usage setting: its account decides.
 
         def clip(account):

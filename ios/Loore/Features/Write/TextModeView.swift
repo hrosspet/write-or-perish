@@ -70,8 +70,9 @@ struct TextModeView: View {
     static func submit(_ s: NodeFormSubmission, app: AppState, glean: Bool = false,
                        defaults: UserDefaults = .standard) async throws -> NodeFormResult {
         let glean = glean && app.capabilities.gleanEnabled
-        if !s.aiUsage.allowsAI {
-            app.toasts.show("Turning off auto-generate. AI usage on some nodes is turned off.", duration: 8)
+        if !s.aiUsage.allowsAI || AccountAI.off(app.user?.defaultAIUsage) {
+            app.toasts.show(AccountAI.off(app.user?.defaultAIUsage) ? AccountAI.offMessage
+                            : "Turning off auto-generate. AI usage on some nodes is turned off.", duration: 8)
             if let sid = s.streamingSessionId {
                 let answer: SaveAsNodeResponse = try await app.api.post(APIPath.streamingSaveAsNode(sid), json: .object([
                     "content": .string(s.content), "privacy_level": .string(s.privacy.rawString),

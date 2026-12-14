@@ -30,6 +30,18 @@ AI_USAGE_NONE_CODE = "ai_usage_none"
 REPLY_REFUSED_MESSAGE = (
     "AI usage is set to None here, so Loore keeps this thread away from AI "
     "and doesn't reply.")
+# The account's Default AI usage is None (Peter, 2026-12-14: "account ai
+# usage None means no AI requests go out"): no reply, no transcription,
+# whatever an entry or a thread is set to. Scope "account".
+ACCOUNT_REFUSED_MESSAGE = (
+    "Your account's AI usage is set to None, so nothing is sent to an AI. "
+    "You can change this on your Account page.")
+# Another person's entry whose account is set to None is the one being
+# answered: refused in words that do not name their setting, and with a code
+# of its own (an entry's mark is shown to readers; "AI usage None" on an
+# entry marked Chat would tell them about the account).
+NOT_SENT_CODE = "not_sent"
+NOT_SENT_MESSAGE = "Loore can't send this entry to an AI, so it doesn't reply here."
 VOICE_REFUSED_ACCOUNT_MESSAGE = (
     "Voice mode needs AI to listen and reply. Your Default AI usage is set "
     "to None, so Loore keeps your entries away from AI. You can change it "
@@ -52,10 +64,19 @@ class AIUsageRefused(Exception):
 
     code = AI_USAGE_NONE_CODE
 
-    def __init__(self, message=REPLY_REFUSED_MESSAGE, scope="thread"):
+    def __init__(self, message=REPLY_REFUSED_MESSAGE, scope="thread",
+                 code=None):
         super().__init__(message)
         self.message = message
         self.scope = scope
+        if code is not None:
+            self.code = code
+
+
+def not_sent_refusal():
+    """The refusal when the entry being answered belongs to another
+    person whose account is set to None (_Chain.owner_blocked)."""
+    return AIUsageRefused(NOT_SENT_MESSAGE, "thread", code=NOT_SENT_CODE)
 
 
 def ai_usage_refused_response(exc=None):
@@ -352,6 +373,9 @@ class _Chain:
                         NodeContextArtifact.artifact_type == "prompt")
                 .all())
         self.rendered = read_reply_ids(self.nodes)
+        # Set by unreadable(): the node it found belongs to another person
+        # whose account is set to None.
+        self.owner_blocked = False
         self.reads = set()
         for i, n in enumerate(self.nodes):
             if not _is_llm(n):
@@ -389,6 +413,7 @@ class _Chain:
             shown_as_deleted,
         )
         from backend.utils.public_threads import passes_through
+        self.owner_blocked = False
         below = None
         for i, n in enumerate(self.nodes):
             seen = (can_user_see_node_or_tombstone if i == 0
@@ -403,6 +428,21 @@ class _Chain:
             if (not shown_as_deleted(n, user_id)
                     and n.ai_usage not in AI_ALLOWED):
                 return n
+            # The account's None also holds for its entries when someone
+            # else asks in the same thread: the entry being answered is
+            # refused; further up, the context builder leaves such entries
+            # out (tasks/llm_completion._load_node_chain).
+            if i == 0 and not shown_as_deleted(n, user_id):
+                from backend.utils.privacy import (
+                    node_owner_id, owners_without_ai,
+                )
+                owner = node_owner_id(n)
+                # The asker's own account is the account check's
+                # (reply_refusal, voice_turn_refusal).
+                if (owner is not None and owner != user_id
+                        and owners_without_ai({owner})):
+                    self.owner_blocked = True
+                    return n
         return None
 
     def llm_replies(self):
@@ -713,20 +753,37 @@ def reply_ai_usage(parent_node, user, chain=None, parent_content=None):
     return default
 
 
+def account_allows_requests(user_or_id):
+    """Whether the account (a User or its id) allows AI requests:
+    privacy.account_allows_ai, read now. A missing account does not."""
+    from backend.utils.privacy import account_allows_ai
+    user = user_or_id
+    if user_or_id is None or isinstance(user_or_id, int):
+        user = db.session.get(User, user_or_id) if user_or_id else None
+    return account_allows_ai(user)
+
+
 def reply_refusal(parent_node, user_id, ai_usage=None, chain=None):
     """Why no reply may be generated under *parent_node* for *user_id*
     (an AIUsageRefused), or None when it may: a node the reply would send
     to the model is not AI-readable, or *ai_usage*, the setting the reply
     (or the entry a turn adds above it) would carry, is not. Every path
     that starts a reply asks here or goes through create_llm_placeholder,
-    which does."""
+    which does.
+
+    An account whose Default AI usage is None gets no reply at all, also
+    under entries it marked Chat or Train (Peter, 2026-12-14): scope
+    "account", ACCOUNT_REFUSED_MESSAGE. The marks stay and apply again
+    once the account allows AI."""
+    if not account_allows_requests(user_id):
+        return AIUsageRefused(ACCOUNT_REFUSED_MESSAGE, "account")
     if ai_usage is not None and ai_usage not in AI_ALLOWED:
         return AIUsageRefused()
     if parent_node is None:
         return None
     chain = chain or _Chain(parent_node)
     if chain.unreadable(user_id) is not None:
-        return AIUsageRefused()
+        return not_sent_refusal() if chain.owner_blocked else AIUsageRefused()
     return None
 
 
@@ -820,7 +877,9 @@ def voice_turn_refusal(user, parent_node=None, ai_usage=None):
       ai_usage the turn's entry takes there (reply_ai_usage): "thread"
       when a node above is not AI-readable, "account" when only the new
       entry would not be (a thread whose only nodes are a read takes the
-      account's default)."""
+      account's default), or when the account's Default AI usage is None
+      (its reply could not be spoken: no new speech for such an
+      account)."""
     if parent_node is None:
         if (getattr(user, "default_ai_usage", None) not in AI_ALLOWED
                 or (ai_usage is not None and ai_usage not in AI_ALLOWED)):
@@ -828,8 +887,16 @@ def voice_turn_refusal(user, parent_node=None, ai_usage=None):
         return None
     chain = _Chain(parent_node)
     if chain.unreadable(user.id) is not None:
+        if chain.owner_blocked:
+            return not_sent_refusal()
         return AIUsageRefused(VOICE_REFUSED_THREAD_MESSAGE, "thread")
     if reply_ai_usage(parent_node, user, chain=chain) not in AI_ALLOWED:
+        return AIUsageRefused(VOICE_REFUSED_ACCOUNT_MESSAGE, "account")
+    # A Voice turn's reply is spoken, and an account set to None gets no
+    # new speech (privacy.speech_allowed; Peter, 2026-12-14: "account ai
+    # usage None means no AI requests go out"): no Voice turn either, also
+    # in a thread whose entries are Chat.
+    if getattr(user, "default_ai_usage", None) not in AI_ALLOWED:
         return AIUsageRefused(VOICE_REFUSED_ACCOUNT_MESSAGE, "account")
     return None
 

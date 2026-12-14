@@ -450,7 +450,7 @@ def _start_voice_tts_stream(llm_node, user_id, source_mode):
     if (source_mode != "voice"
             or not flask_app.config.get("STREAMING_VOICE_TTS")
             or llm_node.audio_tts_url
-            or not speech_allowed(llm_node)):
+            or not speech_allowed(llm_node, User.query.get(user_id))):
         return None
     from backend.utils.api_keys import get_openai_chat_key
     api_key = get_openai_chat_key(flask_app.config)
@@ -1245,13 +1245,18 @@ def _load_node_chain(parent_node, user_id):
         raise ValueError(
             f"Node {getattr(parent_node, 'id', None)} is not visible to "
             f"user {user_id}")
-    node_chain = [n for n in visible if n.ai_usage in AI_ALLOWED]
+    # The account's None also holds for its entries when someone else asks
+    # in the same thread: such an entry is left out like one marked 'none'.
+    from backend.utils.privacy import node_owner_id, owners_without_ai
+    owners_off = owners_without_ai({node_owner_id(n) for n in visible})
+    node_chain = [n for n in visible if n.ai_usage in AI_ALLOWED
+                  and node_owner_id(n) not in owners_off]
     if len(node_chain) < len(visible):
         logger.warning(
-            "Context for node %s: left out %s node(s) whose ai_usage keeps "
-            "AI out: %s", getattr(parent_node, 'id', None),
+            "Context for node %s: left out %s node(s) whose ai_usage or "
+            "owner's account keeps AI out: %s", getattr(parent_node, 'id', None),
             len(visible) - len(node_chain),
-            [n.id for n in visible if n.ai_usage not in AI_ALLOWED])
+            [n.id for n in visible if n not in node_chain])
     if not node_chain:
         from backend.utils.llm_nodes import AIUsageRefused
         raise AIUsageRefused()
@@ -1281,14 +1286,30 @@ def _quotable_for_thread(node):
     return ok
 
 
-def _turn_still_readable(node_ids):
+def _turn_still_readable(node_ids, placeholder_ids=()):
     """True while every alive node in *node_ids* lets AI read it (chat /
-    train), read from the database rather than the session's copies: the
-    owner can change a setting while a turn runs."""
-    rows = (db.session.query(Node.ai_usage)
+    train) and its owner's account allows AI, read from the database
+    rather than the session's copies: an owner can change either setting
+    while a turn runs (the account's None also holds for its entries when
+    someone else asks in the same thread). An owner who started deleting
+    the account since the thread was read (#269) is refused too: their
+    entry was read with its text. *placeholder_ids*: the nodes the thread
+    already held as "deleted" notices when it was read (no text sent)."""
+    from backend.models import User
+    from backend.utils.privacy import node_owner_id, owners_without_ai
+    rows = (db.session.query(Node.id, Node.ai_usage, Node.human_owner_id,
+                             Node.user_id, Node.node_type)
             .filter(Node.id.in_(list(node_ids)), Node.deleted_at.is_(None))
             .all())
-    return all(ai_usage in AI_ALLOWED for (ai_usage,) in rows)
+    if not all(row.ai_usage in AI_ALLOWED for row in rows):
+        return False
+    owners = {node_owner_id(row) for row in rows}
+    if owners_without_ai(owners):
+        return False
+    with_text = {node_owner_id(row) for row in rows
+                 if row.id not in placeholder_ids} - {None}
+    return not with_text or db.session.query(User.id).filter(
+        User.id.in_(with_text), User.deleted_at.isnot(None)).first() is None
 
 
 def _get_previous_source_mode(node_chain, user_id=None):
@@ -4350,8 +4371,14 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
             if not can_user_access_node(system_node, user_id):
                 return {"status": "skipped", "reason": "no_system_node"}
             # The warm sends the prompt (and a fresh thread's transcript,
-            # which shares its ai_usage) to the model.
-            if system_node.ai_usage not in AI_ALLOWED:
+            # which shares its ai_usage) to the model: not for an entry or
+            # an account set to None (asked again now, after the dispatch).
+            from backend.utils.privacy import (
+                node_owner_id, owners_without_ai,
+            )
+            if (system_node.ai_usage not in AI_ALLOWED
+                    or not account_allows_ai(User.query.get(user_id))
+                    or owners_without_ai({node_owner_id(system_node)})):
                 return {"status": "skipped", "reason": "ai_usage"}
             sys_content = system_node.get_content() or ""
             from backend.utils.news_glean import NEWS_ITEMS_PATTERN
@@ -4647,6 +4674,12 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             db.session.commit()
 
             node_chain = _load_node_chain(parent_node, user_id)
+            # The nodes read as "deleted" notices, without their text
+            # (#269): a continuation's re-check (_turn_still_readable)
+            # does not count their owners' deletion again.
+            from backend.utils.privacy import shown_as_deleted
+            chain_placeholder_ids = {n.id for n in node_chain
+                                     if shown_as_deleted(n, user_id)}
             # The artifact texts the model is given this turn, from the
             # prompt built below on (utils/artifact_copies): a write based
             # on a version edited in place since is refused.
@@ -7382,7 +7415,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     # continuation node through the handler below; the
                     # interim step stays as it is.
                     if not _turn_still_readable(
-                            [n.id for n in node_chain] + [llm_node.id]):
+                            [n.id for n in node_chain] + [llm_node.id],
+                            chain_placeholder_ids):
                         from backend.utils.llm_nodes import AIUsageRefused
                         raise AIUsageRefused()
 

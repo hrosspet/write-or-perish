@@ -308,6 +308,12 @@ def todo_merge_refusal(user_id, proposal_node):
     from backend.utils.subscriptions import (
         ai_replies_allowed, subscription_required_message)
     user = db.session.get(User, user_id)
+    # An account set to None sends nothing to a model (Peter, 2026-12-14),
+    # whatever the list and the proposal are set to.
+    from backend.utils.privacy import account_allows_ai
+    if not account_allows_ai(user):
+        from backend.utils.llm_nodes import ACCOUNT_REFUSED_MESSAGE
+        return ACCOUNT_REFUSED_MESSAGE
     if not ai_replies_allowed(user):
         return subscription_required_message(user, "ai")
     if (proposal_node is not None

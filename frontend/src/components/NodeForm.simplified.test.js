@@ -247,9 +247,19 @@ describe('why Record and Upload are off, in the simplified form', () => {
   });
 
   test('the full form keeps naming its own AI Usage control', () => {
+    // An account that allows AI, None picked in the form's own selector
+    // (nothing is remembered from an earlier entry since PR 910).
+    mockUser = { id: 1, username: 'u', default_ai_usage: 'chat' };
+    renderForm(false);
+    fireEvent.change(screen.getByDisplayValue(/Chat · AI can use for responses/), { target: { value: 'none' } });
+    expect(uploadReason()).toMatch(/^Set AI Usage to Chat or Train/);
+  });
+
+  test('with the account set to None the full form names the Account page', () => {
+    // Peter, 2026-12-14: choosing Chat in the form would not help.
     mockUser = { id: 1, username: 'u', default_ai_usage: 'none' };
     renderForm(false);
-    expect(uploadReason()).toMatch(/^Set AI Usage to Chat or Train/);
+    expect(uploadReason()).toBe(AUDIO_NEEDS_AI_ACCOUNT);
   });
 });
 

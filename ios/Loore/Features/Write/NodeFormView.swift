@@ -85,7 +85,8 @@ private struct NodeFormBody: View {
                                     aiUsage: Binding(get: { model.aiUsage }, set: { model.chooseAIUsage($0) }),
                                     disabled: model.loading,
                                     lockPrivacy: model.lockPrivacy,
-                                    trainRefused: config.edit?.trainRefused ?? false)
+                                    trainRefused: config.edit?.trainRefused ?? false,
+                                    accountAIOff: model.accountAIOff)
             }
             if model.showsAgenticToggles {
                 LabeledPillToggle(label: "Agentic Reply", isOn: $model.useAgenticPrompt,
@@ -364,7 +365,7 @@ struct NodeFormActionRow: View {
                         ButtonIcon(systemName: "paperclip")
                     }
                     .buttonStyle(.looreIcon)
-                    .disabled(model.isRecording || model.aiUsage == .off || !model.isOnline)
+                    .disabled(model.isRecording || !model.aiOn || !model.isOnline)
                     .accessibilityLabel("Upload audio or video")
                     .accessibilityHint(model.audioDisabledReason ?? "")
                     .accessibilityIdentifier("nodeForm.upload")

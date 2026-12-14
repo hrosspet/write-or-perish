@@ -78,10 +78,12 @@ def get_latest_profile(user):
             ),
             "generation_type": profile.generation_type,
             # Whether this profile has generated TTS audio — drives the
-            # "regenerate audio?" edit prompt (#66).
+            # "regenerate audio?" edit prompt (#66), and the speaker plays
+            # it whatever the AI usage.
             "has_tts": bool(profile.audio_tts_url),
-            # The speaker icon is off where AI may not read the version
-            # (POST /profile/<id>/tts refuses it: speech_allowed).
+            # No new speech where AI may not read the version (POST
+            # /profile/<id>/tts refuses it: speech_allowed); the speaker is
+            # off only when nothing is stored either.
             "ai_usage": shown_ai_usage(profile),  # #689
         }
     return None
