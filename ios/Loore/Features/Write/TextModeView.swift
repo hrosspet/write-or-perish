@@ -100,7 +100,8 @@ struct TextModeView: View {
                                                                     json: .object(body))
             return NodeFormResult(id: answer.id, userNodeId: answer.userNodeId, llmNodeId: answer.llmNodeId,
                                   spendCapped: answer.spendCapped,
-                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment, llmError: answer.llmError,
+                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment,
+                                  spendCapLiftsOn: answer.spendCapLiftsOn, llmError: answer.llmError,
                                   subscriptionMessage: answer.subscriptionNotice,
                                   llmErrorCode: answer.llmErrorCode)
         }
@@ -113,7 +114,8 @@ struct TextModeView: View {
         app.signals.post(.nodeCreated(answer.userNodeId))
         return NodeFormResult(id: answer.userNodeId, userNodeId: answer.userNodeId, llmNodeId: answer.llmNodeId,
                               spendCapped: answer.spendCapped,
-                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment, llmError: answer.llmError,
+                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment,
+                                  spendCapLiftsOn: answer.spendCapLiftsOn, llmError: answer.llmError,
                               subscriptionMessage: answer.subscriptionNotice,
                               llmErrorCode: answer.llmErrorCode)
     }

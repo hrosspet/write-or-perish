@@ -279,6 +279,8 @@ struct SaveAsNodeResponse: Decodable, Sendable {
     /// The cap is one only the first payment lifts (#438: the trial's, the
     /// free month's), not the month's.
     var spendCapLiftsWithPayment: Bool
+    /// The day the cap opens again (`spend_cap_lifts_on`), when capped.
+    var spendCapLiftsOn: Date?
     var llmError: String?
     /// Payments on, no AI replies (#438): the entry is saved, the reply skipped.
     var subscriptionRequired: Bool
@@ -301,6 +303,7 @@ struct SaveAsNodeResponse: Decodable, Sendable {
         case taskId = "task_id"
         case spendCapped = "spend_capped"
         case spendCapLiftsWithPayment = "spend_cap_lifts_with_payment"
+        case spendCapLiftsOn = "spend_cap_lifts_on"
         case llmError = "llm_error"
         case subscriptionRequired = "subscription_required"
         case subscriptionMessage = "subscription_message"
@@ -321,6 +324,7 @@ struct SaveAsNodeResponse: Decodable, Sendable {
         taskId = c.tolerant(.taskId)
         spendCapped = c.tolerant(.spendCapped, default: false)
         spendCapLiftsWithPayment = c.tolerant(.spendCapLiftsWithPayment, default: false)
+        spendCapLiftsOn = c.tolerant(.spendCapLiftsOn)
         llmError = c.tolerant(.llmError)
         subscriptionRequired = c.tolerant(.subscriptionRequired, default: false)
         subscriptionMessage = c.tolerant(.subscriptionMessage)
@@ -343,6 +347,8 @@ struct TextmodeStartResponse: Decodable, Sendable {
     /// The cap is one only the first payment lifts (#438: the trial's, the
     /// free month's), not the month's.
     var spendCapLiftsWithPayment: Bool
+    /// The day the cap opens again (`spend_cap_lifts_on`), when capped.
+    var spendCapLiftsOn: Date?
     var llmError: String?
     /// Payments on, no AI replies (#438): the entry is saved, the reply skipped.
     var subscriptionRequired: Bool
@@ -361,6 +367,7 @@ struct TextmodeStartResponse: Decodable, Sendable {
         case taskId = "task_id"
         case spendCapped = "spend_capped"
         case spendCapLiftsWithPayment = "spend_cap_lifts_with_payment"
+        case spendCapLiftsOn = "spend_cap_lifts_on"
         case llmError = "llm_error"
         case subscriptionRequired = "subscription_required"
         case subscriptionMessage = "subscription_message"
@@ -376,6 +383,7 @@ struct TextmodeStartResponse: Decodable, Sendable {
         taskId = c.tolerant(.taskId)
         spendCapped = c.tolerant(.spendCapped, default: false)
         spendCapLiftsWithPayment = c.tolerant(.spendCapLiftsWithPayment, default: false)
+        spendCapLiftsOn = c.tolerant(.spendCapLiftsOn)
         llmError = c.tolerant(.llmError)
         subscriptionRequired = c.tolerant(.subscriptionRequired, default: false)
         subscriptionMessage = c.tolerant(.subscriptionMessage)

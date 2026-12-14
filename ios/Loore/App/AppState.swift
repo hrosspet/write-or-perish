@@ -279,6 +279,8 @@ final class AppState {
         // Which cap it is (#438): the trial's or the free month's lifts with
         // the first payment, and the texts say so.
         SpendCap.liftsWithPayment = newUser.spendBlocked && newUser.spendCapLiftsWithPayment
+        // The day it opens again, for the texts the app writes itself.
+        SpendCap.liftsOn = newUser.spendBlocked ? newUser.spendCapLiftsOn : nil
         applyPayments(newUser)
         syncTimezoneIfNeeded()
         fetchUpdatesIfNeeded()
@@ -716,6 +718,7 @@ final class AppState {
         subscriptionBannerMessage = nil
         APIError.paymentsEnabled = false
         SpendCap.liftsWithPayment = false
+        SpendCap.liftsOn = nil
         pendingUpdates = nil
         updatesFetched = false
         gleanWaitingTask?.cancel()
@@ -798,11 +801,12 @@ final class AppState {
 
     /// Marks the session as capped and shows the banner (web `notifySpendBlocked`),
     /// for cost actions refused before they start. An answer that saved the
-    /// writing but skipped the reply passes which cap it is (#438); a press
-    /// refused here passes nothing and keeps what is known.
-    func notifySpendBlocked(liftsWithPayment: Bool? = nil) {
+    /// writing but skipped the reply passes which cap it is (#438) and the day
+    /// it opens again; a press refused here passes nothing and keeps what is known.
+    func notifySpendBlocked(liftsWithPayment: Bool? = nil, liftsOn: Date? = nil) {
         spendCapped = true
         if let liftsWithPayment { SpendCap.liftsWithPayment = liftsWithPayment }
+        if let liftsOn { SpendCap.liftsOn = liftsOn }
         if spendCapBannerMessage == nil { spendCapBannerMessage = APIError.spendCapFallbackMessage }
     }
 

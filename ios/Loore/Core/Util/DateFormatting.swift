@@ -83,8 +83,24 @@ enum LooreDateFormat {
 
 /// Ports of `frontend/src/utils/spendCap.js` (per-user monthly spend cap, #85).
 enum SpendCap {
-    /// The cap resets on the first day of the next month in UTC (the server's month).
+    /// The day the cap opens again for this account, as the server sent it
+    /// (UTC midnight): the user's `spend_cap_lifts_on`, a 402's `lifts_on`, a
+    /// saved entry's `spend_cap_lifts_on`. The first of next month, a later
+    /// first after a carry over a whole month's limit (#594), or for a
+    /// subscriber the day the next paid period starts. Nil when none was sent.
+    static var liftsOn: Date?
+
+    /// `liftsOn` while it is still ahead (one from an earlier month of a long
+    /// session is past), else nil.
+    static func knownLiftDate(now: Date = Date()) -> Date? {
+        guard let liftsOn, liftsOn > now else { return nil }
+        return liftsOn
+    }
+
+    /// The cap opens again on the server's day when it sent one, else on the
+    /// first day of the next month in UTC (the server's month).
     static func resetDate(now: Date = Date()) -> Date {
+        if let known = knownLiftDate(now: now) { return known }
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "UTC")!
         let c = cal.dateComponents([.year, .month], from: now)
@@ -93,6 +109,17 @@ enum SpendCap {
         next.month = (c.month ?? 1) + 1
         next.day = 1
         return cal.date(from: next) ?? now
+    }
+
+    /// The banner's text while payments are on, when the server sent no message
+    /// (a press refused in the app, an entry saved with its reply skipped): the
+    /// server's own sentence, "It opens again on 20 February 2027." with the
+    /// day it sent (the first-visit stories, 2026-12-14); without a day, the
+    /// start of next month as before.
+    static func paidCapMessage(now: Date = Date()) -> String {
+        guard let day = knownLiftDate(now: now) else { return APIError.paidSpendCapMessage }
+        return "You've reached your monthly usage limit. It opens again on "
+            + "\(LooreDateFormat.longDay(day, timeZone: TimeZone(identifier: "UTC")!))."
     }
 
     /// "1 October" (day first, month long, UTC), the web's `formatLiftDate` with the day first.
