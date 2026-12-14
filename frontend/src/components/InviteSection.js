@@ -62,6 +62,11 @@ const inputStyle = {
   minWidth: 0,
 };
 
+// While the server lets nobody without a letter in at sign-up
+// (UNINVITED_FREE_PERIOD off; Peter, 2026-12-14), the invite's friend
+// waits too; the server says so (friend_waits).
+export const FRIEND_WAITS_TEXT = "For now, a friend who signs up joins the waiting list.";
+
 // "1 December": the day the next month's invite comes (UTC).
 function dayAndMonth(isoDay) {
   const d = new Date(`${isoDay}T00:00:00Z`);
@@ -136,6 +141,9 @@ export default function InviteSection() {
         You can invite one person a month: someone you think Loore is right for.
         {credit ? ` When they make their first payment, you both get ${credit} off your next payment.` : ""}
       </div>
+      {state && state.friend_waits && (
+        <div style={textStyle}>{FRIEND_WAITS_TEXT}</div>
+      )}
       {invite ? (
         <>
           <div style={{ ...textStyle, marginTop: "10px" }}>
