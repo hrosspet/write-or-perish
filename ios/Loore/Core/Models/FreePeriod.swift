@@ -126,7 +126,9 @@ struct FreePeriodStartResponse: Decodable, Sendable {
 enum FreePeriodText {
     static func title(days: Int) -> String { "Start your \(days) free days" }
 
-    static let introLead = "Your letter and your first reflection are yours either way. The rest of Loore "
+    /// "You can read" (web `DIALOG_INTRO`, 2026-12-14): after the free days end,
+    /// the first reflection is open for reading, not for writing.
+    static let introLead = "You can read your letter and your first reflection either way. The rest of Loore "
         + "opens when you start your free period: "
     static func introStrong(days: Int) -> String { "\(days) days of everything, with no card." }
 

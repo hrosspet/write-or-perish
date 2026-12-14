@@ -137,6 +137,9 @@ final class FreePeriodTests: StubbedAppTestCase {
         XCTAssertEqual(FreePeriodText.title(days: 14), "Start your 14 free days")
         XCTAssertEqual(FreePeriodText.startLabel(days: 21), "Start the 21 days")
         XCTAssertEqual(FreePeriodText.introStrong(days: 14), "14 days of everything, with no card.")
+        // The web's DIALOG_INTRO: after the end the reflection is open for reading only.
+        XCTAssertEqual(FreePeriodText.introLead, "You can read your letter and your first reflection either way. "
+                       + "The rest of Loore opens when you start your free period: ")
         for text in FreePeriodText.all(days: 14) {
             let lower = text.lowercased()
             for word in ["$", "usd", "http", "loore.org", "stripe", "subscribe", "buy", "settings", "web"] {
