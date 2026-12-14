@@ -18,7 +18,7 @@ import { rememberSubscription } from '../utils/subscription';
 import {
   errorSentence, forgetCohortCode, forgetCohortOnSignOut, forgetReadingPlace, letterPath,
   letterShown, markLetterShown, pendingCohortCode, prefersReducedMotion, readingPlace,
-  readingPlaceTop, rememberCohortCode, rememberReadingPlace,
+  readingPlaceTop, rememberCohortCode, rememberReadingPlace, xSignInUrl,
 } from '../utils/cohort';
 
 // /invitation/<code>: the founder's letter to one invited person (first
@@ -124,11 +124,9 @@ export function signOutHint(handle) {
   return handle ? `If you are @${handle}, sign out and open this link again.` : null;
 }
 
-// Sign in with X from this page: the code rides along, so that an account
-// that is not the invited one waits for the founder from its first step.
-export function xSignInUrl(next, code) {
-  return `${backendUrl}/auth/login?next=${encodeURIComponent(next)}&cohort=${encodeURIComponent(code)}`;
-}
+// Sign in with X from this page (utils/cohort.xSignInUrl): the code rides
+// along.
+export { xSignInUrl };
 
 const styles = `
   .loore-invitation {
