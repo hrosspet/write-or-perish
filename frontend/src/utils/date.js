@@ -8,25 +8,16 @@
 // value is always interpreted as UTC and then rendered in the browser's local
 // timezone.
 
-// Dates read day first (the first-visit stories, 2026-12-14): date-only
-// surfaces (version lists, search results, Commons) as "14 Dec 2026",
-// date+time surfaces (node footers, Log cards) as "14 Dec 2026, 09:05",
-// in the viewer's local time, 24-hour. The month names are fixed English,
-// whatever the browser's language, as the iPhone app's are. These are
-// for display only: nothing parsed, sorted, sent to the server or written
-// into an entry or a file name uses them.
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// Date-only surfaces (version lists, search results, Commons) read as
+// "Sep 12, 2026"; date+time surfaces (node footers, Log cards) use the
+// compact, sortable "yyyy/mm/dd HH:MM" instead of locale-dependent
+// "9/12/2026, 2:05:30 PM".
+const DATE_OPTS = { month: 'short', day: 'numeric', year: 'numeric' };
 const pad2 = (n) => String(n).padStart(2, '0');
 
 /** Local-time yyyy/mm/dd for an already-parsed Date. */
 export function formatYmd(d) {
   return `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}`;
-}
-
-/** Local-time "14 Dec 2026" for an already-parsed Date. */
-export function formatDayMonthYear(d) {
-  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
 }
 
 /**
@@ -50,7 +41,7 @@ export function parseTimestamp(iso) {
 
 /**
  * Date-only formatter with relative "today"/"yesterday" wording for recent
- * dates, falling back to "D Mon YYYY" ("14 Dec 2026").
+ * dates, falling back to "Mon D, YYYY".
  *
  * @param {string|Date} iso
  * @param {object} [opts]
@@ -70,13 +61,12 @@ export function formatDate(iso, opts = {}) {
     yesterday.setDate(yesterday.getDate() - 1);
     if (d.toDateString() === yesterday.toDateString()) return 'yesterday';
   }
-  return formatDayMonthYear(d);
+  return d.toLocaleDateString('en-US', DATE_OPTS);
 }
 
 /**
- * Date + time formatter, "D Mon YYYY, HH:MM" ("14 Dec 2026, 09:05") in
- * local time (24-hour, no seconds), e.g. used for node footers and Log
- * cards.
+ * Date + time formatter, "yyyy/mm/dd HH:MM" in local time (24-hour, no
+ * seconds), e.g. used for node footers and Log cards.
  *
  * @param {string|Date} iso
  * @param {object} [opts]
@@ -87,13 +77,14 @@ export function formatDateTime(iso, opts = {}) {
   if (!iso) return fallback;
   const d = parseTimestamp(iso);
   if (isNaN(d.getTime())) return fallback;
-  return `${formatDayMonthYear(d)}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  return `${formatYmd(d)} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
 /**
- * Date-only "14 Dec 2026" without relative wording, for a value shown as
- * a plain day (a sync, a token's creation); `fallback` for nothing or an
- * unreadable value.
+ * Date-only "Dec 14, 2026" without relative wording, for a value shown as
+ * a plain day (the X card's last sync, a clipper token's creation and last
+ * use on the References page); `fallback` for nothing or an unreadable
+ * value.
  */
 export function formatDay(iso, fallback = '') {
   return formatDate(iso, { relative: false, fallback });

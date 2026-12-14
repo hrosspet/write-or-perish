@@ -275,10 +275,10 @@ def test_the_text_names_the_day_the_next_period_starts(app):
     payload = spend_cap_payload(u, now=FEB_EARLY)
     assert payload == {
         "error": "monthly_spend_limit_reached",
-        # The day the next paid period starts, day first (the first-visit
+        # The day the next paid period starts, month first (the first-visit
         # stories, 2026-12-14).
         "message": "You've reached your monthly usage limit. It opens again "
-                   "on 20 February 2027.",
+                   "on February 20, 2027.",
         "lifts_on": "2027-02-20",
     }
 
@@ -286,7 +286,7 @@ def test_the_text_names_the_day_the_next_period_starts(app):
 def test_an_account_on_the_calendar_month_is_told_the_first_of_next_month(
         app):
     # A limit set by the admin keeps the calendar month: the day it opens
-    # again is the first of next month, named day first.
+    # again is the first of next month, named month first.
     u = _subscriber(monthly_spend_limit_usd=20.0)
     _log_cost(u.id, 25.0, FEB_EARLY)
     emails, send = _mailbox()
@@ -294,7 +294,7 @@ def test_an_account_on_the_calendar_month_is_told_the_first_of_next_month(
     payload = spend_cap_payload(u, now=FEB_EARLY)
     assert payload["lifts_on"] == "2027-03-01"
     assert payload["message"] == ("You've reached your monthly usage limit. "
-                                  "It opens again on 1 March 2027.")
+                                  "It opens again on March 1, 2027.")
 
 
 def test_no_reset_is_named_for_a_subscription_that_ends_with_the_period(app):

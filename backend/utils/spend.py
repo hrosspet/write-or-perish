@@ -1000,10 +1000,10 @@ SPEND_CAP_MESSAGE = ("You've reached your monthly usage limit for the free "
 SPEND_CAP_MESSAGE_PAID = "You've reached your monthly usage limit."
 
 
-def _day_month_year(day):
-    """"14 January 2027": day first, the month's English name (the web
-    and the pricing page read dates day first)."""
-    return f"{day.day} {day.strftime('%B')} {day.year}"
+def _month_day_year(day):
+    """"January 14, 2027": month first, the month's English name, as the
+    web writes dates in words."""
+    return f"{day.strftime('%B')} {day.day}, {day.year}"
 
 
 def spend_cap_message(lifts_on=None, now=None, by_period=False):
@@ -1011,7 +1011,7 @@ def spend_cap_message(lifts_on=None, now=None, by_period=False):
     opens again for this account (*lifts_on*, spend_cap_lift_date: the
     first of next month, a later first after a carry over a whole month's
     limit, or for an account counted per paid period, ``by_period``, the
-    day the next period starts), day first (the first-visit stories,
+    day the next period starts), month first (the first-visit stories,
     2026-12-14: the pricing page says "Loore tells you when it opens
     again"). Without a date: no reset for a subscription that ends with
     this period, else the start of next month. While payments are off
@@ -1021,7 +1021,7 @@ def spend_cap_message(lifts_on=None, now=None, by_period=False):
     if payments_enabled():
         if lifts_on is not None:
             return (f"{SPEND_CAP_MESSAGE_PAID} It opens again on "
-                    f"{_day_month_year(lifts_on)}.")
+                    f"{_month_day_year(lifts_on)}.")
         if by_period:
             return SPEND_CAP_MESSAGE_PAID
         return f"{SPEND_CAP_MESSAGE_PAID} It resets at the start of next month."

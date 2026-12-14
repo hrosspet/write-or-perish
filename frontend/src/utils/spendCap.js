@@ -143,10 +143,11 @@ export const SPEND_CAP_UNTIL_PAYMENT_MESSAGE =
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December'];
 
-// "14 January 2027" (UTC, the server's day), day first with the English
-// month name, as the server's own sentence says it.
-function dayMonthYear(date) {
-  return `${date.getUTCDate()} ${MONTH_NAMES[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
+// "January 14, 2027" (UTC, the server's day), month first with the
+// English month name, as the server's own sentence says it and as the web
+// writes dates in words.
+function monthDayYear(date) {
+  return `${MONTH_NAMES[date.getUTCMonth()]} ${date.getUTCDate()}, ${date.getUTCFullYear()}`;
 }
 
 // The day the cap opens again as the server sent it, or null: none sent,
@@ -168,7 +169,7 @@ export function spendCapBannerMessage(now = new Date()) {
   if (paymentsEnabled()) {
     const known = knownLiftDate(now);
     return known
-      ? `${capSentence()} It opens again on ${dayMonthYear(known)}.`
+      ? `${capSentence()} It opens again on ${monthDayYear(known)}.`
       : `${capSentence()} It resets at the start of next month.`;
   }
   const lifts = spendCapLiftDate(now);
