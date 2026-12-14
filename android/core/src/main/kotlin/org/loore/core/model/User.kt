@@ -135,9 +135,7 @@ data class CurrentUser(
         get() = paymentsEnabled && subscription?.status == "past_due" && subscription.state == "lapsed"
 
     companion object {
-        fun from(o: JsonObject): CurrentUser = from(o, o.bool("payments_enabled", false))
-
-        private fun from(o: JsonObject, paymentsEnabled: Boolean): CurrentUser = CurrentUser(
+        fun from(o: JsonObject): CurrentUser = o.bool("payments_enabled", false).let { paymentsEnabled -> CurrentUser(
             id = o.requireInt("id"),
             username = o.string("username", ""),
             acceptedTermsAt = o.instant("accepted_terms_at"),
@@ -191,7 +189,7 @@ data class CurrentUser(
             accountBlocked = o.bool("account_blocked", false),
             freePeriod = o.obj("free_period")?.let(FreePeriodState::from),
             betaWording = o.bool("beta_wording", false),
-        )
+        ) }
     }
 }
 

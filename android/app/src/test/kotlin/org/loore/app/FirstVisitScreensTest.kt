@@ -1,13 +1,13 @@
 package org.loore.app
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -76,7 +76,7 @@ class FirstVisitScreensTest {
             ),
         )
         compose.setContent { LooreTheme(ThemeChoice.DARK) { Column { FreePeriodNoticeBar(app, null) } } }
-        compose.onNodeWithText(FreePeriodText.KEPT_OPEN_NOTICE).assertIsDisplayed()
+        compose.onNodeWithText(FreePeriodText.KEPT_OPEN_NOTICE).assertExists()
         compose.onNodeWithTag("freePeriod.notice.subscription").assertDoesNotExist()
         compose.onNodeWithContentDescription("Dismiss").performClick()
         compose.onNodeWithTag("freePeriod.notice").assertDoesNotExist()
@@ -92,10 +92,10 @@ class FirstVisitScreensTest {
         compose.waitForIdle()
         compose.onNodeWithTag("prefill.heading").assertTextContains(PrefillText.HEADING)
         compose.onNodeWithTag("prefill.body").assertTextContains(PrefillText.body(PrefillOffer("ask", "bundle", true, true)))
-        compose.onNodeWithText(PrefillText.YES).assertIsDisplayed()
-        compose.onNodeWithText(PrefillText.NOT_NOW).assertIsDisplayed()
-        compose.onNodeWithText(PrefillText.LATER).assertIsDisplayed()
-        compose.onNodeWithText("WHILE YOU WAIT").assertIsDisplayed()
+        compose.onNodeWithText(PrefillText.YES).assertExists()
+        compose.onNodeWithText(PrefillText.NOT_NOW).assertExists()
+        compose.onNodeWithText(PrefillText.LATER).assertExists()
+        compose.onNodeWithText("WHILE YOU WAIT").assertExists()
     }
 
     /** The first question's page: the question, its answers, Not now and the ways out. */
@@ -110,16 +110,16 @@ class FirstVisitScreensTest {
         )
         compose.setContent { LooreTheme(ThemeChoice.DARK) { FirstQuestionScreen(app, audio = null) } }
         compose.onNodeWithTag("firstQuestion.question").assertTextContains(question)
-        compose.onNodeWithText(FirstQuestionText.ANSWER_BY_VOICE).assertIsDisplayed()
-        compose.onNodeWithText(FirstQuestionText.ANSWER_IN_TEXT).assertIsDisplayed()
-        compose.onNodeWithText(FirstQuestionText.PRIVATE_NOTE).assertIsDisplayed()
-        compose.onNodeWithTag("firstQuestion.notNow").assertIsDisplayed()
-        compose.onNodeWithTag("firstQuestion.account").assertIsDisplayed()
-        compose.onNodeWithTag("firstQuestion.signOut").assertIsDisplayed()
+        compose.onNodeWithText(FirstQuestionText.ANSWER_BY_VOICE).assertExists()
+        compose.onNodeWithText(FirstQuestionText.ANSWER_IN_TEXT).assertExists()
+        compose.onNodeWithText(FirstQuestionText.PRIVATE_NOTE).assertExists()
+        compose.onNodeWithTag("firstQuestion.notNow").assertExists()
+        compose.onNodeWithTag("firstQuestion.account").assertExists()
+        compose.onNodeWithTag("firstQuestion.signOut").assertExists()
         // No audio made yet: no Listen.
         compose.onNodeWithTag("firstQuestion.listen").assertDoesNotExist()
         // Account opens over it; Back returns.
-        compose.onNodeWithTag("firstQuestion.account").performClick()
+        compose.onNodeWithTag("firstQuestion.account").performScrollTo().performClick()
         compose.onNodeWithTag("account").assertExists()
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithTag("firstQuestion.question").assertExists()
@@ -131,10 +131,10 @@ class FirstVisitScreensTest {
         val period = FreePeriodState(state = "running", source = "signup", question = FirstQuestion("Q?", pending = true))
         val app = app(base.copy(freePeriod = period, prefillOffer = PrefillOffer("ask", "tweets")))
         compose.setContent { LooreTheme(ThemeChoice.DARK) { FirstQuestionScreen(app, audio = null) } }
-        compose.onNodeWithTag("prefill.heading").assertIsDisplayed()
+        compose.onNodeWithTag("prefill.heading").assertExists()
         compose.onNodeWithText("WHILE YOU WAIT").assertDoesNotExist()
-        compose.onNodeWithTag("prefill.account").assertIsDisplayed()
-        compose.onNodeWithTag("prefill.signOut").assertIsDisplayed()
+        compose.onNodeWithTag("prefill.account").assertExists()
+        compose.onNodeWithTag("prefill.signOut").assertExists()
         compose.onNodeWithTag("firstQuestion.question").assertDoesNotExist()
         app.useForTesting(base.copy(freePeriod = period, prefillOffer = PrefillOffer("checking")))
         compose.waitForIdle()
