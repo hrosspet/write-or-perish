@@ -209,20 +209,32 @@ class NodeFormModel(
     /** The AI usage is the account's default (not an edited entry's or a parent's). */
     private var aiUsageIsAccountDefault = false
 
+    /**
+     * A new top-level entry (not an edit, not a reply). It starts from the account's defaults, with or
+     * without craft mode: the simple form sends them, and the full form's selectors start at them
+     * (Peter, 2026-12-14: "the account defaults are always taken in this simplified view"; "in the craft
+     * mode the visible settings should also be populated from account defaults, not from last setting
+     * used"; web `NodeForm` 1526bf74), and keeps following them ([followAccountDefaults]). Nothing is
+     * remembered from an earlier entry. An edit shows the entry's own settings; a reply follows the
+     * thread it replies to ([start] reads the parent).
+     */
+    private val newEntry: Boolean = !config.isEdit && config.parentId == null
+
+    /** Watches the account's defaults while the form is on screen ([formAppeared]). */
+    private var defaultsWatch: Job? = null
+
+    /**
+     * The account's default privacy for this form. For a new entry, one it cannot be sent with
+     * (Circles, set only through the API: `/api/textmode/start` refuses it) is not used: Private.
+     */
+    private fun accountPrivacy(user: org.loore.core.model.CurrentUser?): PrivacyLevel {
+        val level = user?.defaultPrivacyLevel ?: PrivacyLevel.PRIVATE
+        return if (!newEntry || level in NEW_ENTRY_PRIVACY) level else PrivacyLevel.PRIVATE
+    }
+
     init {
         val user = app.user.value
-        // A new top-level entry starts from the account's defaults, with or without craft mode: the
-        // simple form sends them, and the full form's selectors start at them (Peter, 2026-12-14: "the
-        // account defaults are always taken in this simplified view"; "in the craft mode the visible
-        // settings should also be populated from account defaults, not from last setting used"; web
-        // `NodeForm` 1526bf74). Nothing is remembered from an earlier entry. An edit shows the entry's own
-        // settings; a reply follows the thread it replies to ([start] reads the parent).
-        val newEntry = !config.isEdit && config.parentId == null
-        // An account default a new entry cannot be sent with (Circles, set only through the API:
-        // `/api/textmode/start` refuses it) is not used: the entry starts Private.
-        val accountPrivacy = user?.defaultPrivacyLevel ?: PrivacyLevel.PRIVATE
-        val defaultPrivacy = if (!newEntry || accountPrivacy in NEW_ENTRY_PRIVACY) accountPrivacy else PrivacyLevel.PRIVATE
-        val privacy = config.edit?.initialPrivacy ?: defaultPrivacy
+        val privacy = config.edit?.initialPrivacy ?: accountPrivacy(user)
         val aiUsage = config.edit?.initialAIUsage
             ?: (user?.defaultAIUsage ?: AIUsage.OFF).also { aiUsageIsAccountDefault = true }
         fun persisted(key: String): Boolean = config.allowAgenticPrompt && (prefs.bool(key) ?: true)
@@ -402,12 +414,38 @@ class NodeFormModel(
         aiUsage = usage
     }
 
-    /** The form left the screen: save the pending draft now. */
+    /**
+     * A new entry's form follows the account's defaults until the person picks a value by hand in it:
+     * a form kept between visits (Text mode's, until it is sent) that the person did not change gets
+     * the privacy and AI usage the account has now, so a default changed in Account in the meantime
+     * reaches the entry, and Record opens once Default AI usage allows it. A value picked in the
+     * selector stays. Replies and edits are left alone.
+     */
+    fun followAccountDefaults(user: org.loore.core.model.CurrentUser? = app.user.value) {
+        if (!newEntry || user == null) return
+        val privacyNow = accountPrivacy(user)
+        if (!privacyChosen && privacy != privacyNow) privacy = privacyNow
+        if (!aiUsageChosen) {
+            aiUsageIsAccountDefault = true
+            if (aiUsage != user.defaultAIUsage) aiUsage = user.defaultAIUsage
+        }
+    }
+
+    /** The form left the screen: save the pending draft now; the account's defaults are read again when it returns. */
     fun formDisappeared() {
+        defaultsWatch?.cancel()
+        defaultsWatch = null
         scope.launch { drafts.suspend() }
     }
 
-    fun formAppeared() = drafts.resume()
+    /** The form is on screen: the account's defaults now, and any change of them while it stays. */
+    fun formAppeared() {
+        drafts.resume()
+        followAccountDefaults()
+        if (newEntry && defaultsWatch == null) {
+            defaultsWatch = scope.launch { app.user.collect { followAccountDefaults(it) } }
+        }
+    }
 
     /** Replying under someone else's public node: the reply is public (#228). */
     val lockPrivacy: Boolean
@@ -880,6 +918,8 @@ class NodeFormModel(
      * form, made again from its draft, does.
      */
     fun leave() {
+        defaultsWatch?.cancel()
+        defaultsWatch = null
         val d = dictation ?: return
         val recording = d.state == DictationController.State.RECORDING
         d.leave()

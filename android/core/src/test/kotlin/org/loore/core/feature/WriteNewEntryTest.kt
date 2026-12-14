@@ -236,6 +236,111 @@ class WriteNewEntryTest : StubbedAppTest() {
         }
     }
 
+    /**
+     * Review of PR 913, finding 2: Text mode's form is kept until it is sent. A person who
+     * changes Default privacy in Account and comes back gets the new default in a form whose
+     * settings they did not touch: Public → Private, and the entry is sent Private.
+     */
+    @Test
+    fun aKeptUntouchedFormFollowsTheAccountsNewDefaults() = test {
+        stubWriting()
+        prefs.setBool(PrefKey.AGENTIC_REPLY, true)
+        defaults(PrivacyLevel.PUBLIC, AIUsage.TRAIN)
+        val kept = NodeFormModel(TextMode.config(false, false, app), app, scope)
+        kept.formAppeared()
+        kept.start()
+        kept.content = "typed before Account"
+        assertEquals(PrivacyLevel.PUBLIC, kept.privacy)
+        assertEquals("This entry will be public.", kept.hiddenPrivacyNotice)
+        // Away to Account (the form leaves the screen), the defaults changed there, and back.
+        kept.formDisappeared()
+        defaults(PrivacyLevel.PRIVATE, AIUsage.CHAT)
+        kept.formAppeared()
+        assertEquals(PrivacyLevel.PRIVATE, kept.privacy)
+        assertEquals(AIUsage.CHAT, kept.aiUsage)
+        assertNull(kept.hiddenPrivacyNotice)
+        backend.seen.clear()
+        kept.submit()
+        val entry = sent().first().second!!
+        assertEquals("private", entry["privacy_level"]?.jsonPrimitive?.content)
+        assertEquals("chat", entry["ai_usage"]?.jsonPrimitive?.content)
+        assertEquals("typed before Account", entry["content"]?.jsonPrimitive?.content)
+
+        // While the form is on screen, a change of the user reaches it too.
+        defaults(PrivacyLevel.PRIVATE, AIUsage.CHAT)
+        val shown = form(craftMode = false)
+        shown.formAppeared()
+        defaults(PrivacyLevel.PUBLIC, AIUsage.TRAIN)
+        assertTrue(eventually { shown.privacy == PrivacyLevel.PUBLIC && shown.aiUsage == AIUsage.TRAIN })
+        shown.formDisappeared()
+    }
+
+    /** Record opens again once Default AI usage allows it, without sending or restarting. */
+    @Test
+    fun recordOpensOnceTheDefaultAIUsageAllowsIt() = test {
+        defaults(PrivacyLevel.PRIVATE, AIUsage.OFF)
+        val kept = NodeFormModel(TextMode.config(false, false, app), app, scope)
+        kept.formAppeared()
+        assertEquals(NodeFormModel.AI_OFF_REASON_ACCOUNT, kept.audioDisabledReason)
+        kept.formDisappeared()
+        defaults(PrivacyLevel.PRIVATE, AIUsage.CHAT)
+        kept.formAppeared()
+        assertNull(kept.audioDisabledReason)
+        kept.formDisappeared()
+    }
+
+    /** A value the person picked by hand stays; the other one still follows the account. */
+    @Test
+    fun aHandPickedValueStaysWhenTheDefaultsChange() = test {
+        defaults(PrivacyLevel.PUBLIC, AIUsage.CHAT)
+        val full = form(craftMode = true)
+        full.formAppeared()
+        full.chooseAIUsage(AIUsage.TRAIN)
+        full.formDisappeared()
+        defaults(PrivacyLevel.PRIVATE, AIUsage.OFF)
+        full.formAppeared()
+        assertEquals(AIUsage.TRAIN, full.aiUsage)
+        assertEquals(PrivacyLevel.PRIVATE, full.privacy)
+        full.choosePrivacy(PrivacyLevel.PUBLIC)
+        full.formDisappeared()
+        defaults(PrivacyLevel.PRIVATE, AIUsage.CHAT)
+        full.formAppeared()
+        assertEquals(PrivacyLevel.PUBLIC, full.privacy)
+        assertEquals(AIUsage.TRAIN, full.aiUsage)
+        full.formDisappeared()
+    }
+
+    /** Replies keep following their thread and edits keep the entry's own settings. */
+    @Test
+    fun repliesAndEditsDoNotFollowTheDefaults() = test {
+        backend.stub { r: Seen ->
+            if (r.path == "/api/nodes/7") {
+                json(200, """{"id":7,"content":"p","privacy_level":"private","ai_usage":"train","reply_ai_usage":"train"}""")
+            } else {
+                json(404, """{"error":"No draft"}""")
+            }
+        }
+        defaults(PrivacyLevel.PRIVATE, AIUsage.OFF)
+        val reply = NodeFormModel(NodeFormConfig(parentId = 7, hidePowerFeatures = true), app, scope)
+        reply.formAppeared()
+        reply.start()
+        assertEquals(PrivacyLevel.PRIVATE, reply.privacy)
+        assertEquals(AIUsage.TRAIN, reply.aiUsage)
+        val edit = NodeFormModel(NodeFormConfig(edit = NodeFormConfig.Edit(9, "x", PrivacyLevel.PRIVATE, AIUsage.OFF)), app, scope)
+        edit.formAppeared()
+        reply.formDisappeared()
+        edit.formDisappeared()
+        defaults(PrivacyLevel.PUBLIC, AIUsage.CHAT)
+        reply.formAppeared()
+        edit.formAppeared()
+        assertEquals(PrivacyLevel.PRIVATE, reply.privacy)
+        assertEquals(AIUsage.TRAIN, reply.aiUsage)
+        assertEquals(PrivacyLevel.PRIVATE, edit.privacy)
+        assertEquals(AIUsage.OFF, edit.aiUsage)
+        reply.formDisappeared()
+        edit.formDisappeared()
+    }
+
     /** A choice made in the full form is not carried to the next entry, in either form; the toggles still are. */
     @Test
     fun aChoiceMadeWithCraftModeOnIsNotCarriedToTheNextEntry() = test {
