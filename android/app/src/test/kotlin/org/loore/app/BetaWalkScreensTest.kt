@@ -4,8 +4,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -139,6 +143,28 @@ class BetaWalkScreensTest {
             .assertExists()
         compose.onNodeWithText("Your account has no active subscription yet.").assertDoesNotExist()
         compose.onNodeWithText("Download your data").assertExists()
+        // No letter known (the server is not reached here): no letter sentence.
+        compose.onNodeWithTag("noSubscription.letter").assertDoesNotExist()
+    }
+
+    /**
+     * After the end, a person with a letter reads that the letter and the first reflection
+     * stay readable on the web (2026-12-14, as the iPhone's PR 912): a sentence, no button or link.
+     */
+    @Test
+    fun afterTheEndAPersonWithALetterReadsWhereItStaysReadable() {
+        val app = app(
+            CurrentUser(
+                id = 5, username = "ana", approved = true, termsUpToDate = true, paymentsEnabled = true,
+                subscription = SubscriptionState(state = "none"),
+                freePeriod = FreePeriodState(state = "ended", endsAt = ends, letterPath = "/invitation/abc"),
+            ),
+        )
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { org.loore.app.feature.gates.NoSubscriptionScreen(app) } }
+        compose.onNodeWithTag("noSubscription.letter")
+            .assertTextEquals("Your letter and your first reflection stay readable on the web, at the link you were sent.")
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnClick))
+        compose.onNodeWithText("Open your letter").assertDoesNotExist()
     }
 
     /** On a phone References explains Loore in the share sheet, not the desktop clipper's install steps (the iPhone's #899). */

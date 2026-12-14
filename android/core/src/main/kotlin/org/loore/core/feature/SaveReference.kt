@@ -30,6 +30,7 @@ import org.loore.core.json.int
 import org.loore.core.json.obj
 import org.loore.core.json.objects
 import org.loore.core.json.string
+import org.loore.core.model.CurrentUser
 import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
 import org.loore.core.net.ApiRequest
@@ -64,6 +65,21 @@ object SaveLinkCopy {
     const val PDF_LINE_LINK = "Import page"
     const val EMPTY = "Nothing saved yet. Save a link or a PDF, or add references from the sources below."
     const val EMPTY_SAVE_LINK = "Save a link or a PDF"
+
+    /**
+     * With the account's External references switch off (web
+     * `REFERENCES_OFF_*`, the first-visit stories, 2026-12-14): what is saved
+     * is kept, and nothing else said that Loore leaves it out of its searches
+     * until the switch is on. "Account" opens Account.
+     */
+    const val REFERENCES_OFF_BEFORE = "External references are off. What you save here is kept, and Loore " +
+        "searches and quotes it only after you turn them on in "
+    const val REFERENCES_OFF_LINK = "Account"
+    const val REFERENCES_OFF_AFTER = "."
+
+    /** Only where the switch exists (`external_content_available`) and is off (web `referencesOff`). */
+    fun referencesOff(user: CurrentUser?): Boolean =
+        user != null && user.externalContentAvailable && !user.externalContentEnabled
 
     private val TWEET_SOURCES = setOf("twitter_bookmark", "twitter_like", "community_archive")
 

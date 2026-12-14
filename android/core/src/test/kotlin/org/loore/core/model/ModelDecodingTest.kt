@@ -97,11 +97,41 @@ class ModelDecodingTest {
         assertTrue(blocked.accountBlocked)
     }
 
+    /**
+     * The first-visit stories (2026-12-14): a saved entry whose reply the cap skipped says
+     * the day the cap opens again and, for the free period's, the server's sentence.
+     */
+    @Test
+    fun savedEntriesCarryTheCapsDayAndTheFreePeriodsSentence() {
+        val sentence = "You've reached the usage limit of your free period. Write to the person who invited you about it."
+        val saved = SaveAsNodeResponse.from(
+            LooreJson.parseObject("""{"id": 3, "spend_capped": true, "spend_cap_lifts_on": "2099-03-01"}"""),
+        )
+        assertEquals(LooreDate.parse("2099-03-01"), saved.spendCapLiftsOn)
+        assertNull(saved.freePeriodCapMessage)
+        val started = TextmodeStartResponse.from(
+            LooreJson.parseObject(
+                """{"user_node_id": 7, "spend_capped": true, "spend_cap_lifts_on": null,
+                   "spend_cap_lifts_with_founder": true, "spend_cap_message": "$sentence"}""",
+            ),
+        )
+        assertNull(started.spendCapLiftsOn)
+        assertEquals(sentence, started.freePeriodCapMessage)
+        val savedFree = SaveAsNodeResponse.from(
+            LooreJson.parseObject("""{"id": 3, "spend_capped": true, "spend_cap_lifts_with_founder": true, "spend_cap_message": "$sentence"}"""),
+        )
+        assertEquals(sentence, savedFree.freePeriodCapMessage)
+        // Another cap's message, or an empty one, is never taken for the free period's.
+        assertNull(user("""{"id": 1, "spend_blocked": true, "spend_cap_message": "m"}""").freePeriodCapMessage)
+        assertNull(user("""{"id": 1, "spend_cap_lifts_with_founder": true, "spend_cap_message": ""}""").freePeriodCapMessage)
+    }
+
     @Test
     fun subscriptionTextNamesTheStateNeverHowToPay() {
         val day = LooreDate.parse("2026-11-05T12:00:00Z")
-        assertEquals("Standard. Renews on November 5, 2026.", SubscriptionState(level = "standard", status = "active", currentPeriodEnd = day).statusText("pro"))
-        assertEquals("Supporter trial until November 5, 2026.", SubscriptionState(level = "supporter", status = "trialing", trialEnd = day).statusText("pro"))
+        // Day first (2026-12-14), as every date the app writes.
+        assertEquals("Standard. Renews on 5 November 2026.", SubscriptionState(level = "standard", status = "active", currentPeriodEnd = day).statusText("pro"))
+        assertEquals("Supporter trial until 5 November 2026.", SubscriptionState(level = "supporter", status = "trialing", trialEnd = day).statusText("pro"))
         assertEquals("Included with your plan (Alpha).", SubscriptionState(planSetByHand = true).statusText("alpha"))
         assertEquals("No subscription.", SubscriptionState().statusText("free"))
         for (text in listOf(

@@ -222,7 +222,7 @@ private fun PollItem(poll: PendingPoll, app: AppState, updates: UpdatesModel) {
         state.error?.let { Note(it, Modifier.padding(top = 12.dp), c.error) }
         if (state.writing && !state.drafting) {
             if (state.response?.generatedBy != null && state.response?.content == state.text) {
-                Note("Drafted by ${model.draftModel} from ${model.draftSource} — please review and edit before sending.", Modifier.padding(top = 10.dp))
+                Note(model.draftedByNote, Modifier.padding(top = 10.dp))
             }
             LooreTextField(
                 value = state.text,

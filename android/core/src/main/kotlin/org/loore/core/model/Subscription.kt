@@ -4,11 +4,10 @@ import kotlinx.serialization.json.JsonObject
 import org.loore.core.json.bool
 import org.loore.core.json.instant
 import org.loore.core.json.string
+import org.loore.core.text.LooreDateFormat
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 /**
  * `subscription` on the signed-in user (#438), sent only while payments are
@@ -89,10 +88,8 @@ data class SubscriptionState(
     }
 
     companion object {
-        private val dayFormat = DateTimeFormatter.ofPattern("MMMM d, yyyy", Locale.US).withZone(ZoneOffset.UTC)
-
-        /** "November 5, 2026" in UTC. */
-        fun day(instant: Instant): String = dayFormat.format(instant)
+        /** "5 November 2026" in UTC: day first, as every date in the app (it said "November 5, 2026" before 2026-12-14). */
+        fun day(instant: Instant): String = LooreDateFormat.longDay(instant, ZoneOffset.UTC)
 
         /** Swift's `String.capitalized`: each word's first letter upper case, the rest lower. */
         private fun capitalized(s: String): String =

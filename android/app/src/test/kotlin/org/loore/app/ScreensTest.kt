@@ -63,21 +63,26 @@ class ScreensTest {
         compose.setContent {
             LooreTheme(ThemeChoice.DARK) { SignInScreen(model, openRoute = { opened.add(it) }) }
         }
-        compose.onNodeWithText("Welcome back").assertIsDisplayed()
-        compose.onNodeWithText("Sign in to continue your lore").assertIsDisplayed()
+        // The first-visit stories (2026-12-14, the web's PR 910): a newcomer from a letter is not "back".
+        compose.onNodeWithText("Sign in to Loore").assertIsDisplayed()
+        compose.onNodeWithText("With X, or with a link sent to your email.").assertIsDisplayed()
+        compose.onNodeWithTag("signin.xProvidersNote").performScrollTo()
+            .assertTextContains("Signing in to X with Apple or Google does not work inside the app yet.")
+        compose.onNodeWithText("Welcome back").assertDoesNotExist()
 
-        compose.onNodeWithTag("signin.email").performClick()
-        compose.onNodeWithText("EMAIL ADDRESS").assertIsDisplayed()
+        // The card is taller by the X line: the test's small screen scrolls to what follows it.
+        compose.onNodeWithTag("signin.email").performScrollTo().performClick()
+        compose.onNodeWithText("EMAIL ADDRESS").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("signin.send").assertIsNotEnabled()
         compose.onNodeWithTag("signin.emailField").performTextInput("a@example.com")
         assertEquals("a@example.com", model.state.value.email)
 
         model.show(SignInModel.Step.PASTE)
-        compose.onNodeWithText("PASTE THE LINK FROM THE EMAIL").assertIsDisplayed()
+        compose.onNodeWithText("PASTE THE LINK FROM THE EMAIL").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("signin.submitLink").assertIsNotEnabled()
-        compose.onNodeWithText("Send me a new link").assertIsDisplayed()
+        compose.onNodeWithText("Send me a new link").performScrollTo().assertIsDisplayed()
 
-        compose.onNodeWithText("Vision").performClick()
+        compose.onNodeWithText("Vision").performScrollTo().performClick()
         assertEquals(listOf<AppRoute>(AppRoute.WebPage("/vision")), opened)
         // The web login card's "Terms & privacy" (#899): the public terms page, in the About links' sheet.
         compose.onNodeWithTag("signin.terms").performScrollTo().assertTextContains("Terms & privacy").performClick()

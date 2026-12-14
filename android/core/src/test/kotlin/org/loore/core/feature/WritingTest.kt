@@ -574,7 +574,7 @@ class NodeFormModelTest : StubbedAppTest() {
         assertTrue(draft.olderThanEntry)
         val older = Draft.OlderEdit(draft.id, draft.content, draft.updatedAt)
         assertEquals(
-            "Your unsaved edit from 2026/11/20 14:03. The entry changed after it (2026/11/21 09:12), " +
+            "Your unsaved edit from 20 Nov 2026, 14:03. The entry changed after it (21 Nov 2026, 09:12), " +
                 "so the form shows the entry as it is now.",
             NodeFormModel.olderDraftNotice(older, draft.entryUpdatedAt, false, ZoneOffset.UTC),
         )
@@ -582,7 +582,7 @@ class NodeFormModelTest : StubbedAppTest() {
         assertFalse(typed.olderThanEntry)
         val kept = typed.olderDraft!!
         assertEquals(
-            "Your unsaved edit from 2026/11/20 14:03. The entry changed after it (2026/11/21 09:12), " +
+            "Your unsaved edit from 20 Nov 2026, 14:03. The entry changed after it (21 Nov 2026, 09:12), " +
                 "so the form shows what you typed since.",
             NodeFormModel.olderDraftNotice(kept, typed.entryUpdatedAt, true, ZoneOffset.UTC),
         )

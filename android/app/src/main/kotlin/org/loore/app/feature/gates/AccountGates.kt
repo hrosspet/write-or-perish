@@ -128,14 +128,33 @@ fun AccountDeletedScreen(app: AppState, deleteOn: Instant?) {
 /**
  * Payments on, no subscription yet (`NoSubscriptionView`): no price, no
  * link, no way to buy; "Download your data" and account deletion. After the
- * free days of a letter (#849) it says they have ended, in the web's words.
+ * free days of a letter (#849) it says they have ended, in the web's words,
+ * and, for a person with a letter, that the letter and the first reflection
+ * stay readable on the web: a sentence with no link, since the web's letter
+ * shows Subscribe in this state.
  */
 @Composable
 fun NoSubscriptionScreen(app: AppState) {
+    val c = Loore.colors
     val scope = rememberCoroutineScope()
     val user by app.user.collectAsState()
     val (heading, line) = org.loore.core.model.NoSubscriptionText.texts(user)
+    // After the free days: whether the person has a letter, known as on the start screen.
+    val showsLetter = org.loore.core.model.NoSubscriptionText.showsLetter(user)
+    val letter = remember(app) { FreePeriodStartModel(app) }
+    val letterState by letter.state.collectAsState()
+    LaunchedEffect(letter, showsLetter) { if (showsLetter) letter.load() }
+    val hasLetter = showsLetter &&
+        FreePeriodStartModel.letterUrl(user?.freePeriod?.letterPath ?: letterState.serverLetterPath, app.environment) != null
     MessagePage(heading, line, "noSubscription") {
+        // No link: the web's letter shows Subscribe in this state.
+        if (hasLetter) {
+            Text(
+                FreePeriodText.LETTER_STAYS_READABLE,
+                style = LooreType.sans(16.8f).copy(lineHeight = 27.sp), color = c.textSecondary, textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("noSubscription.letter"),
+            )
+        }
         // "Start from your tweets?" (#697): with payments on, a new account comes here.
         Column(Modifier.widthIn(max = 420.dp).padding(bottom = 12.dp)) { PrefillConsentCard(app, eyebrow = "Already on X?") }
         val signOut = org.loore.app.feature.account.rememberSignOutRequest(app)

@@ -13,6 +13,8 @@ import org.loore.core.StubbedAppTest
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 
 /** "Import References" (the iPhone's `ExternalImportSection`): counts, Community Archive, X, bookmarks JSON, clipper tokens. */
 class ImportReferencesTest : StubbedAppTest() {
@@ -42,7 +44,14 @@ class ImportReferencesTest : StubbedAppTest() {
         assertEquals("12 archive tweets · 3 bookmarks", s.countsLine)
         assertEquals("per_page=1", backend.seen.first { it.path == "/api/external/items" }.query)
         assertEquals(2, s.xStatus?.lastSyncCreated)
-        assertEquals("Connected as @someone · last synced 2026-12-01", ImportReferencesModel.connectedLine(s.xStatus!!))
+        // Day first in the person's own time (the first-visit stories, 2026-12-14): 23:30 UTC is the next day in Prague.
+        assertEquals("Connected as @someone · last synced 1 Dec 2026", ImportReferencesModel.connectedLine(s.xStatus!!, ZoneOffset.UTC))
+        assertEquals(
+            "Connected as @someone · last synced 2 Dec 2026",
+            ImportReferencesModel.connectedLine(s.xStatus!!, ZoneId.of("Europe/Prague")),
+        )
+        assertEquals("1 Dec 2026", ImportReferencesModel.day(s.xStatus!!.lastSyncedAt, ZoneId.of("America/New_York")))
+        assertNull(ImportReferencesModel.day(null))
         assertNull(ImportReferencesModel.State().countsLine)
         assertEquals(
             "X disconnected (@someone) — access was revoked or expired. Reconnect to resume nightly bookmark sync.",
@@ -177,7 +186,8 @@ class ImportReferencesTest : StubbedAppTest() {
         assertTrue(eventually { model.state.value.tokens.isNotEmpty() })
         assertEquals("Chrome clipper", body("POST /api/external/tokens")?.get("name")?.jsonPrimitive?.content)
         assertEquals("loore_ab12secret", model.state.value.newToken)
-        assertEquals("2026-12-10", ImportReferencesModel.day(model.state.value.tokens.single().createdAt))
+        // Day first, in the person's own time (2026-12-14).
+        assertEquals("10 Dec 2026", ImportReferencesModel.day(model.state.value.tokens.single().createdAt, ZoneOffset.UTC))
         model.closeNewToken()
         assertNull(model.state.value.newToken)
         assertTrue(eventually { !model.state.value.busy })

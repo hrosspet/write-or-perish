@@ -249,6 +249,10 @@ class AppState(
         recordingHooks?.signedIn(newUser.id)
         if (newUser.spendBlocked) _spendCapped.value = true
         SpendCap.liftsWithPayment = newUser.spendBlocked && newUser.spendCapLiftsWithPayment
+        // The day it opens again, for the texts the app writes itself.
+        SpendCap.liftsOn = if (newUser.spendBlocked) newUser.spendCapLiftsOn else null
+        // A free period's ceiling: the server's sentence (web `markSpendBlocked`).
+        SpendCap.freePeriodMessage = if (newUser.spendBlocked) newUser.freePeriodCapMessage else null
         applyPayments(newUser)
         if (newUser.approved && !newUser.notLetIn) profileWatcher.userLoaded(newUser)
         syncTimezoneIfNeeded()
@@ -556,6 +560,8 @@ class AppState(
         subscriptionBannerMessage.value = null
         ApiError.paymentsEnabled = false
         SpendCap.liftsWithPayment = false
+        SpendCap.liftsOn = null
+        SpendCap.freePeriodMessage = null
         pendingLandingPath = null
         // A shared link waiting behind a gate or not yet taken by References is the old account's.
         pendingSharedLink = null
@@ -603,10 +609,20 @@ class AppState(
         }
     }
 
-    /** Marks the session as capped and shows the banner, for cost actions refused before they start. */
-    fun notifySpendBlocked(liftsWithPayment: Boolean? = null) {
+    /**
+     * Marks the session as capped and shows the banner, for cost actions
+     * refused before they start (web `notifySpendBlocked`). An answer that
+     * saved the writing but skipped the reply passes which cap it is (#438, a
+     * free period's with its sentence) and the day it opens again; a press
+     * refused here passes nothing and keeps what is known.
+     */
+    fun notifySpendBlocked(liftsWithPayment: Boolean? = null, liftsOn: Instant? = null, freePeriodMessage: String? = null) {
         _spendCapped.value = true
-        liftsWithPayment?.let { SpendCap.liftsWithPayment = it }
+        if (liftsWithPayment != null) {
+            SpendCap.liftsWithPayment = liftsWithPayment
+            SpendCap.freePeriodMessage = freePeriodMessage
+        }
+        liftsOn?.let { SpendCap.liftsOn = it }
         if (spendCapBannerMessage.value == null) spendCapBannerMessage.value = ApiError.spendCapFallbackMessage
     }
 

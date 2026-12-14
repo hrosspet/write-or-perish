@@ -11,12 +11,15 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performFirstLinkClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,6 +32,8 @@ import org.loore.core.auth.CookieVault
 import org.loore.core.auth.InMemorySecureStore
 import org.loore.core.feature.SaveLinkCopy
 import org.loore.core.model.CurrentUser
+import org.loore.core.nav.AppRoute
+import org.loore.core.nav.AppTab
 import org.loore.core.net.ApiClient
 import org.loore.core.state.AppEnvironment
 import org.loore.core.state.AppState
@@ -44,12 +49,47 @@ class ReferencesPlusTest {
     @get:Rule
     val compose = createComposeRule()
 
-    private fun app(): AppState {
+    private fun app(user: CurrentUser = CurrentUser(id = 5, approved = true, termsUpToDate = true)): AppState {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         val api = ApiClient(AppEnvironment.PRODUCTION, originOverride = "http://127.0.0.1:9")
         return AppState(api, AuthService(api, CookieVault(InMemorySecureStore(), AppEnvironment.PRODUCTION)), InMemoryPrefs(), scope).apply {
-            useForTesting(CurrentUser(id = 5, approved = true, termsUpToDate = true))
+            useForTesting(user)
         }
+    }
+
+    /**
+     * The first-visit stories (2026-12-14, the web's PR 910): with the account's External
+     * references switch off, the sheet says that what is saved is kept and when Loore
+     * searches it, once, above the PDF part; "Account" closes the sheet and opens Account.
+     */
+    @Test
+    fun withExternalReferencesOffTheSheetSaysWhenLooreSearchesASave() {
+        val app = app(CurrentUser(id = 5, approved = true, termsUpToDate = true, externalContentAvailable = true, externalContentEnabled = false))
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { ReferencesScreen(app) } }
+        compose.onNodeWithTag("references.add").performClick()
+        compose.onNodeWithTag("saveLink.referencesOff").assertTextEquals(
+            "External references are off. What you save here is kept, and Loore searches and quotes it only after you turn them on in Account.",
+        ).performFirstLinkClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("saveReference").assertDoesNotExist()
+        assertTrue(AppTab.entries.any { app.router.path(it).lastOrNull() == AppRoute.Account("references") })
+    }
+
+    /** The switch on, or no switch on this server: nothing to turn on, no line. */
+    @Test
+    fun withExternalReferencesOnOrNoSwitchThereIsNoLine() {
+        for (user in listOf(
+            CurrentUser(id = 5, approved = true, termsUpToDate = true, externalContentAvailable = true, externalContentEnabled = true),
+            CurrentUser(id = 5, approved = true, termsUpToDate = true, externalContentAvailable = false, externalContentEnabled = false),
+        )) {
+            assertFalse(SaveLinkCopy.referencesOff(user))
+        }
+        assertFalse(SaveLinkCopy.referencesOff(null))
+        val app = app(CurrentUser(id = 5, approved = true, termsUpToDate = true, externalContentAvailable = true, externalContentEnabled = true))
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { ReferencesScreen(app) } }
+        compose.onNodeWithTag("references.add").performClick()
+        compose.onNodeWithTag("saveReference").assertExists()
+        compose.onNodeWithTag("saveLink.referencesOff").assertDoesNotExist()
     }
 
     private fun label(text: String) = SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf(text))

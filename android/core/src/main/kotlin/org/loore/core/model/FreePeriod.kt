@@ -81,7 +81,12 @@ object FreePeriodText {
 
     fun title(days: Int) = "Start your $days free days"
 
-    const val INTRO_LEAD = "Your letter and your first reflection are yours either way. The rest of Loore " +
+    /**
+     * "You can read" (web `DIALOG_INTRO`, the first-visit stories, 2026-12-14):
+     * after the free days end, the first reflection is open for reading, not
+     * for writing.
+     */
+    const val INTRO_LEAD = "You can read your letter and your first reflection either way. The rest of Loore " +
         "opens when you start your free period: "
 
     fun introStrong(days: Int) = "$days days of everything, with no card."
@@ -172,6 +177,17 @@ object FreePeriodText {
     const val ENDED_TITLE = "Your free days have ended"
     const val ENDED_LINE = "Loore opens again as soon as a subscription starts. What you wrote is kept, and you " +
         "can download it below."
+
+    /**
+     * On that screen, for a person with a letter (2026-12-14, as the iPhone's
+     * PR 912): after the end the letter and the first reflection stay readable
+     * on the web, as the start dialog says ("You can read your letter and your
+     * first reflection either way"). A plain sentence, no link: the web's
+     * letter shows Subscribe in this state, and the app never points to a
+     * place to buy.
+     */
+    const val LETTER_STAYS_READABLE = "Your letter and your first reflection stay readable on the web, at the link " +
+        "you were sent."
 }
 
 /**
@@ -213,4 +229,12 @@ object NoSubscriptionText {
     /** The heading and the line under it ("" for none). */
     fun texts(user: CurrentUser?): Pair<String, String> =
         if (user?.freePeriod?.state == "ended") FreePeriodText.ENDED_TITLE to FreePeriodText.ENDED_LINE else MESSAGE to ""
+
+    /**
+     * Whether to look for the person's letter: only after the free days. The
+     * sentence ([FreePeriodText.LETTER_STAYS_READABLE]) then shows only when a
+     * letter is known, as on the start screen (the user's letter path, else
+     * the one `GET /api/free-period` answers).
+     */
+    fun showsLetter(user: CurrentUser?): Boolean = user?.freePeriod?.state == "ended"
 }

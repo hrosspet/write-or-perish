@@ -157,8 +157,9 @@ class FreePeriodStartTest {
     @Test
     fun theDialogsWordsAreTheIPhonesWithoutAPrice() {
         assertEquals("Start your 14 free days", FreePeriodText.title(14))
+        // The web's DIALOG_INTRO (2026-12-14): after the end the reflection is open for reading only.
         assertEquals(
-            "Your letter and your first reflection are yours either way. The rest of Loore opens when you start your free period: 14 days of everything, with no card.",
+            "You can read your letter and your first reflection either way. The rest of Loore opens when you start your free period: 14 days of everything, with no card.",
             FreePeriodText.INTRO_LEAD + FreePeriodText.introStrong(14),
         )
         assertEquals(

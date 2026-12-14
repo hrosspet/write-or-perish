@@ -69,6 +69,7 @@ object TextMode {
             return NodeFormResult(
                 id = saved.id, userNodeId = saved.userNodeId, llmNodeId = saved.llmNodeId,
                 spendCapped = saved.spendCapped, spendCapLiftsWithPayment = saved.spendCapLiftsWithPayment,
+                spendCapLiftsOn = saved.spendCapLiftsOn, spendCapFreePeriodMessage = saved.freePeriodCapMessage,
                 llmError = saved.llmError, subscriptionMessage = saved.subscriptionNotice, llmErrorCode = saved.llmErrorCode,
             )
         }
@@ -83,6 +84,7 @@ object TextMode {
         return NodeFormResult(
             id = answer.userNodeId, userNodeId = answer.userNodeId, llmNodeId = answer.llmNodeId,
             spendCapped = answer.spendCapped, spendCapLiftsWithPayment = answer.spendCapLiftsWithPayment,
+            spendCapLiftsOn = answer.spendCapLiftsOn, spendCapFreePeriodMessage = answer.freePeriodCapMessage,
             llmError = answer.llmError, subscriptionMessage = answer.subscriptionNotice, llmErrorCode = answer.llmErrorCode,
         )
     }

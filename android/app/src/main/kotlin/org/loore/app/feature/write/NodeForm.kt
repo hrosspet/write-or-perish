@@ -305,6 +305,13 @@ private fun FormActions(
                 modifier = Modifier.padding(top = 8.dp).testTag("nodeForm.privacyNotice"),
             )
         }
+        // Craft mode off: when Send makes Loore reply by itself, one line says so (2026-12-14).
+        model.hiddenReplyNotice?.let { notice ->
+            Text(
+                notice, style = LooreType.sans(13.6f), color = c.textSecondary,
+                modifier = Modifier.padding(top = 8.dp).testTag("nodeForm.replyNotice"),
+            )
+        }
         val dictation = model.dictation
         if (dictation != null) DictationNotices(dictation, online)
         // Send keeps its words; when the row does not fit (a recording's extra buttons), it wraps.

@@ -34,7 +34,7 @@ import org.loore.core.text.LooreDateFormat
 import java.io.File
 import java.io.InputStream
 import java.time.Instant
-import java.time.ZoneOffset
+import java.time.ZoneId
 
 /** `GET /api/external/twitter/status`. */
 data class TwitterSyncStatus(
@@ -344,12 +344,17 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
         /** Seconds for the bookmarks upload (the archives' analyze waits as long). */
         const val BOOKMARKS_TIMEOUT: Long = 300
 
-        /** A day as the web shows it here: `YYYY-MM-DD` in UTC. */
-        fun day(instant: Instant?): String? = instant?.let { LooreDateFormat.ymd(it, ZoneOffset.UTC).replace('/', '-') }
+        /**
+         * "14 Dec 2026" in the person's own time, as the web's `formatDay`
+         * (the web, and the app, showed the raw UTC "2026-12-14" before the
+         * first-visit stories, 2026-12-14).
+         */
+        fun day(instant: Instant?, zone: ZoneId = ZoneId.systemDefault()): String? =
+            instant?.let { LooreDateFormat.shortDay(it, zone) }
 
         /** The X card's line for a connected account. */
-        fun connectedLine(x: TwitterSyncStatus): String =
-            "Connected as @${x.handle ?: ""}" + (day(x.lastSyncedAt)?.let { " · last synced $it" } ?: "")
+        fun connectedLine(x: TwitterSyncStatus, zone: ZoneId = ZoneId.systemDefault()): String =
+            "Connected as @${x.handle ?: ""}" + (day(x.lastSyncedAt, zone)?.let { " · last synced $it" } ?: "")
 
         fun revokedLine(x: TwitterSyncStatus): String =
             "X disconnected ${x.handle?.let { "(@$it) " } ?: ""}— access was revoked or expired. Reconnect to resume nightly bookmark sync."

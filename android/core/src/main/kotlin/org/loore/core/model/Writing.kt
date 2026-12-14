@@ -118,12 +118,17 @@ data class TextmodeStartResponse(
     val llmNodeId: Int? = null,
     val spendCapped: Boolean = false,
     val spendCapLiftsWithPayment: Boolean = false,
+    /** The day the cap opens again (`spend_cap_lifts_on`), when capped. */
+    override val spendCapLiftsOn: Instant? = null,
+    /** First letters: the free period's cap and the server's sentence for it. */
+    override val spendCapLiftsWithFounder: Boolean = false,
+    override val spendCapMessage: String? = null,
     val llmError: String? = null,
     val subscriptionRequired: Boolean = false,
     val subscriptionMessage: String? = null,
     /** Why the reply was skipped, as a code: `thread_too_long` (#648), `auto_generate_off`. */
     val llmErrorCode: String? = null,
-) {
+) : SpendCapCarrying {
     /** Payments on, no AI replies (#438): the message to show, or null. */
     val subscriptionNotice: String?
         get() = if (subscriptionRequired) subscriptionMessage ?: ApiError.DEFAULT_SUBSCRIPTION_MESSAGE else null
@@ -137,6 +142,9 @@ data class TextmodeStartResponse(
             llmNodeId = o.int("llm_node_id"),
             spendCapped = o.bool("spend_capped", false),
             spendCapLiftsWithPayment = o.bool("spend_cap_lifts_with_payment", false),
+            spendCapLiftsOn = o.instant("spend_cap_lifts_on"),
+            spendCapLiftsWithFounder = o.bool("spend_cap_lifts_with_founder", false),
+            spendCapMessage = o.string("spend_cap_message"),
             llmError = o.string("llm_error"),
             subscriptionRequired = o.bool("subscription_required", false),
             subscriptionMessage = o.string("subscription_message"),

@@ -142,5 +142,23 @@ class SignInModel(private val app: AppState, private val scope: CoroutineScope) 
         /** The web login card's "Terms & privacy" (`LoginPage.js`): the public terms and privacy page. */
         const val TERMS_LABEL = "Terms & privacy"
         const val TERMS_PATH = "/terms"
+
+        /**
+         * The card's heading and sub-line, the web login card's (PR 910, the
+         * first-visit stories, 2026-12-14): a newcomer arriving from a letter
+         * is not coming back, and email signs in with a link, not a password.
+         */
+        const val HEADING = "Sign in to Loore"
+        const val SUBLINE = "With X, or with a link sent to your email."
+
+        /** Under the X button: the new-account note. */
+        const val X_NEW_ACCOUNT_NOTE = "Sign in with X makes a new account unless your X is already connected to one. " +
+            "To add X to an email account, sign in with email, then use Connect X under Account."
+
+        /**
+         * Then a line on the ways X's own sign-in page offers that do not
+         * finish inside the app's web view (2026-12-14, as the iPhone's).
+         */
+        const val X_PROVIDERS_NOTE = "Signing in to X with Apple or Google does not work inside the app yet."
     }
 }

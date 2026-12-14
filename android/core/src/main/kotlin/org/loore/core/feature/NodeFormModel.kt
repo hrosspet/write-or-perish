@@ -107,6 +107,10 @@ data class NodeFormResult(
     val keptFromTrain: Int = 0,
     val spendCapped: Boolean = false,
     val spendCapLiftsWithPayment: Boolean = false,
+    /** The day the cap opens again, from the answer. */
+    val spendCapLiftsOn: Instant? = null,
+    /** A free period's cap: the server's sentence, from the answer. */
+    val spendCapFreePeriodMessage: String? = null,
     val llmError: String? = null,
     val subscriptionMessage: String? = null,
     val llmErrorCode: String? = null,
@@ -473,6 +477,23 @@ class NodeFormModel(
             null
         }
 
+    /**
+     * With Auto-generate hidden (craft mode off), a new top-level entry that
+     * Send will make Loore reply to says so above Send (web `LOORE_WILL_REPLY`,
+     * the first-visit stories, 2026-12-14). The condition is the one under
+     * which craft mode's toggle says "AI will reply automatically after you
+     * submit." ([showsAgenticToggles] and [autoGenerateOn]); nothing when no
+     * reply will come (AI usage None, Auto-generate off, a public entry).
+     */
+    val hiddenReplyNotice: String?
+        get() = if (config.hidePowerFeatures && config.allowAgenticPrompt && !config.isEdit && config.parentId == null &&
+            aiUsage != AIUsage.OFF && autoGenerateOn
+        ) {
+            LOORE_WILL_REPLY_NOTICE
+        } else {
+            null
+        }
+
     val sendLabel: String get() = if (loading) "Sending..." else "Send"
 
     // Typing
@@ -675,7 +696,9 @@ class NodeFormModel(
             val result = override(NodeFormSubmission(s.content, config.parentId, privacyLevel, s.aiUsage, s.streamingSessionId))
             clearAfterSend()
             streamingSessionId = null
-            if (result.spendCapped) app.notifySpendBlocked(result.spendCapLiftsWithPayment)
+            if (result.spendCapped) {
+                app.notifySpendBlocked(result.spendCapLiftsWithPayment, result.spendCapLiftsOn, result.spendCapFreePeriodMessage)
+            }
             result.subscriptionMessage?.let { app.notifySubscriptionRequired(it) }
             val llmError = result.llmError
             if (llmError != null && !ThreadLength.isRefusal(result.llmErrorCode)) app.toasts.show(llmError, 10.0)
@@ -695,7 +718,9 @@ class NodeFormModel(
             }
             val answer = api.post(ApiPath.TEXTMODE_START, body, TextmodeStartResponse::from)
             clearAfterSend()
-            if (answer.spendCapped) app.notifySpendBlocked(answer.spendCapLiftsWithPayment)
+            if (answer.spendCapped) {
+                app.notifySpendBlocked(answer.spendCapLiftsWithPayment, answer.spendCapLiftsOn, answer.freePeriodCapMessage)
+            }
             answer.subscriptionNotice?.let { app.notifySubscriptionRequired(it) }
             val llmError = answer.llmError
             if (llmError != null && !ThreadLength.isRefusal(answer.llmErrorCode)) app.toasts.show(llmError, 10.0)
@@ -721,7 +746,9 @@ class NodeFormModel(
             val answer = api.post(ApiPath.streamingSaveAsNode(sid), body, SaveAsNodeResponse::from)
             clearAfterSend()
             streamingSessionId = null
-            if (answer.spendCapped) app.notifySpendBlocked(answer.spendCapLiftsWithPayment)
+            if (answer.spendCapped) {
+                app.notifySpendBlocked(answer.spendCapLiftsWithPayment, answer.spendCapLiftsOn, answer.freePeriodCapMessage)
+            }
             answer.subscriptionNotice?.let { app.notifySubscriptionRequired(it) }
             // Saved, but the reply was refused: say why, as the typed paths do (#747).
             // A thread too long for a reply shows the limit on the entry's page.
@@ -910,6 +937,7 @@ class NodeFormModel(
 
         /** The line near Send of a form without the privacy control when the entry will be public. */
         const val PUBLIC_ENTRY_NOTICE = "This entry will be public."
+        const val LOORE_WILL_REPLY_NOTICE = "Loore will reply to this entry."
 
         const val AI_OFF_REASON = "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access."
         const val AI_OFF_REASON_ACCOUNT =

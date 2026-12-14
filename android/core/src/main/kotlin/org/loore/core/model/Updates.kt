@@ -80,9 +80,23 @@ data class PollResponse(
     val content: String,
     /** Model id when the text is the AI draft verbatim. */
     val generatedBy: String?,
+    /** That model's name as the apps show it (the server's `generated_by_name`, 2026-12-14); null from a server without it. */
+    val generatedByName: String? = null,
 ) {
+    /**
+     * The "Drafted by" line's model (web `draftedBy`): the one that wrote the
+     * draft, else (a server without `generated_by_name`) [fallback], the one a
+     * new draft would use.
+     */
+    fun draftedBy(fallback: String): String = generatedByName?.trim()?.takeIf { it.isNotEmpty() } ?: fallback
+
     companion object {
-        fun from(o: JsonObject) = PollResponse(o.string("status", ""), o.string("content", ""), o.string("generated_by"))
+        fun from(o: JsonObject) = PollResponse(
+            o.string("status", ""),
+            o.string("content", ""),
+            o.string("generated_by"),
+            o.string("generated_by_name"),
+        )
     }
 }
 

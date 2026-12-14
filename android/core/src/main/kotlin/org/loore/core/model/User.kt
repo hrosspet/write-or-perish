@@ -10,6 +10,7 @@ import org.loore.core.json.obj
 import org.loore.core.json.objects
 import org.loore.core.json.requireInt
 import org.loore.core.json.string
+import org.loore.core.text.SpendCap
 import java.time.Instant
 
 /**
@@ -54,6 +55,11 @@ data class CurrentUser(
     val spendBlocked: Boolean = false,
     /** Payments on: the cap is the trial's or the free month's, which only the first payment lifts. */
     val spendCapLiftsWithPayment: Boolean = false,
+    /** A capped account's day the limit opens again (`spend_cap_lifts_on`, "YYYY-MM-DD", UTC); null when not capped. */
+    override val spendCapLiftsOn: Instant? = null,
+    /** First letters: the cap is the free period's (`spend_cap_lifts_with_founder`), with the server's sentence. */
+    override val spendCapLiftsWithFounder: Boolean = false,
+    override val spendCapMessage: String? = null,
     val shareV1Enabled: Boolean = false,
     val shareV1Available: Boolean = false,
     val publicSharingEnabled: Boolean = false,
@@ -89,7 +95,7 @@ data class CurrentUser(
      * Welcome screen says Beta instead of alpha. False from a server without it.
      */
     val betaWording: Boolean = false,
-) {
+) : SpendCapCarrying {
     /** Payments on and no AI replies on this account (#438). */
     val aiRepliesPaused: Boolean get() = paymentsEnabled && subscription?.aiReplies == false
 
@@ -132,6 +138,9 @@ data class CurrentUser(
             timezone = o.string("timezone", "UTC"),
             spendBlocked = o.bool("spend_blocked", false),
             spendCapLiftsWithPayment = o.bool("spend_cap_lifts_with_payment", false),
+            spendCapLiftsOn = o.instant("spend_cap_lifts_on"),
+            spendCapLiftsWithFounder = o.bool("spend_cap_lifts_with_founder", false),
+            spendCapMessage = o.string("spend_cap_message"),
             shareV1Enabled = o.bool("share_v1_enabled", false),
             shareV1Available = o.bool("share_v1_available", false),
             publicSharingEnabled = o.bool("public_sharing_enabled", false),
@@ -153,6 +162,21 @@ data class CurrentUser(
             betaWording = o.bool("beta_wording", false),
         )
     }
+}
+
+/**
+ * A payload that says when its spend cap opens again and whether it is the
+ * free period's: the user, and a saved entry's answer whose reply the cap
+ * skipped (the iPhone's `FreePeriodCapCarrying`).
+ */
+interface SpendCapCarrying {
+    val spendCapLiftsOn: Instant?
+    val spendCapLiftsWithFounder: Boolean
+    val spendCapMessage: String?
+
+    /** Web `freePeriodMessageOf`: the server's sentence for a free period's cap, else null. */
+    val freePeriodCapMessage: String?
+        get() = SpendCap.freePeriodMessage(spendCapLiftsWithFounder, spendCapMessage)
 }
 
 /**

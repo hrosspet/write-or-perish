@@ -21,6 +21,7 @@ import org.loore.core.TestBackend
 import org.loore.core.fixture
 import org.loore.core.json.LooreJson
 import org.loore.core.model.NodeDetail
+import org.loore.core.model.PendingPoll
 import org.loore.core.model.UpdatesPayload
 import org.loore.core.nav.AppTab
 import org.loore.core.nav.Router
@@ -234,8 +235,36 @@ class UpdatesTest {
             ),
         )
         assertEquals(3, payload.totalCount)
-        assertEquals("v7 · Aug 9, 2026", UpdatesModel.stamp(payload.notifications[0]))
+        assertEquals("v7 · 9 Aug 2026", UpdatesModel.stamp(payload.notifications[0]))
         assertEquals("drafting", payload.polls[0].response?.status)
+        assertNull(payload.polls[0].response?.generatedByName)
+    }
+
+    /**
+     * The first-visit stories (2026-12-14, the web's PR 910): "Drafted by" names the model
+     * that wrote the draft (`generated_by_name`), not the one a new draft would use now.
+     */
+    @Test
+    fun thePollDraftNamesTheModelThatWroteIt() {
+        fun poll(response: String) = PendingPoll.from(
+            LooreJson.parseObject(
+                """{"id":9,"question":"How is it?","draft_terms":{"model":"Claude Opus 5.5","data_source":"recent_window"},"response":$response}""",
+            ),
+        )
+        val written = PollModel(
+            poll("""{"status":"draft","content":"Voice on walks.","generated_by":"gpt-5.6-astra","generated_by_name":"GPT-5.6 Astra"}"""),
+            backend.client, scope, {},
+        )
+        assertEquals("GPT-5.6 Astra", written.draftedBy)
+        assertEquals(
+            "Drafted by GPT-5.6 Astra from your recent writing (as much as fits its context window) — please review and edit before sending.",
+            written.draftedByNote,
+        )
+        // An older server sends no name: the model a new draft would use, as before.
+        val older = PollModel(poll("""{"status":"draft","content":"x","generated_by":"claude-opus-5.5"}"""), backend.client, scope, {})
+        assertEquals("Claude Opus 5.5", older.draftedBy)
+        val blank = PollModel(poll("""{"status":"draft","content":"x","generated_by":"m","generated_by_name":" "}"""), backend.client, scope, {})
+        assertEquals("Claude Opus 5.5", blank.draftedBy)
     }
 
     @Test

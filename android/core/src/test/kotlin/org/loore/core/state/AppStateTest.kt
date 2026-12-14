@@ -72,6 +72,8 @@ class AppStateTest {
         backend.close()
         ApiError.paymentsEnabled = false
         SpendCap.liftsWithPayment = false
+        SpendCap.liftsOn = null
+        SpendCap.freePeriodMessage = null
     }
 
     @Test
@@ -312,6 +314,56 @@ class AppStateTest {
         assertTrue(eventually { app.phase.value == Phase.SignedOut })
         assertNull(app.user.value)
         assertNull("banners go with the session", app.spendCapBannerMessage.value)
+    }
+
+    /**
+     * The first-visit stories (2026-12-14, the iPhone's PR 912): while payments are on, the
+     * banner the app raises itself names the day the server sent; the free period's ceiling
+     * shows the server's sentence, never "monthly… resets at the start of next month".
+     */
+    @Test
+    fun theBannerTheAppRaisesNamesTheServersDayOrTheFreePeriodsSentence() = runBlocking {
+        val sentence = "You've reached the usage limit of your free period. Write to the person who invited you about it."
+        serve(emptyMap())
+        ApiError.paymentsEnabled = true
+        // An entry saved with its reply skipped by the month's cap: the day it sent.
+        app.notifySpendBlocked(liftsWithPayment = false, liftsOn = java.time.Instant.parse("2099-02-20T00:00:00Z"))
+        assertEquals("You've reached your monthly usage limit. It opens again on 20 February 2099.", app.spendCapBannerMessage.value)
+
+        // The free period's ceiling: its sentence, and a press refused later keeps it.
+        app.spendCapBannerMessage.value = null
+        app.notifySpendBlocked(liftsWithPayment = false, liftsOn = null, freePeriodMessage = sentence)
+        assertEquals(sentence, app.spendCapBannerMessage.value)
+        app.spendCapBannerMessage.value = null
+        app.notifySpendBlocked()
+        assertEquals(sentence, app.spendCapBannerMessage.value)
+        assertEquals("You've reached the usage limit of your free period, so you can't glean.", SpendCap.toastMessage(SpendCap.Action.GLEAN))
+
+        // The user carries both; a user who is not capped clears them.
+        val capped = CurrentUser.from(
+            org.loore.core.json.LooreJson.parseObject(
+                """{"id":5,"approved":true,"terms_up_to_date":true,"spend_blocked":true,"spend_cap_lifts_on":"2099-03-01",
+                   "spend_cap_lifts_with_founder":true,"spend_cap_message":"$sentence"}""",
+            ),
+        )
+        assertEquals(java.time.Instant.parse("2099-03-01T00:00:00Z"), capped.spendCapLiftsOn)
+        assertEquals(sentence, capped.freePeriodCapMessage)
+        app.didLoad(capped)
+        assertEquals(java.time.Instant.parse("2099-03-01T00:00:00Z"), SpendCap.liftsOn)
+        assertEquals(sentence, SpendCap.freePeriodMessage)
+        app.didLoad(CurrentUser(id = 5, approved = true, termsUpToDate = true))
+        assertNull(SpendCap.liftsOn)
+        assertNull(SpendCap.freePeriodMessage)
+
+        // Another cap's message is never taken for the free period's.
+        val monthly = CurrentUser(id = 5, spendBlocked = true, spendCapMessage = "m")
+        assertNull(monthly.freePeriodCapMessage)
+
+        // Sign-out forgets them.
+        app.didLoad(capped)
+        app.signOutLocally()
+        assertNull(SpendCap.liftsOn)
+        assertNull(SpendCap.freePeriodMessage)
     }
 
     @Test

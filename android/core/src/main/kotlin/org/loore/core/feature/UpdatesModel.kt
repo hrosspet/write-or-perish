@@ -72,7 +72,7 @@ class UpdatesModel(payload: UpdatesPayload, private val api: ApiClient, private 
             "x_disconnected" to "Action needed",
         )
 
-        /** "v7 · Aug 9, 2026" for `profile_ready`. */
+        /** "v7 · 9 Aug 2026" for `profile_ready`. */
         fun stamp(n: UpdateNotification): String? {
             val version = n.version ?: return null
             val whenText = LooreDateFormat.date(n.versionCreatedAt)
@@ -109,6 +109,13 @@ class PollModel(val poll: PendingPoll, private val api: ApiClient, private val s
     private var polling: Job? = null
 
     val draftModel: String get() = poll.draftModel ?: "the AI"
+
+    /** The draft in the form names the model that wrote it (web `draftedBy`, 2026-12-14). */
+    val draftedBy: String get() = _state.value.response?.draftedBy(draftModel) ?: draftModel
+
+    /** The note above a draft that is still the model's text, word for word. */
+    val draftedByNote: String
+        get() = "Drafted by $draftedBy from $draftSource — please review and edit before sending."
     val draftSource: String
         get() = UpdatesModel.dataSourceLabels[poll.draftDataSource ?: ""] ?: UpdatesModel.dataSourceLabels.getValue("derived")
 

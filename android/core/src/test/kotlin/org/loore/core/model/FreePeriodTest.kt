@@ -64,7 +64,7 @@ class FreePeriodTest {
         assertEquals("Your 10 free days ended.", none.statusText("free", FreePeriodState(state = "ended", days = 10), utc))
         // A subscription that runs speaks for itself; without a free period nothing changes.
         val active = SubscriptionState(level = "standard", status = "active", state = "active", currentPeriodEnd = Instant.parse("2026-11-05T12:00:00Z"))
-        assertEquals("Standard. Renews on November 5, 2026.", active.statusText("pro", FreePeriodState(state = "ended", endsAt = end), utc))
+        assertEquals("Standard. Renews on 5 November 2026.", active.statusText("pro", FreePeriodState(state = "ended", endsAt = end), utc))
         assertEquals("Included with your plan (Free).", byHand.statusText("free"))
         assertEquals("No subscription.", none.statusText("free"))
         // Ended, but the account is let in otherwise (a plan set by hand): the plan's line.
@@ -110,6 +110,26 @@ class FreePeriodTest {
         )
         assertEquals("Your account has no active subscription yet." to "", NoSubscriptionText.texts(user("""{"id": 1}""")))
         assertEquals(NoSubscriptionText.MESSAGE to "", NoSubscriptionText.texts(null))
+    }
+
+    /**
+     * After the end the dialog's promise holds ("You can read your letter and your first
+     * reflection either way", 2026-12-14): the ended screen says where they stay readable,
+     * with no link (the web's letter shows Subscribe then), and looks for a letter only then.
+     */
+    @Test
+    fun afterTheEndTheLetterStaysReadableOnTheWeb() {
+        assertEquals(
+            "Your letter and your first reflection stay readable on the web, at the link you were sent.",
+            FreePeriodText.LETTER_STAYS_READABLE,
+        )
+        listOf("http", "loore.org", "subscribe", "subscription", "buy", "price", "$").forEach { word ->
+            assertFalse(word, FreePeriodText.LETTER_STAYS_READABLE.contains(word, ignoreCase = true))
+        }
+        assertTrue(NoSubscriptionText.showsLetter(user("""{"id": 1, "free_period": {"state": "ended"}}""")))
+        assertFalse(NoSubscriptionText.showsLetter(user("""{"id": 1, "free_period": {"state": "running"}}""")))
+        assertFalse(NoSubscriptionText.showsLetter(user("""{"id": 1}""")))
+        assertFalse(NoSubscriptionText.showsLetter(null))
     }
 
     @Test

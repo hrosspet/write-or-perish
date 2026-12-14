@@ -205,9 +205,9 @@ private fun SignInCard(model: SignInModel, state: SignInModel.State) {
             .padding(start = 28.dp, end = 28.dp, top = 40.dp, bottom = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("Welcome back", style = LooreType.serif(28.8f), color = c.textPrimary, modifier = Modifier.padding(bottom = 8.dp))
+        Text(SignInModel.HEADING, style = LooreType.serif(28.8f), color = c.textPrimary, modifier = Modifier.padding(bottom = 8.dp))
         Text(
-            "Sign in to continue your lore",
+            SignInModel.SUBLINE,
             style = LooreType.sans(15.2f),
             color = c.textMuted,
             textAlign = TextAlign.Center,
@@ -226,12 +226,19 @@ private fun SignInCard(model: SignInModel, state: SignInModel.State) {
                     },
                 )
                 Text(
-                    "Sign in with X makes a new account unless your X is already connected to one. To add X to an email " +
-                        "account, sign in with email, then use Connect X under Account.",
+                    SignInModel.X_NEW_ACCOUNT_NOTE,
                     style = LooreType.sans(12.5f).copy(lineHeight = 18.sp),
                     color = c.textMuted,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                    modifier = Modifier.padding(top = 12.dp, bottom = 6.dp),
+                )
+                // The X sign-in page's Apple and Google ways do not finish in the app's web view (2026-12-14).
+                Text(
+                    SignInModel.X_PROVIDERS_NOTE,
+                    style = LooreType.sans(12.5f).copy(lineHeight = 18.sp),
+                    color = c.textMuted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(bottom = 4.dp).testTag("signin.xProvidersNote"),
                 )
                 if (state.step == SignInModel.Step.START) OrDivider()
                 if (state.step == SignInModel.Step.START) {

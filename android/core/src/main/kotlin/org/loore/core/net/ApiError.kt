@@ -5,7 +5,9 @@ import kotlinx.serialization.json.JsonObject
 import org.loore.core.json.LooreJson
 import org.loore.core.json.boolValue
 import org.loore.core.json.string
+import org.loore.core.json.stringValue
 import org.loore.core.model.DeletedAccount
+import org.loore.core.model.LooreDate
 import org.loore.core.text.SpendCap
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -124,6 +126,7 @@ sealed class ApiError(message: String) : Exception(message) {
         const val SPEND_CAP_CODE = "monthly_spend_limit_reached"
         const val DEFAULT_SPEND_CAP_MESSAGE =
             "You've reached your monthly usage limit for the free alpha. It resets at the start of next month."
+        /** While payments are on, without the day the server sent; with it, [SpendCap.paidCapMessage]. */
         const val PAID_SPEND_CAP_MESSAGE =
             "You've reached your monthly usage limit. It resets at the start of next month."
         const val SUBSCRIPTION_REQUIRED_CODE = "subscription_required"
@@ -136,11 +139,15 @@ sealed class ApiError(message: String) : Exception(message) {
         @Volatile
         var paymentsEnabled: Boolean = false
 
-        /** The spend-cap text when the server sent none. */
+        /**
+         * The spend-cap text when the server sent none: a free period's
+         * ceiling is the server's sentence, a cap only the first payment
+         * lifts says so, and while payments are on the day it opens again.
+         */
         val spendCapFallbackMessage: String
-            get() = when {
+            get() = SpendCap.freePeriodMessage ?: when {
                 SpendCap.liftsWithPayment -> SpendCap.UNTIL_PAYMENT_MESSAGE
-                paymentsEnabled -> PAID_SPEND_CAP_MESSAGE
+                paymentsEnabled -> SpendCap.paidCapMessage()
                 else -> DEFAULT_SPEND_CAP_MESSAGE
             }
 
@@ -153,6 +160,13 @@ sealed class ApiError(message: String) : Exception(message) {
                 status == 402 && parsed?.error == SPEND_CAP_CODE -> {
                     // Which cap it is (#438), before the caller's toast reads it.
                     SpendCap.liftsWithPayment = parsed?.extra?.get("lifts_with_payment")?.boolValue == true
+                    // The day it opens again, for the texts the app writes itself.
+                    parsed?.extra?.get("lifts_on")?.stringValue?.let(LooreDate::parse)?.let { SpendCap.liftsOn = it }
+                    // A free period's ceiling: its sentence is the message (web api.js); another cap clears it.
+                    SpendCap.freePeriodMessage = SpendCap.freePeriodMessage(
+                        withFounder = parsed?.extra?.get("lifts_with_founder")?.boolValue == true,
+                        message = parsed?.message,
+                    )
                     SpendCapReached(parsed?.message ?: spendCapFallbackMessage)
                 }
                 status == 402 && parsed?.error == SUBSCRIPTION_REQUIRED_CODE ->

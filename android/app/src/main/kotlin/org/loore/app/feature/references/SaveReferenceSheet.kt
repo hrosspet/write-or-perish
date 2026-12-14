@@ -58,7 +58,13 @@ import org.loore.core.feature.SaveReferenceModel
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SaveReferenceSheet(model: SaveReferenceModel, onImportPage: () -> Unit) {
+fun SaveReferenceSheet(
+    model: SaveReferenceModel,
+    onImportPage: () -> Unit,
+    /** The account's External references switch is off ([SaveLinkCopy.referencesOff]). */
+    referencesOff: Boolean = false,
+    onOpenAccount: () -> Unit = {},
+) {
     val c = Loore.colors
     val s by model.state.collectAsState()
     val context = LocalContext.current
@@ -108,6 +114,21 @@ fun SaveReferenceSheet(model: SaveReferenceModel, onImportPage: () -> Unit) {
                 )
             }
             if (s.xConnected) Text(SaveLinkCopy.X_BOOKMARKS_NOTE, style = LooreType.sans(12.8f), color = c.textMuted)
+            // Once, under the link field: it holds for the PDF part below too (web `SaveReferenceModal`, 2026-12-14).
+            if (referencesOff) {
+                Text(
+                    buildAnnotatedString {
+                        append(SaveLinkCopy.REFERENCES_OFF_BEFORE)
+                        withLink(
+                            LinkAnnotation.Clickable("account", TextLinkStyles(SpanStyle(color = c.accent))) { onOpenAccount() },
+                        ) { append(SaveLinkCopy.REFERENCES_OFF_LINK) }
+                        append(SaveLinkCopy.REFERENCES_OFF_AFTER)
+                    },
+                    style = LooreType.sans(13.6f),
+                    color = c.textSecondary,
+                    modifier = Modifier.testTag("saveLink.referencesOff"),
+                )
+            }
 
             HairlineDivider(Modifier.padding(top = 12.dp, bottom = 4.dp))
 

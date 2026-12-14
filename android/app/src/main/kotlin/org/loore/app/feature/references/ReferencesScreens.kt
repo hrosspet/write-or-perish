@@ -166,10 +166,20 @@ fun ReferencesScreen(app: AppState, anchor: String? = null) {
         save.followUpTaken()
     }
     if (saving.sheet != null) {
-        SaveReferenceSheet(save, onImportPage = {
-            save.close()
-            app.open(AppRoute.ImportData())
-        })
+        val user by app.user.collectAsState()
+        SaveReferenceSheet(
+            save,
+            onImportPage = {
+                save.close()
+                app.open(AppRoute.ImportData())
+            },
+            referencesOff = SaveLinkCopy.referencesOff(user),
+            // "Account" in the references-off line: the switch (web `/account#references`).
+            onOpenAccount = {
+                save.close()
+                app.open(AppRoute.Account("references"))
+            },
+        )
     }
     deleteTarget?.let { target ->
         LooreDialog(ReferencesModel.DELETE_TITLE, { deleteTarget = null }) {
