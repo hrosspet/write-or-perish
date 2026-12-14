@@ -138,8 +138,8 @@ object SpendCap {
         return LocalDate.of(today.year, today.month, 1).plusMonths(1).atStartOfDay(ZoneOffset.UTC).toInstant()
     }
 
-    /** "October 1" (month long, day numeric, UTC), the web's `formatLiftDate` in an en-US browser. */
-    fun resetDateText(now: Instant = Instant.now()): String = LooreDateFormat.monthDay(resetDate(now), ZoneOffset.UTC)
+    /** "October 1, 2026" (month first, with the year, UTC): the web's `spendCapResetDate` (`formatLongDate`). */
+    fun resetDateText(now: Instant = Instant.now()): String = LooreDateFormat.longDay(resetDate(now), ZoneOffset.UTC)
 
     /**
      * The banner's text while payments are on, when the server sent no message
@@ -158,7 +158,12 @@ object SpendCap {
 
     enum class Action { RECORD, UPLOAD, GLEAN }
 
-    /** The toast that answers a refused record, upload or glean press. */
+    /**
+     * The toast that answers a refused record, upload or glean press (web
+     * `spendCapToastMessage`): the monthly limit says the banner's words and
+     * date, "…so you can't start a new recording. New AI requests are paused
+     * until February 20, 2027." (Peter, 2026-12-14: only new AI requests pause).
+     */
     fun toastMessage(action: Action, now: Instant = Instant.now()): String {
         val what = when (action) {
             Action.UPLOAD -> "upload audio"
@@ -167,6 +172,7 @@ object SpendCap {
         }
         if (freePeriodMessage != null) return "You've reached the usage limit of your free period, so you can't $what."
         if (liftsWithPayment) return "You've reached your usage limit, so you can't $what until your first payment."
-        return "You've reached your monthly usage limit, so you can't $what until it resets on ${resetDateText(now)}."
+        return "You've reached your monthly limit on AI use, so you can't $what. " +
+            "New AI requests are paused until ${resetDateText(now)}."
     }
 }

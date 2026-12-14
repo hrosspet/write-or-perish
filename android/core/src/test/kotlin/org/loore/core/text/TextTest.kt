@@ -105,8 +105,8 @@ class SpendCapTest {
 
     @Test
     fun resetDateIsFirstOfNextUtcMonth() {
-        assertEquals("October 1", SpendCap.resetDateText(utc(2026, 9, 30, 23, 30)))
-        assertEquals("January 1", SpendCap.resetDateText(utc(2026, 12, 15)))
+        assertEquals("October 1, 2026", SpendCap.resetDateText(utc(2026, 9, 30, 23, 30)))
+        assertEquals("January 1, 2027", SpendCap.resetDateText(utc(2026, 12, 15)))
         assertEquals(utc(2027, 1, 1), SpendCap.resetDate(utc(2026, 12, 15)))
     }
 
@@ -116,8 +116,14 @@ class SpendCapTest {
         assertTrue(SpendCap.toastMessage(SpendCap.Action.RECORD, now).contains("start a new recording"))
         assertTrue(SpendCap.toastMessage(SpendCap.Action.UPLOAD, now).contains("upload audio"))
         assertEquals(
-            "You've reached your monthly usage limit, so you can't start a new recording until it resets on October 1.",
+            "You've reached your monthly limit on AI use, so you can't start a new recording. " +
+                "New AI requests are paused until October 1, 2026.",
             SpendCap.toastMessage(SpendCap.Action.RECORD, now),
+        )
+        // Payments off: the same words (the web's toast has no free-alpha variant).
+        assertEquals(
+            "You've reached your monthly limit on AI use, so you can't glean. New AI requests are paused until October 1, 2026.",
+            SpendCap.toastMessage(SpendCap.Action.GLEAN, now),
         )
         SpendCap.liftsWithPayment = true
         assertEquals("You've reached your usage limit, so you can't glean until your first payment.", SpendCap.toastMessage(SpendCap.Action.GLEAN, now))
@@ -134,9 +140,10 @@ class SpendCapTest {
             "You've reached your monthly limit on AI use. New AI requests are paused until February 20, 2027.",
             SpendCap.paidCapMessage(utc(2027, 1, 14)),
         )
-        // The toast the app writes for a refused press names the same day.
+        // The toast the app writes for a refused press says the banner's words and date (web `spendCapToastMessage`).
         assertEquals(
-            "You've reached your monthly usage limit, so you can't start a new recording until it resets on February 20.",
+            "You've reached your monthly limit on AI use, so you can't start a new recording. " +
+                "New AI requests are paused until February 20, 2027.",
             SpendCap.toastMessage(SpendCap.Action.RECORD, utc(2027, 1, 14)),
         )
     }
@@ -146,7 +153,7 @@ class SpendCapTest {
         assertEquals(ApiError.PAID_SPEND_CAP_MESSAGE, SpendCap.paidCapMessage(utc(2027, 1, 14)))
         SpendCap.liftsOn = utc(2027, 1, 1)
         assertEquals(ApiError.PAID_SPEND_CAP_MESSAGE, SpendCap.paidCapMessage(utc(2027, 1, 14)))
-        assertEquals("February 1", SpendCap.resetDateText(utc(2027, 1, 14)))
+        assertEquals("February 1, 2027", SpendCap.resetDateText(utc(2027, 1, 14)))
     }
 
     @Test
@@ -206,7 +213,7 @@ class SpendCapTest {
         ApiError.from(402, "application/json", """{"error":"monthly_spend_limit_reached","message":"$sentence","lifts_with_founder":true}""")
         ApiError.from(402, "application/json", """{"error":"monthly_spend_limit_reached","message":"m","lifts_on":"2099-02-20"}""")
         assertEquals(null, SpendCap.freePeriodMessage)
-        assertTrue(SpendCap.toastMessage(SpendCap.Action.RECORD).startsWith("You've reached your monthly usage limit"))
+        assertTrue(SpendCap.toastMessage(SpendCap.Action.RECORD).startsWith("You've reached your monthly limit on AI use"))
     }
 
     @Test

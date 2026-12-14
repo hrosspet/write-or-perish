@@ -133,8 +133,7 @@ object FreePeriodText {
 
     /**
      * "December 24", in the person's own time: month first, as every date in
-     * words (Peter, 2026-12-14). The web's `dayMonth` still writes it en-GB,
-     * "24 December".
+     * words (Peter, 2026-12-14), the web's `dayMonth` (`formatMonthDay`).
      */
     fun dayMonth(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String =
         LooreDateFormat.monthDay(instant, zone)
