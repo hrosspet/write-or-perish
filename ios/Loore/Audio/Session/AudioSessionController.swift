@@ -3,13 +3,15 @@ import os
 
 /// Owns `AVAudioSession` configuration and its notifications (design doc §9.1).
 ///
-/// - Voice turn: `.playAndRecord`, mode `.videoChat`, Bluetooth HFP + A2DP, speaker
-///   by default — what Safari sets when the web app opens the mic. The call-style
-///   mode keeps a headset's mic as the input; mode `.default` let iOS move the
-///   input to the phone's own mic mid-recording while the headphones kept playing
-///   (#423). The headset mic is also set as the preferred input. Activated at the
-///   record tap and kept active until the turn's audio is finished (a non-mixable
-///   session cannot be re-activated from the background).
+/// - Voice turn: `.playAndRecord`, mode `.default`, Bluetooth HFP + A2DP, speaker
+///   by default (`recording`). The headset's mic is set as the preferred input, so
+///   iOS returns to it after a glitch, and set again on every route change while
+///   the recording runs or is held and at each resume (`HeadsetInputKeeper`, PR
+///   911 review); a recording whose headset mic goes away pauses (#423). Mode `.videoChat` (Safari's, from #424) was replaced on
+///   2026-12-14: in a listening test through a Bluetooth headset it turned parts of
+///   the voice down within words, and `.default` did not. Activated at the record
+///   tap and kept active until the turn's audio is finished (a non-mixable session
+///   cannot be re-activated from the background).
 /// - At Stop: the still-active session switches to `.playback` / `.spokenAudio`
 ///   so the reply plays over A2DP rather than narrowband HFP.
 /// - Listening outside voice mode: `.playback` / `.spokenAudio`.
@@ -27,8 +29,29 @@ final class AudioSessionController {
         case mediaServicesReset
     }
 
+    /// The session a recording from the microphone uses.
+    struct Configuration: Equatable {
+        var category: AVAudioSession.Category
+        var mode: AVAudioSession.Mode
+        var options: AVAudioSession.CategoryOptions
+    }
+
+    /// Mode `.default`: with `.videoChat` and `.measurement`, recordings through a
+    /// Bluetooth headset lost parts of the voice within words (listening test,
+    /// 2026-12-14); `.default` and `.voiceChat` with voice processing did not, and
+    /// sounded the same. `.defaultToSpeaker` keeps sound on the speaker rather than
+    /// the earpiece when no headset is connected.
+    static let recording = Configuration(category: .playAndRecord, mode: .default,
+                                         options: [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker])
+
     private(set) var mode: Mode = .inactive
     var onEvent: ((Event) -> Void)?
+
+    /// A microphone recording runs or is held: route changes and resumes ask
+    /// again for the headset's mic. Off at Stop, at deactivation and for the
+    /// Debug audio-file source.
+    private var keepsHeadsetInput = false
+    private var headsetKeeper = HeadsetInputKeeper()
 
     private let session = AVAudioSession.sharedInstance()
     private var observers: [NSObjectProtocol] = []
@@ -78,6 +101,7 @@ final class AudioSessionController {
                         source: "route change (\(reason.name))"))
                 }
                 self.onEvent?(.routeChanged(reason: reason, from: from, to: to))
+                self.keepHeadsetInput(reason: reason, previous: from)
             }
         })
         observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification,
@@ -86,14 +110,15 @@ final class AudioSessionController {
                 self?.log.error("media services were reset")
                 self?.recordingLog.note("media services were reset")
                 self?.mode = .inactive
+                self?.keepsHeadsetInput = false
                 self?.onEvent?(.mediaServicesReset)
             }
         })
     }
 
     /// The recording setup of the running (or last) recording (EXPERIMENT,
-    /// `RecordingSetup`); today's outside the experiment build.
-    private(set) var recordingConfiguration = RecordingSetup.todays.configuration()
+    /// `RecordingSetup`); Default mode (PR 911) outside the experiment build.
+    private(set) var recordingConfiguration = RecordingSetupSetting.standard.configuration()
     /// A headset mic that goes away pauses the recording (#423), unless the
     /// chosen setup records from the phone's own mic.
     var pausesWhenHeadsetMicLost: Bool { recordingConfiguration.pausesWhenHeadsetMicLost }
@@ -108,10 +133,12 @@ final class AudioSessionController {
         recordingLog.begin(microphone ? "recording" : "recording (debug audio file)")
         // A recording takes the session from a microphone check.
         checkToken = nil
-        var setup = RecordingSetup.todays
+        var setup = RecordingSetupSetting.standard
         var refused: String?
         do {
             if microphone {
+                // Outside the experiment build `stored()` is Default mode,
+                // whose configuration is `Self.recording` (PR 911).
                 (setup, refused) = try applyRecordingSetup(RecordingSetupSetting.stored())
             } else {
                 try session.setCategory(.playback, mode: .spokenAudio, options: [])
@@ -125,8 +152,13 @@ final class AudioSessionController {
         mode = .recording
         recordingLog.note("session \(session.category.rawValue) / \(session.mode.rawValue), "
                           + "\(Int(session.sampleRate)) Hz: \(AudioRoute(session.currentRoute).summary)")
+        headsetKeeper.reset()
+        keepsHeadsetInput = false
         guard microphone else { return }
         recordingConfiguration = setup.configuration()
+        // PR 911's re-prefer on route changes and at resume runs for every setup
+        // that asks for the headset's mic; not for "iPhone microphone".
+        keepsHeadsetInput = recordingConfiguration.preferredInput == .headset
         RecordingSetupMonitor.shared.recordingStarted(setup)
         preferInput(recordingConfiguration.preferredInput)
         let facts = recordingFacts(setup: setup, refused: refused, source: "recording start")
@@ -134,8 +166,9 @@ final class AudioSessionController {
         RecordingSetupMonitor.shared.update(session: facts)
     }
 
-    /// Sets the setup's category, mode and options. When iOS refuses them, today's
-    /// setup is used instead (and said in the log and on the test screen).
+    /// Sets the setup's category, mode and options. When iOS refuses them, the
+    /// standard setup (Default mode) is used instead (and said in the log and on
+    /// the test screen).
     /// - Returns: the setup in use, and the refused one's description.
     private func applyRecordingSetup(_ wanted: RecordingSetup) throws -> (RecordingSetup, String?) {
         let config = wanted.configuration()
@@ -143,12 +176,13 @@ final class AudioSessionController {
             try session.setCategory(config.category, mode: config.mode, options: config.options)
             return (wanted, nil)
         } catch {
-            guard wanted != .todays else { throw error }
+            let standard = RecordingSetupSetting.standard
+            guard wanted != standard else { throw error }
             let refused = "\(wanted.label): \(Self.describe(error))"
-            recordingLog.note("recording setup refused (\(refused)); using today's setup")
-            let todays = RecordingSetup.todays.configuration()
-            try session.setCategory(todays.category, mode: todays.mode, options: todays.options)
-            return (.todays, refused)
+            recordingLog.note("recording setup refused (\(refused)); using \(standard.label)")
+            let config = standard.configuration()
+            try session.setCategory(config.category, mode: config.mode, options: config.options)
+            return (standard, refused)
         }
     }
 
@@ -251,9 +285,45 @@ final class AudioSessionController {
         try? session.setActive(false, options: .notifyOthersOnDeactivation)
     }
 
+    /// After a route change while a recording runs or is held, and at a resume:
+    /// the headset's mic again when the input is not a headset's and a Bluetooth
+    /// device plays (`HeadsetInputKeeper`). When the phone's mic stays the input
+    /// although a headset's is on offer, the recording log says so.
+    private func keepHeadsetInput(reason: AVAudioSession.RouteChangeReason?, previous: AudioRoute?) {
+        let available = (session.availableInputs ?? []).map(AudioRoute.Port.init)
+        let decision = headsetKeeper.decide(recording: keepsHeadsetInput, reason: reason, previous: previous,
+                                            current: AudioRoute(session.currentRoute), available: available)
+        let when = reason.map { "after \($0.name)" } ?? "at resume"
+        switch decision {
+        case .none:
+            return
+        case .prefer(let port):
+            guard let description = session.availableInputs?.first(where: { $0.uid == port.uid }) else { return }
+            do {
+                try session.setPreferredInput(description)
+                recordingLog.note("preferred input again (\(when)): \(port.type.rawValue) “\(port.name)”")
+            } catch {
+                recordingLog.note("preferred input refused (\(when)): \(Self.describe(error))")
+            }
+            notePhoneMicDespiteHeadset(when)
+        case .gaveUp:
+            notePhoneMicDespiteHeadset(when)
+        }
+    }
+
+    /// The silent case made visible: no change for the person, a line in the log.
+    private func notePhoneMicDespiteHeadset(_ when: String) {
+        let current = AudioRoute(session.currentRoute)
+        let available = (session.availableInputs ?? []).map(AudioRoute.Port.init)
+        guard AudioRoute.phoneMicDespiteHeadset(current: current, available: available) else { return }
+        recordingLog.note("phone mic is the input although a headset mic is available (\(when)): \(current.summary)")
+    }
+
     /// Keeps the headset's mic as the input for this recording (#423), as Safari
     /// does for the web app: after a Bluetooth glitch iOS returns to a preferred
-    /// input rather than staying on the phone's own mic.
+    /// input rather than staying on the phone's own mic. In mode `.default` iOS may
+    /// first play over A2DP with the phone's mic as the input; preferring the
+    /// headphones' hands-free mic moves the input to them.
     private func preferHeadsetInput() {
         let available = (session.availableInputs ?? []).map(AudioRoute.Port.init)
         guard let port = AudioRoute.preferredHeadsetInput(current: AudioRoute(session.currentRoute), available: available),
@@ -286,6 +356,7 @@ final class AudioSessionController {
     /// At Stop, on the still-active session: the reply over A2DP (design §9.1).
     /// Falls back to staying in `.playAndRecord` if the switch is refused.
     func switchToPlaybackAfterRecording() {
+        keepsHeadsetInput = false
         try? session.setPrefersNoInterruptionsFromSystemAlerts(false)
         clearPreferredInput()
         RecordingSetupMonitor.shared.recordingEnded()
@@ -314,12 +385,19 @@ final class AudioSessionController {
         }
     }
 
-    /// Re-activates after an interruption (resume recording or playback).
+    /// Re-activates after an interruption (resume recording or playback). A
+    /// recording resumed after a hold or a call asks again for the headset's mic
+    /// (whether iOS keeps the preference after the port went away and came
+    /// back, or after a call, is not known; PR 911 review).
     func reactivate() throws {
         try session.setActive(true)
+        guard keepsHeadsetInput else { return }
+        headsetKeeper.reset()
+        keepHeadsetInput(reason: nil, previous: nil)
     }
 
     func deactivate() {
+        keepsHeadsetInput = false
         guard mode != .inactive else { return }
         try? session.setPrefersNoInterruptionsFromSystemAlerts(false)
         clearPreferredInput()

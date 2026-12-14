@@ -11,8 +11,10 @@ import Observation
 // The chooser is compiled only with the Swift condition
 // LOORE_RECORDING_SETUP_EXPERIMENT, which project.yml sets for the Debug
 // configuration of the Loore target only. Without it (every Release and
-// TestFlight build) `RecordingSetupSetting.stored()` is always "Today's setup"
-// and the More row does not exist.
+// TestFlight build) `RecordingSetupSetting.stored()` is always "Default mode",
+// the app's own setup since PR 911, and the More row does not exist.
+// "Today's setup" is the setup of PR 424 (mode `.videoChat`), the app's before
+// PR 911.
 
 /// One audio-session setup for a recording.
 enum RecordingSetup: String, CaseIterable, Identifiable, Sendable {
@@ -90,6 +92,7 @@ enum RecordingSetup: String, CaseIterable, Identifiable, Sendable {
         case .todays:
             break
         case .defaultMode:
+            // PR 911's `AudioSessionController.recording`.
             config.mode = .default
         case .voiceChatWithVoiceProcessing:
             config.mode = .voiceChat
@@ -159,6 +162,11 @@ private extension String {
 enum RecordingSetupSetting {
     static let defaultsKey = "loore.experiment.recordingSetup"
 
+    /// The app's own setup since PR 911 (mode `.default`,
+    /// `AudioSessionController.recording`): every build without the experiment,
+    /// and the setup used when iOS refuses the chosen one.
+    static let standard: RecordingSetup = .defaultMode
+
     /// Compiled in only for the experiment build (see the top of this file).
     static var experimentEnabled: Bool {
         #if LOORE_RECORDING_SETUP_EXPERIMENT
@@ -168,10 +176,10 @@ enum RecordingSetupSetting {
         #endif
     }
 
-    /// The choice to use at the next record tap: always today's setup unless
-    /// this is the experiment build.
+    /// The choice to use at the next record tap: always the standard setup
+    /// unless this is the experiment build.
     static func stored(_ defaults: UserDefaults = .standard) -> RecordingSetup {
-        guard experimentEnabled else { return .todays }
+        guard experimentEnabled else { return standard }
         return decode(defaults.string(forKey: defaultsKey))
     }
 
@@ -277,7 +285,7 @@ final class RecordingSetupMonitor {
 
     /// The setup the running (or last) recording started with: its microphone
     /// takes voice processing from here.
-    private(set) var activeSetup: RecordingSetup = .todays
+    private(set) var activeSetup: RecordingSetup = RecordingSetupSetting.standard
     private(set) var isRecording = false
     private(set) var session: RecordingSessionFacts?
     private(set) var microphone: RecordingMicrophoneFacts?
