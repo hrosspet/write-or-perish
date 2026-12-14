@@ -423,7 +423,7 @@ Shared dialog shell (Delete, Rename, CraftMode, NewToken, RegenerateTts, ApplyTo
 
 ### 4.5 Client-side persisted preferences (per device, not synced)
 
-`loore_theme` (light/dark), `loore_craft_mode` (fallback only; server is authoritative), `loore_auto_generate` (default true; Home Read, Text mode, NodeDetail toggle, NodeForm), `loore_agentic_reply`, `loore_last_privacy_level`, `loore_last_ai_usage`, `loore_public_reply_ack`. Drafts are server-side (`/drafts/`).
+`loore_theme` (light/dark), `loore_craft_mode` (fallback only; server is authoritative), `loore_auto_generate` (default true; Home Read, Text mode, NodeDetail toggle, NodeForm), `loore_agentic_reply`, `loore_public_reply_ack`. Drafts are server-side (`/drafts/`). `loore_last_privacy_level` and `loore_last_ai_usage` are retired (2026-12-14: a new entry starts from the account's defaults) and removed at each load.
 
 ---
 
