@@ -446,6 +446,19 @@ def test_marketing_pages_have_distinct_meta(app):
     assert "noindex" not in why
 
 
+def test_the_prices_have_their_title_before_the_page_runs(app):
+    # The first-visit stories (2026-12-14): a shared /pricing link read
+    # "Loore" until the web app set its title. The page sets no
+    # description of its own: the shell's stays.
+    html = app.test_client().get("/pricing").get_data(as_text=True)
+    assert "<title>Pricing — Loore</title>" in html
+    assert ('<meta name="description" content="Uncover your lore. Unleash '
+            'your hidden potential."/>') in html
+    assert html.count('name="description"') == 1
+    assert ('<link rel="canonical" href="https://loore.org/pricing"/>'
+            in html)
+
+
 def test_no_cookies_required(app):
     """The GOAL check: anonymous, cookieless request returns the full
     article text — and the response sets no session cookie."""
