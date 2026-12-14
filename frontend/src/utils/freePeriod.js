@@ -1,10 +1,13 @@
 // The free period that starts per person, in a dialog (first letters,
 // #849; the server's backend/utils/free_period.py). The current user's
 // `free_period`: null, or { state: 'not_started' | 'running' | 'ended',
-// days, started_at, ends_at, ending_soon, price: {cents, currency} | null,
-// paths?: {letter, reflection} } (paths only before the start). The key is
-// there only while COHORT_V1 is on, and the value only while payments are
-// on, for an account without access of its own.
+// days, started_at, ends_at, ending_soon, kept_open, price: {cents,
+// currency} | null, paths?: {letter, reflection} } (paths only before the
+// start). The key is there only while COHORT_V1 is on, and the value only
+// while the Beta's rules apply (payments on, or before the payment
+// provider is live), for an account without access of its own.
+// `kept_open`: the period ended while no payment can be taken, so the
+// account stays open until subscriptions open.
 import api from '../api';
 import { formatPrice } from './subscription';
 
@@ -33,6 +36,14 @@ export function freePeriodRunning(user) {
 export function freePeriodEnded(user) {
   const fp = freePeriodOf(user);
   return !!(fp && fp.state === 'ended');
+}
+
+// Before the payment provider is live (the server's FREE_PERIODS_ENABLED
+// with payments off): a period that ended keeps the account open until
+// subscriptions open, and the person is told so.
+export function freePeriodKeptOpen(user) {
+  const fp = freePeriodOf(user);
+  return !!(fp && fp.state === 'ended' && fp.kept_open);
 }
 
 // A person who signed up uninvited (Peter, 2026-12-11; the server's
@@ -210,6 +221,27 @@ export function freePeriodRunningText(fp) {
     + 'ends, Loore offers a subscription. Nothing is charged unless you '
     + 'choose it then.';
 }
+
+// Before the payment provider is live: the first sentence of the running
+// text, then SUBSCRIPTIONS_NOT_OPEN_TEXT (utils/subscription) instead of
+// the offer at the end.
+export function freePeriodRunsUntilText(fp) {
+  const day = endsOnText(fp);
+  return `Your free period runs until ${day || 'its last day'}.`;
+}
+
+// The notice under the bar while no payment can be taken (Peter's
+// wording, 2026-12-14): in the last three days, and after the end.
+export function endingNotOpenText(fp) {
+  const day = endsOnText(fp);
+  return `Your free days end ${day ? `on ${day}` : 'soon'}. Subscriptions `
+    + 'are not open yet, so Loore stays open for you after that until they '
+    + 'are.';
+}
+
+export const KEPT_OPEN_TEXT = 'Your free days have ended. Subscriptions are '
+  + 'not open yet, so Loore stays open for you until they are. We will tell '
+  + 'you before anything changes.';
 
 export function freePeriodEndedText(fp) {
   const day = endsOnText(fp);

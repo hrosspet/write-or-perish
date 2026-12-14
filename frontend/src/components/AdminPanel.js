@@ -13,6 +13,7 @@ import Switch from "./Switch";
 import api from "../api";
 import { formatDate, formatDateTime } from "../utils/date";
 import { useUser } from "../contexts/UserContext";
+import { paymentsOpen } from "../utils/subscription";
 import AdminSubscriptions from "./AdminSubscriptions";
 import ActivityStrip from "./ActivityStrip";
 
@@ -688,7 +689,9 @@ function AdminPanel() {
   const cohortsOn = !!userCtx?.user && "cohort" in userCtx.user;
   const tabs = [
     ...ADMIN_TABS,
-    ...(userCtx?.user?.payments_enabled ? [SUBSCRIPTIONS_TAB] : []),
+    // Subscriptions, discount codes and referrals live at the payment
+    // provider: only while a payment can be taken (payments_open).
+    ...(paymentsOpen(userCtx?.user) ? [SUBSCRIPTIONS_TAB] : []),
     ...(cohortsOn ? [COHORTS_TAB] : []),
   ];
   const { tab: tabParam } = useParams();
@@ -699,8 +702,9 @@ function AdminPanel() {
   const openTab = (key) => {
     if (tabParam !== key) navigate(adminTabPath(key));
   };
-  // Payments on (#697): nobody waits for approval, and the Users tab's
-  // switch blocks and unblocks.
+  // Payments on (#697), or the Beta's rules before the payment provider is
+  // live (payments_enabled says the rules apply): nobody waits for
+  // approval, and the Users tab's switch blocks and unblocks.
   const letInWithoutApproval = !!userCtx?.user?.payments_enabled;
   const [users, setUsers] = useState([]);
   const [allowedPlans, setAllowedPlans] = useState([]);

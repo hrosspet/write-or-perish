@@ -34,7 +34,9 @@ export const UserProvider = ({ children }) => {
             fetchedUser.spend_cap_lifts_with_payment,
             freePeriodMessageOf(fetchedUser));
         }
-        // Payments (#438): inert unless the server sends payments_enabled.
+        // Payments (#438): inert unless the server sends payments_enabled
+        // (the Beta's rules apply; payments_open says whether a payment can
+        // be taken now).
         rememberSubscription(fetchedUser);
         // Signed in: an invite code kept in this browser (#439) has done
         // its work, or was never this account's.

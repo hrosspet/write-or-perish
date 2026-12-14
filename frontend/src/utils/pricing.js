@@ -3,12 +3,16 @@
 // The numbers come from the server's settings through GET /api/pricing
 // (backend/routes/pricing.py), the same answer for everyone: { currency,
 // levels: [{level, amount_cents}], free_days, contact_email, letters,
-// open_sign_up }; the last two say how people get their free days on this
-// server, so the page says only what is true here. The route
-// answers 404 while payments are off, and the page then goes where an
-// unknown address goes. Neither phone app has this page or a link to it.
+// open_sign_up, payments_open }; letters and open_sign_up say how people
+// get their free days on this server, so the page says only what is true
+// here; payments_open, whether a payment can be taken now (false before
+// the payment provider is live: the page then says that subscriptions are
+// not open yet instead of where to pay). The route answers 404 while the
+// Beta's rules are off, and the page then goes where an unknown address
+// goes. Neither phone app has this page or a link to it.
 import api from '../api';
 import { freePeriodOf } from './freePeriod';
+import { SUBSCRIPTIONS_NOT_OPEN_TEXT } from './subscription';
 
 export const PRICING_PATH = '/pricing';
 
@@ -34,6 +38,9 @@ export function readPricing(data) {
     // A person without a letter is let in at sign-up (the server's
     // UNINVITED_FREE_PERIOD); false: they join the waiting list first.
     openSignUp: data.open_sign_up === true,
+    // A payment can be taken now; an answer without the key (an older
+    // server) counts as open.
+    paymentsOpen: data.payments_open !== false,
   };
 }
 
@@ -104,5 +111,13 @@ export const PAYING_TEXT = 'A subscription is paid monthly and renews '
 export const STRIPE_PAGE_TEXT = "Your Account page opens Stripe's page, "
   + 'where you can switch between Standard and Supporter, change your card, '
   + 'see invoices or cancel.';
+
+// The paying paragraph: where to pay, or, before the payment provider is
+// live, that subscriptions are not open yet (no way to pay is named).
+export function payingText(pricing) {
+  const after = pricing && pricing.paymentsOpen === false
+    ? SUBSCRIPTIONS_NOT_OPEN_TEXT : STRIPE_PAGE_TEXT;
+  return `${PAYING_TEXT} ${after}`;
+}
 
 export const LOAD_FAILED = "Couldn't load the prices. Please try again later.";

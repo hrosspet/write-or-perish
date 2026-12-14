@@ -1,6 +1,9 @@
 // Payments (#438), on the web. Everything here is inert unless the server
-// has payments on: the user object then carries `payments_enabled` and
-// `subscription`, and an account without AI replies gets a 402
+// has the Beta's rules on (payments on, or the Beta before the payment
+// provider is live): the user object then carries `payments_enabled` (the
+// name kept for the phone apps: it says the rules apply), `payments_open`
+// (a payment can be taken now) and `subscription`, and an account without
+// AI replies gets a 402
 // `subscription_required` (or, where its writing was saved, a 2xx with
 // `subscription_required: true`) instead of a reply.
 //
@@ -55,6 +58,20 @@ function freePeriodNotStarted(user) {
 export function paymentsEnabled() {
   return _paymentsEnabled;
 }
+
+// A payment can be taken now (the server's `payments_open`; Peter,
+// 2026-12-14: "The free period dialog and the 14 day counter must work for
+// Beta independent of Stripe"). False before the payment provider is
+// live: the Beta's rules apply, and nothing offers a way to pay (no
+// levels, no checkout, no Stripe page). A server that does not send the
+// key counts as open, as before it existed.
+export function paymentsOpen(user) {
+  return !!(user && user.payments_enabled && user.payments_open !== false);
+}
+
+// Where a way to pay would be, before the payment provider is live: the
+// Account page's subscription section and the public pricing page.
+export const SUBSCRIPTIONS_NOT_OPEN_TEXT = 'Subscriptions are not open yet.';
 
 export function isSubscriptionRequired() {
   return _required;
