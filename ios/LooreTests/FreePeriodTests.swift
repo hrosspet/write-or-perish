@@ -484,6 +484,59 @@ final class FreePeriodTests: StubbedAppTestCase {
         XCTAssertEqual(DefaultsKey.freePeriodNoticeDismissed, "loore:free-period-notice-dismissed")
     }
 
+    /// Before the payment provider is live (`payments_open` false; Peter,
+    /// 2026-12-14): the notice says that Loore stays open, in the last three
+    /// days and after the end (`kept_open`), with no price and no place to buy.
+    func testWithoutPaymentsTheNoticeSaysLooreStaysOpen() throws {
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let json = #"""
+        {"id": 5, "username": "mara", "plan": "free", "approved": true, "terms_up_to_date": true,
+         "payments_enabled": true, "payments_open": false,
+         "subscription": {"state": "set_by_hand", "status": "none", "plan_set_by_hand": true, "ai_replies": true},
+         "free_period": {"state": "ended", "days": 14, "started_at": "2026-12-10T10:00:00Z",
+                         "ends_at": "2026-12-24T10:00:00Z", "ending_soon": false, "kept_open": true,
+                         "price": null}}
+        """#
+        let user = try decode(CurrentUser.self, json)
+        XCTAssertTrue(user.paymentsEnabled)
+        XCTAssertFalse(user.paymentsOpen)
+        XCTAssertFalse(user.notLetIn)
+        let ended = try XCTUnwrap(user.freePeriod)
+        XCTAssertTrue(ended.keptOpen)
+        let endedLine = "Your free days have ended. Subscriptions are not open yet, so Loore stays open for you "
+            + "until they are. We will tell you before anything changes."
+        XCTAssertEqual(FreePeriodNotice.text(ended, dismissedFor: nil, route: nil, paymentsOpen: false,
+                                             timeZone: utc), endedLine)
+        XCTAssertNil(FreePeriodNotice.text(ended, dismissedFor: nil, route: nil, paymentsOpen: true,
+                                           timeZone: utc), "with payments on an ended period is the closed screen")
+        var lastDays = ended
+        lastDays.state = "running"
+        lastDays.endingSoon = true
+        lastDays.keptOpen = false
+        let endingLine = "Your free days end on 24 December. Subscriptions are not open yet, so Loore stays open "
+            + "for you after that until they are."
+        XCTAssertEqual(FreePeriodNotice.text(lastDays, dismissedFor: nil, route: nil, paymentsOpen: false,
+                                             timeZone: utc), endingLine)
+        XCTAssertEqual(FreePeriodNotice.text(lastDays, dismissedFor: nil, route: nil, timeZone: utc),
+                       "Your free period ends on 24 December.", "payments on: the ordinary line")
+        // Dismissing the last days' line does not hide the one after the end.
+        let token = try XCTUnwrap(FreePeriodNotice.dismissToken(lastDays))
+        XCTAssertNotNil(FreePeriodNotice.text(ended, dismissedFor: token, route: nil, paymentsOpen: false))
+        XCTAssertNil(FreePeriodNotice.text(ended, dismissedFor: FreePeriodNotice.dismissToken(ended), route: nil,
+                                           paymentsOpen: false))
+        XCTAssertNil(FreePeriodNotice.text(ended, dismissedFor: nil, route: .thread(id: 4, awaitLLM: nil),
+                                           paymentsOpen: false), "never over a thread")
+        // An older server sends no `payments_open`: as `payments_enabled`.
+        let older = try decode(CurrentUser.self, Self.userJSON(freePeriod: nil))
+        XCTAssertTrue(older.paymentsOpen)
+        for text in [endedLine, endingLine, FreePeriodText.subscriptionsNotOpen] {
+            let lower = text.lowercased()
+            for word in ["$", "30", "usd", "price", "http", "loore.org", "stripe", "checkout", "buy", "web"] {
+                XCTAssertFalse(lower.contains(word), "\(text) mentions \(word)")
+            }
+        }
+    }
+
     /// After the end, the not-let-in screen says the free days have ended (the
     /// web's subscribe page), and still offers nothing to buy.
     func testAfterTheEndTheScreenSaysTheFreeDaysHaveEnded() throws {

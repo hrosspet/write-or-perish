@@ -16,6 +16,10 @@ struct FreePeriodState: Decodable, Equatable, Sendable {
     /// Running, with a few days left (the server's ENDING_NOTICE_DAYS, 3):
     /// the notice that the free days end (`FreePeriodNotice`, web's own).
     var endingSoon: Bool
+    /// Ended while no payment can be taken (the Beta before the payment
+    /// provider is live): the account stays open until subscriptions open,
+    /// and the notice says so. False from older servers.
+    var keptOpen: Bool
     /// Who offered it: "cohort" (a letter accepted) or "signup" (an account
     /// that signed up uninvited, Peter 2026-12-11). Nil from older servers.
     var source: String?
@@ -35,6 +39,7 @@ struct FreePeriodState: Decodable, Equatable, Sendable {
         case startedAt = "started_at"
         case endsAt = "ends_at"
         case endingSoon = "ending_soon"
+        case keptOpen = "kept_open"
     }
 
     private struct Paths: Decodable, Sendable {
@@ -43,12 +48,13 @@ struct FreePeriodState: Decodable, Equatable, Sendable {
 
     init(state: String, days: Int = 14, startedAt: Date? = nil, endsAt: Date? = nil,
          endingSoon: Bool = false, source: String? = nil, question: FirstQuestion? = nil,
-         letterPath: String? = nil) {
+         letterPath: String? = nil, keptOpen: Bool = false) {
         self.state = state
         self.days = days
         self.startedAt = startedAt
         self.endsAt = endsAt
         self.endingSoon = endingSoon
+        self.keptOpen = keptOpen
         self.source = source
         self.question = question
         self.letterPath = letterPath
@@ -61,6 +67,7 @@ struct FreePeriodState: Decodable, Equatable, Sendable {
         startedAt = c.tolerant(.startedAt)
         endsAt = c.tolerant(.endsAt)
         endingSoon = c.tolerant(.endingSoon, default: false)
+        keptOpen = c.tolerant(.keptOpen, default: false)
         source = c.tolerant(.source)
         question = c.tolerant(.question)
         letterPath = (c.tolerant(.paths) as Paths?)?.letter
@@ -299,6 +306,31 @@ enum FreePeriodText {
 
     /// The notice's link to Account's Subscription row (web `NOTICE_LINK`).
     static let noticeLink = "Subscription"
+
+    // MARK: Before the payment provider is live (web `utils/freePeriod.js`)
+
+    /// The notice in the last three days while no payment can be taken (web
+    /// `endingNotOpenText`; Peter's wording, 2026-12-14).
+    static func endingNoticeNotOpen(endsAt: Date?, timeZone: TimeZone = .current) -> String {
+        let when = endsAt.map { "on \(dayMonth($0, timeZone: timeZone))" } ?? "soon"
+        return "Your free days end \(when). Subscriptions are not open yet, so Loore stays open for you after "
+            + "that until they are."
+    }
+
+    /// The notice after the end while no payment can be taken (web `KEPT_OPEN_TEXT`).
+    static let keptOpenNotice = "Your free days have ended. Subscriptions are not open yet, so Loore stays open "
+        + "for you until they are. We will tell you before anything changes."
+
+    /// Account's Subscription row while no payment can be taken (web
+    /// `SUBSCRIPTIONS_NOT_OPEN_TEXT`): no price, no place to buy.
+    static let subscriptionsNotOpen = "Subscriptions are not open yet."
+
+    /// The free days run while no payment can be taken (web
+    /// `freePeriodRunsUntilText` and `SUBSCRIPTIONS_NOT_OPEN_TEXT`).
+    static func accountRunningNotOpen(endsAt: Date?, timeZone: TimeZone = .current) -> String {
+        let day = endsAt.map { dayMonth($0, timeZone: timeZone) } ?? "its last day"
+        return "Your free period runs until \(day). \(subscriptionsNotOpen)"
+    }
 
     /// The screen of an account not let in after its free days (web
     /// `ENDED_TITLE`, `ENDED_LINE`): neither names a price or a place to buy.
