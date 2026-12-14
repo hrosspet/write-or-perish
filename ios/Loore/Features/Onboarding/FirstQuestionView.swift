@@ -12,6 +12,14 @@ import SwiftUI
 /// skips it for good. Account, sign-out and the data download stay on it
 /// (deletion is in Account). The question's words are the server's; its audio
 /// is the one file made for everyone, never a speech request.
+///
+/// Before the question (A.202, web `FirstReflectionPage`): when Loore knows it
+/// has the person's public tweets (the server's `prefill_offer`), the screen
+/// first asks whether to fill the account with them (`PrefillConsentCard`);
+/// while Loore is still looking, "Looking for your public tweets…" for a few
+/// seconds. After a Yes the person stays on "Preparing your starting point…"
+/// until the material is in (or the server's wait limit passed), so the
+/// question's thread is made after the load. "Not now" goes straight on.
 struct FirstQuestionView: View {
     @Environment(AppState.self) private var app
     /// What is under way: "voice", "text" or "skip".
@@ -24,82 +32,29 @@ struct FirstQuestionView: View {
 
     private var question: FirstQuestion? { app.user?.freePeriod?.question }
 
+    /// Asked, or waited for, before the question (A.202).
+    private var prefillFirst: Bool {
+        guard let user = app.user else { return false }
+        return user.startingPoint?.keepsWaiting == true || user.prefillOffer?.asks == true
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 0) {
-                    Text(FirstQuestionText.eyebrow.uppercased())
-                        .font(LooreFont.sans(11.5, .regular))
-                        .tracking(2)
-                        .foregroundStyle(LooreColor.accent)
-                        .padding(.bottom, 20)
-                    Text(question?.text ?? "")
-                        .font(LooreFont.serif(28, .light, relativeTo: .title))
-                        .foregroundStyle(LooreColor.textPrimary)
-                        .multilineTextAlignment(.center)
-                        .lineSpacing(4)
-                        .padding(.bottom, 20)
-                        .accessibilityAddTraits(.isHeader)
-                        .accessibilityIdentifier("firstQuestion.question")
-                    if question?.hasAudio == true {
-                        Button(playing ? FirstQuestionText.stopListening : FirstQuestionText.listen) {
-                            toggleListening()
-                        }
-                        .buttonStyle(.looreLink)
-                        .padding(.bottom, 24)
-                        .accessibilityIdentifier("firstQuestion.listen")
-                    }
-                    VStack(spacing: 10) {
-                        if app.user?.voiceModeEnabled == true {
-                            Button(busy == "voice" ? "Opening…" : FirstQuestionText.answerByVoice) {
-                                answer(byVoice: true)
-                            }
-                            .buttonStyle(.looreFilled)
-                            .accessibilityIdentifier("firstQuestion.voice")
-                        }
-                        Button(busy == "text" ? "Opening…" : FirstQuestionText.answerInText) {
-                            answer(byVoice: false)
-                        }
-                        .buttonStyle(.looreFilled)
-                        .accessibilityIdentifier("firstQuestion.text")
-                    }
-                    .disabled(busy != nil)
-                    Text(FirstQuestionText.privateNote)
-                        .font(LooreFont.meta)
-                        .foregroundStyle(LooreColor.textMuted)
-                        .multilineTextAlignment(.center)
-                        .padding(.top, 16)
-                    Button(FirstQuestionText.notNow) { skip() }
-                        .buttonStyle(.looreLink)
-                        .disabled(busy != nil)
-                        .padding(.top, 20)
-                        .accessibilityIdentifier("firstQuestion.notNow")
-                    if let error {
-                        Text(error)
-                            .font(LooreFont.meta)
-                            .foregroundStyle(LooreColor.error)
-                            .multilineTextAlignment(.center)
-                            .padding(.top, 12)
-                            .accessibilityIdentifier("firstQuestion.error")
-                    }
-                    NavigationLink(FirstQuestionText.account) { AccountView() }
-                        .buttonStyle(.looreLink)
-                        .padding(.top, 48)
-                        .accessibilityIdentifier("firstQuestion.account")
-                    Button("Sign out") { app.requestSignOut(question: $signOutQuestion) }
-                        .buttonStyle(.looreLink)
-                        .padding(.top, 20)
-                        .accessibilityIdentifier("firstQuestion.signOut")
-                    Button(exporting ? "Preparing your data…" : NoSubscriptionView.downloadLabel) { download() }
-                        .buttonStyle(.looreLink)
-                        .disabled(exporting)
-                        .padding(.top, 20)
-                        .accessibilityIdentifier("firstQuestion.export")
+                if prefillFirst {
+                    PrefillConsentCard(inFlow: true, onDone: {})
+                        .padding(.horizontal, LooreSpacing.lg)
+                        .padding(.vertical, 72)
+                        .frame(maxWidth: 520)
+                        .frame(maxWidth: .infinity)
+                } else if app.user?.prefillOffer?.checking == true {
+                    LookingForTweets()
+                        .padding(.horizontal, LooreSpacing.lg)
+                        .padding(.vertical, 72)
+                        .frame(maxWidth: .infinity)
+                } else {
+                    questionContent
                 }
-                .padding(.horizontal, LooreSpacing.lg)
-                .padding(.vertical, 72)
-                .frame(maxWidth: 520)
-                .frame(maxWidth: .infinity)
             }
             .background(LooreColor.bgDeep.ignoresSafeArea())
         }
@@ -110,6 +65,90 @@ struct FirstQuestionView: View {
                 try? FileManager.default.removeItem(at: file.url)
             }
         }
+    }
+
+    private var questionContent: some View {
+        VStack(spacing: 0) {
+            if let line = PrefillText.afterWait(app.user?.startingPoint) {
+                Text(line)
+                    .font(LooreFont.meta)
+                    .foregroundStyle(LooreColor.textMuted)
+                    .multilineTextAlignment(.center)
+                    .padding(.bottom, 24)
+                    .accessibilityIdentifier("firstQuestion.afterWait")
+            }
+            Text(FirstQuestionText.eyebrow.uppercased())
+                .font(LooreFont.sans(11.5, .regular))
+                .tracking(2)
+                .foregroundStyle(LooreColor.accent)
+                .padding(.bottom, 20)
+            Text(question?.text ?? "")
+                .font(LooreFont.serif(28, .light, relativeTo: .title))
+                .foregroundStyle(LooreColor.textPrimary)
+                .multilineTextAlignment(.center)
+                .lineSpacing(4)
+                .padding(.bottom, 20)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("firstQuestion.question")
+            if question?.hasAudio == true {
+                Button(playing ? FirstQuestionText.stopListening : FirstQuestionText.listen) {
+                    toggleListening()
+                }
+                .buttonStyle(.looreLink)
+                .padding(.bottom, 24)
+                .accessibilityIdentifier("firstQuestion.listen")
+            }
+            VStack(spacing: 10) {
+                if app.user?.voiceModeEnabled == true {
+                    Button(busy == "voice" ? "Opening…" : FirstQuestionText.answerByVoice) {
+                        answer(byVoice: true)
+                    }
+                    .buttonStyle(.looreFilled)
+                    .accessibilityIdentifier("firstQuestion.voice")
+                }
+                Button(busy == "text" ? "Opening…" : FirstQuestionText.answerInText) {
+                    answer(byVoice: false)
+                }
+                .buttonStyle(.looreFilled)
+                .accessibilityIdentifier("firstQuestion.text")
+            }
+            .disabled(busy != nil)
+            Text(FirstQuestionText.privateNote)
+                .font(LooreFont.meta)
+                .foregroundStyle(LooreColor.textMuted)
+                .multilineTextAlignment(.center)
+                .padding(.top, 16)
+            Button(FirstQuestionText.notNow) { skip() }
+                .buttonStyle(.looreLink)
+                .disabled(busy != nil)
+                .padding(.top, 20)
+                .accessibilityIdentifier("firstQuestion.notNow")
+            if let error {
+                Text(error)
+                    .font(LooreFont.meta)
+                    .foregroundStyle(LooreColor.error)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 12)
+                    .accessibilityIdentifier("firstQuestion.error")
+            }
+            NavigationLink(FirstQuestionText.account) { AccountView() }
+                .buttonStyle(.looreLink)
+                .padding(.top, 48)
+                .accessibilityIdentifier("firstQuestion.account")
+            Button("Sign out") { app.requestSignOut(question: $signOutQuestion) }
+                .buttonStyle(.looreLink)
+                .padding(.top, 20)
+                .accessibilityIdentifier("firstQuestion.signOut")
+            Button(exporting ? "Preparing your data…" : NoSubscriptionView.downloadLabel) { download() }
+                .buttonStyle(.looreLink)
+                .disabled(exporting)
+                .padding(.top, 20)
+                .accessibilityIdentifier("firstQuestion.export")
+        }
+        .padding(.horizontal, LooreSpacing.lg)
+        .padding(.vertical, 72)
+        .frame(maxWidth: 520)
+        .frame(maxWidth: .infinity)
     }
 
     private func answer(byVoice: Bool) {
@@ -174,5 +213,31 @@ struct FirstQuestionView: View {
                 app.toasts.show(DataExport.failedMessage)
             }
         }
+    }
+}
+
+/// "Looking for your public tweets…" (web `LookingForTweets`, A.202): while the
+/// server's check runs, a few seconds at most (it stops saying "checking" after
+/// them), the screen reads who the person is again until the question or the
+/// first question can follow.
+struct LookingForTweets: View {
+    @Environment(AppState.self) private var app
+    /// How often it reads the user again (web `LOOKING_POLL_MS`).
+    static let pollSeconds: Double = 2
+
+    var body: some View {
+        Text(PrefillText.looking)
+            .font(LooreFont.body)
+            .foregroundStyle(LooreColor.textSecondary)
+            .multilineTextAlignment(.center)
+            .accessibilityIdentifier("prefill.looking")
+            .task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: UInt64(Self.pollSeconds * 1_000_000_000))
+                    if Task.isCancelled { return }
+                    await app.loadUser()
+                    if app.user?.prefillOffer?.checking != true { return }
+                }
+            }
     }
 }

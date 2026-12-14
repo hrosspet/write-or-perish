@@ -271,10 +271,17 @@ struct WaitlistView: View {
     }
 }
 
-/// "Start from what you've already written?" (web `PrefillConsentCard`): shown to
-/// X-login users who have not answered. Two equal-weight buttons, nothing preselected.
+/// "Your public tweets are in the Community Archive" (web `PrefillConsentCard`,
+/// A.202): asked only when Loore knows what it has for the person's X account
+/// (the server's `prefill_offer`), never when it found nothing. Two equal-weight
+/// buttons, nothing preselected. On the waitlist and welcome screens it is one
+/// element the person can leave; in the no-invitation flow (`FirstQuestionView`,
+/// `inFlow`) it is the step before the first question, with no label, and
+/// `onDone` follows the wait.
 struct PrefillConsentCard: View {
     var eyebrow = "While you wait"
+    var inFlow = false
+    var onDone: (() -> Void)?
     @Environment(AppState.self) private var app
     @State private var busy: PrefillConsent?
     @State private var answered: PrefillConsent?
@@ -282,53 +289,64 @@ struct PrefillConsentCard: View {
 
     var body: some View {
         if let user = app.user, let point = user.startingPoint, point.isUnderWay {
-            // After a Yes the server looks for material Loore prepared for
-            // this X account (#698); while it looks or loads, the card
-            // follows it, also after a relaunch.
-            StartingPointCard(initial: point.status,
-                              noted: AccountModel.tweetSeedNoted(user, answer: .yes))
-        } else if let user = app.user, answered != nil || (user.twitterLogin && user.prefillConsent == nil) {
-            VStack(alignment: .leading, spacing: 0) {
-                Eyebrow(text: eyebrow).padding(.bottom, 16)
-                if let answered {
-                    Text(AccountModel.tweetSeedNoted(user, answer: answered))
-                        .font(LooreFont.body)
-                        .foregroundStyle(LooreColor.textSecondary)
-                        .lineSpacing(5)
-                } else {
-                    Text("Start from what you've already written?")
-                        .font(LooreFont.serif(21.6, .light))
-                        .foregroundStyle(LooreColor.textPrimary)
-                        .padding(.bottom, 13)
-                    (Text("With your okay, we'll bring in your ")
-                     + Text("public tweets").foregroundColor(LooreColor.textPrimary)
-                     + Text(" as @\(user.username), keep them private in your Loore, and write first drafts of your artifacts from them — like your profile and your intentions — so you don't begin from a blank page. Only your own public posts; nothing is published, and every draft is yours to edit or delete."))
-                        .font(LooreFont.body)
-                        .foregroundStyle(LooreColor.textSecondary)
-                        .lineSpacing(5)
-                        .padding(.bottom, 22)
-                    HStack(spacing: 11) {
-                        Button(busy == .yes ? "Saving…" : "Yes, seed from my tweets") { answer(.yes) }
-                            .buttonStyle(LooreButtonStyle(kind: .primary, fullWidth: true))
-                        Button(busy == .no ? "Saving…" : "Not now") { answer(.no) }
-                            .buttonStyle(LooreButtonStyle(kind: .outline, fullWidth: true))
-                    }
-                    .disabled(busy != nil)
-                    if let error {
-                        Text(error)
-                            .font(LooreFont.sans(13.6, .light))
-                            .foregroundStyle(LooreColor.error)
-                            .padding(.top, 13)
-                    }
-                    Text("You can change your mind later in Settings.")
-                        .font(LooreFont.sans(12.5, .light))
-                        .foregroundStyle(LooreColor.textMuted)
-                        .padding(.top, 16)
-                }
+            // After a Yes the server brings the material in (#698, A.202);
+            // while it looks or loads, the card follows it, also after a
+            // relaunch.
+            StartingPointCard(initial: point.status, kind: point.kind, noted: nil,
+                              asked: true, onDone: onDone)
+        } else if let user = app.user, let answered, let noted = AccountModel.tweetSeedNoted(user, answer: answered) {
+            card {
+                Text(noted)
+                    .font(LooreFont.body)
+                    .foregroundStyle(LooreColor.textSecondary)
+                    .lineSpacing(5)
             }
-            .looreCard(padding: EdgeInsets(top: 32, leading: 30, bottom: 32, trailing: 30))
-            .frame(maxWidth: 460)
+        } else if let user = app.user, answered == nil, user.prefillOffer?.asks == true {
+            card {
+                Text(PrefillText.heading)
+                    .font(LooreFont.serif(21.6, .light))
+                    .foregroundStyle(LooreColor.textPrimary)
+                    .padding(.bottom, 13)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("prefill.heading")
+                Text(PrefillText.body(user.prefillOffer))
+                    .font(LooreFont.body)
+                    .foregroundStyle(LooreColor.textSecondary)
+                    .lineSpacing(5)
+                    .padding(.bottom, 22)
+                    .accessibilityIdentifier("prefill.body")
+                HStack(spacing: 11) {
+                    Button(busy == .yes ? "Saving…" : PrefillText.yes) { answer(.yes) }
+                        .buttonStyle(LooreButtonStyle(kind: .primary, fullWidth: true))
+                        .accessibilityIdentifier("prefill.yes")
+                    Button(busy == .no ? "Saving…" : PrefillText.notNow) { answer(.no) }
+                        .buttonStyle(LooreButtonStyle(kind: .outline, fullWidth: true))
+                        .accessibilityIdentifier("prefill.notNow")
+                }
+                .disabled(busy != nil)
+                if let error {
+                    Text(error)
+                        .font(LooreFont.sans(13.6, .light))
+                        .foregroundStyle(LooreColor.error)
+                        .padding(.top, 13)
+                }
+                Text(PrefillText.later)
+                    .font(LooreFont.sans(12.5, .light))
+                    .foregroundStyle(LooreColor.textMuted)
+                    .padding(.top, 16)
+            }
         }
+    }
+
+    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !inFlow {
+                Eyebrow(text: eyebrow).padding(.bottom, 16)
+            }
+            content()
+        }
+        .looreCard(padding: EdgeInsets(top: 32, leading: 30, bottom: 32, trailing: 30))
+        .frame(maxWidth: 460)
     }
 
     private func answer(_ value: PrefillConsent) {
@@ -346,43 +364,49 @@ struct PrefillConsentCard: View {
     }
 }
 
-/// "Preparing your starting point…" (web `StartingPointProgress`, #698). After a
-/// Yes the server looks, in the background, for material Loore prepared for the
-/// person's X account (their public tweets and the profile drafted from them):
-/// while it looks, the card shows its usual line; while it loads, it says so; when
-/// it is ready the app reloads who the person is (now let in) and opens their
-/// profile, without a relaunch.
+/// "Preparing your starting point…" (web `StartingPointProgress`, #698, A.202).
+/// After a Yes the server brings in, in the background, the material Loore has
+/// for the person's X account: a bundle (their public tweets and the profile
+/// drafted from them) or their tweets alone from the Community Archive. While it
+/// looks the card shows "Preparing…" when the Yes answered the question
+/// (`asked`), else `noted` or nothing; while it loads, it says so; when a bundle
+/// is ready the app reloads who the person is (now let in) and opens their
+/// profile, without a relaunch. With `onDone` (the no-invitation flow) the wait
+/// ends at ready, failure, nothing, or the server's limit, and the caller goes on.
 struct StartingPointCard: View {
     let noted: String?
     @Environment(AppState.self) private var app
     @State private var model: StartingPointModel?
     private let initial: String
+    private let kind: String?
+    private let asked: Bool
+    private let onDone: (() -> Void)?
 
-    init(initial: String, noted: String?) {
+    init(initial: String, kind: String? = nil, noted: String?, asked: Bool = false,
+         onDone: (() -> Void)? = nil) {
         self.initial = initial
+        self.kind = kind
         self.noted = noted
+        self.asked = asked
+        self.onDone = onDone
     }
 
     var body: some View {
         let status = model?.status ?? initial
+        let kind = model?.kind ?? self.kind
         Group {
-            if status == "checking" || status == "none" {
-                if let noted {
-                    Text(noted)
-                        .font(LooreFont.body)
-                        .foregroundStyle(LooreColor.textSecondary)
-                        .lineSpacing(5)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .looreCard(padding: EdgeInsets(top: 32, leading: 30, bottom: 32, trailing: 30))
-                        .frame(maxWidth: 460)
-                }
+            if status == "none", let refused = PrefillText.refused(model?.refused) {
+                cardText(refused)
+            } else if (status == "checking" && !asked) || status == "none" {
+                if let noted { cardText(noted) }
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(StartingPointModel.title(status))
                         .font(LooreFont.serif(21.6, .light))
                         .foregroundStyle(LooreColor.textPrimary)
                         .padding(.bottom, 13)
-                    Text(StartingPointModel.text(status))
+                    Text(StartingPointModel.text(status, kind: kind, profileLater: model?.profileLater ?? false,
+                                                 inFlow: onDone != nil))
                         .font(LooreFont.body)
                         .foregroundStyle(LooreColor.textSecondary)
                         .lineSpacing(5)
@@ -394,16 +418,30 @@ struct StartingPointCard: View {
             }
         }
         .task {
-            let watcher = StartingPointModel(app: app, initial: initial)
+            let watcher = StartingPointModel(app: app, initial: initial, kind: kind,
+                                             endsWait: onDone != nil)
             model = watcher
             await watcher.run()
+            if watcher.waitEnded { onDone?() }
         }
+    }
+
+    private func cardText(_ text: String) -> some View {
+        Text(text)
+            .font(LooreFont.body)
+            .foregroundStyle(LooreColor.textSecondary)
+            .lineSpacing(5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .looreCard(padding: EdgeInsets(top: 32, leading: 30, bottom: 32, trailing: 30))
+            .frame(maxWidth: 460)
     }
 }
 
 /// The polling behind `StartingPointCard`: `GET /api/dashboard/starting-point`
 /// every few seconds until the material is ready (reload the user, open the
-/// profile), failed, or not there.
+/// profile for a bundle), failed, or not there. With `endsWait` (the
+/// no-invitation flow) it reloads the user and ends at anything but a wait still
+/// to be waited for, and never opens the profile.
 @MainActor
 @Observable
 final class StartingPointModel {
@@ -411,11 +449,19 @@ final class StartingPointModel {
     static let pollSeconds: Double = 3
 
     private(set) var status: String
+    private(set) var kind: String?
+    private(set) var profileLater = false
+    private(set) var refused: String?
+    /// With `endsWait`: the wait is over and the caller goes on.
+    private(set) var waitEnded = false
     private let app: AppState
+    private let endsWait: Bool
 
-    init(app: AppState, initial: String) {
+    init(app: AppState, initial: String, kind: String? = nil, endsWait: Bool = false) {
         self.app = app
         status = initial
+        self.kind = kind
+        self.endsWait = endsWait
     }
 
     static func title(_ status: String) -> String {
@@ -426,13 +472,25 @@ final class StartingPointModel {
         }
     }
 
-    static func text(_ status: String) -> String {
+    static func text(_ status: String, kind: String? = nil, profileLater: Bool = false,
+                     inFlow: Bool = false) -> String {
+        let tweets = kind == "tweets"
         switch status {
         case "failed":
             return "Something went wrong while bringing it in. We've been alerted and will set it up for you."
         case "ready":
+            if tweets {
+                return "Your public tweets are in your Loore." + (profileLater ? " " + PrefillText.profileLater : "")
+            }
             return "Your public tweets and the profile drafted from them are in your Loore."
         default:
+            if tweets {
+                return "Your public tweets are on their way into your Loore. This can take a few minutes."
+            }
+            if inFlow {
+                return "Your public tweets and the profile drafted from them are on their way into your Loore. "
+                    + "This can take a few minutes."
+            }
             return "Your public tweets and the profile drafted from them are on their way into your Loore. "
                 + "This can take a few minutes; your profile opens here when it's ready."
         }
@@ -443,15 +501,30 @@ final class StartingPointModel {
         guard let answer: StartingPointResponse = try? await app.api.get(APIPath.startingPoint, poll: true) else {
             return true   // a missed check is retried on the next tick
         }
-        let next = answer.startingPoint?.status ?? "none"
-        if next == "ready" && answer.approved {
+        let point = answer.startingPoint
+        let next = point?.status ?? "none"
+        if let kind = point?.kind { self.kind = kind }
+        profileLater = point?.profileLater ?? false
+        if endsWait {
+            if point?.keepsWaiting == true {
+                status = next
+                return true
+            }
+            await app.loadUser()
+            status = next
+            waitEnded = true
+            return false
+        }
+        if next == "ready" && answer.approved && point?.kind != "tweets" {
             status = "ready"
             // Who am I: the person is let in now, so the app leaves the
-            // waitlist; then their profile.
+            // waitlist; then their profile (a bundle's; the tweets alone have
+            // none yet).
             await app.loadUser()
             app.open(.profile)
             return false
         }
+        if next == "none" { refused = answer.prefillRefused }
         status = next
         return next == "checking" || next == "preparing"
     }

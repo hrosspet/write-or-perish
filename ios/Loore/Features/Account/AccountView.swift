@@ -300,13 +300,17 @@ private struct AccountForm: View {
         }
     }
 
-    /// "Start from your tweets" (#662, web `AccountPage` `#tweets`): the answer to the
-    /// waitlist card's question, changed both ways. Until the user answers no option is
-    /// selected (no answer is not a no), and "Not answered yet" cannot be chosen.
+    /// "Fill your account from your tweets" (#662, A.202, web `AccountPage` `#tweets`):
+    /// the answer to the card's question, changed both ways. Until the user answers no
+    /// option is selected (no answer is not a no), and "Not answered yet" cannot be
+    /// chosen. A Yes that brought nothing in says why (`prefill_refused`).
     private var tweetSeedRow: some View {
         let current = user.prefillConsent?.rawString ?? ""
-        return AccountRow(label: "Start from your tweets", helper: AccountModel.tweetSeedHelp(user),
-                          message: model.tweetSeedError.map { AccountModel.Message(kind: .error, text: $0) }) {
+        let refused = user.prefillConsent == .yes ? PrefillText.refused(user.prefillRefused) : nil
+        let message = model.tweetSeedError.map { AccountModel.Message(kind: .error, text: $0) }
+            ?? refused.map { AccountModel.Message(kind: .info, text: $0) }
+        return AccountRow(label: PrefillText.accountLabel, helper: AccountModel.tweetSeedHelp(user),
+                          message: message) {
             SelectField(options: [("yes", "Yes"), ("no", "No")],
                         selection: Binding(get: { current }, set: { new in
                             guard new != current else { return }
@@ -314,7 +318,7 @@ private struct AccountForm: View {
                         }),
                         disabled: model.isSaving("prefill_consent"),
                         placeholder: "Not answered yet")
-                .accessibilityLabel("Start from your tweets")
+                .accessibilityLabel(PrefillText.accountLabel)
                 .accessibilityIdentifier("account.tweetSeed")
         }
     }
