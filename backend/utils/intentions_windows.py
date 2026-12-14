@@ -1989,9 +1989,9 @@ def _send_merge(run, step, user, windows, lists, keys):
     provider check allows always, or, for an unused prepared account, to
     the provider of Peter's merge model, which that check asks about
     again; any provider the writing may not reach raises there and
-    nothing goes out. Sent at most once: the run moves to "merge" (the merge's custom
-    id, no batch id yet) in a commit before the request goes out, so a
-    later look never sends it again. The accepted batch is then recorded
+    nothing goes out. Sent at most once: the run moves to "merge" (the
+    merge's custom id, no batch id yet) in a commit before the request
+    goes out, so a later look never sends it again. The accepted batch is then recorded
     on the run and registered for deletion in one commit; when that fails
     (the run was deleted meanwhile, a database error), the batch is
     cancelled and dropped (``_drop_unrecorded``) and the error raised,
