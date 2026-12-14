@@ -18,9 +18,10 @@ user's own data download, are unchanged.
 
 Since Peter's decision of 2026-12-14 ("account ai usage None means no AI
 requests go out") a reply does not start at all for an account set to None
-(llm_nodes.reply_refusal). These checks remain for a reply that passed its
-start while the account allowed AI and runs on after it was set to None:
-the fixture below lets that start check pass, and the tools ask the
+(llm_nodes.reply_refusal), and its entries are left out of a reply's
+thread. These checks remain for a reply that passed its start and read
+its thread while the account allowed AI, and runs on after it was set to
+None: the fixture below lets those two checks pass, and the tools ask the
 account again.
 
 Runs the real task body through the test_retrieval_loop harness; nothing
@@ -49,10 +50,12 @@ from backend.routes.export_data import build_user_export_content
 
 @pytest.fixture(autouse=True)
 def reply_started_before_the_switch(monkeypatch):
-    """The reply's start check passed while the account allowed AI; the
-    account is None by the time its tools and context run."""
-    from backend.utils import llm_nodes
+    """The reply's start check passed, and its thread was read, while the
+    account allowed AI; the account is None by the time its tools and the
+    rest of its context run."""
+    from backend.utils import llm_nodes, privacy
     monkeypatch.setattr(llm_nodes, "account_allows_requests", lambda _u: True)
+    monkeypatch.setattr(privacy, "owners_without_ai", lambda _ids: set())
 from backend.utils.quotes import reference_name
 
 CLIP_BODY = "THE CLIPPED PAGE BODY"

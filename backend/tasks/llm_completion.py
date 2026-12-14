@@ -1245,13 +1245,18 @@ def _load_node_chain(parent_node, user_id):
         raise ValueError(
             f"Node {getattr(parent_node, 'id', None)} is not visible to "
             f"user {user_id}")
-    node_chain = [n for n in visible if n.ai_usage in AI_ALLOWED]
+    # The account's None also holds for its entries when someone else asks
+    # in the same thread: such an entry is left out like one marked 'none'.
+    from backend.utils.privacy import node_owner_id, owners_without_ai
+    owners_off = owners_without_ai({node_owner_id(n) for n in visible})
+    node_chain = [n for n in visible if n.ai_usage in AI_ALLOWED
+                  and node_owner_id(n) not in owners_off]
     if len(node_chain) < len(visible):
         logger.warning(
-            "Context for node %s: left out %s node(s) whose ai_usage keeps "
-            "AI out: %s", getattr(parent_node, 'id', None),
+            "Context for node %s: left out %s node(s) whose ai_usage or "
+            "owner's account keeps AI out: %s", getattr(parent_node, 'id', None),
             len(visible) - len(node_chain),
-            [n.id for n in visible if n.ai_usage not in AI_ALLOWED])
+            [n.id for n in visible if n not in node_chain])
     if not node_chain:
         from backend.utils.llm_nodes import AIUsageRefused
         raise AIUsageRefused()

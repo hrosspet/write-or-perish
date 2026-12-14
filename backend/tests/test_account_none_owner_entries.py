@@ -1,0 +1,92 @@
+"""The account's None also holds for its entries when someone else asks in
+the same thread (Peter, 2026-12-14: "account ai usage None means no AI
+requests go out").
+
+Person A (account None) wrote an entry marked Chat in a public thread;
+person B (account Chat) writes under it and asks for a reply. A's entry is
+left out of what reaches the model, B's own entry is sent; asking on A's
+entry itself is refused. With A's account at Chat both are sent, as
+before.
+
+Runs the real task body through the test_retrieval_loop harness; nothing
+reaches a real model.
+"""
+from backend.tests.test_retrieval_loop import (  # noqa: F401 (fixture)
+    app, _llm_task_mod, generate_llm_response, _FakeSelf,
+    _ScriptedProvider, _resp, _mk_user,
+)
+from backend.extensions import db as _db
+from backend.models import Node
+
+
+def _thread(a_account):
+    anna = _mk_user("anna", approved=True, plan="alpha",
+                    default_ai_usage=a_account)
+    ben = _mk_user("ben", approved=True, plan="alpha",
+                   default_ai_usage="chat")
+    llm = _mk_user("gpt-5", twitter_id="llm-gpt-5")
+    root = Node(user_id=anna.id, human_owner_id=anna.id, node_type="user",
+                privacy_level="public", ai_usage="chat")
+    root.set_content("ANNA'S PUBLIC ENTRY")
+    _db.session.add(root)
+    _db.session.flush()
+    mine = Node(user_id=ben.id, human_owner_id=ben.id, parent_id=root.id,
+                node_type="user", privacy_level="public", ai_usage="chat")
+    mine.set_content("BEN'S REPLY BELOW IT")
+    _db.session.add(mine)
+    _db.session.flush()
+    placeholder = Node(user_id=llm.id, human_owner_id=ben.id,
+                       parent_id=mine.id, node_type="llm", llm_model="gpt-5",
+                       llm_task_status="pending", privacy_level="private",
+                       ai_usage="chat")
+    placeholder.set_content("[LLM response generation pending...]")
+    _db.session.add(placeholder)
+    _db.session.commit()
+    return anna, ben, root, mine, placeholder
+
+
+def _sent():
+    return "\n".join(m["text"] for call in _ScriptedProvider.calls
+                     for m in call["messages"])
+
+
+def test_an_entry_of_an_account_set_to_none_is_left_out(app):  # noqa: F811
+    _anna, ben, _root, mine, placeholder = _thread("none")
+    _ScriptedProvider.reset([_resp("A reply to Ben.")])
+    generate_llm_response(_FakeSelf(), mine.id, placeholder.id, "gpt-5",
+                          ben.id)
+    assert _ScriptedProvider.calls, "Ben's own request goes out"
+    assert "BEN'S REPLY BELOW IT" in _sent()
+    assert "ANNA'S PUBLIC ENTRY" not in _sent()
+
+
+def test_with_that_account_at_chat_it_is_sent_as_before(app):  # noqa: F811
+    _anna, ben, _root, mine, placeholder = _thread("chat")
+    _ScriptedProvider.reset([_resp("A reply to Ben.")])
+    generate_llm_response(_FakeSelf(), mine.id, placeholder.id, "gpt-5",
+                          ben.id)
+    assert "BEN'S REPLY BELOW IT" in _sent()
+    assert "ANNA'S PUBLIC ENTRY" in _sent()
+
+
+def test_asking_on_that_entry_itself_is_refused(app):  # noqa: F811
+    from backend.utils.llm_nodes import reply_refusal
+    anna, ben, root, _mine, _placeholder = _thread("none")
+    assert reply_refusal(root, ben.id, "chat") is not None
+    anna.default_ai_usage = "chat"
+    _db.session.commit()
+    assert reply_refusal(root, ben.id, "chat") is None
+
+
+def test_a_quote_of_that_entry_is_not_resolved(app):  # noqa: F811
+    from backend.utils.quotes import resolve_quotes
+    anna, ben, root, _mine, _placeholder = _thread("none")
+    text, ids = resolve_quotes(f"Ben quotes {{quote:{root.id}}}", ben.id,
+                               for_llm=True)
+    assert "ANNA'S PUBLIC ENTRY" not in text
+    assert "AI usage not permitted by author" in text
+    anna.default_ai_usage = "chat"
+    _db.session.commit()
+    text, ids = resolve_quotes(f"Ben quotes {{quote:{root.id}}}", ben.id,
+                               for_llm=True)
+    assert "ANNA'S PUBLIC ENTRY" in text

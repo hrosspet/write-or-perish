@@ -467,7 +467,7 @@ def get_quote_data(node_ids: List[int], user_id: int) -> Dict[int, Optional[dict
     from backend.models import Node
     from backend.utils.privacy import (
         author_gone, can_user_access_node, can_user_view_tombstone,
-        owner_hidden, shown_ai_usage,
+        node_owner_id, owner_hidden, owners_without_ai, shown_ai_usage,
     )
 
     result = {}
@@ -508,6 +508,9 @@ def get_quote_data(node_ids: List[int], user_id: int) -> Dict[int, Optional[dict
                 "node_type": node.node_type,
                 # Chat at most where Train is refused (#689).
                 "ai_usage": shown_ai_usage(node),
+                # The author's account is set to None: no model reads it,
+                # also when someone else quotes it (Peter, 2026-12-14).
+                "owner_ai_off": bool(owners_without_ai({node_owner_id(node)})),
             }
         else:
             result[node_id] = None
@@ -608,7 +611,8 @@ def resolve_quotes(
                 return f"[Quoted node deleted: node {node_id}]"
 
         # AI usage check: block content from nodes that don't permit AI usage
-        if block_ai_none and data.get("ai_usage") == "none":
+        if block_ai_none and (data.get("ai_usage") == "none"
+                              or data.get("owner_ai_off")):
             return f"[Quote #{node_id}: AI usage not permitted by author]"
 
         # Cycle detection

@@ -591,6 +591,31 @@ def account_allows_ai(user) -> bool:
     return user is not None and user.default_ai_usage in AI_ALLOWED
 
 
+def node_owner_id(node):
+    """The account a node's AI usage answers to: its human owner (for a
+    model's reply, the person it was written for), else its author,
+    except a model's reply without a human owner (no person's setting)."""
+    owner = getattr(node, "human_owner_id", None)
+    if owner:
+        return owner
+    if getattr(node, "node_type", None) == "llm":
+        return None
+    return getattr(node, "user_id", None)
+
+
+def owners_without_ai(owner_ids):
+    """The ids among *owner_ids* whose account's Default AI usage is None
+    (one query). The account's None also holds for its entries when
+    someone else asks in the same thread (Peter, 2026-12-14)."""
+    ids = {i for i in owner_ids if i}
+    if not ids:
+        return set()
+    from backend.extensions import db
+    from backend.models import User
+    return {uid for (uid,) in db.session.query(User.id).filter(
+        User.id.in_(ids), ~User.default_ai_usage.in_(AI_ALLOWED))}
+
+
 PREFILL_REFUSAL_CODES = ("ai_opt_out", "prefill_declined")
 
 # Node.provenance of the tweets a pre-fill brought in: Loore fetched them

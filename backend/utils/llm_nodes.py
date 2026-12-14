@@ -409,6 +409,20 @@ class _Chain:
             if (not shown_as_deleted(n, user_id)
                     and n.ai_usage not in AI_ALLOWED):
                 return n
+            # The account's None also holds for its entries when someone
+            # else asks in the same thread: the entry being answered is
+            # refused; further up, the context builder leaves such entries
+            # out (tasks/llm_completion._load_node_chain).
+            if i == 0 and not shown_as_deleted(n, user_id):
+                from backend.utils.privacy import (
+                    node_owner_id, owners_without_ai,
+                )
+                owner = node_owner_id(n)
+                # The asker's own account is the account check's
+                # (reply_refusal, voice_turn_refusal).
+                if (owner is not None and owner != user_id
+                        and owners_without_ai({owner})):
+                    return n
         return None
 
     def llm_replies(self):
