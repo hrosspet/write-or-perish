@@ -40,7 +40,7 @@ test('the design\'s words, with the price, the marks and the end date', () => {
   const dialog = screen.getByRole('dialog', { name: 'Start your 14 free days' });
   expect(dialog).toHaveAttribute('aria-modal', 'true');
   expect(dialog).toHaveTextContent(
-    'Your letter and your first reflection are yours either way. The rest of '
+    'You can read your letter and your first reflection either way. The rest of '
     + 'Loore opens when you start your free period: 14 days of everything, with no card.');
   expect(dialog).toHaveTextContent('Today');
   expect(dialog).toHaveTextContent('Ends 24 December');

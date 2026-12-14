@@ -8,8 +8,8 @@ import {
 } from '../hooks/useNodePrefetch';
 
 // /node/<id> for a person whose free period ended without a subscription
-// (first letters, #849). The start dialog said "Your letter and your first
-// reflection are yours either way": the server lets such an account read
+// (first letters, #849). The start dialog said "You can read your letter
+// and your first reflection either way": the server lets such an account read
 // its first reflection's thread and nothing else (backend utils/
 // free_period.reads_reflection_after_end), so the thread page opens when
 // the node comes back, and the subscribe page shows for any other node

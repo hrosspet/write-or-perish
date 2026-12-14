@@ -273,8 +273,8 @@ function App() {
           {/* A sign-in link opened while signed in to another account (A.153). */}
           <Route path="/switch-account" element={<SwitchAccountPage />} />
           {/* First letters (#849): after the free period ended, the first
-              reflection's thread stays readable ("Your letter and your
-              first reflection are yours either way"); any other node
+              reflection's thread stays readable ("You can read your letter
+              and your first reflection either way"); any other node
               shows the subscribe page. */}
           {freePeriodEnded(user) && (
             <Route path="/node/:id" element={<EndedReflectionRoute />} />

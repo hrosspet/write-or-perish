@@ -102,8 +102,11 @@ export function dialogTitle(days) {
   return `Start your ${days} free days`;
 }
 
-export const DIALOG_INTRO = 'Your letter and your first reflection are yours '
-  + 'either way. The rest of Loore opens when you start your free period: ';
+// "You can read" (the first-visit stories, 2026-12-14): after the free
+// days end, the first reflection is open for reading, not for writing.
+export const DIALOG_INTRO = 'You can read your letter and your first '
+  + 'reflection either way. The rest of Loore opens when you start your '
+  + 'free period: ';
 
 export function dialogIntroStrong(days) {
   return `${days} days of everything, with no card.`;
@@ -178,8 +181,8 @@ export const ENDED_TITLE = 'Your free days have ended';
 const ENDED_OPENS = 'Loore opens again as soon as a subscription starts.';
 export const ENDED_LINE = `${ENDED_OPENS} What you wrote is kept, and you `
   + 'can download it below.';
-// After the end, the first reflection stays readable (the dialog: "Your
-// letter and your first reflection are yours either way"); where the reply
+// After the end, the first reflection stays readable (the dialog: "You can
+// read your letter and your first reflection either way"); where the reply
 // form was, the subscribe page's own words and the way to it.
 export const ENDED_REFLECTION_LINE = `${ENDED_TITLE}. ${ENDED_OPENS}`;
 export const ENDED_REFLECTION_BUTTON = 'Subscribe';

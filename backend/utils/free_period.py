@@ -1155,8 +1155,8 @@ def refuse_before_start(user, req):
 
 # ── After the period ended ────────────────────────────────────────────
 #
-# The dialog says "Your letter and your first reflection are yours either
-# way". An account whose period ended (state "ended") and that has no
+# The dialog says "You can read your letter and your first reflection
+# either way". An account whose period ended (state "ended") and that has no
 # subscription is in the subscription gate's state "none". Its letter is
 # open there already (utils/cohort.open_without_subscription: the letter's
 # page and GET /api/cohort/me). Its first reflection's thread stays
