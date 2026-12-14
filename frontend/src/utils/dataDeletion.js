@@ -2,13 +2,11 @@ import { skipUpdatesOnce } from "../hooks/useSessionUpdates";
 // "Delete all my content" (#268): shared helpers for the Account page,
 // its dialog and the status notice.
 import api from "../api";
+import { formatLongDate } from "./date";
 
-// The date a scheduled deletion happens, e.g. "5 November 2026".
+// The date a scheduled deletion happens, e.g. "November 5, 2026".
 export function formatDeletionDate(value) {
-  if (!value) return "";
-  const d = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  return formatLongDate(value);
 }
 
 // Deleting the content (at once) and deleting the account revoke Loore's

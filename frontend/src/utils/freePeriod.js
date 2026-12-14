@@ -7,6 +7,7 @@
 // on, for an account without access of its own.
 import api from '../api';
 import { formatPrice } from './subscription';
+import { formatMonthDay } from './date';
 
 // The window event api.js raises on a 402 `free_period_not_started`: the
 // backstop that opens the dialog wherever a call outside the letter and
@@ -61,8 +62,9 @@ export function opensBeforeStart(pathname, search = '') {
   return OPEN_PAGES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 
-// The period's last day as the dialog shows it ("24 December"): today, in
-// the person's own time, plus the days. With *iso*, that moment's day.
+// The period's last day as the dialog shows it ("December 24", month
+// first as every date in words on the web): today, in the person's own
+// time, plus the days. With *iso*, that moment's day.
 export function endDayText(days, now = new Date()) {
   const end = new Date(now.getTime());
   end.setDate(end.getDate() + (Number(days) || 0));
@@ -70,12 +72,7 @@ export function endDayText(days, now = new Date()) {
 }
 
 export function dayMonth(date) {
-  try {
-    return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long' })
-      .format(date);
-  } catch (e) {
-    return date.toDateString();
-  }
+  return formatMonthDay(date) || date.toDateString();
 }
 
 // The end of a period that runs or ran, in the person's own time.

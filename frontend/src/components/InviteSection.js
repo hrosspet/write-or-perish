@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import api from "../api";
 import { formatDay } from "../utils/subscription";
+import { formatMonthDay } from "../utils/date";
 
 // The invite on the Account page (#439). It sits here and nowhere else: no
 // reminders, no counts, no names (Peter, 2026-10-02/09). One personal
@@ -62,11 +63,9 @@ const inputStyle = {
   minWidth: 0,
 };
 
-// "1 December": the day the next month's invite comes (UTC).
+// "December 1": the day the next month's invite comes (UTC).
 function dayAndMonth(isoDay) {
-  const d = new Date(`${isoDay}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return isoDay;
-  return d.toLocaleDateString(undefined, { day: "numeric", month: "long", timeZone: "UTC" });
+  return formatMonthDay(`${isoDay}T00:00:00Z`, { fallback: isoDay, timeZone: "UTC" });
 }
 
 export default function InviteSection() {

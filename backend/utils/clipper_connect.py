@@ -92,8 +92,9 @@ def challenge_of(verifier):
 
 
 def token_name(now):
-    """"Chrome clipper, connected 10 Dec 2026" (the server's date, UTC)."""
-    return TOKEN_NAME.format(date=f"{now.day} {now:%b %Y}")
+    """"Chrome clipper, connected Dec 10, 2026" (the server's date, UTC),
+    month first as every date in words (Peter, 2026-12-14)."""
+    return TOKEN_NAME.format(date=f"{now:%b} {now.day}, {now.year}")
 
 
 def issue_code(user, challenge, now=None):

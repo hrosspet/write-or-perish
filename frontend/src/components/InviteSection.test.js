@@ -86,7 +86,7 @@ test("this month's invite used: when the next one comes, no counter", async () =
   mockGet.mockResolvedValue({ data: USED });
   render(<InviteSection />);
   expect(await screen.findByText(
-    /You've used this month's invite\. A new one is available on (December 1|1 December)\./,
+    /You've used this month's invite\. A new one is available on December 1\./,
   )).toBeInTheDocument();
   expect(screen.queryByText('Make invite')).toBeNull();
 });

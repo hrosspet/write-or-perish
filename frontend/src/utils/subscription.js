@@ -9,6 +9,8 @@
 // SubscriptionBanner, whose link goes to Settings. The iPhone app shows
 // the same server message without the link.
 
+import { formatLongDate } from './date';
+
 const EVENT = 'loore:subscription-required';
 
 let _paymentsEnabled = false;
@@ -143,13 +145,10 @@ export function formatPrice(cents, currency = 'usd') {
   }
 }
 
+// "December 14, 2026": the server's day (UTC), month first in English,
+// never in the browser's own form.
 export function formatDay(iso) {
-  if (!iso) return null;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleDateString(undefined, {
-    year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC',
-  });
+  return formatLongDate(iso, { timeZone: 'UTC' }) || null;
 }
 
 // One line on the state: what the account has and the next date.

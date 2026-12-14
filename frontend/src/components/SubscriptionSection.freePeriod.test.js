@@ -53,7 +53,7 @@ test('while the free days run: their end, and no card', async () => {
     state: 'running', days: 14, started_at: '2026-12-10T12:00:00Z',
     ends_at: '2026-12-24T12:00:00Z', ending_soon: false, price: null,
   }));
-  expect(await screen.findByText(/Your free period runs until 24 December\./)).toBeInTheDocument();
+  expect(await screen.findByText(/Your free period runs until December 24\./)).toBeInTheDocument();
   expect(screen.getByText(/Nothing is charged unless you choose it then\./)).toBeInTheDocument();
   expect(screen.queryByText(/There is nothing to pay/)).toBeNull();
   expect(screen.queryByText('Standard')).toBeNull();
@@ -66,7 +66,7 @@ test('once they ended: the first payment at checkout, never a trial', async () =
   }));
   expect(await screen.findByText('Standard')).toBeInTheDocument();
   expect(screen.getByText(
-    'Your 14 free days ended on 4 December, so the first payment is due at checkout.'))
+    'Your 14 free days ended on December 4, so the first payment is due at checkout.'))
     .toBeInTheDocument();
   expect(screen.queryByText(/trial/i)).toBeNull();
 });

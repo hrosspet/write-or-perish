@@ -98,8 +98,9 @@ def _now():
 
 
 def format_day(value):
-    """5 November 2026 (UTC), for emails."""
-    return f"{value.day} {value.strftime('%B %Y')}" if value else ""
+    """November 5, 2026 (UTC), for emails: month first, as every date in
+    words (Peter, 2026-12-14)."""
+    return f"{value.strftime('%B')} {value.day}, {value.year}" if value else ""
 
 
 def session_user(user_id):
