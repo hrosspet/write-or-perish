@@ -621,8 +621,13 @@ def owners_without_ai(owner_ids):
         return set()
     from backend.extensions import db
     from backend.models import User
+    from backend.utils.system_accounts import SYSTEM_USERNAMES
+    # Not counted: an account in its deletion grace period, whose nodes
+    # are sent as "deleted" notices without their text (#269), and the
+    # system accounts (Loore's polls; the placeholders a purge leaves).
     return {uid for (uid,) in db.session.query(User.id).filter(
-        User.id.in_(ids), ~User.default_ai_usage.in_(AI_ALLOWED))}
+        User.id.in_(ids), ~User.default_ai_usage.in_(AI_ALLOWED),
+        User.deleted_at.is_(None), ~User.username.in_(SYSTEM_USERNAMES))}
 
 
 PREFILL_REFUSAL_CODES = ("ai_opt_out", "prefill_declined")
