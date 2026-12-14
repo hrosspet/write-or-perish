@@ -16,6 +16,13 @@ an AI reply stays as written in the recent raw window and in
 {user_export}, with and without tools. Accounts that allow AI, and the
 user's own data download, are unchanged.
 
+Since Peter's decision of 2026-12-14 ("account ai usage None means no AI
+requests go out") a reply does not start at all for an account set to None
+(llm_nodes.reply_refusal). These checks remain for a reply that passed its
+start while the account allowed AI and runs on after it was set to None:
+the fixture below lets that start check pass, and the tools ask the
+account again.
+
 Runs the real task body through the test_retrieval_loop harness; nothing
 reaches a real model.
 """
@@ -38,6 +45,14 @@ from backend.tests.test_recent_raw_reference_titles import (
 )
 from backend.extensions import db as _db
 from backend.routes.export_data import build_user_export_content
+
+
+@pytest.fixture(autouse=True)
+def reply_started_before_the_switch(monkeypatch):
+    """The reply's start check passed while the account allowed AI; the
+    account is None by the time its tools and context run."""
+    from backend.utils import llm_nodes
+    monkeypatch.setattr(llm_nodes, "account_allows_requests", lambda _u: True)
 from backend.utils.quotes import reference_name
 
 CLIP_BODY = "THE CLIPPED PAGE BODY"
