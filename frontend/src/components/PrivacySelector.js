@@ -1,5 +1,5 @@
 import React from 'react';
-import { TRAIN_REFUSED_MESSAGE } from '../utils/aiUsage';
+import { ACCOUNT_AI_OFF_TEXT, TRAIN_REFUSED_MESSAGE } from '../utils/aiUsage';
 
 /**
  * PrivacySelector component for selecting privacy level and AI usage permissions.
@@ -19,6 +19,10 @@ const PrivacySelector = ({
   // Imports are always private (#677): no choice, one line in its place.
   hidePrivacy = false,
   privacyNote = null,
+  // The account's Default AI usage is None: Chat and Train are not offered
+  // (an entry already marked so keeps and shows its mark, and nothing is
+  // sent while the account stays at None).
+  accountAiOff = false,
 }) => {
   const labelStyle = {
     display: 'block',
@@ -111,8 +115,10 @@ const PrivacySelector = ({
           style={selectStyle}
         >
           <option value="none">🚫 None · No AI access</option>
-          <option value="chat">💬 Chat · AI can use for responses</option>
-          {!trainRefused && (
+          {(!accountAiOff || aiUsage === 'chat') && (
+            <option value="chat">💬 Chat · AI can use for responses</option>
+          )}
+          {!trainRefused && (!accountAiOff || aiUsage === 'train') && (
             <option value="train">🧠 Train · AI can use for training</option>
           )}
         </select>
@@ -123,6 +129,9 @@ const PrivacySelector = ({
         </div>
         {trainRefused && (
           <div style={descStyle}>{TRAIN_REFUSED_MESSAGE}</div>
+        )}
+        {accountAiOff && (
+          <div style={descStyle}>{ACCOUNT_AI_OFF_TEXT}</div>
         )}
       </div>
     </div>

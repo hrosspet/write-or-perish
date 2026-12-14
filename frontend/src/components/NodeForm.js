@@ -27,6 +27,7 @@ import { noteSkippedReply } from "../utils/subscription";
 import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import { NEWER_ENTRY_EDIT_MESSAGE, isContentChanged } from "../utils/markdown";
 import { NewerVersionNotice, OlderDraftBox } from "./NewerVersionNotice";
+import { accountAiOff } from "../utils/aiUsage";
 
 // The remembered choices a new entry may start from: what both /nodes/
 // and /textmode/start take (Circles is not offered; /textmode/start
@@ -153,13 +154,21 @@ const NodeForm = forwardRef(
     // global default rather than the last-used value — the global setting
     // is the user's standing AI-interaction consent. Plain journaling
     // entries still remember the last choice.
+    // While the account's Default AI usage is None a new entry is None
+    // (Peter, 2026-12-14: "account ai usage None means no AI requests go
+    // out"); an edit keeps the entry's own mark, which sends nothing then.
+    const accountOff = accountAiOff(user);
     const [aiUsage, setAiUsage] = useState(
-      initialAiUsage
+      (accountOff && !editMode ? 'none' : null)
+      || initialAiUsage
       || (aiUsageFromGlobalDefault
             ? user?.default_ai_usage
             : readRemembered('loore_last_ai_usage', user?.default_ai_usage, REMEMBERED_AI_USAGE))
       || "none"
     );
+    // Whether this entry's text may go to a model: its own AI usage and the
+    // account's. Every control that would start a request follows it.
+    const aiOn = aiUsage !== 'none' && !accountOff;
 
     // Has the user changed the privacy / AI usage selector themselves? From
     // then on the parent's settings arriving later (the form's request for
@@ -286,7 +295,7 @@ const NodeForm = forwardRef(
               if (!privacyChosenRef.current) {
                 setPrivacyLevel(parent.privacy_level || "private");
               }
-              if (!aiUsageChosenRef.current) {
+              if (!aiUsageChosenRef.current && !accountAiOff(user)) {
                 setAiUsage(parent.reply_ai_usage || parent.ai_usage || "none");
               }
             }
@@ -703,7 +712,7 @@ const NodeForm = forwardRef(
         // the cap goes here too: the server splits it into parts and puts
         // the reply under the last one.
         if (useAgenticPrompt && !editMode && !uploadedFile
-            && !streamingSessionId && !parentId && aiUsage !== 'none') {
+            && !streamingSessionId && !parentId && aiOn) {
           const res = await api.post('/textmode/start', {
             content,
             privacy_level: privacyLevel,
@@ -749,7 +758,7 @@ const NodeForm = forwardRef(
           // /textmode/start), Auto-generate → LLM reply (like the
           // /nodes/<id>/llm follow-up). Replies (parentId) send neither —
           // NodeDetail fires auto-generate for those itself.
-          const topLevelWithAi = !parentId && aiUsage !== 'none';
+          const topLevelWithAi = !parentId && aiOn;
           const response = await api.post(`/drafts/streaming/${streamingSessionId}/save-as-node`, {
             content,
             // The settings the form shows now, which can differ from the
@@ -811,7 +820,7 @@ const NodeForm = forwardRef(
           // creates it). A page with its own submit policy (Text mode)
           // supplies them; otherwise the form's toggles do, for top-level
           // entries only, as in the recorded branch above.
-          const topLevelWithAi = !parentId && aiUsage !== 'none';
+          const topLevelWithAi = !parentId && aiOn;
           const replyOptions = uploadReplyOptions
             ? (uploadReplyOptions({ ai_usage: aiUsage, privacy_level: privacyLevel }) || {})
             : {
@@ -909,7 +918,7 @@ const NodeForm = forwardRef(
           && !uploadedFile
           && !streamingSessionId
           && !parentId
-          && aiUsage !== 'none'
+          && aiOn
           && !useAgenticPrompt  // agentic path already fires via /textmode/start
           && response?.data?.id;
         if (shouldAutoGenerate) {
@@ -983,8 +992,12 @@ const NodeForm = forwardRef(
     // requires AI access. Surfaced as a tooltip on both buttons.
     // A new entry without the AI usage control takes it from the
     // account's default or from a choice made with craft mode on.
-    const audioDisabledReason =
-      aiUsage === 'none' && hidePowerFeatures && remembersChoices
+    // With the account set to None the Account page's setting is the one
+    // that matters, also in the full form (choosing Chat here would not
+    // help).
+    const audioDisabledReason = accountOff
+      ? AUDIO_NEEDS_AI_ACCOUNT
+      : aiUsage === 'none' && hidePowerFeatures && remembersChoices
         ? (aiUsageWasRemembered ? AUDIO_NEEDS_AI_CRAFT : AUDIO_NEEDS_AI_ACCOUNT)
         : aiUsage === 'none'
         ? "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access."
@@ -1100,6 +1113,7 @@ const NodeForm = forwardRef(
             disabled={loading}
             lockPrivacy={publicParentLock}
             trainRefused={trainRefused}
+            accountAiOff={accountOff}
           />
         )}
 
@@ -1107,7 +1121,7 @@ const NodeForm = forwardRef(
             where AI is allowed. Mirrors the Craft-mode toggle visual
             from the NavBar. */}
         {allowAgenticPrompt && !editMode && !parentId && !hidePowerFeatures
-            && aiUsage !== 'none' && (
+            && aiOn && (
           <div style={{ marginTop: '12px', marginBottom: '12px' }}>
             <button
               type="button"
@@ -1178,7 +1192,7 @@ const NodeForm = forwardRef(
             NodeDetail's inline toggle so there's one "auto-generate
             after submit" preference across the app. */}
         {allowAgenticPrompt && !editMode && !parentId && !hidePowerFeatures
-            && aiUsage !== 'none' && (
+            && aiOn && (
           <div style={{ marginTop: '12px', marginBottom: '12px' }}>
             <button
               type="button"
@@ -1425,7 +1439,7 @@ const NodeForm = forwardRef(
                     setLoading(false);
                     setIsStreamingRecording(false);
                   }}
-                  disabled={loading || uploadedFile || aiUsage === 'none'}
+                  disabled={loading || uploadedFile || !aiOn}
                 />
                 {!hideAudioUpload && (
                   <>
@@ -1440,8 +1454,8 @@ const NodeForm = forwardRef(
                         disabled elements don't fire hover, so a title on the
                         button itself never shows (#62). */}
                     <span
-                      title={(isStreamingRecording || aiUsage === 'none' || !isOnline) ? (audioDisabledReason || undefined) : undefined}
-                      style={{ display: 'inline-flex', cursor: isStreamingRecording || aiUsage === 'none' || !isOnline ? 'not-allowed' : 'default' }}
+                      title={(isStreamingRecording || !aiOn || !isOnline) ? (audioDisabledReason || undefined) : undefined}
+                      style={{ display: 'inline-flex', cursor: isStreamingRecording || !aiOn || !isOnline ? 'not-allowed' : 'default' }}
                     >
                       <button
                         type="button"
@@ -1456,8 +1470,8 @@ const NodeForm = forwardRef(
                           }
                           fileInputRef.current?.click();
                         }}
-                        disabled={isStreamingRecording || aiUsage === 'none' || !isOnline}
-                        style={{ padding: '8px 16px', cursor: isStreamingRecording || aiUsage === 'none' || !isOnline ? 'not-allowed' : 'pointer', opacity: isStreamingRecording || aiUsage === 'none' || !isOnline ? 0.35 : 1, pointerEvents: isStreamingRecording || aiUsage === 'none' || !isOnline ? 'none' : 'auto' }}
+                        disabled={isStreamingRecording || !aiOn || !isOnline}
+                        style={{ padding: '8px 16px', cursor: isStreamingRecording || !aiOn || !isOnline ? 'not-allowed' : 'pointer', opacity: isStreamingRecording || !aiOn || !isOnline ? 0.35 : 1, pointerEvents: isStreamingRecording || !aiOn || !isOnline ? 'none' : 'auto' }}
                       >
                         Upload
                       </button>
