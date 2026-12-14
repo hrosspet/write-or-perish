@@ -51,9 +51,25 @@ struct EmptyAccountNotice: View {
 
     private func decide() {
         guard open == nil else { return }
-        let shows = app.user?.emptyAccountNotice == true
+        let account = app.user?.id
+        let shows = app.user?.emptyAccountNotice == true && !Self.seenHere(account)
         open = shows
-        if shows { Self.tellServer(app) }
+        if shows {
+            Self.markSeen(account)
+            Self.tellServer(app)
+        }
+    }
+
+    /// Shown once on this phone too (the web keeps the same mark), so Home
+    /// built again before the user is read again does not bring it back.
+    static func seenKey(_ account: Int?) -> String { "emptyNoticeSeen.\(account ?? 0)" }
+
+    static func seenHere(_ account: Int?, defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: seenKey(account))
+    }
+
+    static func markSeen(_ account: Int?, defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: seenKey(account))
     }
 
     /// Shown once: `POST /api/dashboard/empty-notice`. Not recorded (offline):

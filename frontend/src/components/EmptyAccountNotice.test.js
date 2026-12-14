@@ -1,8 +1,9 @@
 // "Your Loore is new and empty." on Home (A.202): for an account the
-// server says is empty, once (the server is told when it is shown), with a
+// server says is empty, once (the server is told when it is shown, the
+// user is replaced by its answer, and this browser keeps a mark), with a
 // link to the Import page, and it can be closed.
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 
 let mockUserCtx;
@@ -35,10 +36,11 @@ const show = (user) => {
 beforeEach(() => {
   mockPost.mockReset();
   mockPost.mockResolvedValue({ data: {} });
+  window.localStorage.clear();
 });
 
 test('an empty account is told once, with the way to Import', () => {
-  show({ username: 'sam', empty_account_notice: true });
+  show({ id: 7, username: 'sam', empty_account_notice: true });
   expect(screen.getByTestId('empty-account-notice')).toHaveTextContent(TEXT);
   expect(mockPost).toHaveBeenCalledTimes(1);
   expect(mockPost).toHaveBeenCalledWith('/dashboard/empty-notice');
@@ -47,7 +49,7 @@ test('an empty account is told once, with the way to Import', () => {
 });
 
 test('it can be closed', () => {
-  show({ username: 'sam', empty_account_notice: true });
+  show({ id: 7, username: 'sam', empty_account_notice: true });
   fireEvent.click(screen.getByRole('button', { name: 'Close' }));
   expect(screen.queryByTestId('empty-account-notice')).toBeNull();
 });
@@ -56,4 +58,17 @@ test('nothing for an account with entries, or once shown', () => {
   show({ username: 'sam', empty_account_notice: false });
   expect(screen.queryByTestId('empty-account-notice')).toBeNull();
   expect(mockPost).not.toHaveBeenCalled();
+});
+
+test('once shown it does not come back, also before the user is read again', async () => {
+  const fresh = { id: 7, username: 'sam', empty_account_notice: false };
+  mockPost.mockResolvedValue({ data: { user: fresh } });
+  const first = show({ id: 7, username: 'sam', empty_account_notice: true });
+  expect(screen.getByTestId('empty-account-notice')).toBeInTheDocument();
+  await waitFor(() => expect(mockUserCtx.setUser).toHaveBeenCalledWith(fresh));
+  first.unmount();
+  // Home again with the user from before the answer (another page kept it).
+  show({ id: 7, username: 'sam', empty_account_notice: true });
+  expect(screen.queryByTestId('empty-account-notice')).toBeNull();
+  expect(mockPost).toHaveBeenCalledTimes(1);
 });

@@ -13,19 +13,41 @@ import { EMPTY_NOTICE, EMPTY_NOTICE_LINK } from "../utils/tweetSeed";
  * being brought in), once: the server is told when it is shown, and the
  * person can close it. The link opens the Import page.
  */
+// Shown once in this browser too (as the free period's notice keeps its
+// dismissal), so a visit before the server's answer is read again does
+// not bring it back.
+const SEEN_KEY = "loore:empty-notice-seen";
+
+function seenHere(userId) {
+  try {
+    return window.localStorage.getItem(SEEN_KEY) === String(userId);
+  } catch (e) {
+    return false;
+  }
+}
+
 export default function EmptyAccountNotice() {
-  const { user } = useUser();
+  const { user, setUser } = useUser();
   // Decided when Home opens: the server stops saying so once it is shown.
-  const [open, setOpen] = useState(() => !!(user && user.empty_account_notice));
+  const [open, setOpen] = useState(() => !!(user && user.empty_account_notice
+    && !seenHere(user.id)));
   const told = useRef(false);
 
   useEffect(() => {
     if (!open || told.current) return;
     told.current = true;
-    // Not recorded (offline): shown again at the next visit, which is
-    // harmless.
-    Promise.resolve(api.post("/dashboard/empty-notice")).catch(() => {});
-  }, [open]);
+    try {
+      window.localStorage.setItem(SEEN_KEY, String(user && user.id));
+    } catch (e) {
+      // No storage here: the server's record still holds it.
+    }
+    // The user the server answers no longer has the notice, so Home does
+    // not show it again; not recorded (offline): the browser's mark holds.
+    Promise.resolve(api.post("/dashboard/empty-notice")).then((res) => {
+      const fresh = res && res.data && res.data.user;
+      if (fresh && setUser) setUser(fresh);
+    }).catch(() => {});
+  }, [open, user, setUser]);
 
   if (!open) return null;
   return (
