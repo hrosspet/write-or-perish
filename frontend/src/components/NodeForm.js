@@ -42,6 +42,11 @@ export const AUDIO_NEEDS_AI_ACCOUNT =
 // public (Peter, 2026-12-11: "yes pls"). A new entry starts Private or
 // Public only, so this is the one sentence; Private gets none.
 export const ENTRY_WILL_BE_PUBLIC = "This entry will be public.";
+// Above Send when the Auto-generate control is hidden and Send will make
+// Loore reply by itself (the first-visit stories, 2026-12-14): the same
+// condition under which craft mode says "AI will reply automatically
+// after you submit." No line when no reply will come.
+export const LOORE_WILL_REPLY = "Loore will reply to this entry.";
 const privacyLineStyle = {
   fontFamily: "var(--sans)",
   fontWeight: 300,
@@ -1346,6 +1351,17 @@ const NodeForm = forwardRef(
         {hidePowerFeatures && !editMode && !parentId && privacyLevel === "public" && (
           <p data-testid="entry-privacy-line" style={privacyLineStyle}>
             {ENTRY_WILL_BE_PUBLIC}
+          </p>
+        )}
+        {/* Without the Auto-generate control (no craft mode): when Send
+            makes Loore reply by itself, one line says so. The condition
+            is the one the craft-mode control's "AI will reply
+            automatically after you submit." shows under (a public entry
+            gets no reply: autoGenerateOn is off for it). */}
+        {hidePowerFeatures && allowAgenticPrompt && !editMode && !parentId
+          && aiUsage !== 'none' && autoGenerateOn && (
+          <p data-testid="entry-reply-line" style={privacyLineStyle}>
+            {LOORE_WILL_REPLY}
           </p>
         )}
 
