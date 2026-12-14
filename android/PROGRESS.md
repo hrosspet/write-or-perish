@@ -1511,32 +1511,27 @@ a poll's response, and the spend-cap fields the server already sends.
   new-account note, a second small line (`X_PROVIDERS_NOTE`): "Signing in to
   X with Apple or Google does not work inside the app yet." It shows wherever
   the X button shows (the first step and the email step).
-- **Dates day first** (`LooreDateFormat`): every date and time a person
-  reads is "14 Dec 2026, 09:05" (thread footers, Log cards, the notice above
-  an older unsaved edit), "14 Dec 2026" (version chips, search, Commons,
-  artifacts, prompts, quotes, Updates, Profile's "Data through"), "5 November
-  2026" (Account's Subscription row, was "November 5, 2026") and "1 October"
-  (the usage limit's toast, was "October 1"). The X card's last sync and the
-  clipper tokens' "created" / "last used" read "14 Dec 2026" in the person's
-  own time (they were the raw UTC "2026-12-14"). The month names are spelled
-  out in the code (fixed English), so the phone's language, region and
-  12/24-hour setting change nothing; the hour is always 24-hour. `ymd` stays
-  for the export's file name; nothing parsed, sent or written into an entry
-  uses these forms. "today" and "yesterday" stay.
+- **Dates** (`LooreDateFormat`, as changed on 14 December below): the X
+  card's last sync and the clipper tokens' "created" / "last used" read "Dec
+  14, 2026" in the person's own time (they were the raw UTC "2026-12-14").
+  The month names are spelled out in the code (fixed English), so the
+  phone's language, region and 12/24-hour setting change nothing; the hour
+  is always 24-hour. Nothing parsed, sent or written into an entry uses
+  these forms. "today" and "yesterday" stay.
 - **Free-period dialog** (`FreePeriodText.INTRO_LEAD`): "You can read your
   letter and your first reflection either way." (the rest unchanged).
 - **Poll draft**: "Drafted by" names `generated_by_name`, the model that
   wrote the draft, when the server sends it; otherwise the model a new draft
   would use, as before (`PollResponse.draftedBy`, `PollModel.draftedByNote`).
 - **Usage limit** (`SpendCap.liftsOn`, `freePeriodMessage`, `paidCapMessage`):
-  the day the limit opens again is taken from the user's
+  the day the limit resets is taken from the user's
   `spend_cap_lifts_on`, a 402's `lifts_on` and a saved entry's
   `spend_cap_lifts_on`, and cleared at sign-out. While payments are on, the
   banner the app raises itself (a press refused in the app, an entry saved
-  with its reply skipped) says "You've reached your monthly usage limit. It
-  opens again on 20 February 2027."; without a day, or with a day already
-  past, "It resets at the start of next month." as before. The refused
-  press's toast names the same day. A free period's ceiling
+  with its reply skipped) names that day (its words as changed on 14
+  December below); without a day, or with a day already past, "It resets at
+  the start of next month." as before. The refused press's toast names the
+  same day ("until it resets on February 20."). A free period's ceiling
   (`spend_cap_lifts_with_founder` + `spend_cap_message` on the user and a
   saved entry's answer, `lifts_with_founder` + `message` on a 402) shows the
   server's sentence in the banner, and the toasts say "You've reached the
@@ -1550,12 +1545,6 @@ a poll's response, and the spend-cap fields the server already sends.
   the PDF part; "Account" closes the sheet and opens Account
   (`AppRoute.Account("references")`; Account does not scroll to an anchor
   yet, as for the other anchors).
-- **Simple writing form** (Write New Entry with craft mode off): "Loore will
-  reply to this entry." above Send under the web's condition (the form hides
-  the controls, has Agentic Reply and Auto-generate, a new top-level entry,
-  AI usage not None, Auto-generate on, which is off for a public entry). Text
-  mode's form has no such controls, so it shows no line, as on the web and
-  the iPhone.
 - **After the free days end**, the not-let-in screen of a person with a
   letter adds "Your letter and your first reflection stay readable on the
   web, at the link you were sent." A sentence, no button or link: the web's
@@ -1566,20 +1555,88 @@ a poll's response, and the spend-cap fields the server already sends.
   also in the free period: the server's clip, as on the web and the iPhone.
   Android has no "Tweets from … to …" line under a Glean, so nothing to change
   there.
-- **Tests:** core `LooreDateFormatTest` (+3: day-first forms, the default
-  locale ignored), `SpendCapTest` (+7: the server's day, a missing or past
-  day, the 402, payments off, the free period's 402 and toasts, another cap
-  clearing it, the sentence's condition), `AppStateTest` +1 (the banner of a
-  saved entry and a later press, the user, sign-out), `ModelDecodingTest` +1
-  (a saved entry's day and sentence), `FreePeriodTest` +1 (the ended
-  screen's sentence and its condition), `UpdatesTest` +1 (`generated_by_name`
-  and the fallbacks), `WriteNewEntryTest` +1 (the reply line and each case
-  without it), `ImportReferencesTest` (the X card's day in two zones), and
-  the changed strings in `WritingTest`, `FreePeriodStartTest`, `FeaturesTest`;
+- **Tests:** core `LooreDateFormatTest` (the forms, the default locale
+  ignored), `SpendCapTest` (+7: the server's day, a missing or past day, the
+  402, payments off, the free period's 402 and toasts, another cap clearing
+  it, the sentence's condition), `AppStateTest` +1 (the banner of a saved
+  entry and a later press, the user, sign-out), `ModelDecodingTest` +1 (a
+  saved entry's day and sentence), `FreePeriodTest` +1 (the ended screen's
+  sentence and its condition), `UpdatesTest` +1 (`generated_by_name` and the
+  fallbacks), `ImportReferencesTest` (the X card's day in two zones), and the
+  changed strings in `WritingTest`, `FreePeriodStartTest`, `FeaturesTest`;
   app `ScreensTest` (the sign-in card), `ReferencesPlusTest` +2 (the
   references-off line, its link, no line with the switch on or absent),
-  `LogPlusTest` +2 (the reply line, none with craft mode),
-  `BetaWalkScreensTest` +1 (the letter sentence, not clickable).
+  `BetaWalkScreensTest` +1 (the letter sentence, not clickable). The tests of
+  14 December are listed below.
+
+### Changed on 14 December after Peter's listening
+
+The web branch changed the same day (`fix/first-visit-from-stories`,
+04a9ccfe to 19c59d3c, and PR 883's waiting-list words); Android follows it.
+
+- **Dates as the web's.** Timestamps under entries (thread footers, Log
+  cards, the notice above an older unsaved edit) read "2026/12/14 09:05"
+  again, and dates in words are month first: "Dec 14, 2026" (version chips,
+  search, Commons, artifacts, prompts, quotes, Updates, Profile's "Data
+  through", the X card, the clipper tokens), "November 5, 2026" (Account's
+  Subscription row), "October 1" (the limit's toast). The two forms that
+  were day first before this PR follow: the deletion dates ("January 10,
+  2027", every deletion page and the restore offer,
+  `AccountRestoreModel.formatDate`) and the free period's days ("December
+  24": the dialog's end, the Subscription row, the notice;
+  `FreePeriodText.dayMonth`). The web's `formatDeletionDate` follows the
+  browser (month first in en-US); its `freePeriod.js` `dayMonth` still
+  writes en-GB "24 December", so the free period's days now differ from the
+  web's until the web changes them too.
+- **No "Loore will reply to this entry."** in the simple writing form
+  ("that Loore replies to your messages is a reasonable default. No info
+  should be said about it"). Its model property and tests are gone; "This
+  entry will be public." stays. Android's change had no behaviour fix to
+  keep: Send's request was unchanged by it, and the app has no audio file
+  upload in that form.
+- **A new entry starts from the account's defaults**, with or without craft
+  mode: Write New Entry and Text mode send the account's default privacy
+  (Circles, which a new entry cannot be sent with, starts Private) and AI
+  usage without craft mode, and their selectors start there with it.
+  Nothing stores or reads the last-used values: `PrefKey.LAST_PRIVACY_LEVEL`
+  and `LAST_AI_USAGE` are gone, and `DeviceChoices.clearRetired` removes
+  `loore_last_privacy_level` and `loore_last_ai_usage` at each launch,
+  before the user loads. `NodeFormConfig.aiUsageFromGlobalDefault` went with
+  them. A reply follows its thread, an edit shows the entry's own settings,
+  and the Agentic Reply and Auto-generate choices are still kept per account.
+- **"Log | References"** (`RecordsHeader`, web `RecordsHeader.js`): the Log
+  and References share one header with both names, always Log then
+  References; the current one is the heading with the accent rule under it,
+  the other one is muted and opens its page; Search and the plus stay at the
+  right. Below 300 dp the names are 28 sp with a 20 dp gap. "References" on
+  the Log opens References on the Log's own tab (Back returns to the Log);
+  "Log" on References opens the Log tab at its root. More's References row
+  and the other links to References stay.
+- **The limit's words**: while payments are on, the banner the app writes
+  itself says "You've reached your monthly limit on AI use. New AI requests
+  are paused until February 20, 2027." (`SpendCap.paidCapMessage`; only new
+  AI requests pause, not Loore). A 402's own message, which the banner shows
+  as it came, and Voice mode's spoken refusal are the server's words.
+- **The waiting list** (`WaitlistText`, the web's PR 883): "You are on the
+  waiting list" and "Loore is open by invitation for now. We will write to
+  you when a place opens."; for an account without an email address (none,
+  empty, or only a pending one) the second sentence is "Sign in again later
+  to see whether a place has opened." "You're part of this now." and the
+  Beta's "Thank you for signing up…" sentence are gone; Android never had
+  "It shouldn't be long." The screen's actions stay.
+- **Tests:** core `LooreDateFormatTest` and `SpendCapTest` (the month-first
+  forms and the limit's words), `WaitlistTest` +3, `AppStateTest` +2 (the
+  retired keys go at launch, signed out and signed in without the user
+  loading), `WriteNewEntryTest` (the account's defaults in both forms, no
+  form stores them, a choice in the full form not carried over, an account
+  default of Circles, Record's reasons; the reply-line test removed),
+  `WritingTest` (a new entry from the defaults, not the last choice), and the
+  month-first strings in `FreePeriodTest`, `FreePeriodStartTest`,
+  `ModelDecodingTest`, `DeleteContentTest`, `DeleteAccountTest`,
+  `FeaturesTest`, `ImportReferencesTest`; app `LogPlusTest` and
+  `ReferencesPlusTest` +1 each (the header and its switching; the two
+  reply-line tests removed), `BetaWalkScreensTest` +2 (the waiting list with
+  and without an address).
 
 ## Differences from the iPhone app
 
