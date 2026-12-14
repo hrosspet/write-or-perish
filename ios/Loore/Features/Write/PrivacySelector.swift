@@ -1,5 +1,21 @@
 import SwiftUI
 
+/// Peter, 2026-12-14: "account ai usage None means no AI requests go out". While
+/// the account's Default AI usage is None nothing is sent to a model, whatever an
+/// entry is marked (web `utils/aiUsage.js` `accountAiOff`).
+enum AccountAI {
+    /// The server's refusal (backend `llm_nodes.ACCOUNT_REFUSED_MESSAGE`, scope
+    /// "account"; web `ACCOUNT_AI_OFF_TEXT`).
+    static let offMessage = "Your account's AI usage is set to None, so nothing is sent to an AI. "
+        + "You can change this on your Account page."
+
+    /// Whether the signed-in account's Default AI usage is None (no account: no).
+    static func off(_ accountAIUsage: AIUsage?) -> Bool {
+        guard let accountAIUsage else { return false }
+        return !accountAIUsage.allowsAI
+    }
+}
+
 /// "PRIVACY LEVEL" and "AI USAGE" selects (web `PrivacySelector`, craft mode).
 struct PrivacySelectorView: View {
     @Binding var privacy: PrivacyLevel
@@ -10,6 +26,9 @@ struct PrivacySelectorView: View {
     /// An entry Loore fetched through the X API (`train_refused`, #689): Train
     /// is not offered, and the note under the select says why.
     var trainRefused = false
+    /// The account's Default AI usage is None: Chat and Train are not offered (an
+    /// entry already marked so keeps and shows its mark; nothing is sent).
+    var accountAIOff = false
 
     /// The server's words when it refuses Train (backend `TRAIN_REFUSED_MESSAGE`,
     /// web `utils/aiUsage.js`).
@@ -24,8 +43,13 @@ struct PrivacySelectorView: View {
     }
 
     /// The AI usage options offered: all three, or None and Chat for an X API entry.
-    static func offeredAIOptions(trainRefused: Bool) -> [(AIUsage, String)] {
-        trainRefused ? aiOptions.filter { $0.0 != .train } : aiOptions
+    static func offeredAIOptions(trainRefused: Bool, accountAIOff: Bool = false,
+                                 current: AIUsage? = nil) -> [(AIUsage, String)] {
+        aiOptions.filter { option in
+            if trainRefused && option.0 == .train { return false }
+            if accountAIOff && option.0 != .off && option.0 != current { return false }
+            return true
+        }
     }
     /// Imports are always private (#677): no choice, this line in its place.
     var privacyNote: String?
@@ -81,11 +105,15 @@ struct PrivacySelectorView: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 FieldLabel(text: "AI Usage")
-                SelectField(options: Self.offeredAIOptions(trainRefused: trainRefused), selection: $aiUsage,
-                            disabled: disabled)
+                SelectField(options: Self.offeredAIOptions(trainRefused: trainRefused, accountAIOff: accountAIOff,
+                                                           current: aiUsage),
+                            selection: $aiUsage, disabled: disabled)
                 FieldDescription(text: Self.aiDescription(aiUsage))
                 if trainRefused {
                     FieldDescription(text: Self.trainRefusedMessage)
+                }
+                if accountAIOff {
+                    FieldDescription(text: AccountAI.offMessage)
                 }
             }
         }

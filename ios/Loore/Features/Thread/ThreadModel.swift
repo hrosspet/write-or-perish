@@ -24,6 +24,11 @@ final class ThreadModel {
     let nodeId: Int
     @ObservationIgnored private let initialAwaitLLM: Int?
     @ObservationIgnored private weak var app: AppState?
+
+    /// The account's Default AI usage is None: no control here starts a request
+    /// (LLM Response, Glean, Auto-generate), whatever an entry is marked (Peter,
+    /// 2026-12-14). Speech already made still plays.
+    var accountAIOff: Bool { AccountAI.off(app?.user?.defaultAIUsage) }
     @ObservationIgnored private let log = Logger(subsystem: "org.loore.app", category: "thread")
 
     private(set) var node: NodeDetail?
@@ -227,7 +232,7 @@ final class ThreadModel {
     func showCraftBar(craftMode: Bool, autoGenerate: Bool) -> Bool {
         guard let node else { return false }
         return isOwner && (craftMode || isSharedThread) && !autoGenerateActive(autoGenerate)
-            && node.aiUsage != .off && !isLLMPending && !atThreadLimit
+            && node.aiUsage != .off && !accountAIOff && !isLLMPending && !atThreadLimit
     }
 
     // MARK: Long threads (#648)
@@ -836,7 +841,7 @@ final class ThreadModel {
     func readActions(craftMode: Bool) -> Bool {
         guard let node else { return false }
         return isOwner && gleanEnabled && (gleanThread || isGleanEntry) && node.aiUsage != .off
-            && !isLLMPending && (!node.systemPrompt.isSystemPrompt || isGleanEntry)
+            && !accountAIOff && !isLLMPending && (!node.systemPrompt.isSystemPrompt || isGleanEntry)
             && !atThreadLimit  // a glean reads the thread too (#648)
     }
 
@@ -856,6 +861,7 @@ final class ThreadModel {
                            pending: Bool = false) -> Bool {
         Self.offersGleanInMenu(gleanEnabled: gleanEnabled, gleanThread: gleanThread, owned: owned,
                                deleted: deleted, isSystemPrompt: isSystemPrompt, aiUsage: aiUsage, pending: pending)
+            && !accountAIOff
     }
 
     /// Where a glean asked for on this page's node starts (#435 review): a

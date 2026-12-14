@@ -125,6 +125,8 @@ final class NodeFormModel {
     /// leave that choice alone (the user's edit wins).
     @ObservationIgnored private(set) var privacyChosen = false
     @ObservationIgnored private(set) var aiUsageChosen = false
+    /// The account's Default AI usage is None (read when the form opens).
+    private(set) var accountAIOff = false
     /// The AI usage is the account's Default AI usage (not a remembered choice,
     /// the parent's or the entry's): with the selector hidden, Account is
     /// where it changes (`audioDisabledReason`).
@@ -242,9 +244,15 @@ final class NodeFormModel {
         let accountPrivacy = user?.defaultPrivacyLevel ?? .private
         let defaultPrivacy = !remembers || Self.newEntryPrivacy.contains(accountPrivacy) ? accountPrivacy : .private
         privacy = config.edit?.initialPrivacy ?? rememberedPrivacy ?? defaultPrivacy
+        let accountOff = AccountAI.off(user?.defaultAIUsage)
+        accountAIOff = accountOff
         if let initial = config.edit?.initialAIUsage {
             aiUsage = initial
             aiUsageIsAccountDefault = false
+        } else if accountOff {
+            // A new entry is None while the account is (Peter, 2026-12-14).
+            aiUsage = .off
+            aiUsageIsAccountDefault = true
         } else if let rememberedAIUsage, !config.aiUsageFromGlobalDefault {
             aiUsage = rememberedAIUsage
             aiUsageIsAccountDefault = false
@@ -288,7 +296,7 @@ final class NodeFormModel {
                 parentOwned = ownerId != nil && ownerId == app.user?.id
                 parentPrivacyChanged(parent.privacyLevel)
                 // A None picked before this answer arrived stays None.
-                if !aiUsageChosen {
+                if !aiUsageChosen && !accountAIOff {
                     aiUsage = parent.replyAIUsage ?? parent.aiUsage
                     aiUsageIsAccountDefault = false
                 }
@@ -416,8 +424,12 @@ final class NodeFormModel {
 
     var showsAgenticToggles: Bool {
         config.allowAgenticPrompt && !config.isEdit && config.parentId == nil && !config.hidePowerFeatures
-            && aiUsage != .off
+            && aiOn
     }
+
+    /// Whether this entry's text may go to a model: its own AI usage and the
+    /// account's (Peter, 2026-12-14). Record, Upload and the reply toggles follow it.
+    var aiOn: Bool { aiUsage != .off && !accountAIOff }
 
     var canSubmit: Bool {
         (!content.jsTrimmed.isEmpty || (!config.isEdit && uploadedFile != nil)) && !loading && isOnline && !isRecording
@@ -429,6 +441,9 @@ final class NodeFormModel {
     /// else craft mode, which shows the selector (a choice remembered from the
     /// craft form, or a reply's thread).
     var audioDisabledReason: String? {
+        // With the account set to None the Account page's setting is the one that
+        // matters, also in the full form (choosing Chat here would not help).
+        if accountAIOff { return Self.aiOffReasonAccount }
         if aiUsage == .off {
             if !config.hidePowerFeatures { return Self.aiOffReason }
             return aiUsageIsAccountDefault ? Self.aiOffReasonAccount : Self.aiOffReasonCraft
@@ -725,7 +740,7 @@ final class NodeFormModel {
         // Agentic top-level entry (Write New Entry with Agentic Reply on). An entry above the
         // cap goes here too: the server splits it into parts and puts the reply under the last one.
         if useAgenticPrompt && !config.isEdit && uploadedFile == nil && streamingSessionId == nil
-            && config.parentId == nil && aiUsage != .off {
+            && config.parentId == nil && aiOn {
             let body: JSONValue = .object([
                 "content": .string(content), "privacy_level": .string(privacyLevel.rawString),
                 "ai_usage": .string(aiUsage.rawString), "auto_generate": .bool(autoGenerateOn),
@@ -745,7 +760,7 @@ final class NodeFormModel {
 
         // A recorded transcript: the streaming draft becomes the node.
         if let sid = streamingSessionId {
-            let topLevelWithAI = config.parentId == nil && aiUsage != .off
+            let topLevelWithAI = config.parentId == nil && aiOn
             // The settings the form shows now, which can differ from the ones the recording started with.
             var body: [String: JSONValue] = [
                 "content": .string(content), "privacy_level": .string(privacyLevel.rawString),
@@ -809,7 +824,7 @@ final class NodeFormModel {
         // does (#747); a thread too long for a reply shows on the entry's page.
         let entryPrivacy = created.privacyLevel ?? privacyLevel
         if autoGenerateOn && !entryPrivacy.isSharedWithOthers && config.allowAgenticPrompt && config.parentId == nil
-            && aiUsage != .off && !useAgenticPrompt {
+            && aiOn && !useAgenticPrompt {
             do {
                 let reply: LLMRequestResponse = try await api.post(
                     APIPath.nodeLLM(created.tipId ?? created.id),

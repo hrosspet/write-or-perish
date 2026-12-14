@@ -373,9 +373,16 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
     /// the person can reach.
     func testWithAIUsageNoneTheReasonNamesWhatThePersonCanReach() throws {
         try signIn(privacy: "private", aiUsage: "none")
-        XCTAssertEqual(model(craftMode: true).audioDisabledReason, NodeFormModel.aiOffReason, "the selector is there")
+        // The account is None: the Account page is the place, also where the
+        // selector is there (choosing Chat in it would not help; Peter, 2026-12-14).
+        XCTAssertEqual(model(craftMode: true).audioDisabledReason, NodeFormModel.aiOffReasonAccount)
         XCTAssertEqual(model(craftMode: false).audioDisabledReason,
                        "Set Default AI usage to Chat or Train in Account to record or upload audio — transcription needs AI access.")
+        // None chosen in the craft form of an account that allows AI: the selector.
+        try signIn(privacy: "private", aiUsage: "chat")
+        defaults.set("none", forKey: DefaultsKey.lastAIUsage)
+        XCTAssertEqual(model(craftMode: true).audioDisabledReason, NodeFormModel.aiOffReason, "the selector is there")
+        defaults.removeObject(forKey: DefaultsKey.lastAIUsage)
         // None remembered from the craft form: Account's default would not change it.
         try signIn(privacy: "private", aiUsage: "chat")
         defaults.set("none", forKey: DefaultsKey.lastAIUsage)
