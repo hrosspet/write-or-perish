@@ -144,14 +144,18 @@ struct SheetTitleBar: View {
 }
 
 /// The focal footer's speaker (listen) and download buttons (web `SpeakerIcon` +
-/// `DownloadAudioIcon`, M3): shown with voice mode or on a public node, at 35 %
-/// and inert when AI usage is none; audio plays in the global mini-player.
+/// `DownloadAudioIcon`, M3): shown with voice mode or on a public node; at 35 %
+/// and inert only where no new speech may be made and nothing is stored (speech
+/// or a recording already made plays, Peter 2026-12-14); audio plays in the
+/// global mini-player.
 struct NodeAudioControls: View {
     let nodeId: Int
     let content: String
     let isPublic: Bool
     let aiUsage: AIUsage
     let hasTTS: Bool
+    /// A recording of it is stored (`has_original_audio`).
+    var hasRecording = false
     /// New TTS was generated from the speaker (web sets `has_tts` on the node).
     var onTtsGenerated: (() -> Void)?
     /// The user's own recording, playable without voice mode (#438).
@@ -159,7 +163,9 @@ struct NodeAudioControls: View {
 
     var body: some View {
         SpeakerButton(target: .node(nodeId), content: content, isPublic: isPublic, aiUsage: aiUsage,
-                      ownRecording: ownRecording, onTtsGenerated: onTtsGenerated)
-        DownloadAudioButton(nodeId: nodeId, isPublic: isPublic, aiUsage: aiUsage, ownRecording: ownRecording)
+                      ownRecording: ownRecording, hasTTS: hasTTS, hasRecording: hasRecording,
+                      onTtsGenerated: onTtsGenerated)
+        DownloadAudioButton(nodeId: nodeId, isPublic: isPublic, aiUsage: aiUsage, hasTTS: hasTTS,
+                            hasRecording: hasRecording, ownRecording: ownRecording)
     }
 }
