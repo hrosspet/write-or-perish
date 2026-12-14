@@ -54,9 +54,12 @@ enum PrefillText {
         }
     }
 
-    /// What the wait left to say above the first question (web `afterWaitLine`).
-    static func afterWait(_ point: StartingPoint?) -> String? {
-        guard let point else { return nil }
+    /// What the wait left to say above the first question (web `afterWaitLine`);
+    /// with no starting point, why a Yes brought nothing in (`prefill_refused`).
+    static func afterWait(_ point: StartingPoint?, user: CurrentUser? = nil) -> String? {
+        guard let point else {
+            return user?.prefillConsent == .yes ? refused(user?.prefillRefused) : nil
+        }
         if point.isUnderWay && point.waitedOut { return stillPreparing }
         if point.status == "ready" && point.kind == "tweets" && point.profileLater { return profileLater }
         if point.status == "failed" { return failedLine }

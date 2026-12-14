@@ -343,3 +343,139 @@ def test_a_prepared_account_already_filled_is_not_asked(world, monkeypatch):
         _me(client, load.user_id)
         assert po.run_check(world.checks[-1]) == "bundle"
         assert _me(client, load.user_id)["prefill_offer"] is None
+
+
+# ── The review's fixes ───────────────────────────────────────────────────
+
+def _bo():
+    return _x_user(username="bo", twitter_id="3003", twitter_handle="bo",
+                   approved=True).id
+
+
+def test_a_check_lost_after_a_yes_ends_the_wait_and_is_sent_again(world, monkeypatch):
+    """A Yes on the Account page while the check runs, and the check's
+    task is lost: the person waits at most WAIT_LIMIT (then waited_out,
+    and they go on), and a visit RECHECK_AFTER later sends the check
+    again."""
+    _bundle(world, monkeypatch)
+    _no_archive(monkeypatch)
+    monkeypatch.setattr(po, "archive_reachable", lambda: True)
+    prod = world.prod()
+    with prod.app_context():
+        user_id = _bo()
+        client = prod.test_client()
+        _me(client, user_id)
+        assert len(world.checks) == 1            # sent, never answers
+        _login(client, user_id)
+        _yes(client)
+        for load_id in list(world.dispatched):   # the bundle path: none
+            assert _run_until_done(load_id) == "no_bundle"
+        point = _me(client, user_id)["starting_point"]
+        assert (point["status"], point["waited_out"]) == ("checking", False)
+        real_now = po._now
+        start = datetime.utcnow()
+        monkeypatch.setattr(po, "_now", lambda: start + po.WAIT_LIMIT)
+        point = _me(client, user_id)["starting_point"]
+        assert (point["status"], point["waited_out"]) == ("checking", True)
+        assert len(world.checks) == 1
+        monkeypatch.setattr(po, "_now", lambda: start + po.RECHECK_AFTER
+                            + timedelta(seconds=1))
+        _me(client, user_id)
+        assert len(world.checks) == 2            # sent again
+        assert PrefillOffer.query.one().fill_when_found is True
+        monkeypatch.setattr(po, "_now", real_now)
+
+
+def test_a_yes_after_nothing_found_checks_again_at_most_once_a_day(world, monkeypatch):
+    """Yes again and again after "nothing found": no new check until a day
+    has passed, and meanwhile the person is told at once."""
+    _bundle(world, monkeypatch)
+    monkeypatch.setattr(po, "archive_reachable", lambda: True)
+    monkeypatch.setattr(ca, "snapshot_holds_account", lambda *a, **k: False)
+    monkeypatch.setattr(ca, "v1_enabled", lambda: False)
+    prod = world.prod()
+    with prod.app_context():
+        user_id = _bo()
+        client = prod.test_client()
+        _me(client, user_id)
+        assert po.run_check(world.checks[0]) == "none"
+        for _ in range(3):
+            _login(client, user_id)
+            _yes(client)
+            for load_id in list(world.dispatched):
+                _run_until_done(load_id)
+            del world.dispatched[:]
+            assert _me(client, user_id)["prefill_refused"] == "nothing_found"
+        assert len(world.checks) == 1
+        later = datetime.utcnow() + po.YES_RECHECK_AFTER
+        monkeypatch.setattr(po, "_now", lambda: later)
+        _login(client, user_id)
+        _yes(client)
+        _login(client, user_id)
+        _yes(client)
+        assert len(world.checks) == 2
+
+
+def _payments_on(app):
+    app.config["PAYMENTS_ENABLED"] = True
+
+
+def test_the_day_s_limit_holds_for_a_person_whose_material_loads(world, monkeypatch):
+    """Payments on. A person who signed up on their own and waits under
+    the day's limit: their bundle loads, and they still wait (the gate's
+    rule, not a let-in of its own); the account is not marked prepared,
+    so it stays in the count. One not held is let in by the same gate."""
+    from backend.utils import trial_alerts
+    _bundle(world, monkeypatch)
+    _no_archive(monkeypatch)
+    prod = world.prod()
+    with prod.app_context():
+        _payments_on(prod)
+        held_id = _x_user(approval_hold_at=datetime.utcnow()).id
+        client = prod.test_client()
+        _login(client, held_id)
+        _yes(client)
+        assert _run_until_done(world.dispatched[-1]) == "done"
+        held = db.session.get(User, held_id)
+        assert held.approved is False and held.approval_hold_at is not None
+        assert trial_alerts.prepared_ahead(held) is False
+        assert Node.query.filter_by(human_owner_id=held_id,
+                                    provenance="prefill_ca").count() == 7
+
+
+def test_one_not_held_is_let_in_by_the_gate_and_counted(world, monkeypatch):
+    from backend.utils import trial_alerts
+    _bundle(world, monkeypatch)
+    _no_archive(monkeypatch)
+    prod = world.prod()
+    with prod.app_context():
+        _payments_on(prod)
+        user_id = _x_user().id
+        client = prod.test_client()
+        _login(client, user_id)
+        _yes(client)
+        assert _run_until_done(world.dispatched[-1]) == "done"
+        user = db.session.get(User, user_id)
+        assert user.approved is True and user.let_in_at is not None
+        assert trial_alerts.outside_places_since(
+            datetime.utcnow() - timedelta(days=1)) == 1
+
+
+def test_an_account_the_admin_prepared_keeps_today_s_rule(world, monkeypatch):
+    """Prepared in advance (the admin's pre-fill marks) and its owner's
+    Yes: the load lets it in as before and keeps the marks."""
+    _bundle(world, monkeypatch)
+    _no_archive(monkeypatch)
+    prod = world.prod()
+    with prod.app_context():
+        _payments_on(prod)
+        user_id = _x_user(prefilled_handle="alice",
+                          prefilled_at=datetime.utcnow()
+                          - timedelta(days=3)).id
+        client = prod.test_client()
+        _login(client, user_id)
+        _yes(client)
+        assert _run_until_done(world.dispatched[-1]) == "done"
+        user = db.session.get(User, user_id)
+        assert user.approved is True
+        assert user.prefilled_handle == "alice"

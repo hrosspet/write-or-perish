@@ -163,3 +163,18 @@ test('nothing found: the question at once, nothing asked', () => {
   expect(question()).toHaveTextContent(QUESTION);
   expect(screen.queryByText('Your public tweets are in the Community Archive')).toBeNull();
 });
+
+test('a check that has not answered within the limit lets the person on', () => {
+  renderPage(sam({ prefill_consent: 'yes',
+                   starting_point: { status: 'checking', kind: null, waited_out: true } }));
+  expect(question()).toHaveTextContent(QUESTION);
+  expect(screen.getByTestId('first-question-after-wait')).toHaveTextContent(
+    'Your starting point is still being prepared. It will appear when it is ready.');
+});
+
+test('a Yes that found nothing says so above the question', () => {
+  renderPage(sam({ prefill_consent: 'yes', prefill_refused: 'nothing_found' }));
+  expect(question()).toHaveTextContent(QUESTION);
+  expect(screen.getByTestId('first-question-after-wait')).toHaveTextContent(
+    'Loore did not find your tweets in the Community Archive. To bring them in, upload your X archive on the Import page.');
+});

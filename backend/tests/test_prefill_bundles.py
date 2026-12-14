@@ -1875,7 +1875,10 @@ def test_a_yes_loads_the_prepared_material_and_lets_the_person_in(world, monkeyp
         state = client.get("/api/dashboard/starting-point").get_json()
         assert state["starting_point"]["status"] == "ready" and state["approved"] is True
         user = db.session.get(User, user_id)
-        assert user.prefilled_handle == "alice" and user.plan == "alpha"
+        # The person's own account is not marked as prepared in advance
+        # (A.202): it stays in the day's count of new accounts.
+        assert user.prefilled_handle is None and user.prefilled_at is None
+        assert user.plan == "alpha"
         # The loaded window and final, and the final merged again (#698).
         assert UserProfile.query.filter_by(user_id=user_id).count() == 3
         assert len(world.calls) == 1

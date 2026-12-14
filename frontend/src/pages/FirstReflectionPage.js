@@ -11,7 +11,7 @@ import {
 } from '../utils/freePeriod';
 import {
   PREFILL_LOOKING, PROFILE_LATER, STILL_PREPARING, prefillAsks,
-  prefillChecking,
+  prefillChecking, prefillRefusedText,
 } from '../utils/tweetSeed';
 
 // The question a person who signed up uninvited is asked first, once their
@@ -76,9 +76,13 @@ function LookingForTweets() {
   );
 }
 
-// What the wait left to say above the question.
-export function afterWaitLine(sp) {
-  if (!sp) return null;
+// What the wait left to say above the question; with no starting point,
+// why a Yes brought nothing in (the server's `prefill_refused`).
+export function afterWaitLine(sp, user) {
+  if (!sp) {
+    return user && user.prefill_consent === 'yes'
+      ? prefillRefusedText(user.prefill_refused) : null;
+  }
   if ((sp.status === 'checking' || sp.status === 'preparing') && sp.waited_out) {
     return STILL_PREPARING;
   }
@@ -197,7 +201,7 @@ export default function FirstReflectionPage() {
   if (prefillChecking(user)) {
     return <div style={progressPageStyle}><LookingForTweets /></div>;
   }
-  const afterWait = afterWaitLine(sp);
+  const afterWait = afterWaitLine(sp, user);
   const question = (fp.question && fp.question.text) || '';
   const audio = fp.question && fp.question.audio;
 

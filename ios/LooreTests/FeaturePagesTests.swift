@@ -561,6 +561,33 @@ final class StartingPointTests: StubbedAppTestCase {
         XCTAssertEqual(model.refused, "nothing_found")
     }
 
+    /// A.202 review: a check that has not answered within the limit lets the
+    /// person on; a Yes that found nothing says so above the question.
+    func testAfterTheWaitTheLineThatFits() throws {
+        try signIn(["prefill_consent": "yes",
+                    "starting_point": ["status": "checking", "waited_out": true]])
+        XCTAssertEqual(PrefillText.afterWait(app.user?.startingPoint, user: app.user),
+                       "Your starting point is still being prepared. It will appear when it is ready.")
+        XCTAssertFalse(app.user?.startingPoint?.keepsWaiting == true)
+        try signIn(["prefill_consent": "yes", "prefill_refused": "nothing_found"])
+        XCTAssertEqual(PrefillText.afterWait(app.user?.startingPoint, user: app.user),
+                       "Loore did not find your tweets in the Community Archive. To bring them in, upload your "
+                       + "X archive on the Import page.")
+        try signIn(["prefill_consent": "no", "prefill_refused": "nothing_found"])
+        XCTAssertNil(PrefillText.afterWait(app.user?.startingPoint, user: app.user))
+    }
+
+    /// A.202 review: the notice is shown once on this phone too.
+    func testTheEmptyNoticeIsMarkedSeenPerAccount() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "EmptyNoticeTests"))
+        defaults.removePersistentDomain(forName: "EmptyNoticeTests")
+        XCTAssertFalse(EmptyAccountNotice.seenHere(7, defaults: defaults))
+        EmptyAccountNotice.markSeen(7, defaults: defaults)
+        XCTAssertTrue(EmptyAccountNotice.seenHere(7, defaults: defaults))
+        XCTAssertFalse(EmptyAccountNotice.seenHere(8, defaults: defaults))
+        defaults.removePersistentDomain(forName: "EmptyNoticeTests")
+    }
+
     /// A.202: the empty-account notice tells the server once.
     func testTheEmptyNoticeTellsTheServer() async throws {
         StubURLProtocol.install { _ in .json(200, #"{"user":{"id":5,"username":"seowriter","approved":true}}"#) }

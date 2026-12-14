@@ -42,16 +42,22 @@ struct FirstQuestionView: View {
         NavigationStack {
             ScrollView {
                 if prefillFirst {
-                    PrefillConsentCard(inFlow: true, onDone: {})
-                        .padding(.horizontal, LooreSpacing.lg)
-                        .padding(.vertical, 72)
-                        .frame(maxWidth: 520)
-                        .frame(maxWidth: .infinity)
+                    VStack(spacing: 0) {
+                        PrefillConsentCard(inFlow: true, onDone: {})
+                        wayOut
+                    }
+                    .padding(.horizontal, LooreSpacing.lg)
+                    .padding(.vertical, 72)
+                    .frame(maxWidth: 520)
+                    .frame(maxWidth: .infinity)
                 } else if app.user?.prefillOffer?.checking == true {
-                    LookingForTweets()
-                        .padding(.horizontal, LooreSpacing.lg)
-                        .padding(.vertical, 72)
-                        .frame(maxWidth: .infinity)
+                    VStack(spacing: 0) {
+                        LookingForTweets()
+                        wayOut
+                    }
+                    .padding(.horizontal, LooreSpacing.lg)
+                    .padding(.vertical, 72)
+                    .frame(maxWidth: .infinity)
                 } else {
                     questionContent
                 }
@@ -67,9 +73,24 @@ struct FirstQuestionView: View {
         }
     }
 
+    /// The way out of the question about the tweets and of the wait (the web's
+    /// Account page and Sign out stay open there too).
+    private var wayOut: some View {
+        VStack(spacing: 0) {
+            NavigationLink(FirstQuestionText.account) { AccountView() }
+                .buttonStyle(.looreLink)
+                .padding(.top, 48)
+                .accessibilityIdentifier("prefill.account")
+            Button("Sign out") { app.requestSignOut(question: $signOutQuestion) }
+                .buttonStyle(.looreLink)
+                .padding(.top, 20)
+                .accessibilityIdentifier("prefill.signOut")
+        }
+    }
+
     private var questionContent: some View {
         VStack(spacing: 0) {
-            if let line = PrefillText.afterWait(app.user?.startingPoint) {
+            if let line = PrefillText.afterWait(app.user?.startingPoint, user: app.user) {
                 Text(line)
                     .font(LooreFont.meta)
                     .foregroundStyle(LooreColor.textMuted)

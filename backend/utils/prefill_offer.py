@@ -89,6 +89,10 @@ RECHECK_AFTER = timedelta(hours=1)
 # background. A bundle's own wait for its final merge (prefill_bundle_
 # merge.MERGE_WAIT, 3 minutes) is unchanged inside it.
 WAIT_LIMIT = timedelta(minutes=5)
+# A Yes after the check found nothing sends a new check at most once in
+# this long (the Account page's select, given again and again); between
+# them the person is told at once that nothing was found.
+YES_RECHECK_AFTER = timedelta(days=1)
 # A fetch still "queued" or "running" this long after it started has
 # lost its worker (the task's hard limit is one hour): it reads as failed,
 # and a new Yes starts it again.
@@ -171,13 +175,22 @@ def ensure_check(user, dispatch=None):
     """At an X sign-in and at each visit (GET /api/dashboard): for an
     account whose X id a sign-in proved and whose owner has not answered,
     start the check when there is none, or when the last one failed or
-    was lost more than RECHECK_AFTER ago. One indexed query for such an
-    account, none for any other. Never raises."""
+    was lost more than RECHECK_AFTER ago. After a Yes the check that is to
+    start the fill (``fill_when_found``) is sent again the same way when
+    it failed or was lost, so a wait never hangs on a check that will not
+    answer. One indexed query for such an account, none for any other.
+    Never raises."""
     try:
-        if user is None or user.prefill_consent is not None \
-                or proven_x_id(user) is None:
+        if user is None or proven_x_id(user) is None:
             return None
-        return _queue_check(user, dispatch or _dispatch_check)
+        if user.prefill_consent is None:
+            return _queue_check(user, dispatch or _dispatch_check)
+        if user.prefill_consent == "yes":
+            offer = offer_of(user.id)
+            if offer is not None and offer.fill_when_found \
+                    and offer.status in ("checking", "failed"):
+                return _queue_check(user, dispatch or _dispatch_check)
+        return None
     except Exception as e:  # noqa: BLE001 - a sign-in or a visit must not fail
         db.session.rollback()
         logger.error("Could not start the pre-fill check for user %s: %s",
@@ -188,8 +201,8 @@ def ensure_check(user, dispatch=None):
 def _queue_check(user, dispatch, fill=False):
     """The account's check: made and sent when there is none (or its X id
     changed), sent again when it failed or was lost RECHECK_AFTER ago, or,
-    with *fill* (a Yes), when it found nothing. With *fill* the check
-    starts the fill when it finds material."""
+    with *fill* (a Yes), when it found nothing YES_RECHECK_AFTER ago or
+    more. With *fill* the check starts the fill when it finds material."""
     offer = offer_of(user.id)
     x_id = proven_x_id(user)
     now = _now()
@@ -207,12 +220,15 @@ def _queue_check(user, dispatch, fill=False):
             return offer_of(user.id)
         dispatch(offer.id)
         return offer
-    stale = now - (offer.checked_at or now) >= RECHECK_AFTER
+    age = now - (offer.checked_at or now)
     again = (offer.x_id != x_id
-             or (offer.status in ("checking", "failed") and stale)
-             or (fill and offer.status in ("none", "failed")))
+             or (offer.status in ("checking", "failed")
+                 and age >= RECHECK_AFTER)
+             or (fill and offer.status == "none"
+                 and age >= YES_RECHECK_AFTER))
     if not again:
-        if fill and offer.status == "checking" and not offer.fill_when_found:
+        if fill and offer.status in ("checking", "failed", "none") \
+                and not offer.fill_when_found:
             db.session.execute(update(PrefillOffer).where(
                 PrefillOffer.id == offer.id).values(fill_when_found=True))
             db.session.commit()
@@ -504,7 +520,11 @@ def run_fill(offer_id, update_state=None):
                "num_tweets": None}
     options = {"include_replies": True,
                # Without the key, the daily export alone.
-               "force_parquet": not ca.v1_enabled()}
+               "force_parquet": not ca.v1_enabled(),
+               # The person's own request: the account is not marked as
+               # prepared in advance (it stays in the day's count of new
+               # accounts, utils/trial_alerts).
+               "self_requested": True}
 
     def state(stage, done, total):
         if update_state:
@@ -591,8 +611,11 @@ def starting_point(user):
             return point
     if offer is not None and offer.status == "checking" \
             and offer.fill_when_found and user.prefill_consent == "yes":
+        # The wait for this check ends too: the check is sent again at a
+        # later visit (ensure_check) and fills when it finds material.
         return {"status": "checking", "done": None, "total": None,
-                "kind": None, "waited_out": False, "profile_later": False}
+                "kind": None, "profile_later": False,
+                "waited_out": _waited_out("checking", offer.checked_at, now)}
     return None
 
 
@@ -618,6 +641,7 @@ def prefill_refused(user):
     if offer is None or offer.x_id != proven_x_id(user):
         return None
     if (offer.status == "none" and offer.error != "excluded") \
+            or (offer.status == "failed" and offer.fill_when_found) \
             or offer.fill_status == "none":
         if offer.fill_status != "done" and not _bundle_load_taken(user.id):
             return "nothing_found"

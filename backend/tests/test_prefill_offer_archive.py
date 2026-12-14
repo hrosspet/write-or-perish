@@ -213,3 +213,25 @@ def test_the_profile_promise_holds_until_the_profile_is_there(v1, hooks, no_mode
     _db.session.add(profile)
     _db.session.commit()
     assert po.starting_point(user)["profile_later"] is False
+
+
+def test_the_fetch_keeps_the_account_in_the_day_s_count(v1, hooks, imports_mod, no_model):
+    """A person the gate let in says Yes and their tweets come in: the
+    account is not marked as prepared in advance, so it still takes its
+    place in the day's count of new accounts (utils/trial_alerts)."""
+    from datetime import timedelta
+    from backend.utils import trial_alerts
+    _write_export(v1.snap, [(101, ACCOUNT, "first")])
+    v1.routes[TIMELINE] = [_timeline([101])]
+    now = datetime.utcnow()
+    user = _person(consent="yes", let_in_at=now)
+    since = now - timedelta(days=1)
+    assert trial_alerts.outside_places_since(since) == 1
+    offer = _offer(user)
+    po.start_fill(user, offer)
+    assert po.run_fill(offer.id) == "done"
+    user = _db.session.get(User, user.id)
+    assert Node.query.filter_by(human_owner_id=user.id).count() == 1
+    assert user.prefilled_handle is None and user.prefilled_at is None
+    assert trial_alerts.prepared_ahead(user) is False
+    assert trial_alerts.outside_places_since(since) == 1
