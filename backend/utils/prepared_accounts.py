@@ -407,13 +407,16 @@ def carry_free_period(user, prepared):
     row), and a letter open for its X account then gives no second period
     either (free_period.offer: one per account). A period offered and not
     started carries nothing: no period was had. And when the admin had
-    approved *user* by hand, *prepared* keeps that record, so its owner's
+    approved *user* by hand and *user* is approved now
+    (approval.approved_now), *prepared* keeps that record, so its owner's
     sign-in does not put the person back on the waiting list
     (free_period.hold_prepared_at_sign_in). Ids and times only. Does not
     commit. Returns True when a period was carried over."""
+    from backend.utils.approval import approved_now
     from backend.utils.free_period import SOURCE_SIGNUP
     if (getattr(user, "approved_by_hand_at", None) is not None
-            and prepared.approved_by_hand_at is None):
+            and prepared.approved_by_hand_at is None
+            and approved_now(user)):
         prepared.approved_by_hand_at = user.approved_by_hand_at
     if prepared.free_period_source or user.free_period_started_at is None:
         return False

@@ -1131,3 +1131,37 @@ class TestTheFreePeriodGoesWithThePerson:
         prepared = _fresh(anna_x)
         assert prepared.approved_by_hand_at == _fresh(anna).approved_by_hand_at
         assert prepared.approved is True and prepared.approval_hold_at is None
+
+    def _approved_by_hand_then(self, app, change):
+        from backend.utils import approval
+        app.config["COHORT_V1"] = True
+        anna_x = _prepared(plan="free")
+        anna = _email_account(plan="free",
+                              approved_by_hand_at=datetime.utcnow())
+        change(anna, approval)
+        _db.session.commit()
+        client, _ = _connect(app, anna)
+        q = _call(client, "get", "/auth/prepared-account").get_json()
+        assert q["deleted"] is False   # a blocked account stays as it is
+        assert _open(client, delete=False).status_code == 200
+        return _fresh(anna_x)
+
+    def test_the_approval_by_hand_carries_over_only_from_an_account_approved_now(
+            self, app):
+        """Approved by hand, then blocked: Connect X does not let the
+        prepared account in; it waits, as one the pre-fill alone
+        approved."""
+        prepared = self._approved_by_hand_then(
+            app, lambda anna, approval: approval.block(anna))
+        assert prepared.approved_by_hand_at is None
+        assert prepared.approved is False
+        assert prepared.approval_hold_at is not None
+
+    def test_approved_by_hand_then_deactivated_still_waits(self, app):
+        def deactivate(anna, _approval):
+            anna.approved = False
+            anna.deactivated_at = datetime.utcnow()
+        prepared = self._approved_by_hand_then(app, deactivate)
+        assert prepared.approved_by_hand_at is None
+        assert prepared.approved is False
+        assert prepared.approval_hold_at is not None

@@ -966,6 +966,30 @@ def test_activate_and_welcome_lets_a_prepared_account_in_at_its_sign_in(
     assert _signs_in(erin).approved is False
 
 
+def test_a_block_after_an_activate_by_hand_stays_at_the_sign_in(
+        real_app):  # noqa: F811
+    """The record of an approval by hand does not undo a later block or
+    deactivation: the owner's first sign-in leaves such an account as the
+    admin left it (not let in)."""
+    from backend.utils import approval
+    cara = _prepared(approved=False, approved_at=None)
+    cara = _activate(real_app, cara)
+    assert cara.approved_by_hand_at is not None
+    approval.block(cara)
+    _db.session.commit()
+    cara = _signs_in(cara)
+    assert approval.is_blocked(cara) and cara.approved is False
+    assert _me(real_app, _accepts_terms(cara))["approved"] is False
+    dora = _prepared(username="dora", twitter_id="7002",
+                     twitter_handle="dora", prefilled_handle="dora",
+                     approved=False, approved_at=None)
+    dora = _activate(real_app, dora)
+    dora.approved = False
+    dora.deactivated_at = datetime.utcnow()
+    _db.session.commit()
+    dora = _signs_in(dora)
+    assert dora.approved is False and approval.is_blocked(dora)
+
 # ── The question's audio: one file, never a speech request ──────────────
 
 def test_the_question_has_no_audio_until_the_file_is_there(

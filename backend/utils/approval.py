@@ -140,6 +140,15 @@ def counts_as_approved(user, config=None):
                 and not held_as_spam(user, config))
 
 
+def approved_now(user, config=None):
+    """*user* is let in at this moment: approved and counted so
+    (counts_as_approved: not waiting again, not held as spam), not blocked
+    or deactivated (not_active), and not being deleted."""
+    return bool(counts_as_approved(user, config)
+                and not not_active(user, config)
+                and getattr(user, "deleted_at", None) is None)
+
+
 def may_be_let_in(user, config=None, automatic=True):
     """Whether ``let_in`` would approve *user*: payments on, never
     approved, not marked as spam (for the gate), not being deleted, not a

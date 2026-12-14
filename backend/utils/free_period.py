@@ -499,9 +499,13 @@ def hold_prepared_at_sign_in(user, now=None):
     (prepared_accounts.leave_alpha_at_sign_in, after an "alpha" plan
     nobody used became "free"). Commits when it held the account. Returns
     True then."""
-    if user is None or not getattr(user, "approved", False):
+    if user is None or getattr(user, "is_admin", False):
         return False
-    if getattr(user, "is_admin", False):
+    # Its state now first: an account not let in at this moment (blocked,
+    # deactivated, held as spam, being deleted) stays as it is, whatever
+    # its records say.
+    from backend.utils.approval import approved_now
+    if not approved_now(user):
         return False
     if getattr(user, "approved_by_hand_at", None) is not None:
         return False
@@ -514,9 +518,6 @@ def hold_prepared_at_sign_in(user, now=None):
     if not is_prepared(user):
         return False
     if own_access(user) or free_run_used(user):
-        return False
-    from backend.utils.approval import counts_as_approved
-    if not counts_as_approved(user):
         return False
     if not waits_without_letter(user):
         return False
