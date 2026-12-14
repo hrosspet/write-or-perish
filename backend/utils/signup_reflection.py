@@ -247,6 +247,23 @@ def dismiss(user):
     db.session.commit()
 
 
+def thread_node_ids(user_id):
+    """The ids of the first question's thread in *user_id*'s account: its
+    prompt node, Loore's question and everything under them (the person's
+    answers and the replies), deleted ones included. Loore made the thread
+    and asked the question, so the bundle load's own-writing rule
+    (prefill_bundle_load.own_writing_reason) does not count it as writing
+    the person brought to the account (A.202): a Yes to filling the
+    account after the person answered is not refused because of it. One
+    recursive query; ids only, nothing is read."""
+    from backend.utils.thread_tree import subtree_walk
+    record = record_of(user_id)
+    if record is None or not record.reflection_node_id:
+        return set()
+    walk = subtree_walk([record.reflection_node_id])
+    return {i for (i,) in db.session.query(walk.c.id)}
+
+
 def tip_of(root, user_id):
     from backend.utils.cohort import thread_path
     tip_id, _ = thread_path(root.id, user_id)

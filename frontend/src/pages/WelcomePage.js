@@ -95,8 +95,9 @@ export default function WelcomePage() {
         </Fade>
       </div>
 
-      {/* Second touch for the tweets opt-in — only for X-login users who
-          never answered on /beta-thank-you. Renders null otherwise. Above
+      {/* Second touch for the tweets opt-in (A.202: only when Loore found
+          the tweets) — only for X-login users who never answered on
+          /beta-thank-you. Renders null otherwise. Above
           Reflect for the same reason as the import strip: this is the last
           place the app asks. */}
       <div style={{ maxWidth: 580, margin: "0 auto" }}>

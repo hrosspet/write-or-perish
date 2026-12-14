@@ -4,13 +4,35 @@ The lab holds accounts pre-filled from the Community Archive: each member's publ
 
 - **Lab:** `backend/scripts/prefill_bundles.py export` writes one bundle per account, keyed by the account's X id, plus a manifest (no content).
 - **Production, admin:** Admin → Users → "Make ready from prepared material" (handle or X id) fills the account with that X id, or opens one under the bundle's handle, so the person's X sign-in finds it. It lets nobody in: Activate the account as for any other.
-- **Production, automatic:** a signed-in person whose X id an X sign-in proved answers Yes to "Start from your tweets". The request only records the Yes; a background task looks for a bundle for that X id. When there is one it loads, the person sees "Preparing your starting point…" (web and iPhone), then their profile, and the account is let in. With no bundle nothing changes.
+- **Production, automatic:** a signed-in person whose X id an X sign-in proved answers Yes to "Your public tweets are in the Community Archive" (until A.202: "Start from your tweets"). Since A.202 the question is asked only when Loore already knows what exists for the X id (see "Before the question" below). The request only records the Yes; a background task loads the bundle, the person sees "Preparing your starting point…" (web and iPhone), then their profile, and the account is let in. With no bundle but the person's tweets in the Community Archive, the Yes fetches the tweets instead (below).
 
 A bundle is only ever loaded into the account whose X id is the bundle's. A "no" to the tweet seed and AI usage None are always refused. The admin's load also refuses an account someone signed in to or one with writing of its own, unless the admin ticks "Load anyway". A "no" given while a load runs stops it; what was loaded stays (linked), and a later Yes continues where it stopped.
 
 Nothing in a bundle is trusted beyond what a pre-fill makes. Entries must be public posts Loore fetched, by the bundle's account, with no model fields (an allow-list; other fields are dropped). They are stored private, with AI usage at most "chat", and encrypted with production's key. The same holds for the profile, recent contexts and intentions. Todos, other artifact kinds and versions a person saved are refused.
 
 Code: `backend/utils/bundle_storage.py` (storage), `backend/utils/prefill_bundles.py` (layout, manifest, exclusions), `backend/utils/prefill_bundle_load.py` (the load), `backend/tasks/prefill_bundles.py` (its runs), `backend/routes/prefill_bundles.py` (admin).
+
+## Before the question, and without an invitation (A.202)
+
+Peter, 2026-12-14: "do we have the pipeline ready when an uninvited person signs up via X, they opt in into the pre-fill, and they are in CA? In that case we'd like their account to be prefilled with their tweets, profile, and intentions if we have them"; "opting in to prefill shouldn't let the users in until the prefill is done"; "prefilled bundle implies profile (and possibly intentions?) - but we should be able to prefill just their tweets from CA daily parquet even if we don't have a profile for them". Code: `backend/utils/prefill_offer.py`, `backend/tasks/prefill_offer.py`, the table `prefill_offer`.
+
+**The check.** At an X sign-in, and at the next visit of an account that has none (`GET /api/dashboard`), while the person has not answered and the account allows AI, a background task (`check_prefill_material`) finds out what exists for the X id the sign-in proved:
+
+1. a bundle: one manifest read and one exclusion read in the bundle storage (needs `PREFILL_BUNDLES_ENABLED` and `PREFILL_BUNDLE_LOCATION`). The manifest's counts say whether it holds a profile and intentions;
+2. else the Community Archive: the cached daily export (`COMMUNITY_ARCHIVE_SNAPSHOT_DIR`, or the default folder beside the stored audio; the export Glean's beat keeps current): one row of `profiles.parquet` by the X id, then, only for a member, one row of `tweets.parquet` (a scan of its account column that stops at the first match). No network. When the export does not hold the account and `COMMUNITY_ARCHIVE_API_KEY` is set: one API v1 request for one tweet of the account (`/accounts/<id>/tweets?limit=1`), within 10 seconds, retries included;
+3. else nothing.
+
+It keeps whether material exists (a status, the source, two flags, a code, times), no tweet text, and calls no model. An X id on the exclusion list is offered nothing, and the archive is not asked about it. A check that fails, or that a lost task never answered, runs again at a visit an hour later; after a Yes too. A Yes after a check found nothing sends a new check at most once a day; meanwhile the person is told at once that nothing was found.
+
+**The question** ("Your public tweets are in the Community Archive", the who-am-I's `prefill_offer`) is asked only when the check found a bundle or the tweets, the person has not answered and the account allows AI; not for a bundle the load would refuse for the account's own writing. Where: in the flow of a person without an invitation, on the first question's page, after Start and before the question (it waits up to 20 seconds on "Looking for your public tweets…" when the check has not answered yet; after that it counts as nothing found); on the waiting list, the subscribe page and Welcome, as the old card was; the Account page's select ("Fill your account from your tweets") works whatever the check found.
+
+**The Yes.** A bundle loads as above. Tweets without a bundle are fetched by the existing Community Archive pre-fill (`tasks/imports._prefill_export_then_newer`: the account's tweets from the daily export, then the newer ones through API v1, newest first, until a page of known tweets; the export alone without the key), stored private with AI usage "chat" and the archive's provenance. It queues the existing Batch profile seed, which drafts the profile when the tweets reach its first threshold (5,000 stored units). No intentions are drafted for tweets alone. The fetch lets nobody in (the approval rules stay as they are), and a person's own fetch or load does not mark their account as prepared in advance: the day's limit also holds for a person whose prepared material loads. A no, AI usage None, and an account deactivated, deleted or held as spam stop it before it reads anything. A Yes that brought nothing in says why: the account's own writing (a bundle refused) or nothing found.
+
+**The wait.** In the flow the person stays on "Preparing your starting point…" until the material is in: for a bundle, its entries, profile, intentions and the final merge (whose own 3-minute wait is unchanged); for tweets, until they are stored. Then the first question follows, so its thread pins the loaded profile and intentions. A wait longer than 5 minutes (also a Yes waiting for a check that has not answered) ends with "Your starting point is still being prepared. It will appear when it is ready." and the load continues. For tweets alone: "Your profile is being drafted from your tweets. It will be ready later today." (Peter: "yes, this").
+
+**The first question's thread** no longer counts as the account's own writing for the load's own-writing rule: Loore asked for it (`signup_reflection.thread_node_ids`). Writing anywhere else still refuses a bundle.
+
+**An empty account.** An account let in with no entries at all (nothing written, nothing imported, nothing being brought in, nothing to ask first) is told once, on Home (web and iPhone): "Your Loore is new and empty. You can bring what you have already written: an export of your ChatGPT or Claude conversations, your X archive, or notes as Markdown, Word or PDF." with a link to Import.
 
 ## Layout
 
@@ -200,7 +222,7 @@ gcloud storage rm gs://<BUCKET>/handles/<handle in lower case>.json
 
 A deletion request also covers the lab's own copy (the lab account); remove it there as well.
 
-**An unclaimed loaded account** falls under the deletion of pre-filled accounts nobody signed in to (#685): every load sets `User.prefilled_handle`, and nothing a person's own action sets (sign-in, terms, X handle, the tweet-seed answer, settings, defaults, time zone). The entries' `updated_at` is when production stored them, so the 90 days count from the load, not from the lab's import. That job removes the account, not the bundle.
+**An unclaimed loaded account** falls under the deletion of pre-filled accounts nobody signed in to (#685): every load the admin starts sets `User.prefilled_handle` (a person's own load only into an account prepared in advance), and nothing a person's own action sets (sign-in, terms, X handle, the tweet-seed answer, settings, defaults, time zone). The entries' `updated_at` is when production stored them, so the 90 days count from the load, not from the lab's import. That job removes the account, not the bundle.
 
 ## After a load: the final merge again
 

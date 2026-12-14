@@ -552,6 +552,12 @@ def _finish_x_sign_in(user, new_account, invite, username):
     # the person opened something.
     from backend.utils.activity import touch_last_seen
     touch_last_seen(user, None)
+    # What Loore has for this X account (a bundle, or tweets in the
+    # Community Archive), looked up in the background now, so that it is
+    # known before the person is asked whether to fill their account
+    # (A.202). Only while they have not answered; never fails the sign-in.
+    from backend.utils.prefill_offer import ensure_check
+    ensure_check(user)
     flash("Logged in successfully!", "success")
 
     # Redirect to stored next_url if available, otherwise dashboard

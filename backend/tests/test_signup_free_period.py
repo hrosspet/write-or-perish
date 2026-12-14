@@ -792,9 +792,12 @@ def test_the_material_loading_lets_no_one_past_the_waiting_list(
     nina = _db.session.get(User, nina.id)
     assert pbl.let_in_when_ready(nina) is False
     assert nina.approved is False
-    # The switch on: the load lets it in, as before.
+    # The switch on: the day's limit also holds for a person whose
+    # prepared material loads (A.202): the gate's hold stays, the admin
+    # decides.
     real_app.config["UNINVITED_FREE_PERIOD"] = True
-    assert pbl.let_in_when_ready(nina) is True
+    assert pbl.let_in_when_ready(nina) is False
+    assert nina.approved is False and nina.approval_hold_at is not None
 
 
 def test_a_link_for_someone_else_still_leads_to_the_waiting_list(

@@ -1017,15 +1017,10 @@ def user_payload_fields(user, config=None):
     if not beta_rules_apply(config):
         return {}
     from backend.utils.referrals import referrals_enabled
-    from backend.utils.prepared_accounts import subscribe_page_asks
     return {
         "payments_enabled": True,
         "payments_open": payments_enabled(config),
         "subscription": subscription_state(user, config),
         # The invite link on the Account page (#439).
         "referrals_enabled": referrals_enabled(config),
-        # The subscribe page's "Did someone prepare a Loore account for
-        # you?" (#714), only where it can apply (prepared_accounts.
-        # subscribe_page_asks).
-        "prepared_account_question": subscribe_page_asks(user),
     }

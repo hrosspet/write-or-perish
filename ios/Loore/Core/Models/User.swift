@@ -60,8 +60,17 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     var gleanSource: String?
     var gleanSourceChoices: [GleanSourceChoice]?
     /// A load of the material Loore prepared for the person's X account
-    /// (#698), after their Yes on "Start from your tweets"; nil when none.
+    /// (#698), or the fetch of their tweets from the Community Archive
+    /// (A.202), after their Yes; nil when none.
     var startingPoint: StartingPoint?
+    /// Whether to ask "Your public tweets are in the Community Archive", and
+    /// with which words (A.202): nil, "checking" for a few seconds, or "ask".
+    var prefillOffer: PrefillOffer?
+    /// A Yes that brought nothing in, and why: "own_writing", "nothing_found".
+    var prefillRefused: String?
+    /// Home tells an account with no entries at all, once, that it is new and
+    /// empty and where to import what the person already wrote (A.202).
+    var emptyAccountNotice: Bool
     /// Payments (#438): true only while the server has the Beta's rules on
     /// (payments on, or the Beta before the payment provider is live: the
     /// server keeps the key's name); `subscription` is sent with it. Settings
@@ -118,6 +127,9 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case gleanSource = "glean_source"
         case gleanSourceChoices = "glean_source_choices"
         case startingPoint = "starting_point"
+        case prefillOffer = "prefill_offer"
+        case prefillRefused = "prefill_refused"
+        case emptyAccountNotice = "empty_account_notice"
         case paymentsEnabled = "payments_enabled"
         case paymentsOpen = "payments_open"
         case subscription
@@ -167,6 +179,9 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         gleanSource = c.tolerant(.gleanSource)
         gleanSourceChoices = c.tolerant(.gleanSourceChoices)
         startingPoint = c.tolerant(.startingPoint)
+        prefillOffer = c.tolerant(.prefillOffer)
+        prefillRefused = c.tolerant(.prefillRefused)
+        emptyAccountNotice = c.tolerant(.emptyAccountNotice, default: false)
         paymentsEnabled = c.tolerant(.paymentsEnabled, default: false)
         paymentsOpen = c.tolerant(.paymentsOpen, default: paymentsEnabled)
         subscription = c.tolerant(.subscription)
@@ -415,32 +430,95 @@ struct MessageResponse: Decodable, Sendable {
 }
 
 
-/// `starting_point` in the user and `GET /api/dashboard/starting-point` (#698):
-/// the state of the load of the material Loore prepared for the person's X
-/// account (their public tweets and the profile drafted from them).
-struct StartingPoint: Decodable, Equatable, Sendable {
+/// `starting_point` in the user and `GET /api/dashboard/starting-point` (#698,
+/// A.202): the state of the load of the material Loore prepared for the
+/// person's X account (their public tweets and the profile drafted from them;
+/// kind "bundle"), or of the fetch of their tweets alone from the Community
+/// Archive (kind "tweets").
+struct StartingPoint: Equatable, Sendable {
     /// "checking" (is there material?), "preparing" (loading it), "ready",
     /// "failed"; any other value reads as nothing to show.
     var status: String
     var done: Int?
     var total: Int?
+    /// "bundle", "tweets", or nil (still looking).
+    var kind: String? = nil
+    /// The person has waited the server's limit: they go on, and it continues.
+    var waitedOut: Bool = false
+    /// The tweets are in and the profile is being drafted from them.
+    var profileLater: Bool = false
 
     var isUnderWay: Bool { status == "checking" || status == "preparing" }
+    /// Under way and still to be waited for.
+    var keepsWaiting: Bool { isUnderWay && !waitedOut }
+}
+
+extension StartingPoint: Decodable {
+    enum CodingKeys: String, CodingKey {
+        case status, done, total, kind
+        case waitedOut = "waited_out"
+        case profileLater = "profile_later"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        status = try c.decode(String.self, forKey: .status)
+        done = c.flexibleInt(.done)
+        total = c.flexibleInt(.total)
+        kind = c.tolerant(.kind)
+        waitedOut = c.tolerant(.waitedOut, default: false)
+        profileLater = c.tolerant(.profileLater, default: false)
+    }
+}
+
+/// `prefill_offer` in the user (A.202): asked only when Loore found the
+/// person's tweets. `state` "checking" (still looking, a few seconds) or
+/// "ask", with what a Yes brings in: kind "bundle" (with a profile, perhaps
+/// intentions) or "tweets".
+struct PrefillOffer: Decodable, Equatable, Sendable {
+    var state: String
+    var kind: String? = nil
+    var profile: Bool = false
+    var intentions: Bool = false
+
+    var asks: Bool { state == "ask" }
+    var checking: Bool { state == "checking" }
+
+    enum CodingKeys: String, CodingKey { case state, kind, profile, intentions }
+
+    init(state: String, kind: String? = nil, profile: Bool = false, intentions: Bool = false) {
+        self.state = state
+        self.kind = kind
+        self.profile = profile
+        self.intentions = intentions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        state = try c.decode(String.self, forKey: .state)
+        kind = c.tolerant(.kind)
+        profile = c.tolerant(.profile, default: false)
+        intentions = c.tolerant(.intentions, default: false)
+    }
 }
 
 /// `GET /api/dashboard/starting-point` (#698).
 struct StartingPointResponse: Decodable, Sendable {
     var startingPoint: StartingPoint?
     var approved: Bool
+    /// A Yes that brought nothing in (A.202): "own_writing", "nothing_found".
+    var prefillRefused: String?
 
     enum CodingKeys: String, CodingKey {
         case startingPoint = "starting_point"
         case approved
+        case prefillRefused = "prefill_refused"
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         startingPoint = c.tolerant(.startingPoint)
         approved = c.tolerant(.approved, default: false)
+        prefillRefused = c.tolerant(.prefillRefused)
     }
 }

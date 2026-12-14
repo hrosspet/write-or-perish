@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useUser } from '../contexts/UserContext';
 import { entryQuestion } from '../utils/entryPrompt';
 import { TextIcon, VoiceIcon } from '../components/ModeIcons';
+import EmptyAccountNotice from '../components/EmptyAccountNotice';
 import {
   chosenSource, gleanSourcesOf, saveGleanSource, SOURCE_ABOUT,
 } from '../utils/gleanSources';
@@ -461,6 +462,8 @@ export default function HomePage() {
       padding: "40px 24px",
       background: "radial-gradient(ellipse at 50% 40%, rgba(196,149,106,0.06) 0%, transparent 70%)",
     }}>
+      {/* A new account with no entries at all, once (A.202). */}
+      <EmptyAccountNotice />
       <p
         ref={greetingRef}
         style={{

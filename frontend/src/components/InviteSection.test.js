@@ -49,6 +49,27 @@ const OPEN = {
 };
 const USED = { invite: null, can_invite: false, next_invite_on: '2026-12-01', credit: CREDIT };
 
+// Peter, 2026-12-14: while the server lets nobody without an invitation
+// letter in at sign-up, the friend waits too, and the section says so.
+test('the switch off: a friend who signs up joins the waiting list', async () => {
+  mockGet.mockResolvedValue({ data: { ...NONE, friend_waits: true } });
+  render(<InviteSection />);
+  expect(await screen.findByText('For now, a friend who signs up joins the waiting list.'))
+    .toBeInTheDocument();
+  // After the explanation.
+  const explanation = screen.getByText(/invite one person a month/);
+  const waits = screen.getByText(/joins the waiting list/);
+  expect(explanation.compareDocumentPosition(waits) & Node.DOCUMENT_POSITION_FOLLOWING)
+    .toBeTruthy();
+});
+
+test('the switch on: no such sentence', async () => {
+  mockGet.mockResolvedValue({ data: { ...NONE, friend_waits: false } });
+  render(<InviteSection />);
+  expect(await screen.findByText(/invite one person a month/)).toBeInTheDocument();
+  expect(screen.queryByText(/waiting list/)).toBeNull();
+});
+
 test('one invite a month, made for one person', async () => {
   mockGet.mockResolvedValue({ data: NONE });
   mockPost.mockResolvedValue({ data: OPEN });

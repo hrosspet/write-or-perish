@@ -16,6 +16,8 @@ struct HomeView: View {
         ScrollView {
             VStack(spacing: 0) {
                 Spacer(minLength: 24)
+                // A new account with no entries at all, once (A.202).
+                EmptyAccountNotice()
                 Text(greeting)
                     .font(LooreFont.serif(20, .light, relativeTo: .title3))
                     .foregroundStyle(LooreColor.textMuted)

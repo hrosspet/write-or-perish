@@ -507,7 +507,7 @@ final class AccountModel {
         }
     }
 
-    // MARK: Start from your tweets (#662)
+    // MARK: Fill your account from your tweets (#662, A.202)
 
     /// Set when a change of the answer did not save: a no that did not reach the
     /// server must not look given (web `AccountPage` `tweetSeedError`).
@@ -541,24 +541,23 @@ final class AccountModel {
     /// both together). A no: no pre-fill runs, and every AI read of the writing as a
     /// whole leaves the pre-filled tweets out (backend `withheld_prefill_clauses`).
     static func tweetSeedHelp(_ user: CurrentUser) -> String {
-        let text = "With Yes, Loore brings in your public tweets as @\(tweetSeedHandle(user)), "
-            + "keeps them private in your Loore, and drafts your profile and intentions "
-            + "from them. With No, it brings in no more of them and leaves the ones it "
+        let text = "With Yes, Loore fills your account with your public tweets as @\(tweetSeedHandle(user)) "
+            + "from the Community Archive, as private entries that only you can read, and "
+            + "drafts your profile from them. With No, it brings in no more of them and leaves the ones it "
             + "brought in out whenever it reads through your writing. What it already "
             + "made stays: those tweets, which you can delete, and your profile and "
             + "intentions, which Loore keeps using in replies and Glean until you edit them."
         return user.prefillConsent == nil ? text + " Until you answer, Loore may still bring them in." : text
     }
 
-    /// The card's line after an answer (web `tweetSeedNoted`). A no on an account Loore
+    /// The card's line after "Not now" (web `tweetSeedNoted`); nil after a Yes, which
+    /// the card follows with "Preparing your starting point…". A no on an account Loore
     /// already pre-filled does not leave a blank page: what was made stays.
-    static func tweetSeedNoted(_ user: CurrentUser, answer: PrefillConsent) -> String {
-        if answer == .yes {
-            return "Noted. We'll seed your Loore from your public tweets and have first drafts of your artifacts — like your profile and intentions — waiting when you come in."
-        }
+    static func tweetSeedNoted(_ user: CurrentUser, answer: PrefillConsent) -> String? {
+        if answer == .yes { return nil }
         if user.prefilledHandle != nil {
-            return "Noted. Loore brings in no more of your tweets and leaves the ones it brought in out whenever it reads through your writing. Your profile and intentions stay, and Loore keeps using them until you edit them. You can change this in Settings."
+            return "Noted. Loore brings in no more of your tweets and leaves the ones it brought in out whenever it reads through your writing. Your profile and intentions stay, and Loore keeps using them until you edit them. You can change this on your Account page."
         }
-        return "Noted. You'll start from a blank page — you can always seed from your tweets later, from Settings."
+        return "Noted. You can fill your account from your tweets later, on your Account page."
     }
 }

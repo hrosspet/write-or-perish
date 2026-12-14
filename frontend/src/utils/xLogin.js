@@ -21,8 +21,9 @@ export const X_LOGIN_MESSAGES = {
   },
 };
 
-// The subscribe page starts Connect X from "Did someone prepare a Loore
-// account for you?" (#714), so two outcomes answer that question.
+// Connect X from the Account page comes back to the subscribe page for an
+// account without a subscription (#714): two outcomes say whether a
+// prepared account was found.
 export const SUBSCRIBE_X_LOGIN_MESSAGES = {
   ...X_LOGIN_MESSAGES,
   linked: {
