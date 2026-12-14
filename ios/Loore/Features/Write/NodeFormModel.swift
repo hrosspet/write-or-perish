@@ -119,6 +119,11 @@ final class NodeFormModel {
     /// leave that choice alone (the user's edit wins).
     @ObservationIgnored private(set) var privacyChosen = false
     @ObservationIgnored private(set) var aiUsageChosen = false
+    /// A new entry: the account defaults its privacy and AI usage were filled
+    /// from. A value still equal to it, and not picked in the selector, follows
+    /// a later change of the defaults (`followAccountDefaults`).
+    @ObservationIgnored private var takenPrivacyDefault: PrivacyLevel?
+    @ObservationIgnored private var takenAIUsageDefault: AIUsage?
     /// The AI usage is the account's Default AI usage (not the parent's or the
     /// entry's): with the selector hidden, Account is where it changes
     /// (`audioDisabledReason`).
@@ -194,6 +199,12 @@ final class NodeFormModel {
     /// textmode.py `VALID_PRIVACY_LEVELS`), so not "circles".
     static let newEntryPrivacy: Set<PrivacyLevel> = [.private, .public]
 
+    /// The account's default privacy as a new entry may be sent with it:
+    /// Private for one the routes refuse.
+    static func newEntryDefaultPrivacy(_ accountDefault: PrivacyLevel) -> PrivacyLevel {
+        newEntryPrivacy.contains(accountDefault) ? accountDefault : .private
+    }
+
     static let aiOffReason = "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access."
     static let aiOffReasonAccount =
         "Set Default AI usage to Chat or Train in Account to record or upload audio — transcription needs AI access."
@@ -229,7 +240,7 @@ final class NodeFormModel {
         // go, refuses it, backend textmode.py) gives Private, so a form whose
         // selectors are hidden never sends a value the server refuses.
         let accountPrivacy = user?.defaultPrivacyLevel ?? .private
-        let defaultPrivacy = !newEntry || Self.newEntryPrivacy.contains(accountPrivacy) ? accountPrivacy : .private
+        let defaultPrivacy = newEntry ? Self.newEntryDefaultPrivacy(accountPrivacy) : accountPrivacy
         privacy = config.edit?.initialPrivacy ?? defaultPrivacy
         if let initial = config.edit?.initialAIUsage {
             aiUsage = initial
@@ -244,6 +255,10 @@ final class NodeFormModel {
         }
         useAgenticPrompt = persisted(DefaultsKey.agenticReply)
         useAutoGenerate = persisted(DefaultsKey.autoGenerate)
+        if newEntry {
+            takenPrivacyDefault = privacy
+            takenAIUsageDefault = aiUsage
+        }
     }
 
     var isOnline: Bool { NetworkStatus.shared.isOnline }
@@ -349,6 +364,25 @@ final class NodeFormModel {
         aiUsageChosen = true
         aiUsage = usage
         aiUsageIsAccountDefault = false
+    }
+
+    /// The account's Default privacy or AI usage changed while this new-entry
+    /// form was kept (in Account, with Text mode or the sheet left open): an
+    /// untouched value follows the new default; one picked in the selector, or
+    /// set otherwise since, stays (the review of the Android port, 2026-12-14).
+    /// Called by the view when the defaults change, and before each send.
+    func followAccountDefaults() {
+        guard let user = app.user else { return }
+        if !privacyChosen, let taken = takenPrivacyDefault, privacy == taken {
+            let now = Self.newEntryDefaultPrivacy(user.defaultPrivacyLevel)
+            privacy = now
+            takenPrivacyDefault = now
+        }
+        if !aiUsageChosen, let taken = takenAIUsageDefault, aiUsage == taken {
+            aiUsage = user.defaultAIUsage
+            takenAIUsageDefault = user.defaultAIUsage
+            aiUsageIsAccountDefault = true
+        }
     }
 
     /// The form left the screen: save the pending draft now (the debounce and the
@@ -616,6 +650,7 @@ final class NodeFormModel {
 
     func submit(regenerateTts: Bool? = nil, splitConfirmed: Bool = false, publicConfirmed: Bool = false,
                 applyToReplies: Bool? = nil) async {
+        followAccountDefaults()
         let edit = config.edit
         if !(edit == nil && uploadedFile != nil) && content.jsTrimmed.isEmpty {
             dialog = nil

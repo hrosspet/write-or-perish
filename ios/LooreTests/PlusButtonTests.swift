@@ -282,6 +282,54 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         XCTAssertEqual(model(craftMode: true).aiUsage, .train)
     }
 
+    /// The review of the Android port (2026-12-14): a form kept open while the
+    /// person changes Default privacy or AI usage in Account follows the new
+    /// defaults when untouched; a value picked in it stays.
+    func testAKeptUntouchedFormFollowsChangedAccountDefaults() async throws {
+        try signIn(privacy: "public", aiUsage: "chat")
+        installRoutes()
+        let kept = model(craftMode: false)
+        XCTAssertEqual(kept.privacy, .public)
+        try signIn(privacy: "private", aiUsage: "chat")
+        kept.content = "hello"
+        await kept.submit()
+        let started = try XCTUnwrap(StubURLProtocol.requests.last { $0.url?.path(percentEncoded: true) == "/api/textmode/start" })
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(started.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["privacy_level"] as? String, "private", "the changed default, not the one the form opened with")
+
+        // AI usage too, as the view sees it change.
+        let shown = model(craftMode: true)
+        try signIn(privacy: "private", aiUsage: "none")
+        shown.followAccountDefaults()
+        XCTAssertEqual(shown.aiUsage, .off)
+        XCTAssertEqual(shown.audioDisabledReason, NodeFormModel.aiOffReason)
+
+        // Picked in the selector (even the default's own value): it stays.
+        try signIn(privacy: "public", aiUsage: "chat")
+        let picked = model(craftMode: true)
+        picked.choosePrivacy(.public)
+        picked.chooseAIUsage(.chat)
+        try signIn(privacy: "private", aiUsage: "none")
+        picked.followAccountDefaults()
+        XCTAssertEqual(picked.privacy, .public)
+        XCTAssertEqual(picked.aiUsage, .chat)
+    }
+
+    /// A reply and an edit do not follow the account's defaults.
+    func testRepliesAndEditsDoNotFollowChangedDefaults() throws {
+        try signIn(privacy: "private", aiUsage: "chat")
+        let reply = NodeFormModel(config: NodeFormConfig(parentId: 7, parentPrivacy: .private), app: app, defaults: defaults)
+        let edit = NodeFormModel(config: NodeFormConfig(edit: .init(nodeId: 9, initialContent: "x", initialPrivacy: .private,
+                                                                    initialAIUsage: .chat)),
+                                 app: app, defaults: defaults)
+        try signIn(privacy: "public", aiUsage: "train")
+        reply.followAccountDefaults()
+        edit.followAccountDefaults()
+        XCTAssertEqual(reply.aiUsage, .chat)
+        XCTAssertEqual(edit.privacy, .private)
+        XCTAssertEqual(edit.aiUsage, .chat)
+    }
+
     // MARK: What a send asks of the server
 
     private struct Sent: Equatable {
