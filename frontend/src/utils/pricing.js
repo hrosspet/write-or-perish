@@ -52,13 +52,14 @@ export const PAGE_TITLE = 'Pricing';
 export const PRICE_AFTER = ' a month, plus tax where it applies.';
 
 // Under the levels (the first-visit stories, 2026-12-14; public wording,
-// live only on Peter's word): that a limit exists, without amounts. When it
-// opens again differs (the calendar month, or a subscriber's paid period),
-// so the sentence names no moment; the limit's own message names the day
-// (utils/spendCap, the server's spend_cap_message).
+// live only on Peter's word): that a limit exists, without amounts. Only
+// new AI requests pause at the limit, not Loore (Peter, 2026-12-14). When
+// the limit resets differs (the calendar month, or a subscriber's paid
+// period), so the sentence names no moment; the limit's own message names
+// the date (utils/spendCap, the server's spend_cap_message).
 export const MONTHLY_LIMIT_TEXT = 'Each level has a monthly limit on AI use, '
-  + 'set well above everyday use. If you reach it, Loore tells you when it '
-  + 'opens again.';
+  + 'set well above everyday use. If you reach it, new AI requests pause '
+  + 'until the limit resets, and Loore tells you the date.';
 
 export const FREE_DAYS_HEADING = 'Free days';
 export const PAYING_HEADING = 'Paying and cancelling';

@@ -93,7 +93,7 @@ test('signed out: the levels, their amounts from the server, the free days', asy
   const limit = screen.getByTestId('pricing-monthly-limit');
   expect(limit).toHaveTextContent(
     'Each level has a monthly limit on AI use, set well above everyday use. If you reach it, '
-    + 'Loore tells you when it opens again.');
+    + 'new AI requests pause until the limit resets, and Loore tells you the date.');
   expect(limit.textContent).not.toMatch(/\d|\$/);
   expect(supporter.compareDocumentPosition(limit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(limit.compareDocumentPosition(free) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
