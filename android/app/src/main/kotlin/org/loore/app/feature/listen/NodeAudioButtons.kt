@@ -30,6 +30,7 @@ import org.loore.app.audio.AudioFiles
 import org.loore.app.designsystem.Loore
 import org.loore.app.feature.more.shareDir
 import org.loore.app.feature.more.shareFile
+import org.loore.core.audio.ListenAloud
 import org.loore.core.audio.ListenTarget
 import org.loore.core.model.AIUsage
 
@@ -37,20 +38,39 @@ import org.loore.core.model.AIUsage
 val LocalAudioCenter = staticCompositionLocalOf<AudioCenter?> { null }
 
 /**
- * Speech sends the text to a speech model, so the server makes it only where
- * AI may read: nodes and profile versions whose AI usage is chat or train.
- * Saved references have no AI usage. An unknown AI usage does not turn it off.
+ * Off only where no new speech may be made ([ListenAloud.newSpeechRefusal], the
+ * server's `speech_allowed`: the row's own AI usage, a saved reference having
+ * none, and the account's Default AI usage) and nothing is stored to play
+ * ([hasTTS], [hasRecording]). Peter, 2026-12-14: "account ai usage None means
+ * no AI requests go out. Already created AI content should be able to be
+ * viewed / heard". An unknown AI usage does not turn it off.
  */
-fun speechOff(target: ListenTarget, aiUsage: AIUsage?): Boolean = when (target) {
-    is ListenTarget.Item -> false
-    else -> aiUsage != null && !aiUsage.allowsAI
+fun speechOff(
+    target: ListenTarget,
+    aiUsage: AIUsage?,
+    accountAIUsage: AIUsage? = null,
+    hasTTS: Boolean = false,
+    hasRecording: Boolean = false,
+): Boolean {
+    if (hasTTS || hasRecording) return false
+    return ListenAloud.newSpeechRefusal(target, aiUsage, accountAIUsage) != null
 }
+
+/**
+ * The download only fetches stored files, so with AI usage None it is off only
+ * where nothing is stored (the iPhone's `DownloadAudioButton.downloadOff`).
+ */
+fun downloadOff(aiUsage: AIUsage?, hasTTS: Boolean, hasRecording: Boolean): Boolean =
+    aiUsage == AIUsage.OFF && !hasTTS && !hasRecording
 
 /**
  * The speaker (the iPhone's `SpeakerButton`, web `SpeakerIcon`): shown with
  * Voice mode, on a public node, or for the person's own recording; at 35 %
- * and inert where AI usage does not let AI read; a spinner while loading;
- * accent while it plays. The audio plays in the mini-player.
+ * and inert only where no new speech may be made and nothing is stored
+ * ([speechOff]); a spinner while loading; accent while it plays. The audio
+ * plays in the mini-player. [accountAIUsage] is the signed-in account's
+ * Default AI usage; [hasTTS] and [hasRecording] say that speech or a recording
+ * of it is stored (`has_tts`, `has_original_audio`).
  */
 @Composable
 fun SpeakerButton(
@@ -60,12 +80,16 @@ fun SpeakerButton(
     isPublic: Boolean = false,
     aiUsage: AIUsage? = null,
     ownRecording: Boolean = false,
+    accountAIUsage: AIUsage? = null,
+    hasTTS: Boolean = false,
+    hasRecording: Boolean = false,
     onTtsGenerated: (() -> Unit)? = null,
 ) {
     val audio = LocalAudioCenter.current ?: return
     if (!voiceMode && !isPublic && !ownRecording) return
     val c = Loore.colors
-    val off = speechOff(target, aiUsage)
+    val off = speechOff(target, aiUsage, accountAIUsage, hasTTS, hasRecording)
+    val refusal = ListenAloud.newSpeechRefusal(target, aiUsage, accountAIUsage)
     val loadingSource by audio.listen.loading.collectAsState()
     val queue by audio.player.state.collectAsState()
     val loading = loadingSource == target.source
@@ -74,7 +98,7 @@ fun SpeakerButton(
         Modifier
             .size(28.dp)
             .alpha(if (off) 0.35f else 1f)
-            .clickable(enabled = !off && !loading) { audio.listen.listen(target, content, onTtsGenerated) }
+            .clickable(enabled = !off && !loading) { audio.listen.listen(target, content, refusal, onTtsGenerated) }
             .semantics { contentDescription = if (off) "Audio off — No AI access" else if (loading) "Generating audio" else "Play audio" }
             .testTag("speaker.${target.id}"),
         contentAlignment = Alignment.Center,
@@ -90,17 +114,27 @@ fun SpeakerButton(
 /**
  * Download a node's audio (the iPhone's `DownloadAudioButton`): the
  * recording, the merged MP3 or the speech, offered in the share sheet from
- * the share folder (emptied at the next launch and at sign-out).
+ * the share folder (emptied at the next launch and at sign-out). It only
+ * fetches stored files, so with AI usage None it is off only where nothing is
+ * stored ([downloadOff]).
  */
 @Composable
-fun DownloadAudioButton(nodeId: Int, voiceMode: Boolean, isPublic: Boolean = false, aiUsage: AIUsage? = null, ownRecording: Boolean = false) {
+fun DownloadAudioButton(
+    nodeId: Int,
+    voiceMode: Boolean,
+    isPublic: Boolean = false,
+    aiUsage: AIUsage? = null,
+    ownRecording: Boolean = false,
+    hasTTS: Boolean = false,
+    hasRecording: Boolean = false,
+) {
     val audio = LocalAudioCenter.current ?: return
     if (!voiceMode && !isPublic && !ownRecording) return
     val c = Loore.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(false) }
-    val off = aiUsage == AIUsage.OFF
+    val off = downloadOff(aiUsage, hasTTS, hasRecording)
     Box(
         Modifier
             .size(28.dp)

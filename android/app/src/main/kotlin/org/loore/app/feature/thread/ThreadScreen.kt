@@ -278,7 +278,8 @@ private fun Header(model: ThreadModel, node: NodeDetail, craftMode: Boolean, aut
                     .testTag("thread.voiceMode"),
             )
         }
-        if (craftMode && model.isOwner && node.aiUsage != AIUsage.OFF) {
+        // Not while the account is None (Peter, 2026-12-14): nothing would be asked for.
+        if (craftMode && model.isOwner && node.aiUsage != AIUsage.OFF && !model.accountAIOff) {
             val locked = model.isSharedThread
             Column(horizontalAlignment = Alignment.End, modifier = Modifier.alpha(if (locked) 0.5f else 1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -428,12 +429,17 @@ private fun FocalSection(
             val user = app.user.collectAsState().value
             val isPublic = node.privacyLevel == PrivacyLevel.PUBLIC
             val ownRecording = user?.paymentsEnabled == true && node.hasOriginalAudio && node.user?.id == user.id
+            // Speech or a recording already stored plays and downloads whatever the AI usage
+            // (Peter, 2026-12-14); off only where no new speech may be made and nothing is stored.
             org.loore.app.feature.listen.SpeakerButton(
                 org.loore.core.audio.ListenTarget.Node(node.id), node.content, voiceMode = user?.voiceModeEnabled == true,
-                isPublic = isPublic, aiUsage = node.aiUsage, ownRecording = ownRecording, onTtsGenerated = model::ttsGenerated,
+                isPublic = isPublic, aiUsage = node.aiUsage, ownRecording = ownRecording,
+                accountAIUsage = user?.defaultAIUsage, hasTTS = node.hasTTS, hasRecording = node.hasOriginalAudio,
+                onTtsGenerated = model::ttsGenerated,
             )
             org.loore.app.feature.listen.DownloadAudioButton(
                 node.id, voiceMode = user?.voiceModeEnabled == true, isPublic = isPublic, aiUsage = node.aiUsage, ownRecording = ownRecording,
+                hasTTS = node.hasTTS, hasRecording = node.hasOriginalAudio,
             )
             if (model.focalShowsPrivateReplyNote) {
                 Text(SharedThread.PRIVATE_REPLY_NOTE, style = LooreType.meta, color = c.textMuted)

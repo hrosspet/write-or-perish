@@ -210,8 +210,8 @@ the emulator"). The list for the first device run (the iPhone's list in
 - The Log's Rename thread and Delete thread; Search (typing, dates, opening a
   result, ctrl+K with a keyboard); Search for an account set to None.
 - Account: a new email (the pending notice, Resend, Cancel, pasting the link),
-  the default model, the experimental switches, Glean, "Start from your
-  tweets".
+  the default model, the experimental switches, Glean, "Fill your account
+  from your tweets".
 - A proposal card under an AI reply (accept a Todo change, then the merged
   list on the Todo page); a quote card opening its entry; Glean from Home's
   card and from a thread; a reference's page.
@@ -228,8 +228,8 @@ the emulator"). The list for the first device run (the iPhone's list in
 - Export data (craft mode): the chooser opens with
   `loore-export-<date>.txt`; save it to Files and open it; after a restart
   of the app `cacheDir/share/` is empty again.
-- Welcome (`state` helpers or `/welcome`), the prefill consent card on an X
-  sign-in, Confirm email from a pasted link, Share (draft, publish, revoke)
+- Welcome (`state` helpers or `/welcome`), the question about the tweets
+  when Loore knows them, Confirm email from a pasted link, Share (draft, publish, revoke)
   and the Commons with pull to refresh.
 - Rotation and tab switches: type in the Todo editor, an artifact's form,
   the new-artifact form, Profile's editor, a prompt, Share's form, Account's
@@ -279,6 +279,24 @@ the emulator"). The list for the first device run (the iPhone's list in
   or a thread), its "Subscription" link and ×, gone after a restart;
   after the end, "Your free days have ended" on the not-let-in screen.
   Welcome with the server's BETA_WORDING on and off.
+- The free days before payments are possible (the server's
+  `FREE_PERIODS_ENABLED` on, payments off): the last days' line and the line
+  after the end without a Subscription link, each dismissed on its own;
+  Account's "Subscriptions are not open yet."
+- Signing up without an invitation (`UNINVITED_FREE_PERIOD` on): the terms,
+  the dialog in its words without a letter, Start, then the first question's
+  page; Listen (once its audio exists), Answer by voice (Voice shows the
+  question), Answer in text, Not now, a refusal with the account set to
+  None, Account and Back. With tweets Loore knows: the question about them
+  first, Yes (the wait, then the line above the question) and Not now;
+  "Looking for your public tweets…" while the server looks. The empty
+  account's notice on Home, once, Import and ×.
+- An account set to None: stored speech and a recording play and download,
+  a speaker with nothing stored says the sentence and sends nothing; the
+  selector offers only None (an older entry keeps its mark); Record,
+  Agentic Reply, Auto-generate, LLM Response and Glean off; Text mode saves
+  a plain entry with the sentence; an inline reply in a Chat thread asks
+  for no reply.
 - A first reflection's first message labelled "Loore" in the thread and
   the Log; "Terms & privacy" on the sign-in screen; Delete my account on
   an account with email (no "at once") and the date "8 November 2026".

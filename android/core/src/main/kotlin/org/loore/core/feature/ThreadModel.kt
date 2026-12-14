@@ -21,6 +21,7 @@ import org.loore.core.json.string
 import org.loore.core.model.isSpendCap
 import org.loore.core.markdown.MarkdownEdits
 import org.loore.core.model.AIUsage
+import org.loore.core.model.AccountAI
 import org.loore.core.model.AncestorNode
 import org.loore.core.model.ChildRow
 import org.loore.core.model.DeleteImpactResponse
@@ -286,8 +287,15 @@ class ThreadModel(
     fun showCraftBar(craftMode: Boolean, autoGenerate: Boolean): Boolean {
         val node = node ?: return false
         return isOwner && (craftMode || isSharedThread) && !autoGenerateActive(autoGenerate) &&
-            node.aiUsage != AIUsage.OFF && !isLLMPending && !atThreadLimit
+            node.aiUsage != AIUsage.OFF && !accountAIOff && !isLLMPending && !atThreadLimit
     }
+
+    /**
+     * The account's Default AI usage is None: no control here starts a request (LLM Response, Glean,
+     * Auto-generate), whatever an entry is marked (Peter, 2026-12-14: "account ai usage None means no AI
+     * requests go out"). Speech already made still plays.
+     */
+    val accountAIOff: Boolean get() = AccountAI.off(app.user.value?.defaultAIUsage)
 
     // Long threads (#648)
 
@@ -717,6 +725,12 @@ class ThreadModel(
         if (!autoGenerateActive(_autoGenerate.value)) return null
         if (entryPrivacy.isSharedWithOthers) return null
         if (atThreadLimit) return null
+        // The account is None: the entry is a plain note that keeps its thread's setting; no reply is asked
+        // for, and the sentence the server would answer with is said (Peter, 2026-12-14).
+        if (accountAIOff) {
+            app.toasts.show(AccountAI.OFF_MESSAGE, 8.0)
+            return null
+        }
         if (!chainAIUsages.all { it?.allowsAI == true }) {
             setAutoGenerate(false)
             app.toasts.show(AUTO_GENERATE_TURNED_OFF, 8.0)
@@ -814,13 +828,13 @@ class ThreadModel(
     /** The Glean button in the action row: every turn of a Glean-card thread, and the Glean entry. */
     fun readActions(): Boolean {
         val node = node ?: return false
-        return isOwner && gleanEnabled && (gleanThread || isGleanEntry) && node.aiUsage != AIUsage.OFF &&
+        return isOwner && gleanEnabled && (gleanThread || isGleanEntry) && node.aiUsage != AIUsage.OFF && !accountAIOff &&
             !isLLMPending && (!node.systemPrompt.isSystemPrompt || isGleanEntry) && !atThreadLimit
     }
 
     /** "Glean for this reflection" in an entry's kebab: in threads not started from the Glean card. */
     fun offersGleanInMenu(owned: Boolean, deleted: Boolean, isSystemPrompt: Boolean, aiUsage: AIUsage?, pending: Boolean = false): Boolean =
-        gleanEnabled && !gleanThread && owned && !deleted && !isSystemPrompt && aiUsage != AIUsage.OFF && !pending
+        gleanEnabled && !gleanThread && owned && !deleted && !isSystemPrompt && aiUsage != AIUsage.OFF && !pending && !accountAIOff
 
     /** A failed reply is never read: a glean on one starts from its parent. */
     val gleanTarget: Int

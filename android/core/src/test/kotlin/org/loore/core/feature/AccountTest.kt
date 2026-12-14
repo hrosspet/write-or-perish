@@ -116,6 +116,25 @@ class AccountSettingsTest : StubbedAppTest() {
         assertTrue(model.showsTweetSeed)
         model.saveTweetSeed(PrefillConsent.NO)
         assertEquals("no", body("PUT /api/dashboard/user")?.get("prefill_consent")?.jsonPrimitive?.content)
-        assertTrue(AccountModel.tweetSeedHelp(USER.copy(twitterHandle = "seo")).startsWith("With Yes, Loore brings in your public tweets as @seo,"))
+        assertTrue(AccountModel.tweetSeedHelp(USER.copy(twitterHandle = "seo")).startsWith("With Yes, Loore fills your account with your public tweets as @seo "))
+    }
+
+    /** A.202: "Fill your account from your tweets", the web's and the iPhone's words. */
+    @Test
+    fun theTweetSeedTextIsTheWebsText() {
+        val prefilled = USER.copy(twitterLogin = true, twitterHandle = "sw", prefilledHandle = "sw_tw")
+        assertEquals(
+            "With Yes, Loore fills your account with your public tweets as @sw_tw from the Community " +
+                "Archive, as private entries that only you can read, and drafts your profile from them. " +
+                "With No, it brings in no more of them " +
+                "and leaves the ones it brought in out whenever it reads through your writing. What it " +
+                "already made stays: those tweets, which you can delete, and your profile and intentions, " +
+                "which Loore keeps using in replies and Glean until you edit them. Until you answer, Loore " +
+                "may still bring them in.",
+            AccountModel.tweetSeedHelp(prefilled),
+        )
+        val answered = AccountModel.tweetSeedHelp(USER.copy(twitterLogin = true, twitterHandle = "sw", prefillConsent = PrefillConsent.YES))
+        assertTrue(answered.startsWith("With Yes, Loore fills your account with your public tweets as @sw "))
+        assertTrue("Until you answer" !in answered)
     }
 }

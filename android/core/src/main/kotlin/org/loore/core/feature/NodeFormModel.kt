@@ -16,6 +16,7 @@ import kotlinx.serialization.json.put
 import org.loore.core.audio.DictationController
 import org.loore.core.audio.DictationPermissions
 import org.loore.core.model.AIUsage
+import org.loore.core.model.AccountAI
 import org.loore.core.model.Draft
 import org.loore.core.model.LLMRequestError
 import org.loore.core.model.LLMRequestResponse
@@ -463,8 +464,18 @@ class NodeFormModel(
     val autoGenerateOn: Boolean get() = useAutoGenerate && !autoGenerateLocked
 
     val showsAgenticToggles: Boolean
-        get() = config.allowAgenticPrompt && !config.isEdit && config.parentId == null && !config.hidePowerFeatures &&
-            aiUsage != AIUsage.OFF
+        get() = config.allowAgenticPrompt && !config.isEdit && config.parentId == null && !config.hidePowerFeatures && aiOn
+
+    /**
+     * The account's Default AI usage is None (Peter, 2026-12-14: "account ai usage None means no AI
+     * requests go out"): nothing this form sends goes to a model, whatever the entry is marked. A new
+     * entry takes the account's None ([followAccountDefaults]); a reply keeps its thread's setting and an
+     * edit the entry's own mark, so the thread works again once the account allows AI.
+     */
+    val accountAIOff: Boolean get() = AccountAI.off(app.user.value?.defaultAIUsage)
+
+    /** Whether this entry's text may go to a model: its own AI usage and the account's. Record and the reply toggles follow it. */
+    val aiOn: Boolean get() = aiUsage != AIUsage.OFF && !accountAIOff
 
     val canSubmit: Boolean get() = JsText.trim(content).isNotEmpty() && !loading && isOnline && !isRecording
 
@@ -475,6 +486,9 @@ class NodeFormModel(
      */
     val audioDisabledReason: String?
         get() = when {
+            // With the account set to None the Account page's setting is the one that matters, also in
+            // the full form (choosing Chat here would not help).
+            accountAIOff -> AI_OFF_REASON_ACCOUNT
             aiUsage == AIUsage.OFF -> when {
                 !config.hidePowerFeatures -> AI_OFF_REASON
                 aiUsageIsAccountDefault -> AI_OFF_REASON_ACCOUNT
@@ -711,7 +725,7 @@ class NodeFormModel(
         // Agentic top-level entry (Write New Entry with Agentic Reply on). An entry above the cap goes
         // here too: the server splits it and puts the reply under the last part.
         if (s.useAgenticPrompt && !config.isEdit && s.streamingSessionId == null && config.parentId == null &&
-            s.aiUsage != AIUsage.OFF
+            s.aiUsage != AIUsage.OFF && !accountAIOff
         ) {
             val body = buildJsonObject {
                 put("content", s.content)
@@ -738,7 +752,7 @@ class NodeFormModel(
         // settings the form shows now (they can differ from the ones the recording started with).
         val sid = s.streamingSessionId
         if (sid != null && !config.isEdit) {
-            val topLevelWithAI = config.parentId == null && s.aiUsage != AIUsage.OFF
+            val topLevelWithAI = config.parentId == null && s.aiUsage != AIUsage.OFF && !accountAIOff
             val body = buildJsonObject {
                 put("content", s.content)
                 put("privacy_level", privacyLevel.raw)
@@ -800,7 +814,7 @@ class NodeFormModel(
         // `auto_generate_off`) under a shared entry, which just means no reply.
         val entryPrivacy = created.privacyLevel ?: privacyLevel
         if (autoGenerateOn && !entryPrivacy.isSharedWithOthers && config.allowAgenticPrompt && config.parentId == null &&
-            s.aiUsage != AIUsage.OFF && !s.useAgenticPrompt
+            s.aiUsage != AIUsage.OFF && !accountAIOff && !s.useAgenticPrompt
         ) {
             try {
                 val reply = api.post(
@@ -863,8 +877,11 @@ class NodeFormModel(
     /** The text before the recording started: the transcript goes after it, with a blank line. */
     private var preDictationContent = ""
 
-    /** The record button is greyed out: AI usage None (transcription needs AI access) or a send on its way. */
-    val dictationDisabled: Boolean get() = loading || aiUsage == AIUsage.OFF
+    /**
+     * The record button is greyed out: AI usage None, the entry's or the account's (transcription
+     * needs AI access), or a send on its way.
+     */
+    val dictationDisabled: Boolean get() = loading || !aiOn
 
     /**
      * The record button: Record, Stop (or Resume after an interruption),
@@ -875,7 +892,7 @@ class NodeFormModel(
         val d = dictation ?: return
         when (d.state) {
             DictationController.State.IDLE -> {
-                // AI usage None never reaches transcription; offline, nothing could start.
+                // AI usage None (the entry's or the account's) never reaches transcription; offline, nothing could start.
                 if (dictationDisabled || !isOnline) return
                 d.start(config.parentId, effectivePrivacy.raw, aiUsage.raw, permissions)
             }

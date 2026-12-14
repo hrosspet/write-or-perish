@@ -226,7 +226,9 @@ internal fun tabLabelFontScale(system: Float): Float = system.coerceAtMost(TAB_L
  * iPhone's `FreePeriodNoticeBar`): one quiet line with the end date, a link
  * to Account (where the Subscription row says where the days stand) and ×,
  * which keeps it away for that end date on this phone. [route] is the page's,
- * null for a tab's first page. No price and no way to buy.
+ * null for a tab's first page. No price and no way to buy. Before the payment
+ * provider is live it says that Loore stays open, in the last days and after
+ * the end (`kept_open`), without the link (PR 916).
  */
 @Composable
 internal fun FreePeriodNoticeBar(app: AppState, route: AppRoute?) {
@@ -236,7 +238,9 @@ internal fun FreePeriodNoticeBar(app: AppState, route: AppRoute?) {
         androidx.compose.runtime.mutableStateOf(app.prefs.string(PrefKey.FREE_PERIOD_NOTICE_DISMISSED))
     }
     val freePeriod = user?.freePeriod
-    val text = FreePeriodNotice.text(freePeriod, dismissedFor, route) ?: return
+    // Before the payment provider is live (`payments_open` false): the line says Loore stays open, with no link.
+    val paymentsOpen = user?.paymentsOpen ?: true
+    val text = FreePeriodNotice.text(freePeriod, dismissedFor, route, paymentsOpen = paymentsOpen) ?: return
     val border = c.border
     Row(
         Modifier.fillMaxWidth().background(c.bgSurface)
@@ -248,11 +252,14 @@ internal fun FreePeriodNoticeBar(app: AppState, route: AppRoute?) {
     ) {
         // The link and × keep their size; the sentence wraps beside them.
         Text(text, style = LooreType.sans(14f), color = c.textSecondary, modifier = Modifier.weight(1f))
-        Text(
-            FreePeriodText.NOTICE_LINK, style = LooreType.sans(14f), color = c.accent, maxLines = 1,
-            modifier = Modifier.clickable(role = Role.Button) { app.open(AppRoute.Account("subscription")) }
-                .padding(vertical = 12.dp).testTag("freePeriod.notice.subscription"),
-        )
+        // No link while no payment can be taken: Account has nothing to choose then.
+        if (paymentsOpen) {
+            Text(
+                FreePeriodText.NOTICE_LINK, style = LooreType.sans(14f), color = c.accent, maxLines = 1,
+                modifier = Modifier.clickable(role = Role.Button) { app.open(AppRoute.Account("subscription")) }
+                    .padding(vertical = 12.dp).testTag("freePeriod.notice.subscription"),
+            )
+        }
         Box(
             Modifier.size(48.dp)
                 .clickable(role = Role.Button) {
@@ -271,7 +278,7 @@ internal fun FreePeriodNoticeBar(app: AppState, route: AppRoute?) {
 
 /** The back arrow above a pushed screen (system Back does the same). */
 @Composable
-private fun BackRow(onBack: () -> Unit) {
+internal fun BackRow(onBack: () -> Unit) {
     val c = Loore.colors
     Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(

@@ -660,6 +660,43 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         clipPlayer = null
     }
 
+    // The first question of a person without an invitation (PR 883): the one file made for everyone
+
+    private var questionPlayer: MediaPlayer? = null
+
+    /**
+     * Plays the question an uninvited person's first reflection opens with
+     * (`GET /api/free-period/question.mp3`); false when it could not be
+     * fetched or played. Never asks for speech (the iPhone's `playFirstQuestion`).
+     */
+    suspend fun playFirstQuestion(): Boolean {
+        val bytes = backend.firstQuestionClip() ?: return false
+        val file = File(context.cacheDir, "first-question.mp3")
+        withContext(Dispatchers.IO) { file.writeBytes(bytes) }
+        stopFirstQuestion()
+        return suspendCancellableCoroutine { cont ->
+            val mp = MediaPlayer()
+            questionPlayer = mp
+            runCatching {
+                mp.setDataSource(file.path)
+                mp.setOnCompletionListener { it.release(); if (questionPlayer === it) questionPlayer = null; if (cont.isActive) cont.resume(true) }
+                mp.setOnErrorListener { p, _, _ -> p.release(); if (questionPlayer === p) questionPlayer = null; if (cont.isActive) cont.resume(false); true }
+                mp.prepare()
+                mp.start()
+            }.onFailure {
+                mp.release()
+                if (questionPlayer === mp) questionPlayer = null
+                if (cont.isActive) cont.resume(false)
+            }
+            cont.invokeOnCancellation { runCatching { mp.stop(); mp.release() } }
+        }
+    }
+
+    fun stopFirstQuestion() {
+        questionPlayer?.let { runCatching { it.stop(); it.release() } }
+        questionPlayer = null
+    }
+
     private var tts: TextToSpeech? = null
 
     private suspend fun sayOnDevice(text: String) {

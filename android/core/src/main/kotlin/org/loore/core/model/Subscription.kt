@@ -44,9 +44,24 @@ data class SubscriptionState(
      * The Settings row: level, state and date, with nothing about buying.
      * [freePeriod] is the user's (#849): its days, before, during and after
      * them, in the web's Account sentences without a price (the iPhone's).
+     * [paymentsOpen] false (the server's `payments_open`: the Beta before the
+     * payment provider is live): the free days' rows say that subscriptions
+     * are not open yet, as the web's Account does.
      */
-    fun statusText(plan: String, freePeriod: FreePeriodState? = null, zone: ZoneId = ZoneId.systemDefault()): String {
+    fun statusText(
+        plan: String,
+        freePeriod: FreePeriodState? = null,
+        zone: ZoneId = ZoneId.systemDefault(),
+        paymentsOpen: Boolean = true,
+    ): String {
         val live = status in setOf("trialing", "active", "past_due")
+        if (!paymentsOpen && !live) {
+            if (freePeriod != null && freePeriod.state == "running" && planSetByHand) {
+                return FreePeriodText.accountRunningNotOpen(freePeriod.endsAt, zone)
+            }
+            if (freePeriod != null && freePeriod.state == "ended" && freePeriod.keptOpen) return FreePeriodText.SUBSCRIPTIONS_NOT_OPEN
+            if (state == "none" && freePeriod?.notStarted != true) return FreePeriodText.SUBSCRIPTIONS_NOT_OPEN
+        }
         if (alphaTester && freeMonthUpcoming && !live) {
             val from = freeMonthStart?.let(::day) ?: "—"
             return "Free month from $from to ${freeMonthUntil?.let(::day) ?: "—"}."

@@ -88,6 +88,7 @@ import org.loore.core.feature.NodeFormConfig
 import org.loore.core.feature.NodeFormModel
 import org.loore.core.feature.NodeFormResult
 import org.loore.core.model.AIUsage
+import org.loore.core.model.AccountAI
 import org.loore.core.model.NODE_CHAR_CAP
 import org.loore.core.model.PrivacyLevel
 import org.loore.core.model.SharedThread
@@ -222,6 +223,7 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
                 enabled = !s.loading,
                 lockPrivacy = model.lockPrivacy,
                 trainRefused = config.edit?.trainRefused ?: false,
+                accountAIOff = model.accountAIOff,
             )
         }
         if (model.showsAgenticToggles) {
@@ -597,6 +599,11 @@ fun PrivacySelector(
     enabled: Boolean = true,
     lockPrivacy: Boolean = false,
     trainRefused: Boolean = false,
+    /**
+     * The account's Default AI usage is None (Peter, 2026-12-14): Chat and Train are not offered (an
+     * entry already marked so keeps and shows its mark; nothing is sent), and the sentence says why.
+     */
+    accountAIOff: Boolean = false,
     /** Imports are always private (#677): no choice and no label, this line in its place. */
     privacyNote: String? = null,
 ) {
@@ -621,7 +628,7 @@ fun PrivacySelector(
         }
         Text("AI USAGE", style = LooreType.eyebrow, color = c.textMuted)
         Select(
-            options = PrivacyOptions.offeredAI(trainRefused),
+            options = PrivacyOptions.offeredAI(trainRefused, accountAIOff, aiUsage),
             selected = aiUsage,
             onSelect = onAIUsage,
             enabled = enabled,
@@ -629,6 +636,9 @@ fun PrivacySelector(
         )
         Text(PrivacyOptions.aiDescription(aiUsage), style = LooreType.sans(12.5f), color = c.textMuted)
         if (trainRefused) Text(PrivacyOptions.TRAIN_REFUSED_MESSAGE, style = LooreType.sans(12.5f), color = c.textMuted)
+        if (accountAIOff) {
+            Text(AccountAI.OFF_MESSAGE, style = LooreType.sans(12.5f), color = c.textMuted, modifier = Modifier.testTag("aiUsage.accountOff"))
+        }
     }
 }
 
@@ -653,8 +663,13 @@ object PrivacyOptions {
     val unselectablePrivacy: Set<PrivacyLevel> = setOf(PrivacyLevel.CIRCLES)
     const val TRAIN_REFUSED_MESSAGE = "Posts fetched from X can't be used for training, under X's rules for developers."
 
-    /** All three, or None and Chat for an entry fetched through the X API (#689). */
-    fun offeredAI(trainRefused: Boolean) = if (trainRefused) ai.filter { it.first != AIUsage.TRAIN } else ai
+    /**
+     * All three, or None and Chat for an entry fetched through the X API (#689). With the account set to
+     * None only None, and the entry's own mark ([current]) when it has one.
+     */
+    fun offeredAI(trainRefused: Boolean, accountAIOff: Boolean = false, current: AIUsage? = null) = ai.filter { (usage, _) ->
+        !(trainRefused && usage == AIUsage.TRAIN) && !(accountAIOff && usage != AIUsage.OFF && usage != current)
+    }
 
     fun privacyDescription(p: PrivacyLevel) = when (p) {
         PrivacyLevel.PRIVATE -> "This note is private and only visible to you."

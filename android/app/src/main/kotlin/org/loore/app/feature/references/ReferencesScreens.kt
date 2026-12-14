@@ -342,8 +342,12 @@ fun ReferenceScreen(app: AppState, id: Int, fromNode: Int?) {
                     }
                     // Listen (§3.20): the title as a heading, then the text, as the iPhone reads it.
                     val spoken = item.title?.takeIf { it.isNotEmpty() }?.let { "# $it\n${item.content ?: ""}" } ?: (item.content ?: "")
+                    // A saved reference has no AI usage of its own: the account's decides new speech;
+                    // stored speech plays whatever it is.
+                    val listener = app.user.collectAsState().value
                     org.loore.app.feature.listen.SpeakerButton(
-                        org.loore.core.audio.ListenTarget.Item(item.id), spoken, voiceMode = app.user.collectAsState().value?.voiceModeEnabled == true,
+                        org.loore.core.audio.ListenTarget.Item(item.id), spoken, voiceMode = listener?.voiceModeEnabled == true,
+                        accountAIUsage = listener?.defaultAIUsage, hasTTS = item.hasTTS,
                     )
                 }
                 item.title?.takeIf { it.isNotEmpty() }?.let { Text(it, style = LooreType.serif(24f, FontWeight.Normal), color = c.textPrimary) }

@@ -350,5 +350,18 @@ class VoiceScreenModel(
     companion object {
         /** The dialog's closing time before the thread opens (the iPhone's 0.45 s). */
         const val DIALOG_CLOSE_MS = 450L
+
+        const val DEFAULT_PROMPT = "What's on your mind?"
+
+        /**
+         * The question over the record button (the iPhone's `VoiceView.prompt`):
+         * "What's on your mind?", or, opened under the node that holds a first
+         * question without an invitation (PR 883, the web's `questionAt`), that question.
+         */
+        fun prompt(question: org.loore.core.model.FirstQuestion?, threadId: Int?): String {
+            val node = question?.nodeId
+            if (question != null && node != null && node == threadId && question.text.isNotEmpty()) return question.text
+            return DEFAULT_PROMPT
+        }
     }
 }

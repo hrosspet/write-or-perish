@@ -103,6 +103,42 @@ class ListenAloud(
         const val NOTHING_ARRIVED_MESSAGE = "Loore couldn't read this aloud. Tap the speaker to try again."
         const val PARTIAL_MESSAGE = "Loore couldn't read the rest aloud. Tap the speaker to try again from the start."
 
+        /**
+         * The server's refusal of new speech while the account's Default AI usage is None
+         * (`SPEECH_REFUSED_ACCOUNT_MESSAGE`, web `ACCOUNT_SPEECH_REFUSED_TEXT`, the iPhone's
+         * `ListenFailure.accountRefusedMessage`).
+         */
+        const val ACCOUNT_REFUSED_MESSAGE = "Your Default AI usage is set to None, so no speech can be generated. " +
+            "You can change it in Account settings."
+
+        /**
+         * The refusal for an entry, a reply or a profile version whose own AI usage is None
+         * (`SPEECH_REFUSED_MESSAGE`, web `ROW_SPEECH_REFUSED_TEXT`).
+         */
+        const val ROW_REFUSED_MESSAGE = "AI usage is set to none here, so no speech can be generated."
+
+        /**
+         * Why new speech for [target] is refused before it is asked for (the server's
+         * `speech_allowed`), or null: the entry's, reply's or profile version's own AI usage
+         * is None (a saved reference has none of its own), or the account's Default AI usage
+         * is. Unknown values (null) are left to the server. Peter, 2026-12-14: "account ai
+         * usage None means no AI requests go out. Already created AI content should be able
+         * to be viewed / heard".
+         */
+        fun newSpeechRefusal(target: ListenTarget, aiUsage: org.loore.core.model.AIUsage?, accountAIUsage: org.loore.core.model.AIUsage?): String? {
+            // A saved reference has no AI usage of its own: only the account's decides.
+            if (target !is ListenTarget.Item && aiUsage != null && !aiUsage.allowsAI) return ROW_REFUSED_MESSAGE
+            if (accountAIUsage != null && !accountAIUsage.allowsAI) return ACCOUNT_REFUSED_MESSAGE
+            return null
+        }
+
+        /** The server's words of a 403 to `POST …/tts` (a refusal the app could not foresee), or null. */
+        fun refusalWords(error: Throwable): String? {
+            val e = error as? ApiError.Server ?: return null
+            if (e.statusCode != 403) return null
+            return e.serverMessage?.takeIf { it.isNotEmpty() }
+        }
+
         /** The toast when the server's MP3 of a WebM recording could not be fetched: the server's words for a coded refusal. */
         fun convertedRecordingMessage(error: Throwable): String {
             val e = error as? ApiError
@@ -127,8 +163,12 @@ class ListenAloud(
 
     fun isPlaying(target: ListenTarget): Boolean = queue.source == target.source && queue.isPlaying
 
-    /** Speaker-icon tap (web `SpeakerIcon.handleClick`). */
-    fun listen(target: ListenTarget, content: String?, onTtsGenerated: (() -> Unit)? = null) {
+    /**
+     * Speaker-icon tap (web `SpeakerIcon.handleClick`). [refusal]: why no new
+     * speech may be made for it ([newSpeechRefusal]); then only what is stored
+     * plays, and the sentence is shown where nothing is.
+     */
+    fun listen(target: ListenTarget, content: String?, refusal: String? = null, onTtsGenerated: (() -> Unit)? = null) {
         if (_loading.value != null) return
         val title = ListenTarget.title(content) ?: target.fallbackTitle
         val key = CacheKey(target, content ?: "")
@@ -142,7 +182,7 @@ class ListenAloud(
         task?.cancel()
         task = scope.launch {
             try {
-                run(target, title, key, onTtsGenerated)
+                run(target, title, key, refusal, onTtsGenerated)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -153,7 +193,7 @@ class ListenAloud(
         }
     }
 
-    private suspend fun run(target: ListenTarget, title: String, key: CacheKey, onTtsGenerated: (() -> Unit)?) {
+    private suspend fun run(target: ListenTarget, title: String, key: CacheKey, refusal: String?, onTtsGenerated: (() -> Unit)?) {
         val urls = runCatching { api().get("${target.base}/audio", read = AudioUrls::from) }.getOrNull()
         if (target is ListenTarget.Node && (urls?.hasAudioChunks == true || (urls?.originalUrl == null && urls?.ttsUrl == null))) {
             val chunks = runCatching {
@@ -188,9 +228,18 @@ class ListenAloud(
         }
         // Nothing exists: only Voice-mode users may have it spoken.
         if (!voiceModeEnabled()) return
+        // No new speech here (the stored speech is gone, or only part of a run was
+        // made): nothing is sent, and the server's reason is said (web `SpeakerIcon`).
+        if (refusal != null) {
+            toast(refusal, 6.0)
+            return
+        }
         try {
             api().send(ApiRequest("POST", "${target.base}/tts"))
         } catch (e: ApiError) {
+            // A refusal the app could not foresee (another person's account set to
+            // None, a setting changed elsewhere): the server's words.
+            refusalWords(e)?.let { toast(it, 6.0) }
             return
         }
         streamGenerated(target, title, key, onTtsGenerated)

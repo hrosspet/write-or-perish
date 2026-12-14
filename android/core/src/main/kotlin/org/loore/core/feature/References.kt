@@ -38,6 +38,8 @@ data class ExternalItem(
     val surfacedCount: Int = 0,
     val lastSurfacedAt: Instant? = null,
     val content: String? = null,
+    /** Its speech is stored (`has_tts`): it plays whatever the account's AI usage (Peter, 2026-12-14). */
+    val hasTTS: Boolean = false,
 ) {
     /** `utils/references.js` labels: "Video" for a YouTube clip, else by source, else the raw source. */
     val sourceLabel: String
@@ -82,6 +84,7 @@ data class ExternalItem(
             surfacedCount = o.int("surfaced_count", 0),
             lastSurfacedAt = o.instant("last_surfaced_at"),
             content = o.string("content"),
+            hasTTS = o.bool("has_tts", false),
         )
     }
 }

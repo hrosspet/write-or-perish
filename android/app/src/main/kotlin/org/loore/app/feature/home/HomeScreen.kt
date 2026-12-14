@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,7 +39,9 @@ import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreRadius
 import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreType
+import org.loore.core.feature.EmptyAccountNotice
 import org.loore.core.feature.HomePurpose
+import org.loore.core.feature.PrefillText
 import org.loore.core.nav.AppRoute
 import org.loore.core.state.AppState
 import org.loore.core.text.LooreDateFormat
@@ -62,6 +65,8 @@ fun HomeScreen(app: AppState) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            // A new account with no entries at all, once (A.202).
+            EmptyAccountNoticeCard(app)
             Text(greeting, style = LooreType.serif(20f), color = c.textMuted)
             Text(
                 HomePurpose.HEADING, style = LooreType.hero, color = c.textPrimary, textAlign = TextAlign.Center,
@@ -75,6 +80,54 @@ fun HomeScreen(app: AppState) {
                 WorkflowCard("Text", "Type what's on your mind.", "home.text") { app.open(AppRoute.TextMode()) }
             }
             if (caps.shareEnabled) WorkflowCard("Share", "Give something outward.", "home.share") { app.open(AppRoute.Share) }
+        }
+    }
+}
+
+/**
+ * "Your Loore is new and empty." (port of the iPhone's `EmptyAccountNotice`,
+ * web `EmptyAccountNotice`, A.202): shown to an account the server says has no
+ * entries at all, once (the server is told, and this phone keeps the mark),
+ * with "Import" (More → Import data) and a close button. Nothing about prices
+ * or buying.
+ */
+@Composable
+private fun EmptyAccountNoticeCard(app: AppState) {
+    val c = Loore.colors
+    // Decided when Home first shows: the server stops saying so once it is shown.
+    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Boolean?>(null) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        if (open == null) {
+            val shows = EmptyAccountNotice.decide(app)
+            open = shows
+            if (shows) EmptyAccountNotice.tellServer(app)
+        }
+    }
+    if (open != true) return
+    val shape = RoundedCornerShape(LooreRadius.card)
+    Row(
+        Modifier.widthIn(max = 560.dp).fillMaxWidth().background(c.bgCard, shape).border(1.dp, c.border, shape)
+            .padding(start = 16.dp, top = 16.dp, bottom = 16.dp, end = 4.dp).testTag("home.emptyNotice"),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                PrefillText.EMPTY_NOTICE, style = LooreType.body, color = c.textSecondary,
+                modifier = Modifier.testTag("home.emptyNotice.text"),
+            )
+            Text(
+                PrefillText.EMPTY_NOTICE_LINK, style = LooreType.sans(14.4f), color = c.accent,
+                modifier = Modifier.clickable(role = Role.Button) { app.open(AppRoute.ImportData()) }
+                    .padding(vertical = 6.dp).testTag("home.emptyNotice.import"),
+            )
+        }
+        Box(
+            Modifier.size(48.dp).clickable(role = Role.Button) { open = false }
+                .semantics { contentDescription = "Close" }.testTag("home.emptyNotice.close"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("×", style = LooreType.sans(18f), color = c.textMuted)
         }
     }
 }

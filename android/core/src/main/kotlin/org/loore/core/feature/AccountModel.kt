@@ -217,7 +217,10 @@ class AccountModel(private val app: AppState) {
         get() {
             val u = user ?: return ""
             val subscription = u.subscription
-            if (u.paymentsEnabled && subscription != null) return subscription.statusText(u.plan.raw, u.freePeriod)
+            // Before the payment provider is live (`payments_open` false): "Subscriptions are not open yet."
+            if (u.paymentsEnabled && subscription != null) {
+                return subscription.statusText(u.plan.raw, u.freePeriod, paymentsOpen = u.paymentsOpen)
+            }
             return if (u.plan.raw.isEmpty()) "Free" else u.plan.raw.replaceFirstChar { it.uppercaseChar() }
         }
 
@@ -343,7 +346,7 @@ class AccountModel(private val app: AppState) {
         }
     }
 
-    // Start from your tweets (#662)
+    // Fill your account from your tweets (#662, A.202)
 
     /** Where the question applies: X sign-ins, an account Loore pre-filled, and an answer can always be changed. */
     val showsTweetSeed: Boolean
@@ -556,11 +559,11 @@ class AccountModel(private val app: AppState) {
 
         fun tweetSeedHandle(user: CurrentUser): String = user.prefilledHandle ?: user.twitterHandle ?: user.username
 
-        /** What each answer does and what stays (web `tweetSeedHelp`). */
+        /** What each answer does and what stays (web `tweetSeedHelp`, A.202). */
         fun tweetSeedHelp(user: CurrentUser): String {
-            val text = "With Yes, Loore brings in your public tweets as @${tweetSeedHandle(user)}, " +
-                "keeps them private in your Loore, and drafts your profile and intentions " +
-                "from them. With No, it brings in no more of them and leaves the ones it " +
+            val text = "With Yes, Loore fills your account with your public tweets as @${tweetSeedHandle(user)} " +
+                "from the Community Archive, as private entries that only you can read, and " +
+                "drafts your profile from them. With No, it brings in no more of them and leaves the ones it " +
                 "brought in out whenever it reads through your writing. What it already " +
                 "made stays: those tweets, which you can delete, and your profile and " +
                 "intentions, which Loore keeps using in replies and Glean until you edit them."

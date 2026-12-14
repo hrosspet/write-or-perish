@@ -1,0 +1,159 @@
+package org.loore.app
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.loore.app.designsystem.LooreTheme
+import org.loore.app.designsystem.ThemeChoice
+import org.loore.app.feature.gates.FirstQuestionScreen
+import org.loore.app.feature.gates.PrefillConsentCard
+import org.loore.app.feature.home.HomeScreen
+import org.loore.app.navigation.FreePeriodNoticeBar
+import org.loore.core.auth.AuthService
+import org.loore.core.auth.CookieVault
+import org.loore.core.auth.InMemorySecureStore
+import org.loore.core.feature.PrefillText
+import org.loore.core.model.CurrentUser
+import org.loore.core.model.FirstQuestion
+import org.loore.core.model.FirstQuestionText
+import org.loore.core.model.FreePeriodState
+import org.loore.core.model.FreePeriodText
+import org.loore.core.model.PrefillOffer
+import org.loore.core.model.SubscriptionState
+import org.loore.core.nav.AppRoute
+import org.loore.core.net.ApiClient
+import org.loore.core.state.AppEnvironment
+import org.loore.core.state.AppState
+import org.loore.core.state.InMemoryPrefs
+import java.time.Instant
+
+/**
+ * What the web and the iPhone got on 14 December 2026, on Android's screens
+ * under Robolectric (structure and texts, not looks): the notice before
+ * payments are possible (PR 916), the question about the tweets, the first
+ * question's page and the empty-account notice (PR 883, PR 918).
+ */
+@RunWith(AndroidJUnit4::class)
+class FirstVisitScreensTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val prefs = InMemoryPrefs()
+
+    private fun app(user: CurrentUser): AppState {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        // Pointed at a closed port: nothing here reaches a server.
+        val api = ApiClient(AppEnvironment.PRODUCTION, originOverride = "http://127.0.0.1:9")
+        return AppState(api, AuthService(api, CookieVault(InMemorySecureStore(), AppEnvironment.PRODUCTION)), prefs, scope).apply {
+            skipUpdates = true
+            useForTesting(user)
+        }
+    }
+
+    private val base = CurrentUser(id = 5, username = "ana", approved = true, termsUpToDate = true, twitterLogin = true, timezone = "UTC")
+
+    /** Before payments are possible: the line says Loore stays open, with no link to the subscription. */
+    @Test
+    fun theNoticeWithoutPaymentsHasNoLink() {
+        val app = app(
+            base.copy(
+                paymentsEnabled = true, paymentsOpen = false,
+                subscription = SubscriptionState(state = "set_by_hand", planSetByHand = true),
+                freePeriod = FreePeriodState(state = "ended", endsAt = Instant.now().minusSeconds(86_400), keptOpen = true),
+            ),
+        )
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { Column { FreePeriodNoticeBar(app, null) } } }
+        compose.onNodeWithText(FreePeriodText.KEPT_OPEN_NOTICE).assertIsDisplayed()
+        compose.onNodeWithTag("freePeriod.notice.subscription").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Dismiss").performClick()
+        compose.onNodeWithTag("freePeriod.notice").assertDoesNotExist()
+    }
+
+    /** No offer from the server: no question (the old card asked every X sign-in). */
+    @Test
+    fun theTweetsQuestionIsAskedOnlyWithAnOffer() {
+        val app = app(base)
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { Column { PrefillConsentCard(app) } } }
+        compose.onNodeWithTag("prefillConsent").assertDoesNotExist()
+        app.useForTesting(base.copy(prefillOffer = PrefillOffer("ask", "bundle", profile = true, intentions = true)))
+        compose.waitForIdle()
+        compose.onNodeWithTag("prefill.heading").assertTextContains(PrefillText.HEADING)
+        compose.onNodeWithTag("prefill.body").assertTextContains(PrefillText.body(PrefillOffer("ask", "bundle", true, true)))
+        compose.onNodeWithText(PrefillText.YES).assertIsDisplayed()
+        compose.onNodeWithText(PrefillText.NOT_NOW).assertIsDisplayed()
+        compose.onNodeWithText(PrefillText.LATER).assertIsDisplayed()
+        compose.onNodeWithText("WHILE YOU WAIT").assertIsDisplayed()
+    }
+
+    /** The first question's page: the question, its answers, Not now and the ways out. */
+    @Test
+    fun theFirstQuestionPageAsksTheServersQuestion() {
+        val question = "What would you like to understand better about your life right now?"
+        val app = app(
+            base.copy(
+                voiceModeEnabled = true,
+                freePeriod = FreePeriodState(state = "running", source = "signup", question = FirstQuestion(question, pending = true)),
+            ),
+        )
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { FirstQuestionScreen(app, audio = null) } }
+        compose.onNodeWithTag("firstQuestion.question").assertTextContains(question)
+        compose.onNodeWithText(FirstQuestionText.ANSWER_BY_VOICE).assertIsDisplayed()
+        compose.onNodeWithText(FirstQuestionText.ANSWER_IN_TEXT).assertIsDisplayed()
+        compose.onNodeWithText(FirstQuestionText.PRIVATE_NOTE).assertIsDisplayed()
+        compose.onNodeWithTag("firstQuestion.notNow").assertIsDisplayed()
+        compose.onNodeWithTag("firstQuestion.account").assertIsDisplayed()
+        compose.onNodeWithTag("firstQuestion.signOut").assertIsDisplayed()
+        // No audio made yet: no Listen.
+        compose.onNodeWithTag("firstQuestion.listen").assertDoesNotExist()
+        // Account opens over it; Back returns.
+        compose.onNodeWithTag("firstQuestion.account").performClick()
+        compose.onNodeWithTag("account").assertExists()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithTag("firstQuestion.question").assertExists()
+    }
+
+    /** Before the question: the question about the tweets with its way out; while Loore looks, the looking line. */
+    @Test
+    fun theTweetsQuestionComesBeforeTheFirstQuestion() {
+        val period = FreePeriodState(state = "running", source = "signup", question = FirstQuestion("Q?", pending = true))
+        val app = app(base.copy(freePeriod = period, prefillOffer = PrefillOffer("ask", "tweets")))
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { FirstQuestionScreen(app, audio = null) } }
+        compose.onNodeWithTag("prefill.heading").assertIsDisplayed()
+        compose.onNodeWithText("WHILE YOU WAIT").assertDoesNotExist()
+        compose.onNodeWithTag("prefill.account").assertIsDisplayed()
+        compose.onNodeWithTag("prefill.signOut").assertIsDisplayed()
+        compose.onNodeWithTag("firstQuestion.question").assertDoesNotExist()
+        app.useForTesting(base.copy(freePeriod = period, prefillOffer = PrefillOffer("checking")))
+        compose.waitForIdle()
+        compose.onNodeWithTag("prefill.looking").assertTextContains(PrefillText.LOOKING)
+        app.useForTesting(base.copy(freePeriod = period))
+        compose.waitForIdle()
+        compose.onNodeWithTag("firstQuestion.question").assertTextContains("Q?")
+    }
+
+    /** Home, once, for an account with no entries: the sentence, Import, and close. */
+    @Test
+    fun anEmptyAccountMeetsTheNoticeOnHomeOnce() {
+        val app = app(base.copy(emptyAccountNotice = true))
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { HomeScreen(app) } }
+        compose.onNodeWithTag("home.emptyNotice.text").assertTextContains(PrefillText.EMPTY_NOTICE)
+        compose.onNodeWithTag("home.emptyNotice.import").performClick()
+        assertTrue(app.router.paths.value.values.flatten().any { it is AppRoute.ImportData })
+        compose.onNodeWithContentDescription("Close").performClick()
+        compose.onNodeWithTag("home.emptyNotice").assertDoesNotExist()
+        assertTrue(org.loore.core.feature.EmptyAccountNotice.seenHere(5, prefs))
+    }
+}
