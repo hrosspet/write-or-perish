@@ -33,6 +33,9 @@ final class Router {
     /// The document the Artifacts tab's workspace shows (web `/profile`, `/todo`,
     /// `/artifacts/:kind`); bubbles and routes switch it in place.
     var workspace: WorkspaceDocument = .profile
+    /// The Log tab's page (web `RecordsHeader`): the Log or References; the
+    /// header of either switches it in place.
+    var records: RecordsPage = .log
 
     func path(for tab: AppTab) -> [AppRoute] {
         paths[tab] ?? []
@@ -115,6 +118,22 @@ final class Router {
         paths = [:]
         presentedWeb = nil
         workspace = .profile
+        records = .log
+    }
+
+    /// The Log / References header's other name (web `RecordsHeader`'s link).
+    /// In the Log tab the page switches in place. From References opened
+    /// elsewhere (More, a link), "Log" opens the Log tab at the Log.
+    func switchRecords(to page: RecordsPage, inLogTab: Bool) {
+        if inLogTab {
+            records = page
+        } else if page == .log {
+            records = .log
+            selectedTab = .log
+            paths[.log] = []
+        } else {
+            push(.references(anchor: nil))
+        }
     }
 
     /// Opens `route`: switches to its tab and pushes it, or presents it as a web page.
@@ -154,6 +173,7 @@ final class Router {
             workspace = document
         } else if route.isTabRoot && route.preferredTab == tab {
             paths[tab] = []
+            if case .log = route { records = .log }
         } else {
             // Includes `.commons` without the flag: pushed on Reflect, where it
             // shows the web's "Not available." screen.

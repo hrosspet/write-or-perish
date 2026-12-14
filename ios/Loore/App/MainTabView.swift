@@ -17,7 +17,7 @@ struct MainTabView: View {
                 .tabItem { Label(AppTab.artifacts.title, systemImage: "doc.text").environment(\.symbolVariants, .none) }
                 .tag(AppTab.artifacts)
 
-            TabStack(tab: .log) { LogView() }
+            TabStack(tab: .log) { RecordsTabRoot() }
                 .tabItem { Label(AppTab.log.title, systemImage: "book.closed").environment(\.symbolVariants, .none) }
                 .tag(AppTab.log)
 
