@@ -371,7 +371,7 @@ Release build they are compiled out.
 ```sh
 cd ios && xcodegen
 xcodebuild -project Loore.xcodeproj -scheme Loore \
-  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,403 unit tests (2026-12-13)
+  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,423 unit tests (2026-12-14)
 python3 ios/scripts/check_terms_text.py                          # Terms text == TermsText.js
 ```
 
