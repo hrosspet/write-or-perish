@@ -313,16 +313,18 @@ private struct NodeFormBody: View {
     }
 }
 
-/// "This entry will be public." just above Send (Peter, 2026-12-11).
+/// "This entry will be public." just above Send (Peter, 2026-12-11), and
+/// "Loore will reply to this entry." (2026-12-14) in the same style.
 struct NodeFormPrivacyNotice: View {
     let text: String
+    var identifier = "nodeForm.privacyNotice"
 
     var body: some View {
         Text(text)
             .font(LooreFont.sans(13.6, .light))
             .foregroundStyle(LooreColor.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("nodeForm.privacyNotice")
+            .accessibilityIdentifier(identifier)
     }
 }
 

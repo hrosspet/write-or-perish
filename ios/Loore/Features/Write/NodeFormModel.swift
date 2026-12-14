@@ -416,6 +416,20 @@ final class NodeFormModel {
 
     static let publicEntryNotice = "This entry will be public."
 
+    /// With Auto-generate hidden (craft mode off), a new top-level entry that
+    /// Send will make Loore reply to says so above Send (web `LOORE_WILL_REPLY`,
+    /// the first-visit stories, 2026-12-14). The condition is the one under
+    /// which craft mode's toggle says "AI will reply automatically after you
+    /// submit." (`showsAgenticToggles` and `autoGenerateOn`); nothing when no
+    /// reply will come (AI usage None, Auto-generate off, a public entry).
+    var hiddenReplyNotice: String? {
+        guard config.hidePowerFeatures, config.allowAgenticPrompt, !config.isEdit, config.parentId == nil,
+              aiUsage != .off, autoGenerateOn else { return nil }
+        return Self.looreWillReplyNotice
+    }
+
+    static let looreWillReplyNotice = "Loore will reply to this entry."
+
     var showsAgenticToggles: Bool {
         config.allowAgenticPrompt && !config.isEdit && config.parentId == nil && !config.hidePowerFeatures
             && aiUsage != .off
