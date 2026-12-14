@@ -640,6 +640,166 @@ def test_the_alpha_month_never_counts_an_account_of_the_beta(middle):
     assert names == {"tester"}
 
 
+# ── "alpha" accounts with an accepted invitation (review of PR 916) ────
+# (a) came in by its invitation while the rules were off: its invitation's
+# free period; (b) an alpha tester in use before its invitation: the
+# alpha testers' month. Exactly one path, never both, never neither.
+
+def _alpha_with_letter(kind):
+    """An approved "alpha" account, used by its owner, bound to a live
+    invitation that offered it the period (source "cohort"). *kind* "a":
+    the founder prepared the account for the invitation
+    (``account_prepared``); "b": the account was in use before it."""
+    from backend.utils.activity import touch_last_seen
+    now = datetime.utcnow()
+    founder = User.query.filter_by(username="founder").first()
+    if founder is None:
+        founder = User(username="founder", approved=True, is_admin=True,
+                       accepted_terms_version=TERMS)
+        _db.session.add(founder)
+        _db.session.flush()
+    name = {"a": "ada", "b": "bea"}[kind]
+    user = User(username=name, plan="alpha", approved=True,
+                approved_at=now - timedelta(days=90),
+                twitter_id=f"60{kind}", twitter_handle=name,
+                accepted_terms_version=TERMS, accepted_terms_at=now,
+                free_period_source="cohort", free_period_days=14,
+                created_at=now - timedelta(days=(1 if kind == "a" else 200)))
+    _db.session.add(user)
+    cohort = Cohort(name=f"For {name}", owner_user_id=founder.id,
+                    free_days=14)
+    _db.session.add(cohort)
+    _db.session.flush()
+    _db.session.add(CohortInvitation(
+        cohort_id=cohort.id, code=(name * 32)[:32], x_handle=name,
+        x_id=f"60{kind}", user_id=user.id, claimed_at=now,
+        account_prepared=(kind == "a"),
+        created_at=now - timedelta(days=2)))
+    _db.session.commit()
+    touch_last_seen(user, None)
+    _db.session.commit()
+    return _fresh(user)
+
+
+def _alpha_command(app, *args):
+    from backend.billing_cli import alpha_free_month_command
+    start = (datetime.utcnow() - timedelta(days=5)).strftime("%Y-%m-%d")
+    return app.test_cli_runner().invoke(
+        alpha_free_month_command, ["--start", start, *args])
+
+
+@pytest.mark.parametrize("state", list(STATES))
+def test_a_came_in_by_its_invitation_gets_its_free_period(
+        real_app, state, no_outbound):  # noqa: F811
+    from backend.utils.subscriptions import alpha_paths
+    real_app.config.update(STATES[state])
+    ada = _alpha_with_letter("a")
+    me = _me(real_app, ada)
+    on, pay = ANSWERS[state]
+    if not on:
+        # Both off: nothing changes, as today.
+        assert _fresh(ada).plan == "alpha"
+        assert me["free_period"] is None
+        assert _client(real_app, ada).get("/api/updates").status_code == 200
+        assert [u.username for u in alpha_paths()["invited"]] == ["ada"]
+        return
+    # The rules apply: at its next request it leaves "alpha", and the
+    # start dialog of its invitation's period comes.
+    ada = _fresh(ada)
+    assert ada.plan == "free" and ada.alpha_free_granted_at is None
+    fp = me["free_period"]
+    assert (fp["state"], fp["source"], fp["days"]) == ("not_started",
+                                                       "cohort", 14)
+    r = _client(real_app, ada).get("/api/updates")
+    assert r.status_code == 402
+    assert r.get_json()["error"] == "free_period_not_started"
+    paths = alpha_paths()
+    assert all(ada.id not in {u.id for u in paths[k]}
+               for k in ("month", "prepared", "invited"))
+    if not pay:
+        out = _alpha_command(real_app)
+        assert out.exit_code != 0 and "Payments are off" in out.output
+    assert no_outbound == []
+
+
+def test_a_not_back_before_the_switch_is_moved_by_the_command(
+        real_app, no_outbound):  # noqa: F811
+    """Payments on, and the account has not come back since: the alpha
+    command names it and moves it to "free" without the month; its next
+    request gets the start dialog."""
+    real_app.config.update(PAYMENTS_ON)
+    ada = _alpha_with_letter("a")
+    out = _alpha_command(real_app)
+    assert out.exit_code == 0, out.output
+    assert "1 account(s) that came in by their invitation" in out.output
+    assert "  ada" in out.output
+    assert _fresh(ada).plan == "alpha"      # not without --apply
+    out = _alpha_command(real_app, "--apply")
+    assert out.exit_code == 0, out.output
+    ada = _fresh(ada)
+    assert (ada.plan, ada.alpha_free_granted_at) == ("free", None)
+    assert _me(real_app, ada)["free_period"]["state"] == "not_started"
+    assert no_outbound == []
+
+
+@pytest.mark.parametrize("state", list(STATES))
+def test_b_an_alpha_tester_in_use_gets_the_month_not_a_period(
+        real_app, state, no_outbound):  # noqa: F811
+    from backend.utils import free_period
+    from backend.utils.subscriptions import alpha_paths
+    real_app.config.update(STATES[state])
+    bea = _alpha_with_letter("b")
+    # The alpha plan's own access until the month: no dialog, nothing held.
+    me = _me(real_app, bea)
+    assert me["free_period"] is None
+    assert _client(real_app, bea).get("/api/updates").status_code == 200
+    assert _fresh(bea).plan == "alpha"
+    assert [u.username for u in alpha_paths()["month"]] == ["bea"]
+    on, pay = ANSWERS[state]
+    if not pay:
+        out = _alpha_command(real_app, "--apply")
+        assert out.exit_code != 0 and "Payments are off" in out.output
+        assert _fresh(bea).plan == "alpha"
+        return
+    out = _alpha_command(real_app, "--apply")
+    assert out.exit_code == 0, out.output
+    assert "1 account(s) on the alpha plan get it:\n  bea" in out.output
+    bea = _fresh(bea)
+    assert bea.plan == "free" and bea.alpha_free_granted_at is not None
+    # During the month: its own access, no dialog.
+    assert _me(real_app, bea)["free_period"] is None
+    assert _client(real_app, bea).get("/api/updates").status_code == 200
+    # After it: never the invitation's period too (one free run).
+    bea.alpha_free_until = datetime.utcnow() - timedelta(days=1)
+    _db.session.commit()
+    bea = _fresh(bea)
+    assert free_period.free_run_used(bea)
+    assert not free_period.applies(bea)
+    r = _client(real_app, bea).post("/api/free-period/start", json={})
+    assert r.get_json().get("code") == "free_period_used"
+    assert _fresh(bea).free_period_started_at is None
+    assert no_outbound == []
+
+
+def test_the_command_names_every_alpha_account_it_leaves_out(
+        real_app):  # noqa: F811
+    """An account offered a period without an invitation whose "alpha" was
+    set by hand is changed by nobody, and the command says so."""
+    real_app.config.update(PAYMENTS_ON)
+    sam = signup._sam(username="handset", email="h@x.com")
+    _me(real_app, sam)
+    sam = _fresh(sam)
+    assert sam.free_period_source == "signup"
+    sam.plan = "alpha"
+    _db.session.commit()
+    out = _alpha_command(real_app, "--apply")
+    assert out.exit_code == 0, out.output
+    assert ("1 account(s) on the alpha plan are left as they are (set their "
+            "plan by hand):\n  handset: it came in under the Beta's rules "
+            "without an invitation") in out.output
+    assert _fresh(sam).plan == "alpha"
+
+
 # ── Boot without a payment key ─────────────────────────────────────────
 
 @pytest.fixture

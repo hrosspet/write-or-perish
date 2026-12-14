@@ -1238,6 +1238,9 @@ Details of what a person meets: `docs/experiments/FIRST-LETTERS.md`,
 
 What it changes for accounts that exist: an alpha tester (plan "alpha"
 on an account someone signed in to) keeps the alpha plan's access. An
+"alpha" account that came in by its invitation while the rules were off
+moves to "free" at its next request and gets its invitation's start
+dialog. An
 account on the waiting list keeps waiting; Activate gives it the free
 period. An account prepared ahead that nobody signed in to leaves "alpha"
 at its owner's first sign-in (A.180). An approved account on "free" with
@@ -1263,8 +1266,13 @@ subscriptions are not open yet.
      web process settles them once, at its first signed-in request; the
      first one does the work.
 4. Only then, if planned: `flask alpha-free-month --start YYYY-MM-DD`
-   (it refuses while payments are off). It never lists an account that
-   came in under the Beta's rules.
+   (it refuses while payments are off). It never gives the month to an
+   account that came in under the Beta's rules. It prints four lists: the
+   alpha testers who get the month; prepared accounts nobody signed in to
+   (to "free"); accounts that came in by their invitation while the rules
+   were off (to "free", for their invitation's free period; most have
+   moved already at their own next request); and every "alpha" account it
+   leaves as it is, with why. Set those by hand.
 
 What the switch does to periods that started while payments were off:
 one that already ended, or that would end within 3 days, runs until 3

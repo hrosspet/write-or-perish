@@ -3329,12 +3329,27 @@ def test_start_is_refused_where_no_period_applies(app):
 
 
 def test_an_account_with_access_of_its_own_is_never_held(app):
-    _not_started(app)
+    _, code = _not_started(app)
     mara = _user("mara")
     mara.plan = "alpha"   # what an invited account has with payments off
+    # An alpha tester in use before the letter (review of PR 916): the
+    # alpha plan is its own access, and the alpha testers' month comes
+    # later; never held.
+    _inv(code).account_prepared = False
     _db.session.commit()
     assert _fp(app) is None
     assert _write(app).status_code == 201
+    assert _user("mara").plan == "alpha"
+    # One that came in by its letter while the rules were off: its
+    # letter's free period, at its next request (the start dialog).
+    _inv(code).account_prepared = True
+    _db.session.commit()
+    assert _fp(app)["state"] == "not_started"
+    assert _user("mara").plan == "free"
+    mara = _user("mara")
+    mara.plan = "alpha"
+    _inv(code).account_prepared = False
+    _db.session.commit()
     mara = _user("mara")
     mara.plan = "free"
     mara.subscription_level = "standard"
@@ -3963,7 +3978,7 @@ def test_the_alpha_month_command_moves_prepared_accounts_to_free(app):
         alpha_free_month_command, ["--start", "2026-12-20", "--apply"])
     assert result.exit_code == 0, result.output
     assert ("1 prepared account(s) nobody has signed in to move to the "
-            "free plan without the month.") in result.output
+            "free plan without the month:\n  dana\n") in result.output
     dana, chidi = _user("dana"), _user("chidi")
     assert dana.plan == "free" and dana.alpha_free_granted_at is None
     assert chidi.plan == "free" and chidi.alpha_free_granted_at is not None

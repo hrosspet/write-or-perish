@@ -545,6 +545,55 @@ def leave_alpha_if_prepared(inv, user):
     return True
 
 
+def came_in_by_invitation(user):
+    """*user* came in by its invitation of the first letters (review of
+    PR 916): COHORT_V1 on, a period offered by it (source "cohort"), the
+    invitation live and bound to the account, and the account its own:
+    nobody had signed in to it when the founder added the invitation
+    (``account_prepared``), or, for an invitation from before that column,
+    the account was made after the invitation (the person's sign-in from
+    the letter). An account someone used before the invitation
+    (``account_prepared`` false, or older than the invitation) is an
+    alpha tester in use: False. Ids and times only; no query unless the
+    account has a period from a letter."""
+    from backend.utils.free_period import SOURCE_COHORT
+    if (user is None or not cohort_enabled()
+            or getattr(user, "free_period_source", None) != SOURCE_COHORT):
+        return False
+    inv = invitation_for_user(user.id)
+    if not is_live(inv) or inv.user_id != user.id:
+        return False
+    if inv.account_prepared is not None:
+        return bool(inv.account_prepared)
+    made = getattr(user, "created_at", None)
+    return bool(made is not None and inv.created_at is not None
+                and made >= inv.created_at)
+
+
+def leave_alpha_for_invitation(user):
+    """While the Beta's rules apply (asked by the request gate,
+    utils/subscriptions.refuse_not_let_in): an account on "alpha" that
+    came in by its live invitation (came_in_by_invitation; it accepted
+    while the rules were off, so it was made on "alpha" and nothing moved
+    it) moves to "free", so its invitation's free period applies and the
+    start dialog comes; never the alpha testers' month. Not an admin, not
+    one given the month, not one being deleted. No query for any other
+    account. Commits when it moved. Returns True then."""
+    if (user is None or getattr(user, "plan", None) != "alpha"
+            or getattr(user, "is_admin", False)
+            or getattr(user, "alpha_free_granted_at", None) is not None
+            or getattr(user, "deleted_at", None) is not None
+            or not getattr(user, "free_period_source", None)):
+        return False
+    user = getattr(user, "_get_current_object", lambda: user)()
+    if not came_in_by_invitation(user):
+        return False
+    user.plan = "free"
+    db.session.commit()
+    forget_cohort_cache()
+    return True
+
+
 def claim_refusal(inv, user):
     """Why *user* may not accept *inv*, as a CohortError, or None."""
     if not is_live(inv):

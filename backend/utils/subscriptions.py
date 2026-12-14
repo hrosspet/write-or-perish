@@ -252,6 +252,11 @@ def refuse_not_let_in(user):
     # anything of the gate reads a period).
     from backend.utils.free_period import settle_when_payments_open
     settle_when_payments_open()
+    # An account that came in by its invitation while the rules were off
+    # leaves "alpha", so its invitation's free period applies (review of
+    # PR 916; no query for any other account).
+    from backend.utils.cohort import leave_alpha_for_invitation
+    leave_alpha_for_invitation(user)
     from flask import request
     if user is None or not getattr(user, "approved", False):
         return None
@@ -689,20 +694,63 @@ def alpha_checkout_trial_end(user, config=None, now=None):
     return max(user.alpha_free_until, now + CHECKOUT_TRIAL_MIN)
 
 
-def alpha_free_month_candidates(usernames=None):
-    """Accounts the free month goes to: approved, not admins, on the
-    hand-set "alpha" plan, not being deleted, not given it already, and
-    used by someone: an account prepared ahead of its owner that nobody
-    has signed in to (utils/prepared_accounts.is_prepared) is no alpha
-    tester (#849, A.180: invited, it gets the free period instead).
-    Never an account that came in under the Beta's rules: one offered a
-    free period (_approved_alpha); a new account under the rules starts
-    on "free" (models._default_plan), so it is not on "alpha" either.
-    *usernames* narrows the list. The command moves those it leaves out
-    to "free" without the month (prepared_alpha_accounts).
-    """
+def alpha_paths(usernames=None):
+    """Every approved account on the hand-set "alpha" plan without the
+    month (not an admin, not being deleted), on exactly one path, so that
+    nobody keeps open-ended access silently and nobody loses an offer it
+    was given (review of PR 916):
+
+    * ``prepared``: prepared ahead of its owner and nobody has signed in
+      to it (utils/prepared_accounts.is_prepared): to "free" without the
+      month (#849, A.180);
+    * ``invited``: it came in by its live invitation (utils/cohort.
+      came_in_by_invitation: an account the founder prepared for it, or
+      one made at the person's sign-in from the letter), on "alpha" only
+      because it accepted while the Beta's rules were off: to "free",
+      where its invitation's free period applies (the start dialog), not
+      the month. The request gate makes the same move at its next request
+      while the rules apply (cohort.leave_alpha_for_invitation);
+    * ``month``: an alpha tester in use, also one that accepted an
+      invitation after it was in use: the alpha testers' month, and its
+      invitation gives no second period (the month is its free run,
+      free_period.free_run_used);
+    * ``left_out``: (account, why), changed by nobody, printed by the
+      command for the admin to decide: one that started a free period
+      already, and one that came in under the Beta's rules without an
+      invitation (a "signup" period offered), whose "alpha" was set by
+      hand later.
+
+    *usernames* narrows the lists. Returns a dict of the four lists."""
+    from backend.utils.cohort import came_in_by_invitation
     from backend.utils.prepared_accounts import is_prepared
-    return [u for u in _approved_alpha(usernames) if not is_prepared(u)]
+    out = {"prepared": [], "invited": [], "month": [], "left_out": []}
+    for u in _approved_alpha(usernames):
+        if is_prepared(u):
+            out["prepared"].append(u)
+        elif came_in_by_invitation(u):
+            out["invited"].append(u)
+        elif u.free_period_started_at is not None:
+            out["left_out"].append((u, "it had a free period already; its "
+                                       "\"alpha\" was set by hand after it"))
+        elif u.free_period_source == "signup":
+            out["left_out"].append((u, "it came in under the Beta's rules "
+                                       "without an invitation; its "
+                                       "\"alpha\" was set by hand"))
+        else:
+            out["month"].append(u)
+    return out
+
+
+def alpha_free_month_candidates(usernames=None):
+    """Accounts the free month goes to (alpha_paths' ``month``): approved,
+    not admins, on the hand-set "alpha" plan, not being deleted, not given
+    it already, and used by someone before any invitation. Never an
+    account that came in under the Beta's rules: a new account under the
+    rules starts on "free" (models._default_plan), one that came in by an
+    invitation while the rules were off gets its invitation's free period
+    (``invited``), and one offered a period without an invitation is left
+    out and printed (``left_out``). *usernames* narrows the list."""
+    return alpha_paths(usernames)["month"]
 
 
 def prepared_alpha_accounts(usernames=None):
@@ -710,8 +758,13 @@ def prepared_alpha_accounts(usernames=None):
     nobody has signed in to (utils/prepared_accounts.is_prepared): the
     alpha-month command moves them to "free" without the month (#849,
     A.180), so their owner's first sign-in is not full access for good."""
-    from backend.utils.prepared_accounts import is_prepared
-    return [u for u in _approved_alpha(usernames) if is_prepared(u)]
+    return alpha_paths(usernames)["prepared"]
+
+
+def invited_alpha_accounts(usernames=None):
+    """alpha_paths' ``invited``: the command moves them to "free", where
+    their invitation's free period applies."""
+    return alpha_paths(usernames)["invited"]
 
 
 def _approved_alpha(usernames=None):
@@ -720,11 +773,7 @@ def _approved_alpha(usernames=None):
                           User.is_admin.isnot(True),
                           User.plan == "alpha",
                           User.deleted_at.is_(None),
-                          User.alpha_free_granted_at.is_(None),
-                          # Came in under the Beta's rules (a free period
-                          # offered, started or not): never an alpha
-                          # tester, whatever its plan says now.
-                          User.free_period_source.is_(None))
+                          User.alpha_free_granted_at.is_(None))
     if usernames:
         q = q.filter(User.username.in_(list(usernames)))
     return q.order_by(User.id).all()
