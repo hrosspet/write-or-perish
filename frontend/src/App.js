@@ -29,6 +29,7 @@ import WhyLoorePage from "./pages/WhyLoorePage";
 import HowToPage from "./pages/HowToPage";
 import AlphaThankYouPage from "./pages/AlphaThankYouPage";
 import WelcomePage from "./pages/WelcomePage";
+import FirstReflectionPage from "./pages/FirstReflectionPage";
 import HomePage from "./pages/HomePage";
 import VoicePage from "./pages/VoicePage";
 import WritePage from "./pages/WritePage";
@@ -155,7 +156,7 @@ function App() {
   // the modal opens so ⌘K searches whatever the page in front of you lists.
   const [searchScope, setSearchScope] = useState('archive');
   const nodeFormRef = useRef(null);
-  const { user, setUser, markHasOwnEntries } = useUser();
+  const { user, setUser, markHasOwnEntries, reloadUser } = useUser();
   // The terms dialog: for an account whose terms are not accepted or out
   // of date. Not for an account the admin blocked (payments on, #697): it
   // can use nothing the terms are for. Read from the user as it is now,
@@ -241,8 +242,10 @@ function App() {
   }
 
   // The prices: a public page for everyone, as the terms are (the free
-  // period's dialog opens it in a new tab). While payments are off the
-  // server has no prices, and the page goes where an unknown address goes.
+  // period's dialog opens it in a new tab). While the Beta's rules are off
+  // (payments off, and no free periods before the payment provider is
+  // live) the server has no prices, and the page goes where an unknown
+  // address goes.
   // As on a letter's page, an arrival here is forgotten here, so the next
   // page load is not sent back to the prices.
   if (pathname === PRICING_PATH || pathname === `${PRICING_PATH}/`) {
@@ -261,6 +264,10 @@ function App() {
           <TermsModal
             onAccepted={() => {
               setUser({ ...user, terms_up_to_date: true });
+              // The server offers an account without a letter its free
+              // period only once the terms are accepted: read the user
+              // again, so the dialog comes instead of this page.
+              reloadUser();
             }}
           />
         )}
@@ -333,6 +340,8 @@ function App() {
         <TermsModal
           onAccepted={() => {
             setUser({ ...user, terms_up_to_date: true });
+            // What the server offers once the terms are accepted.
+            reloadUser();
             // If user is not approved, redirect to beta-thank-you page
             if (!user.approved) {
               navigate('/beta-thank-you');
@@ -352,7 +361,11 @@ function App() {
         {freePeriod.open && <FreePeriodDialog {...freePeriod.dialogProps} />}
         <ProfileGenerationWatcher />
         <PendingDestination />
-        {freePeriod.hideRoutes ? (
+        {freePeriod.redirectTo ? (
+          // An uninvited person whose free period runs: the question first,
+          // until they answer or skip it (Peter, 2026-12-11).
+          <Navigate to={freePeriod.redirectTo} replace />
+        ) : freePeriod.hideRoutes ? (
           // Outside the letter and the first reflection before the free
           // period starts: the dialog alone, over the app's frame.
           <div style={{ minHeight: '60vh' }} />
@@ -388,6 +401,9 @@ function App() {
           {/* Connect X found the account prepared for this person (#714).
               Not ProtectedRoute: a waitlisted account answers it too. */}
           <Route path="/prepared-account" element={<PreparedAccountPage />} />
+          {/* An uninvited person's first question, once their free period
+              runs (Peter, 2026-12-11). */}
+          <Route path="/first-reflection" element={<ProtectedRoute><FirstReflectionPage /></ProtectedRoute>} />
           {/* Welcome - protected (for newly approved users) */}
           <Route path="/welcome" element={<ProtectedRoute><WelcomePage /></ProtectedRoute>} />
           {/* Workflow routes */}

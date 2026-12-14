@@ -1244,3 +1244,90 @@ Once the clipper's store page is public:
    setting when it loads the account).
 
 To go back, remove the line and restart.
+
+---
+
+## The Beta's opening: free periods first, payments later (A.201)
+
+The Beta can start before the payment provider is live (Peter,
+2026-12-14: "The free period dialog and the 14 day counter must work for
+Beta independent of Stripe"). Two settings, read by every process at
+start (the web app and both Celery workers):
+
+| Setting | What it does |
+|---|---|
+| `FREE_PERIODS_ENABLED` | With `COHORT_V1`: the Beta's rules (who is let in, a new account on "free", the start dialog, the 14 days, the period's usage ceiling, the first reflection's limits, the waiting list) with payments off. Nothing offers a way to pay. Without `COHORT_V1` it does nothing, and the app logs `FREE_PERIODS_ENABLED is set, but COHORT_V1 is off` at start. |
+| `PAYMENTS_ENABLED` | Checkout, the billing portal, the webhooks, referrals and the alpha testers' month. In production only with a live key; otherwise the app logs `payments stay off in production` at start and keeps them off. It also turns the Beta's rules on by itself. |
+
+Details of what a person meets: `docs/experiments/FIRST-LETTERS.md`,
+"Before the payment provider is live".
+
+### 1. At the Beta's start
+
+1. `COHORT_V1=true` (the letters) and `FREE_PERIODS_ENABLED=true` in the
+   server's environment; `PAYMENTS_ENABLED` stays unset.
+   `UNINVITED_FREE_PERIOD` as decided for people without an invitation
+   (off: the waiting list).
+2. Restart the web and worker services (or deploy).
+3. Check:
+   - the web app's start log has neither warning above;
+   - `GET /api/pricing` answers 200 with `"payments_open": false`;
+   - a test account made now has the plan "free"; an alpha tester keeps
+     "alpha" and meets no dialog;
+   - an invited test account gets the start dialog, and Account says
+     "Subscriptions are not open yet." once its days run.
+
+What it changes for accounts that exist: an alpha tester (plan "alpha"
+on an account someone signed in to) keeps the alpha plan's access. An
+"alpha" account that came in by its invitation while the rules were off
+moves to "free" at its next request and gets its invitation's start
+dialog. An
+account on the waiting list keeps waiting; Activate gives it the free
+period. An account prepared ahead that nobody signed in to leaves "alpha"
+at its owner's first sign-in (A.180). An approved account on "free" with
+no letter, no subscription and no free run used gets the start dialog at
+its next request.
+
+While payments are off, a period that ends keeps the account open (its
+usage ceiling still counts from its start), and the person is told that
+subscriptions are not open yet.
+
+### 2. The day payments open
+
+1. In the server's environment: the live secret key, the webhook's signing
+   secret and `PAYMENTS_ENABLED=true`. `FREE_PERIODS_ENABLED` may stay or
+   be removed.
+2. Restart the web and worker services.
+3. Check:
+   - the start log has no `payments stay off in production` line;
+   - `GET /api/pricing` answers `"payments_open": true`;
+   - after the first signed-in request, the web app's log has
+     `Payments are on: N free periods started while no payment could be
+     taken run until at least <time>` when there were such periods. Each
+     web process settles them once, at its first signed-in request; the
+     first one does the work.
+4. Only then, if planned: `flask alpha-free-month --start YYYY-MM-DD`
+   (it refuses while payments are off). It never gives the month to an
+   account that came in under the Beta's rules. It prints four lists: the
+   alpha testers who get the month; prepared accounts nobody signed in to
+   (to "free"); accounts that came in by their invitation while the rules
+   were off (to "free", for their invitation's free period; most have
+   moved already at their own next request); and every "alpha" account it
+   leaves as it is, with why. Set those by hand.
+
+What the switch does to periods that started while payments were off:
+one that already ended, or that would end within 3 days, runs until 3
+days after the switch (`SWITCH_GRACE_DAYS`), with the ordinary "ends
+soon" notice; then the ordinary end, with Subscribe. One that runs longer
+keeps its own end. Nothing is charged, no card trial starts and no second
+free period is offered. No email is sent: the notice in the app is how
+people are told.
+
+### Turning back
+
+- Payments off again (`PAYMENTS_ENABLED` removed, `FREE_PERIODS_ENABLED`
+  on): the Beta's rules stay; ended periods are kept open again; Checkout
+  answers 404. A later switch on settles the periods started meanwhile.
+- Both off: the alpha's rules, as before the Beta. Accounts the gate let
+  in without a running or kept-open period and without a payment wait for
+  approval again (`approval.waiting_again`).

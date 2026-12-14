@@ -95,10 +95,25 @@ struct SubscriptionState: Decodable, Equatable, Sendable {
     /// `freePeriod` is the user's (#849): its days, before, during and after
     /// them, in the web's Account sentences (`SubscriptionSection`,
     /// `FreePeriodAccount`) without a price.
-    func statusText(plan: String, freePeriod: FreePeriodState? = nil, timeZone: TimeZone = .current) -> String {
+    /// `paymentsOpen` false (the server's `payments_open`: the Beta before the
+    /// payment provider is live): the free days' rows say that subscriptions
+    /// are not open yet, as the web's Account does.
+    func statusText(plan: String, freePeriod: FreePeriodState? = nil, paymentsOpen: Bool = true,
+                    timeZone: TimeZone = .current) -> String {
         // A live subscription is shown also on a plan set by hand: it still
         // renews until it is cancelled on the web.
         let live = ["trialing", "active", "past_due"].contains(status)
+        if !paymentsOpen, !live {
+            if let freePeriod, freePeriod.state == "running", planSetByHand {
+                return FreePeriodText.accountRunningNotOpen(endsAt: freePeriod.endsAt, timeZone: timeZone)
+            }
+            if let freePeriod, freePeriod.state == "ended", freePeriod.keptOpen {
+                return FreePeriodText.subscriptionsNotOpen
+            }
+            if state == "none" && freePeriod?.notStarted != true {
+                return FreePeriodText.subscriptionsNotOpen
+            }
+        }
         // An alpha tester before the free month: its dates (they keep the
         // alpha access until it starts).
         if alphaTester && freeMonthUpcoming && !live {

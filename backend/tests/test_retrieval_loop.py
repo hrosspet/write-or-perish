@@ -98,6 +98,8 @@ class _ScriptedProvider:
             # #348: the baseline response id sent for cache diagnostics.
             "cache_comparison_response_id": kwargs.get(
                 "cache_comparison_response_id"),
+            # The output cap asked for (None: the model's default).
+            "max_tokens": kwargs.get("max_tokens"),
         })
         nxt = cls.responses.pop(0)
         # A queued Exception is raised (e.g. to drive a PromptTooLong on the

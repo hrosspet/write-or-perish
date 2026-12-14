@@ -107,14 +107,15 @@ def voice_reply_skipped_spend_cap(user_id):
 
 
 def _ai_replies_allowed(user_id, parent_id=None):
-    """Payments on (#438): whether the account gets AI replies. True
-    while payments are off, without a query. With *parent_id* (the node
+    """The Beta's rules on (#438; payments on, or before the payment
+    provider is live): whether the account gets AI replies. True while
+    the rules are off, without a query. With *parent_id* (the node
     the turn is recorded under): also in the first reflection of an
     account whose free period has not started (#849); the reply itself
     is asked for again, with its limit, by create_llm_placeholder."""
     from backend.utils.subscriptions import (
-        ai_replies_allowed, in_first_reflection, payments_enabled)
-    if not payments_enabled():
+        ai_replies_allowed, beta_rules_apply, in_first_reflection)
+    if not beta_rules_apply():
         return True
     from backend.models import User
     user = db.session.get(User, user_id)

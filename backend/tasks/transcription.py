@@ -104,10 +104,11 @@ def _start_upload_reply(node, tip, model_id):
             text = UPLOAD_REPLY_SKIPPED_SPEND_CAP
         record_task_warning(node, text)
         return None
-    # Payments on and no AI replies for this account (#438).
+    # The Beta's rules on (payments on, or before the payment provider is
+    # live) and no AI replies for this account (#438).
     from backend.utils.subscriptions import (
-        ai_replies_allowed, payments_enabled, subscription_required_message)
-    if payments_enabled():
+        ai_replies_allowed, beta_rules_apply, subscription_required_message)
+    if beta_rules_apply():
         from backend.models import User
         owner = db.session.get(User, node.user_id)
         if not ai_replies_allowed(owner):

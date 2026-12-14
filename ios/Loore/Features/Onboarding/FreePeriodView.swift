@@ -10,6 +10,10 @@ import SwiftUI
 /// can always do (sign out, download its data, delete itself).
 /// The app names no price, whatever the server's `price` says (the App Store
 /// rule `NoSubscriptionView` keeps): the design's variant without the price.
+/// A person who signed up uninvited (Peter, 2026-12-11) has no letter and no
+/// first reflection before the start: the same dialog right after sign-up, in
+/// words without them; once they start, the question Loore prepares for them
+/// (FirstQuestionView), as on the web, until they answer or skip it.
 struct FreePeriodView: View {
     @Environment(AppState.self) private var app
     @Environment(\.openURL) private var openURL
@@ -24,6 +28,8 @@ struct FreePeriodView: View {
     @State private var signOutQuestion = false
 
     private var days: Int { app.user?.freePeriod?.days ?? 14 }
+    /// Signed up uninvited: the words without a letter.
+    private var uninvited: Bool { app.user?.freePeriod?.uninvited == true }
 
     var body: some View {
         NavigationStack {
@@ -32,7 +38,8 @@ struct FreePeriodView: View {
                     LooreLogo(size: 40)
                         .opacity(0.6)
                         .padding(.bottom, 32)
-                    Text(screen?.title ?? FreePeriodText.screenMessage)
+                    Text(uninvited ? FreePeriodText.screenMessageUninvited
+                         : (screen?.title ?? FreePeriodText.screenMessage))
                         .font(LooreFont.serif(28, .light, relativeTo: .title))
                         .foregroundStyle(LooreColor.textPrimary)
                         .multilineTextAlignment(.center)
@@ -40,7 +47,8 @@ struct FreePeriodView: View {
                         .padding(.bottom, 16)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("freePeriod.screenMessage")
-                    Text(screen?.body ?? FreePeriodText.screenBody(days: days))
+                    Text(uninvited ? FreePeriodText.screenBodyUninvited(days: days)
+                         : (screen?.body ?? FreePeriodText.screenBody(days: days)))
                         .font(LooreFont.body)
                         .foregroundStyle(LooreColor.textSecondary)
                         .multilineTextAlignment(.center)
@@ -90,8 +98,9 @@ struct FreePeriodView: View {
         .signOutQuestion($signOutQuestion)
         // A tap beside the card is "Not now": the dialog closes, this screen stays.
         .looreDialog(isPresented: $dialogShown) {
-            FreePeriodDialog(days: days, starting: starting, error: startError,
-                             note: screen?.note ?? FreePeriodText.notNowNote,
+            FreePeriodDialog(days: days, starting: starting, error: startError, uninvited: uninvited,
+                             note: uninvited ? FreePeriodText.notNowNoteUninvited
+                                : (screen?.note ?? FreePeriodText.notNowNote),
                              onStart: start, onNotNow: { dialogShown = false })
         }
         .onAppear {
@@ -151,14 +160,17 @@ struct FreePeriodDialog: View {
     let days: Int
     var starting = false
     var error: String?
-    /// The line under "Not now" (it changes once the reflection is complete).
+    /// An uninvited person: the words without a letter.
+    var uninvited = false
+    /// The line under "Not now" (it changes once the reflection is complete,
+    /// and has no letter for an uninvited person).
     var note = FreePeriodText.notNowNote
     let onStart: () -> Void
     let onNotNow: () -> Void
 
     var body: some View {
         LooreDialogCard(title: FreePeriodText.title(days: days)) {
-            DialogBodyText(attributed: AttributedString(FreePeriodText.introLead)
+            DialogBodyText(attributed: AttributedString(FreePeriodText.introLead(uninvited: uninvited))
                            + DialogBodyText.strong(FreePeriodText.introStrong(days: days)))
             VStack(spacing: 6) {
                 HStack(spacing: 5) {

@@ -14,22 +14,24 @@ from backend.tests.test_celery_queue_split import REPO, _service
 # name → the default the staging file gives it.
 BACKEND = {
     "PAYMENTS_ENABLED": "false",
+    # The Beta's rules before the payment provider is live.
+    "FREE_PERIODS_ENABLED": "false",
     "STRIPE_SECRET_KEY": "",
     "STRIPE_WEBHOOK_SECRET": "",
     "FREE_PERIOD_DIALOG_SHOWS_PRICE": "false",
     "FIRST_REFLECTION_TURNS": "",
     "FIRST_REFLECTION_AUDIO_MINUTES": "",
     "UNINVITED_FREE_PERIOD": "false",
-    "UNINVITED_FREE_PERIOD_SINCE": "",
     "SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD": "",
 }
 # The workers decide whether a reply may run, write the first reflection's
 # turn notes and call Stripe (period re-reads, a deleted account's renewal);
 # the webhook's secret is the web app's alone.
 WORKERS = {k: v for k, v in BACKEND.items() if k != "STRIPE_WEBHOOK_SECRET"}
-# Arrive with PR 883 (uninvited sign-up): passed now, unread until then.
-NOT_READ_YET = {"UNINVITED_FREE_PERIOD", "UNINVITED_FREE_PERIOD_SINCE",
-                "SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD"}
+# PR 883 removed UNINVITED_FREE_PERIOD_SINCE (Peter, 2026-12-14: an
+# approved account without a letter is offered the free period whenever it
+# arrived): no file passes it.
+REMOVED = ("UNINVITED_FREE_PERIOD_SINCE",)
 
 
 def _line(name, default):
@@ -49,9 +51,11 @@ def test_staging_passes_the_payment_and_free_period_settings():
 
 def test_the_app_reads_them_and_the_files_hold_no_key():
     config = (REPO / "backend" / "config.py").read_text()
-    for name in set(BACKEND) - NOT_READ_YET:
+    for name in BACKEND:
         assert f'"{name}"' in config, name
     text = (REPO / "docker-compose.staging.yml").read_text()
+    for name in REMOVED:
+        assert name not in config and name not in text, name
     for name in ("STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"):
         for value in re.findall(rf"{name}=(.*)$", text, re.M):
             assert value == f"${{{name}:-}}", name

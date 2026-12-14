@@ -471,7 +471,12 @@ def _trial_on(app, gw, user, customer, sub_id, pm_id, fingerprint, event_id):
 
 
 class TestTrial:
-    def test_the_prepared_account_can_still_start_a_trial(self, app, gateway):
+    def test_the_trial_ends_and_the_cards_mark_moves(self, app, gateway):
+        """A trial the email account started before 2026-12-14 ends with
+        the move, and the card's mark moves with the person. The prepared
+        account's own checkout carries no trial days (Peter, 2026-12-14:
+        "we decided against card before the free period"); a trialing
+        subscription with that card is not refused for it."""
         anna_x = _prepared()
         anna = _email_account()
         _trial_on(app, gateway, anna, "cus_e", "sub_e", "pm_e", "fp_card_1",
@@ -494,11 +499,10 @@ class TestTrial:
         # The card's mark moved with the person.
         assert TrialCard.query.one().user_id == anna_x.id
 
-        # The prepared account's checkout offers the trial, and it starts
-        # with the same card.
+        # The prepared account's checkout carries no trial days.
         params = stripe_billing.checkout_session_params(
             _fresh(anna_x), "standard", "price_standard")
-        assert params["subscription_data"]["trial_period_days"] > 0
+        assert "trial_period_days" not in params["subscription_data"]
         _trial_on(app, gateway, _fresh(anna_x), "cus_p", "sub_p", "pm_p",
                   "fp_card_1", "evt_2")
         assert gateway.subscriptions["sub_p"]["status"] == "trialing"
@@ -1040,3 +1044,124 @@ def test_the_subscribe_page_asks_only_where_a_prepared_account_can_apply(app):
                                subscription_ever_paid=True)) is False
     assert asks(_email_account(username="active", email="act@example.com",
                                subscription_status="active")) is False
+
+
+class TestTheFreePeriodGoesWithThePerson:
+    """One person, one free period (the review of PR 883, 2026-12-14): a
+    period the email account started goes to the prepared account it
+    opens, so the prepared account is not offered 14 new days; one offered
+    and not started carries nothing. With COHORT_V1 on and the switch for
+    people without a letter off."""
+
+    def _email_with_period(self, ended=False, **kw):
+        now = datetime.utcnow()
+        start = now - timedelta(days=20 if ended else 3)
+        return _email_account(
+            plan="free", free_period_source="signup", free_period_days=14,
+            free_period_started_at=start,
+            free_period_ends_at=start + timedelta(days=14), **kw)
+
+    def test_a_running_period_goes_with_the_person(self, app):
+        from backend.utils import free_period
+        app.config["COHORT_V1"] = True
+        anna_x = _prepared(plan="free")
+        anna = self._email_with_period()
+        start = anna.free_period_started_at
+        client, _ = _connect(app, anna)
+        assert _open(client).status_code == 200
+        prepared = _fresh(anna_x)
+        assert _signed_in_id(client) == anna_x.id
+        assert (prepared.free_period_source, prepared.free_period_days,
+                prepared.free_period_started_at) == ("signup", 14, start)
+        assert free_period.state(prepared) == "running"
+        # Not put on the waiting list at the sign-in, and no second offer.
+        assert prepared.approved is True and prepared.approval_hold_at is None
+        assert free_period.offer_to_uninvited(prepared) is False
+        # A letter open for its X account gives no second period either.
+        assert free_period.offer(prepared, free_period.SOURCE_COHORT, 14) \
+            is False
+
+    def test_an_ended_period_stays_ended(self, app):
+        from backend.utils import free_period
+        app.config["COHORT_V1"] = True
+        anna_x = _prepared(plan="free")
+        anna = self._email_with_period(ended=True)
+        client, _ = _connect(app, anna)
+        assert _open(client).status_code == 200
+        prepared = _fresh(anna_x)
+        assert free_period.state(prepared) == "ended"
+        assert free_period.offer_to_uninvited(prepared) is False
+
+    def test_the_email_account_that_stays_keeps_its_own(self, app):
+        from backend.utils import free_period
+        app.config["COHORT_V1"] = True
+        anna_x = _prepared(plan="free")
+        anna = self._email_with_period()
+        _db.session.add(Node(user_id=anna.id, content="", node_type="user"))
+        _db.session.commit()
+        client, _ = _connect(app, anna)
+        assert _open(client, delete=False).status_code == 200
+        assert free_period.state(_fresh(anna)) == "running"
+        prepared = _fresh(anna_x)
+        assert prepared.free_period_started_at == \
+            _fresh(anna).free_period_started_at
+        assert prepared.free_period_ends_at == _fresh(anna).free_period_ends_at
+
+    def test_a_period_not_started_carries_nothing(self, app):
+        app.config["COHORT_V1"] = True
+        anna_x = _prepared(plan="free")
+        anna = _email_account(plan="free", free_period_source="signup",
+                              free_period_days=14)
+        client, _ = _connect(app, anna)
+        assert _open(client).status_code == 200
+        prepared = _fresh(anna_x)
+        assert prepared.free_period_source is None
+        # Approved by the pre-fill alone, nobody signed in to it, the
+        # switch off: the waiting list, as for any prepared account.
+        assert prepared.approved is False
+        assert prepared.approval_hold_at is not None
+
+    def test_an_approval_by_hand_goes_with_the_person(self, app):
+        app.config["COHORT_V1"] = True
+        anna_x = _prepared(plan="free")
+        anna = _email_account(plan="free",
+                              approved_by_hand_at=datetime.utcnow())
+        client, _ = _connect(app, anna)
+        assert _open(client).status_code == 200
+        prepared = _fresh(anna_x)
+        assert prepared.approved_by_hand_at == _fresh(anna).approved_by_hand_at
+        assert prepared.approved is True and prepared.approval_hold_at is None
+
+    def _approved_by_hand_then(self, app, change):
+        from backend.utils import approval
+        app.config["COHORT_V1"] = True
+        anna_x = _prepared(plan="free")
+        anna = _email_account(plan="free",
+                              approved_by_hand_at=datetime.utcnow())
+        change(anna, approval)
+        _db.session.commit()
+        client, _ = _connect(app, anna)
+        q = _call(client, "get", "/auth/prepared-account").get_json()
+        assert q["deleted"] is False   # a blocked account stays as it is
+        assert _open(client, delete=False).status_code == 200
+        return _fresh(anna_x)
+
+    def test_the_approval_by_hand_carries_over_only_from_an_account_approved_now(
+            self, app):
+        """Approved by hand, then blocked: Connect X does not let the
+        prepared account in; it waits, as one the pre-fill alone
+        approved."""
+        prepared = self._approved_by_hand_then(
+            app, lambda anna, approval: approval.block(anna))
+        assert prepared.approved_by_hand_at is None
+        assert prepared.approved is False
+        assert prepared.approval_hold_at is not None
+
+    def test_approved_by_hand_then_deactivated_still_waits(self, app):
+        def deactivate(anna, _approval):
+            anna.approved = False
+            anna.deactivated_at = datetime.utcnow()
+        prepared = self._approved_by_hand_then(app, deactivate)
+        assert prepared.approved_by_hand_at is None
+        assert prepared.approved is False
+        assert prepared.approval_hold_at is not None

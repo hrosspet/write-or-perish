@@ -42,6 +42,9 @@ services:
       # (the Beta walk, 2026-12-12). The Stripe keys and the webhook's
       # signing secret come from .env.staging only.
       - PAYMENTS_ENABLED=${PAYMENTS_ENABLED:-false}
+      # The Beta's rules before the payment provider is live: the free
+      # period, its dialog and its days with payments off.
+      - FREE_PERIODS_ENABLED=${FREE_PERIODS_ENABLED:-false}
       - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}
       - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-}
       # The app's own default is false (unset and "false" are the same).
@@ -49,10 +52,9 @@ services:
       # Empty: the app's defaults (5 turns, 120 minutes).
       - FIRST_REFLECTION_TURNS=${FIRST_REFLECTION_TURNS:-}
       - FIRST_REFLECTION_AUDIO_MINUTES=${FIRST_REFLECTION_AUDIO_MINUTES:-}
-      # The uninvited sign-up's period (read once PR 883 is in; unread
-      # before, so harmless).
+      # People without a letter (PR 883): off, they wait for the admin;
+      # on, they are let in at sign-up to the free period's dialog.
       - UNINVITED_FREE_PERIOD=${UNINVITED_FREE_PERIOD:-false}
-      - UNINVITED_FREE_PERIOD_SINCE=${UNINVITED_FREE_PERIOD_SINCE:-}
       - SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD=${SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD:-}
       # Server-rendered public pages read the built SPA shell.
       - FRONTEND_BUILD_DIR=/app/frontend/build-staging
@@ -83,12 +85,12 @@ services:
       # the first reflection's turn notes, re-read subscription periods at
       # Stripe and stop a deleted account's renewal).
       - PAYMENTS_ENABLED=${PAYMENTS_ENABLED:-false}
+      - FREE_PERIODS_ENABLED=${FREE_PERIODS_ENABLED:-false}
       - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}
       - FREE_PERIOD_DIALOG_SHOWS_PRICE=${FREE_PERIOD_DIALOG_SHOWS_PRICE:-false}
       - FIRST_REFLECTION_TURNS=${FIRST_REFLECTION_TURNS:-}
       - FIRST_REFLECTION_AUDIO_MINUTES=${FIRST_REFLECTION_AUDIO_MINUTES:-}
       - UNINVITED_FREE_PERIOD=${UNINVITED_FREE_PERIOD:-false}
-      - UNINVITED_FREE_PERIOD_SINCE=${UNINVITED_FREE_PERIOD_SINCE:-}
       - SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD=${SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD:-}
     deploy:
       resources:

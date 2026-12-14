@@ -59,6 +59,26 @@ test('while the free days run: their end, and no card', async () => {
   expect(screen.queryByText('Standard')).toBeNull();
 });
 
+// The notice of the last days links here ("Subscription"). Nothing can be
+// chosen while the days run (Checkout refuses the account), so the section
+// promises no offer before their end: it says the offer comes when they
+// end, for an invited and an uninvited person alike.
+test.each(['cohort', 'signup'])(
+  'in the last free days (%s), the section says when the offer comes',
+  async (source) => {
+    renderSection(userWith(sub({ state: 'set_by_hand', plan_set_by_hand: true, ai_replies: true }), {
+      state: 'running', days: 14, started_at: '2026-12-10T12:00:00Z',
+      ends_at: '2026-12-24T12:00:00Z', ending_soon: true, price: null, source,
+    }));
+    expect(await screen.findByText(
+      'Your free period runs until 24 December. When it ends, Loore offers '
+      + 'a subscription. Nothing is charged unless you choose it then.'))
+      .toBeInTheDocument();
+    expect(screen.queryByText(/Before it ends/)).toBeNull();
+    expect(screen.queryByText(/offers a subscription here/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Standard/ })).toBeNull();
+  });
+
 test('once they ended: the first payment at checkout, never a trial', async () => {
   renderSection(userWith(sub(), {
     state: 'ended', days: 14, started_at: '2026-11-20T12:00:00Z',

@@ -4,7 +4,7 @@ import Fade from "../utils/Fade";
 import ImportData from "../components/ImportData";
 import CtaButton from "../components/CtaButton";
 import PrefillConsentCard from "../components/PrefillConsentCard";
-import { WELCOME_QUESTION } from "../utils/entryPrompt";
+import { welcomeQuestion } from "../utils/entryPrompt";
 import { useUser } from "../contexts/UserContext";
 
 // The greeting's sentence; with the Beta's wording (BETA_WORDING, the
@@ -30,7 +30,8 @@ const importButtonHoverStyle = {
 };
 
 export default function WelcomePage() {
-  const beta = useUser()?.user?.beta_wording === true;
+  const user = useUser()?.user;
+  const beta = user?.beta_wording === true;
   return (
     <div style={{ padding: "0 2rem" }}>
       {/* Hero welcome. Natural height, not a vh-tall centred box: the page
@@ -132,7 +133,7 @@ export default function WelcomePage() {
               color: "var(--text-primary)", maxWidth: 440, margin: "0 auto 1.8rem",
               position: "relative",
             }}>
-              {WELCOME_QUESTION}
+              {welcomeQuestion(user)}
             </p>
             {/* The homepage's voice / text modes are the first-entry
                 experience; the full entry editor is too much at this point. */}

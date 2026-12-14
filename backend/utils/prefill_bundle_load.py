@@ -370,9 +370,12 @@ def let_in_when_ready(user):
 
     - Payments on (#697): #700's own ``approval.let_in``, as its gate does
       at a request, so its rules hold here too: the default "alpha" plan
-      becomes "free" (the trial step follows), and a deleted or system
-      account is never let in. The gate has usually let the person in at
-      their first request already; then this does nothing.
+      becomes "free" (the free period's step follows), and a deleted or
+      system account is never let in. The gate has usually let the person
+      in at their first request already; then this does nothing. With
+      COHORT_V1 on and UNINVITED_FREE_PERIOD off, an account without a
+      letter is not let in here either: it waits for the admin
+      (free_period.waits_without_letter; Peter, 2026-12-14).
     - Payments off: ``approval.let_in`` approves nobody (everyone waits
       for the admin then), so the account is approved here as the admin's
       Activate approves it: one never approved, and one the gate let in
@@ -383,12 +386,17 @@ def let_in_when_ready(user):
     if approval.approval_waived():
         if user.approved:
             return False
+        # UNINVITED_FREE_PERIOD off (Peter, 2026-12-14): a person without
+        # a letter waits for the admin, also when their material loads.
+        from backend.utils.free_period import waits_without_letter
+        if waits_without_letter(user):
+            return False
         return approval.let_in(user, now=_now())
     if user.approved and not approval.waiting_again(user):
         return False
     user.approved = True
     user.approved_at = _now()
-    approval.approved_by_hand(user)
+    approval.approved_by_hand(user, by_admin=False)
     return True
 
 

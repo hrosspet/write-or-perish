@@ -62,9 +62,15 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     /// A load of the material Loore prepared for the person's X account
     /// (#698), after their Yes on "Start from your tweets"; nil when none.
     var startingPoint: StartingPoint?
-    /// Payments (#438): true only while the server has them on; `subscription`
-    /// is sent with it. Settings shows the state; the app sells nothing.
+    /// Payments (#438): true only while the server has the Beta's rules on
+    /// (payments on, or the Beta before the payment provider is live: the
+    /// server keeps the key's name); `subscription` is sent with it. Settings
+    /// shows the state; the app sells nothing.
     var paymentsEnabled: Bool
+    /// A payment can be taken now (`payments_open`). False before the payment
+    /// provider is live: Account and the notice say that subscriptions are not
+    /// open yet. A server without the key: as `paymentsEnabled`.
+    var paymentsOpen: Bool
     var subscription: SubscriptionState?
     /// Payments on (#697): the admin blocked this account. Nobody else waits for
     /// approval then, so it gets `AccountNotActiveView`, not the waitlist.
@@ -113,6 +119,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case gleanSourceChoices = "glean_source_choices"
         case startingPoint = "starting_point"
         case paymentsEnabled = "payments_enabled"
+        case paymentsOpen = "payments_open"
         case subscription
         case accountBlocked = "account_blocked"
         case freePeriod = "free_period"
@@ -161,6 +168,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         gleanSourceChoices = c.tolerant(.gleanSourceChoices)
         startingPoint = c.tolerant(.startingPoint)
         paymentsEnabled = c.tolerant(.paymentsEnabled, default: false)
+        paymentsOpen = c.tolerant(.paymentsOpen, default: paymentsEnabled)
         subscription = c.tolerant(.subscription)
         accountBlocked = c.tolerant(.accountBlocked, default: false)
         freePeriod = c.tolerant(.freePeriod)

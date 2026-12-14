@@ -7,8 +7,8 @@ import {
 } from '../utils/subscription';
 import {
   BEFORE_THEY_END_TEXT, FREE_DAYS_HEADING, LOAD_FAILED, MONTHLY_LIMIT_TEXT,
-  PAGE_TITLE, PAYING_HEADING, PAYING_TEXT, PRICE_AFTER, STRIPE_PAGE_TEXT,
-  fetchPricing, freeDaysParagraphs, ownFreeDays, ownFreeDaysText, readPricing,
+  PAGE_TITLE, PAYING_HEADING, PRICE_AFTER, fetchPricing, payingText,
+  freeDaysParagraphs, ownFreeDays, ownFreeDaysText, readPricing,
 } from '../utils/pricing';
 
 // /pricing: the prices as a public page (Peter, 2026-12-11: "only the
@@ -124,7 +124,7 @@ function Prices({ pricing, ownDays }) {
       ) : null}
       <section aria-labelledby="pricing-paying">
         <h2 id="pricing-paying" style={sectionHeadingStyle}>{PAYING_HEADING}</h2>
-        <p style={textStyle}>{`${PAYING_TEXT} ${STRIPE_PAGE_TEXT}`}</p>
+        <p style={textStyle}>{payingText(pricing)}</p>
         <p style={textStyle}>{LEVEL_CHANGES_TEXT}</p>
       </section>
     </>

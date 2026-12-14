@@ -44,7 +44,10 @@ export function ChoiceCard({ kind, label, onClick, disabled }) {
   );
 }
 
-/** A row of cards, three to a row (index.css). */
-export function ChoiceRow({ children }) {
-  return <div className="loore-choice-row">{children}</div>;
+/** A row of cards, three to a row (index.css); `fit`: as many columns as
+ * cards, so a row of fewer than three stays centred. */
+export function ChoiceRow({ children, fit = false }) {
+  return (
+    <div className={`loore-choice-row${fit ? ' loore-choice-row-fit' : ''}`}>{children}</div>
+  );
 }

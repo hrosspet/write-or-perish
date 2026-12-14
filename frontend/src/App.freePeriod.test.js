@@ -334,7 +334,7 @@ const PRICES = {
   free_days: 14,
   contact_email: 'info@loore.org',
   letters: true,
-  uninvited_without_card: false,
+  open_sign_up: false,
 };
 
 test('before the start the public prices open in their own page, without the dialog', async () => {

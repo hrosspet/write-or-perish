@@ -153,11 +153,46 @@ test('without account deletion on the server the page offers none', () => {
   expect(screen.queryByRole('button', { name: /delete my account/i })).toBeNull();
 });
 
-test('the page says Beta and names no opening date', () => {
-  renderPage();
-  expect(screen.getByText(/signing up for the Loore Beta\./)).toBeTruthy();
-  expect(screen.getByText(/they deserve as they begin\.$/)).toBeTruthy();
+// Peter's words (2026-12-14): every person without a letter waits here
+// while the server's switch is off. Nothing about Alpha, an opening date,
+// how long it takes, or a trial.
+test('the waiting list: its heading and body, with an address', () => {
+  renderPage({ email: 'me@example.com' });
+  expect(screen.getByRole('heading', { level: 1 }).textContent)
+    .toBe('You are on the waiting list');
+  expect(screen.getByText(
+    'Loore is open by invitation for now. We will write to you when a place opens.',
+  )).toBeTruthy();
   expect(screen.queryByText(/opens on/i)).toBeNull();
   expect(screen.queryByText(/December/)).toBeNull();
   expect(screen.queryByText(/Alpha/)).toBeNull();
+  expect(screen.queryByText(/shouldn't be long/)).toBeNull();
+  expect(screen.queryByText(/trial/i)).toBeNull();
+  expect(screen.queryByText(/You're part of this now/)).toBeNull();
+});
+
+test('the waiting list without an address: sign in again later', () => {
+  renderPage({ email: null });
+  expect(screen.getByText(
+    'Loore is open by invitation for now. Sign in again later to see whether a place has opened.',
+  )).toBeTruthy();
+  // The form to leave one stays.
+  expect(screen.getByPlaceholderText('your@email.com')).toBeTruthy();
+  // A pending address is no address yet.
+  renderPage({ email: '', pending_email: 'me@example.com' });
+  expect(screen.getAllByText(/Sign in again later to see whether a place has opened\./)).toHaveLength(2);
+});
+
+test('an email account Loore may have prepared one for: the way to it', () => {
+  renderPage({ email: 'me@example.com', prepared_account_question: true });
+  expect(screen.getByText(
+    'Did someone prepare a Loore account for you? Sign in with X to open it.',
+  )).toBeTruthy();
+  expect(screen.getByText('Sign in with X').closest('a').getAttribute('href'))
+    .toMatch(/\/auth\/x\/connect$/);
+});
+
+test('without the server asking it, no such line', () => {
+  renderPage({ email: 'me@example.com' });
+  expect(screen.queryByText(/Did someone prepare/)).toBeNull();
 });

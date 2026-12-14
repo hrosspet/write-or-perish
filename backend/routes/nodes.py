@@ -91,13 +91,26 @@ def voice_mode_required(f):
 
 
 def _own_recording(node):
-    """While payments are on (#438), the owner of a node may always play
-    and download its original recording, also without Voice mode: an
-    account whose subscription ended keeps reading what it said. New
-    speech stays behind Voice mode. Off: no exception, as before."""
-    from backend.utils.subscriptions import payments_enabled
-    return bool(payments_enabled() and node.user_id == current_user.id
+    """While the Beta's rules apply (#438; payments on, or before the
+    payment provider is live), the owner of a node may always play and
+    download its original recording, also without Voice mode: an account
+    whose subscription ended keeps reading what it said. New speech stays
+    behind Voice mode. Off: no exception, as before."""
+    from backend.utils.subscriptions import beta_rules_apply
+    return bool(beta_rules_apply() and node.user_id == current_user.id
                 and (node.audio_original_url or node.streaming_transcription))
+
+
+QUESTION_NO_AUDIO = "This question has no audio yet."
+
+
+def _is_signup_question(node):
+    """The question an uninvited person's answer thread opens with
+    (utils/signup_reflection.is_question_node): its speech is one file
+    for everyone. No query unless *node* is a completed reply of Loore's
+    under a parent."""
+    from backend.utils.signup_reflection import is_question_node
+    return is_question_node(node)
 
 
 def _visible_node(node_id):
@@ -2148,6 +2161,11 @@ def get_audio_urls(node_id):
     # Only return URLs for files that actually exist on disk
     original_url = node.audio_original_url if _media_file_exists(node.audio_original_url) else None
     tts_url = node.audio_tts_url if _media_file_exists(node.audio_tts_url) else None
+    if tts_url is None and _is_signup_question(node):
+        # The question an uninvited person's answer thread opens with:
+        # its speech is the one file made for everyone, when it is there.
+        from backend.utils.signup_reflection import question_audio_url
+        tts_url = question_audio_url()
     if own_only:
         # The recording only: no speech for an account without Voice mode.
         tts_url = None
@@ -2512,6 +2530,17 @@ def generate_tts(node_id):
     # Already generated?
     if node.audio_tts_url:
         return jsonify({"message": "TTS already available", "tts_url": node.audio_tts_url}), 200
+
+    # The question an uninvited person's answer thread opens with: its
+    # speech is one file made once for everyone, never a speech request.
+    if _is_signup_question(node):
+        from backend.utils.signup_reflection import question_audio_url
+        url = question_audio_url()
+        if url:
+            return jsonify({"message": "TTS already available",
+                            "tts_url": url}), 200
+        return jsonify({"error": QUESTION_NO_AUDIO,
+                        "code": "question_audio_missing"}), 409
 
     # Already in progress (e.g. triggered by server-side LLM chain)?
     if node.tts_task_status in ('pending', 'processing'):

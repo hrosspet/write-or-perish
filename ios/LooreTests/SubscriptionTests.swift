@@ -166,6 +166,31 @@ final class SubscriptionTests: XCTestCase {
         }
     }
 
+    /// Before the payment provider is live (`payments_open` false): Account's
+    /// row says that subscriptions are not open yet where the web's section
+    /// would offer one; the days' end while they run; nothing to buy.
+    func testTheSubscriptionRowBeforePaymentsOpen() throws {
+        let utc = TimeZone(identifier: "UTC")!
+        let byHand = SubscriptionState(status: "none", state: "set_by_hand", planSetByHand: true, aiReplies: true)
+        let end = ISO8601DateFormatter().date(from: "2026-12-24T10:00:00Z")
+        let running = FreePeriodState(state: "running", days: 14, endsAt: end)
+        XCTAssertEqual(byHand.statusText(plan: "free", freePeriod: running, paymentsOpen: false, timeZone: utc),
+                       "Your free period runs until 24 December. Subscriptions are not open yet.")
+        let kept = FreePeriodState(state: "ended", days: 14, endsAt: end, keptOpen: true)
+        XCTAssertEqual(byHand.statusText(plan: "free", freePeriod: kept, paymentsOpen: false, timeZone: utc),
+                       "Subscriptions are not open yet.")
+        let none = SubscriptionState(status: "none", state: "none", aiReplies: false)
+        XCTAssertEqual(none.statusText(plan: "free", paymentsOpen: false), "Subscriptions are not open yet.")
+        // Before the start: the days, as with payments on.
+        XCTAssertTrue(none.statusText(plan: "free", freePeriod: FreePeriodState(state: "not_started", days: 14),
+                                      paymentsOpen: false).hasPrefix("Your 14 free days have not started."))
+        // A plan set by hand: as before.
+        XCTAssertEqual(byHand.statusText(plan: "alpha", paymentsOpen: false), "Included with your plan (Alpha).")
+        // Payments on (the switch day): the ordinary texts.
+        XCTAssertTrue(byHand.statusText(plan: "free", freePeriod: running, timeZone: utc)
+            .hasPrefix("Your free period runs until 24 December. Before it ends"))
+    }
+
     func testA402SubscriptionRequired() {
         let message = "Loore doesn't reply on an account without a subscription. Your writing is saved."
         let error = map(402, #"{"error": "subscription_required", "message": "\#(message)"}"#)
