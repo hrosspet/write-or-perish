@@ -575,6 +575,15 @@ class Config:
         "EXTERNAL_REFERENCES_DEFAULT_ON", "false").lower() in (
         "1", "true", "yes")
 
+    # The Chrome clipper's page in the Chrome Web Store (Peter,
+    # 2026-12-14). Empty (the default): the References page's clipper card
+    # says "The clipper is not in the Chrome Web Store yet." Set: the card
+    # links "Install the clipper from the Chrome Web Store" to it. Sent to
+    # the web in GET /api/dashboard (clipper_web_store_url). https only,
+    # checked at boot (validate_clipper_settings).
+    CLIPPER_WEB_STORE_URL = (os.environ.get("CLIPPER_WEB_STORE_URL")
+                             or "").strip()
+
     # The Beta's wording (Peter, 2026-11-24, of the places that still say
     # Alpha: "yes, this should all change with the Beta launch"). On: the
     # landing, Why Loore and Vision pages' button says "Join the Beta",

@@ -1215,3 +1215,32 @@ When OSV lists no fixed release yet, there is nothing to update; the
 weekly reminder comes until a fix is released or the package is replaced.
 `DEPENDENCY_CHECK_ENABLED=false` in the server's environment, then a
 restart of the Celery workers, turns the daily check off (both parts).
+
+## The clipper in the Chrome Web Store
+
+The References page's Chrome clipper card follows one setting,
+`CLIPPER_WEB_STORE_URL`, read by the web service at start and sent to the
+web app in `GET /api/dashboard` (`clipper_web_store_url`).
+
+| Setting | Default | What it does |
+|---|---|---|
+| `CLIPPER_WEB_STORE_URL` | empty | Empty: the card says "The clipper is not in the Chrome Web Store yet." Set: the card links "Install the clipper from the Chrome Web Store" to this address, followed by the step that connects the clipper to Loore. The developer install steps stay under "For developers" either way |
+
+Anything but an https address with a host stops the app at boot
+(`validate_clipper_settings` in `backend/__init__.py`), so a typo shows as
+a failed deploy rather than as a broken link.
+
+Once the clipper's store page is public:
+
+1. Add its address to the server's environment file:
+
+   ```bash
+   CLIPPER_WEB_STORE_URL=https://chromewebstore.google.com/detail/<the clipper's id>
+   ```
+
+2. Restart the web service (or deploy).
+3. Check: the References page, with External references on, shows the
+   link in the Chrome clipper card (reload once: the page reads the
+   setting when it loads the account).
+
+To go back, remove the line and restart.

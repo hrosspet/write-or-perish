@@ -45,6 +45,16 @@ const developerSummaryStyle = {
   color: 'var(--text-muted)', cursor: 'pointer', margin: '0 0 8px 0',
 };
 
+// The step that connects an installed clipper to Loore: after the Chrome
+// Web Store link when the clipper is in the store, else after the
+// developer install steps.
+const CLIPPER_CONNECT_STEP = 'Then click the extension’s button and press '
+  + 'Connect to Loore: Loore opens, you press Connect, and the extension '
+  + 'gets its own token. Or create a token below and paste it in the '
+  + 'extension’s Options under Advanced. A token can add references and '
+  + 'replace one saved before with a fuller copy; it cannot read your '
+  + 'entries or the text of your references.';
+
 const inputStyle = {
   background: 'var(--bg-input)', border: '1px solid var(--border)',
   borderRadius: '6px', color: 'var(--text-primary)',
@@ -94,6 +104,9 @@ const totalOf = (counts) => Object.values(counts || {})
 
 export default function ExternalImport({ onItemsChanged }) {
   const { user } = useUser();
+  // The clipper's Chrome Web Store page, "" while it is not in the store
+  // (CLIPPER_WEB_STORE_URL, sent in the user payload).
+  const storeUrl = (user && user.clipper_web_store_url) || '';
   const location = useLocation();
   const [caUsername, setCaUsername] = useState('');
   const [caStatus, setCaStatus] = useState(null);
@@ -432,11 +445,25 @@ export default function ExternalImport({ onItemsChanged }) {
           writing: they are searchable and quotable, and never enter your
           profile.
         </p>
-        {/* The first-visit stories (2026-12-14): the only install today is
-            the developer one below. */}
-        <p style={helpStyle} data-testid="clipper-not-in-store">
-          The clipper is not in the Chrome Web Store yet.
-        </p>
+        {/* The clipper's Chrome Web Store page (the server's
+            CLIPPER_WEB_STORE_URL, Peter, 2026-12-14): set, a link to it
+            and the step that connects the clipper to Loore; empty, the
+            only install is the developer one below. */}
+        {storeUrl ? (
+          <>
+            <p style={helpStyle} data-testid="clipper-web-store">
+              <a href={storeUrl} target="_blank" rel="noopener noreferrer"
+                style={{ color: 'var(--accent)' }}>
+                Install the clipper from the Chrome Web Store
+              </a>
+            </p>
+            <p style={helpStyle}>{CLIPPER_CONNECT_STEP}</p>
+          </>
+        ) : (
+          <p style={helpStyle} data-testid="clipper-not-in-store">
+            The clipper is not in the Chrome Web Store yet.
+          </p>
+        )}
         <details data-testid="clipper-developer-install">
           <summary style={developerSummaryStyle}>For developers</summary>
           <p style={helpStyle}>
@@ -457,14 +484,7 @@ export default function ExternalImport({ onItemsChanged }) {
           <code style={codeStyle}>extension/</code> folder of the Loore
           repository.
           </p>
-          <p style={helpStyle}>
-          Then click the extension’s button and press Connect
-          to Loore: Loore opens, you press Connect, and the extension gets
-          its own token. Or create a token below and paste it in the
-          extension’s Options under Advanced. A token can add references and
-          replace one saved before with a fuller copy; it cannot read your
-          entries or the text of your references.
-        </p>
+          {!storeUrl && <p style={helpStyle}>{CLIPPER_CONNECT_STEP}</p>}
         </details>
         {tokens.length > 0 && (
           <div style={{ marginBottom: '12px' }}>
