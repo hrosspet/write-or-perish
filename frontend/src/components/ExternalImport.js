@@ -431,6 +431,11 @@ export default function ExternalImport({ onItemsChanged }) {
           writing: they are searchable and quotable, and never enter your
           profile.
         </p>
+        {/* The first-visit stories (2026-12-14): the only install today is
+            the developer one below. */}
+        <p style={helpStyle} data-testid="clipper-not-in-store">
+          The clipper is not in the Chrome Web Store yet.
+        </p>
         <details data-testid="clipper-developer-install">
           <summary style={developerSummaryStyle}>For developers</summary>
           <p style={helpStyle}>

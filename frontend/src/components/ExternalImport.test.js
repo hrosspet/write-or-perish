@@ -100,6 +100,11 @@ test('the clipper\'s install steps sit in a closed "For developers" disclosure',
   expect(within(clipper).getByText(/Save any open tab into your references/).closest('details')).toBeNull();
   expect(within(details).getByText(/press Connect/)).toBeInTheDocument();
   expect(within(clipper).getByRole('button', { name: 'Create token' })).toBeInTheDocument();
+  // Before the disclosure, outside it: no store install yet (the
+  // first-visit stories, 2026-12-14).
+  const store = within(clipper).getByText('The clipper is not in the Chrome Web Store yet.');
+  expect(store.closest('details')).toBeNull();
+  expect(store.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 test('a link to a card scrolls to it', async () => {
