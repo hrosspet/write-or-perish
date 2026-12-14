@@ -996,7 +996,7 @@ class TestKeywordScan:
 
 
 @pytest.fixture
-def key_service(monkeypatch):
+def key_service(monkeypatch, request):
     """Encryption on, the key service a local stand-in that records the
     thread of each unwrap call; the key cache empty."""
     from backend.utils import encryption
@@ -1012,12 +1012,13 @@ def key_service(monkeypatch):
         return SimpleNamespace(
             plaintext=request["ciphertext"][len(b"wrapped:"):])
     monkeypatch.setattr(encryption, "_kms_decrypt", decrypt)
-    monkeypatch.setattr(encryption, "_dek_cache", {})
-    monkeypatch.setattr(encryption, "_dek_cache_order", [])
+    # The cache's containers are the data-key cache's own (PR 845): it is
+    # emptied through its helper, before the test and after it.
+    encryption._clear_dek_cache()
+    request.addfinalizer(encryption._clear_dek_cache)
 
     def cold():
-        encryption._dek_cache.clear()
-        encryption._dek_cache_order.clear()
+        encryption._clear_dek_cache()
         calls.clear()
     return SimpleNamespace(calls=calls, cold=cold, module=encryption)
 

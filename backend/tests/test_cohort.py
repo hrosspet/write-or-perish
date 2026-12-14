@@ -535,8 +535,7 @@ def test_every_part_of_the_letter_is_stored_encrypted(app, monkeypatch,
     monkeypatch.setattr(encryption, "_kms_decrypt", keys.decrypt)
 
     def forget_keys():
-        encryption._dek_cache.clear()
-        del encryption._dek_cache_order[:]
+        encryption._clear_dek_cache()
     forget_keys()
     request.addfinalizer(forget_keys)
     cid = _cohort(app)
