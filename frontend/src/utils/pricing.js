@@ -3,8 +3,8 @@
 // The numbers come from the server's settings through GET /api/pricing
 // (backend/routes/pricing.py), the same answer for everyone: { currency,
 // levels: [{level, amount_cents}], free_days, contact_email, letters,
-// uninvited_without_card }; the last two say which kinds of free days this
-// server gives, so the page says only what is true here. The route
+// open_sign_up }; the last two say how people get their free days on this
+// server, so the page says only what is true here. The route
 // answers 404 while payments are off, and the page then goes where an
 // unknown address goes. Neither phone app has this page or a link to it.
 import api from '../api';
@@ -28,11 +28,12 @@ export function readPricing(data) {
     freeDays: Number(data.free_days) > 0 ? Number(data.free_days) : 0,
     contact: typeof data.contact_email === 'string' && data.contact_email
       ? data.contact_email : null,
-    // Letters (COHORT_V1): an invited person's free days need no card.
+    // Letters (COHORT_V1): the free period, with no card, for an invited
+    // person and, once let in, for a person without a letter.
     letters: data.letters === true,
-    // A new account without a letter needs no card either (the uninvited
-    // sign-up's free period: true exactly while its switch offers it).
-    uninvitedWithoutCard: data.uninvited_without_card === true,
+    // A person without a letter is let in at sign-up (the server's
+    // UNINVITED_FREE_PERIOD); false: they join the waiting list first.
+    openSignUp: data.open_sign_up === true,
   };
 }
 
@@ -58,46 +59,39 @@ export function ownFreeDaysText(days) {
   return `Your ${days} free days need no card.`;
 }
 
-// True for every kind of free days: one free run per account, and a card
-// that started a trial on another account starts none here
-// (stripe_billing.settle_subscription).
+// One free run per account. No card trial any more (Peter, 2026-12-14:
+// "we decided against card before the free period"), so nothing is said
+// of cards here.
 export function freeDaysText(days) {
-  return `The first ${days} days are free, once per account; with a card, `
-    + 'also once per card.';
+  return `The first ${days} days are free, once per account.`;
 }
 
 // With letters on this server.
 export const LETTER_FREE_DAYS_TEXT = 'If you were invited with a letter, '
   + 'your free days need no card and start when you choose.';
 
-// With the uninvited sign-up's free period on: a new account, invited or
-// not. Older accounts keep the card trial, so it says "a new account".
-export const NEW_ACCOUNT_FREE_DAYS_TEXT = "A new account's free days need "
-  + 'no card and start when you choose.';
-
 // The free period's promise, as the dialog and the Account page put it.
 export const BEFORE_THEY_END_TEXT = 'Before they end, Loore tells you and '
   + 'offers a subscription. Nothing is charged unless you choose it then.';
 
-// The card trial: after the letters' sentence, or alone without letters.
-export const CARD_FREE_DAYS_TEXT = 'Without a letter, the free days start '
-  + 'with a subscription: your card is charged when they end, unless you '
-  + 'cancel before.';
-export const CARD_ONLY_FREE_DAYS_TEXT = 'They start with a subscription: '
-  + 'your card is charged when they end, unless you cancel before.';
+// Without a letter (Peter's words, 2026-12-14): let in at sign-up while
+// the server's UNINVITED_FREE_PERIOD is on, the waiting list first while
+// it is off; the same free days, with no card, either way.
+export const NO_LETTER_OPEN_TEXT = 'Without a letter, the same free days '
+  + 'start when you sign up, with no card.';
+export const NO_LETTER_WAITING_TEXT = 'Without a letter, you can join the '
+  + 'waiting list. When you are let in, you get the same free days, with '
+  + 'no card.';
 
 // The free days' sentences for someone without free days of their own,
 // from what this server gives: [[sentence, ...], ...], one list a
-// paragraph.
+// paragraph. Free days exist only with letters (the server sends
+// free_days 0 otherwise, and the page then has no Free days section).
 export function freeDaysParagraphs(pricing) {
   const out = [[freeDaysText(pricing.freeDays)]];
-  if (pricing.uninvitedWithoutCard) {
-    out.push([NEW_ACCOUNT_FREE_DAYS_TEXT, BEFORE_THEY_END_TEXT]);
-  } else if (pricing.letters) {
+  if (pricing.letters) {
     out.push([LETTER_FREE_DAYS_TEXT, BEFORE_THEY_END_TEXT]);
-    out.push([CARD_FREE_DAYS_TEXT]);
-  } else {
-    out.push([CARD_ONLY_FREE_DAYS_TEXT]);
+    out.push([pricing.openSignUp ? NO_LETTER_OPEN_TEXT : NO_LETTER_WAITING_TEXT]);
   }
   return out;
 }
