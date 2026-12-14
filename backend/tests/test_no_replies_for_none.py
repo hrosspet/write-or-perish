@@ -436,7 +436,7 @@ class TestVoiceFromNode:
             f"/api/voice/from-node/{reply.id}", json={}), scope="thread")
 
     def test_a_chat_thread_starts(self, app, task_mod):
-        alice = _user(default_ai_usage="none")
+        alice = _user()
         root = _prompt_root(alice, "voice")
         msg = _node(alice, root, ai_usage="chat")
         _db.session.commit()
@@ -444,6 +444,17 @@ class TestVoiceFromNode:
                                         json={})
         assert resp.status_code == 202, resp.get_json()
         task_mod.generate_llm_response.delay.assert_called_once()
+
+    def test_a_chat_thread_of_a_none_account_is_refused(self, app, task_mod):
+        """A Voice turn's reply is spoken, and an account set to None gets
+        no new speech (Peter, 2026-12-14): no turn, also in a Chat thread."""
+        alice = _user(default_ai_usage="none")
+        root = _prompt_root(alice, "voice")
+        msg = _node(alice, root, ai_usage="chat")
+        _db.session.commit()
+        _refused(_client(app, alice).post(
+            f"/api/voice/from-node/{msg.id}", json={}), scope="account")
+        task_mod.generate_llm_response.delay.assert_not_called()
 
 
 class TestLegacyVoicePost:
@@ -501,7 +512,7 @@ class TestVoiceAvailability:
         assert data == {"allowed": True}
 
     def test_thread_decides_when_continuing(self, app):
-        alice = _user(default_ai_usage="none")
+        alice = _user()
         chat_root = _prompt_root(alice, "voice")
         chat_reply = _reply(_node(alice, chat_root), alice)
         none_root = _node(alice, ai_usage="none")
@@ -515,6 +526,13 @@ class TestVoiceAvailability:
                      ).get_json()
         assert data["allowed"] is False
         assert data["scope"] == "thread"
+        # An account set to None continues no thread (no new speech).
+        alice.default_ai_usage = "none"
+        _db.session.commit()
+        data = _client(app, alice).get(
+            f"/api/voice/availability?parent={chat_reply.id}").get_json()
+        assert data["allowed"] is False
+        assert data["scope"] == "account"
 
     def test_a_node_the_user_cannot_see_is_404(self, app):
         alice = _user()
@@ -557,13 +575,23 @@ class TestStreamingInit:
         assert Draft.query.count() == 0
 
     def test_voice_on_a_chat_thread_starts(self, app):
-        alice = _user(default_ai_usage="none")
+        # The thread decides the turn's entry, not the ai_usage the page
+        # sends; the account allows AI.
+        alice = _user()
         root = _prompt_root(alice, "voice")
         leaf = _node(alice, root, ai_usage="chat")
         _db.session.commit()
         resp = self._init(app, alice, label="Voice", ai_usage="none",
                           parent_id=leaf.id)
         assert resp.status_code == 201, resp.get_json()
+
+    def test_voice_on_a_chat_thread_of_a_none_account_is_refused(self, app):
+        alice = _user(default_ai_usage="none")
+        root = _prompt_root(alice, "voice")
+        leaf = _node(alice, root, ai_usage="chat")
+        _db.session.commit()
+        _refused(self._init(app, alice, label="Voice", ai_usage="none",
+                            parent_id=leaf.id), scope="account")
 
     def test_voice_with_chat_starts(self, app):
         alice = _user()

@@ -30,7 +30,7 @@ from backend.utils.privacy import (
     owner_hidden,
     is_node_owner,
     speech_allowed,
-    SPEECH_REFUSED_MESSAGE,
+    speech_refused_message,
     PrivacyLevel,
     AIUsage
 )
@@ -2532,9 +2532,12 @@ def generate_tts(node_id):
         return spend_cap_response(current_user)
 
     # New speech sends the text to a model: not for a node whose
-    # ai_usage is 'none', a model's reply included.
-    if not speech_allowed(node):
-        return jsonify({"error": SPEECH_REFUSED_MESSAGE}), 403
+    # ai_usage is 'none', a model's reply included, nor where the owner's
+    # or the asking account's Default AI usage is None (Peter,
+    # 2026-12-14). Speech already made is answered above.
+    if not speech_allowed(node, current_user):
+        return jsonify({"error": speech_refused_message(
+            node, current_user)}), 403
 
     # Check if OpenAI API key is configured
     api_key = get_openai_chat_key(current_app.config)

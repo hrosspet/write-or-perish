@@ -506,42 +506,76 @@ def node_train_licence_clause(node_model):
     )
 
 
-def speech_allowed(entity) -> bool:
-    """Whether text-to-speech may send *entity*'s text to the speech model.
+def speech_owner(entity):
+    """The account *entity* belongs to, for its speech: the person a
+    model's reply was written for (``human_owner_id``), else the row's
+    user."""
+    owner_id = (getattr(entity, "human_owner_id", None)
+                or getattr(entity, "user_id", None))
+    if owner_id is None:
+        return getattr(entity, "user", None)
+    from backend.extensions import db
+    from backend.models import User
+    return db.session.get(User, owner_id)
+
+
+def _speech_refusal(entity, requester=None):
+    """Why new speech of *entity* may not be made: "row" (its own
+    ai_usage), "account" (the account of whoever asks, or of the owner
+    when the owner asks), "owner" (the owner's account, someone else
+    asking), or None when it may."""
+    if hasattr(entity, "ai_usage") and entity.ai_usage not in AI_ALLOWED:
+        return "row"
+    if requester is not None and not account_allows_ai(requester):
+        return "account"
+    owner = speech_owner(entity)
+    if not account_allows_ai(owner):
+        if requester is None or owner is None or owner.id == requester.id:
+            return "account"
+        return "owner"
+    return None
+
+
+def speech_allowed(entity, requester=None) -> bool:
+    """Whether text-to-speech may send *entity*'s text to the speech model
+    now, i.e. whether NEW speech may be made (Peter, 2026-12-14: "account
+    ai usage None means no AI requests go out. Already created AI content
+    should be able to be viewed / heard").
 
     - A row that has an ai_usage (entries, a model's replies, profile
-      versions) is spoken only when its ai_usage lets AI read it, the rule
-      the speaker icon applies on the web and in the app. A reply is never
-      generated where AI may not read (llm_nodes.reply_refusal), so a
-      reply marked 'none' was imported that way or set by its owner, and
-      is not spoken either.
-    - Rows without an ai_usage (saved references) have no setting of
-      their own: the owner's account decides (``account_allows_ai``), so
-      a reference of an account whose Default AI usage is None is not
-      spoken. ``speech_refused_message`` gives the matching sentence.
+      versions) is spoken only when its ai_usage lets AI read it. A reply
+      is never generated where AI may not read (llm_nodes.reply_refusal),
+      so a reply marked 'none' was imported that way or set by its owner.
+    - The account the row belongs to must allow AI (``account_allows_ai``;
+      for a model's reply the person it was written for). A saved
+      reference has no setting of its own, so this alone decides for it.
+    - *requester*, the account asking for the speech (it is billed to
+      them), must allow AI too: an account set to None sends nothing.
 
     Speech that already exists is not affected: callers check this only
-    before generating new speech."""
-    if not hasattr(entity, "ai_usage"):
-        return account_allows_ai(getattr(entity, "user", None))
-    return entity.ai_usage in AI_ALLOWED
+    before generating new speech, and serving a stored file sends nothing
+    to a provider. ``speech_refused_message`` gives the matching
+    sentence."""
+    return _speech_refusal(entity, requester) is None
 
 
 SPEECH_REFUSED_MESSAGE = (
     "AI usage is set to none here, so no speech can be generated.")
-# A saved reference has no AI usage of its own: the account's Default AI
-# usage refused it. The clients turn the speaker off as for an entry set
-# to None, and show their own copy of this text where a tap would still
-# ask for new speech (web SpeakerIcon, iOS ListenFailure).
+# The account's Default AI usage refused it (the account asking, or the
+# owner's own). The clients turn the speaker off where nothing is stored,
+# and show their own copy of this text where a tap would still ask for new
+# speech (web SpeakerIcon, iOS ListenFailure).
 SPEECH_REFUSED_ACCOUNT_MESSAGE = (
     "Your Default AI usage is set to None, so no speech can be generated. "
     "You can change it in Account settings.")
 
 
-def speech_refused_message(entity) -> str:
-    """The sentence for a refused ``speech_allowed(entity)``: the row's
-    own setting, or for a saved reference the account's."""
-    if not hasattr(entity, "ai_usage"):
+def speech_refused_message(entity, requester=None) -> str:
+    """The sentence for a refused ``speech_allowed(entity, requester)``:
+    the account's when the asking account's setting refused it, else the
+    row's (also when another person's account refused it: their setting
+    is not named to someone else)."""
+    if _speech_refusal(entity, requester) == "account":
         return SPEECH_REFUSED_ACCOUNT_MESSAGE
     return SPEECH_REFUSED_MESSAGE
 

@@ -307,8 +307,7 @@ class TestDictation:
 
     def test_voice_keeps_its_own_rule(self, client, alice):
         # A Voice turn continuing a Chat thread starts even when the
-        # account's default (sent by the Voice page) is None.
-        alice.default_ai_usage = "none"
+        # ai_usage the Voice page sends is None: the thread decides.
         parent = Node(user_id=alice.id, human_owner_id=alice.id,
                       node_type="user", ai_usage="chat")
         parent.set_content("a chat thread")
@@ -317,6 +316,15 @@ class TestDictation:
         resp = client.post("/drafts/streaming/init", json={
             "ai_usage": "none", "label": "Voice", "parent_id": parent.id})
         assert resp.status_code == 201, resp.get_data(as_text=True)
+        # An account set to None starts no Voice turn there: its reply
+        # would be spoken, and such an account gets no new speech (Peter,
+        # 2026-12-14).
+        alice.default_ai_usage = "none"
+        _db.session.commit()
+        resp = client.post("/drafts/streaming/init", json={
+            "ai_usage": "none", "label": "Voice", "parent_id": parent.id})
+        assert resp.status_code == 403, resp.get_data(as_text=True)
+        assert resp.get_json()["scope"] == "account"
 
     def _session(self, alice, ai_usage, stored, session_id="sess-1"):
         draft = Draft(user_id=alice.id, session_id=session_id,
