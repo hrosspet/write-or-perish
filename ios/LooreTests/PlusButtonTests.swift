@@ -460,39 +460,11 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         XCTAssertNil(model(craftMode: false).hiddenPrivacyNotice)
     }
 
-    /// The first-visit stories (2026-12-14, the web's PR 910): with Auto-generate
-    /// hidden, "Loore will reply to this entry." above Send exactly when craft
-    /// mode's toggle would say "AI will reply automatically after you submit."
-    func testAHiddenAutomaticReplyIsSaidInOneLine() throws {
-        try signIn(privacy: "private", aiUsage: "chat")
-        XCTAssertEqual(model(craftMode: false).hiddenReplyNotice, "Loore will reply to this entry.")
-        let craft = model(craftMode: true)
-        XCTAssertNil(craft.hiddenReplyNotice, "the toggle shows it")
-        XCTAssertTrue(craft.showsAgenticToggles && craft.autoGenerateOn, "the same condition the toggle's 'on' text has")
-        // No reply will come: no line.
-        defaults.set(false, forKey: DefaultsKey.autoGenerate)
-        XCTAssertNil(model(craftMode: false).hiddenReplyNotice, "Auto-generate off")
-        defaults.removeObject(forKey: DefaultsKey.autoGenerate)
-        defaults.set("public", forKey: DefaultsKey.lastPrivacyLevel)
-        XCTAssertNil(model(craftMode: false).hiddenReplyNotice, "a public entry gets no automatic reply")
-        XCTAssertEqual(model(craftMode: false).hiddenPrivacyNotice, "This entry will be public.")
-        defaults.removeObject(forKey: DefaultsKey.lastPrivacyLevel)
-        try signIn(privacy: "private", aiUsage: "none")
-        XCTAssertNil(model(craftMode: false).hiddenReplyNotice, "AI usage None")
-        // A reply, and Text mode (no Agentic Reply or Auto-generate of its own): no line.
-        try signIn(privacy: "private", aiUsage: "chat")
-        let reply = NodeFormModel(config: NodeFormConfig(parentId: 7, hidePowerFeatures: true), app: app, defaults: defaults)
-        XCTAssertNil(reply.hiddenReplyNotice)
-        var textMode = NodeFormConfig(parentId: nil, hidePowerFeatures: true, hideAudioUpload: true)
-        textMode.aiUsageFromGlobalDefault = true
-        XCTAssertNil(NodeFormModel(config: textMode, app: app, defaults: defaults).hiddenReplyNotice)
-    }
-
-    /// Review of PR 912: with an audio file attached the line promised a reply
-    /// that never came, since the upload sent neither decision. As the web's
-    /// NodeForm (#342), the file goes with `agentic` and `auto_generate`, and
-    /// the entry opens waiting for the reply the transcript starts.
-    func testAnUploadedFileAsksForTheReplyTheLinePromises() async throws {
+    /// Review of PR 912: an audio file attached in the simple form got no reply,
+    /// since the upload sent neither decision. As the web's NodeForm (#342), the
+    /// file goes with `agentic` and `auto_generate`, and the entry opens waiting
+    /// for the reply the transcript starts.
+    func testAnUploadedFileAsksForItsReply() async throws {
         try signIn(privacy: "private", aiUsage: "chat")
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("loore-upload-\(UUID().uuidString).m4a")
         try Data(repeating: 1, count: 2_048).write(to: file)
@@ -506,7 +478,6 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
             }
         }
         let form = model(craftMode: false)
-        XCTAssertEqual(form.hiddenReplyNotice, "Loore will reply to this entry.")
         XCTAssertTrue(form.uploadReplyOptions == (true, true))
         var opened: NodeFormResult?
         form.onSuccess = { opened = $0 }
@@ -518,10 +489,9 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         XCTAssertTrue(body.contains("name=\"auto_generate\"\r\n\r\ntrue\r\n"), "Auto-generate, as the web sends it")
         XCTAssertEqual(opened?.awaitLLM, 41, "the entry opens waiting for the reply")
 
-        // Auto-generate off: no reply asked, and no line.
+        // Auto-generate off: no reply asked.
         defaults.set(false, forKey: DefaultsKey.autoGenerate)
         let off = model(craftMode: false)
-        XCTAssertNil(off.hiddenReplyNotice)
         XCTAssertTrue(off.uploadReplyOptions == (true, false))
         // A reply in a thread, or AI usage None: neither decision.
         defaults.removeObject(forKey: DefaultsKey.autoGenerate)

@@ -262,9 +262,6 @@ struct NodeFormActionBlock: View {
             if let notice = model.hiddenPrivacyNotice {
                 NodeFormPrivacyNotice(text: notice)
             }
-            if let notice = model.hiddenReplyNotice {
-                NodeFormPrivacyNotice(text: notice, identifier: "nodeForm.replyNotice")
-            }
             NodeFormActionRow(model: model, slot: slot, idSuffix: idSuffix, send: send, upload: upload)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
