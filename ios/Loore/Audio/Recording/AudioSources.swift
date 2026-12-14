@@ -30,12 +30,64 @@ protocol CaptureEngine: AnyObject {
     func start() throws
     func pause()
     func stop()
+    /// Apple's voice processing on the input (EXPERIMENT, `RecordingSetup`).
+    var voiceProcessing: VoiceProcessingState { get }
+}
+
+extension CaptureEngine {
+    var voiceProcessing: VoiceProcessingState { .off }
 }
 
 /// `AVAudioEngine`'s input. AVFAudio answers a format it cannot use with an
 /// Objective-C exception, which Swift cannot catch: those calls throw here instead.
 final class AVCaptureEngine: CaptureEngine {
     private let engine = AVAudioEngine()
+    private(set) var voiceProcessing: VoiceProcessingState = .off
+
+    /// - Parameter voiceProcessing: EXPERIMENT ("Voice chat with voice
+    ///   processing"). Needs the session active with an input, so the engine is
+    ///   made after activation (it is: per recording and per restart).
+    init(voiceProcessing wanted: Bool = false) {
+        if wanted { voiceProcessing = Self.enableVoiceProcessing(on: engine) }
+    }
+
+    /// Apple's voice processing on the input, before the tap and the start.
+    /// `AVAudioIONode.h`: it "requires both input and output nodes to be in the
+    /// voice processing mode" (enabling it on one enables it on the other), can
+    /// be switched only while the engine is stopped, and "the output format of
+    /// the input node and the input format of the output node have to be the
+    /// same". So the output node gets the main mixer, with nothing playing into
+    /// it, in the input node's (new) format. The app's own sounds while
+    /// recording (the headset-loss alert) are ducked as little as the API allows.
+    /// A refusal leaves the engine without voice processing; it still records.
+    private static func enableVoiceProcessing(on engine: AVAudioEngine) -> VoiceProcessingState {
+        var failure: String?
+        do {
+            try ObjCException.catching {
+                let input = engine.inputNode
+                do {
+                    try input.setVoiceProcessingEnabled(true)
+                } catch {
+                    failure = AudioSessionController.describe(error)
+                    return
+                }
+                input.voiceProcessingOtherAudioDuckingConfiguration =
+                    AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
+                let format = input.outputFormat(forBus: 0)
+                engine.connect(engine.mainMixerNode, to: engine.outputNode, format: format)
+            }
+        } catch {
+            failure = AudioSessionController.describe(error)
+        }
+        if failure == nil {
+            var enabled = false
+            try? ObjCException.catching { enabled = engine.inputNode.isVoiceProcessingEnabled }
+            if enabled { return .on }
+            failure = "not enabled after the call"
+        }
+        try? ObjCException.catching { try? engine.inputNode.setVoiceProcessingEnabled(false) }
+        return .refused(failure ?? "unknown")
+    }
 
     var notificationObject: AnyObject { engine }
     var isRunning: Bool { engine.isRunning }
@@ -152,8 +204,23 @@ final class MicrophoneSource: PCMSource {
     var retryDelays = MicrophoneSource.restartRetryDelays
     var stallTimeout = MicrophoneSource.stallTimeout
 
-    private let makeEngine: () -> CaptureEngine
+    private var makeEngine: () -> CaptureEngine
     private var engine: CaptureEngine
+    /// EXPERIMENT: an engine without voice processing, used for the rest of the
+    /// recording when the first engine, with it, does not start.
+    var makeEngineWithoutVoiceProcessing: (() -> CaptureEngine)?
+    /// Why voice processing was dropped (the facts and the log say so).
+    private var voiceProcessingDropped: String?
+    /// EXPERIMENT: called after every start, restart and resume, with the
+    /// formats and the voice-processing state (on the main queue).
+    var onStarted: ((RecordingMicrophoneFacts) -> Void)?
+    /// EXPERIMENT, INTRODUCED HEURISTIC: a voice-processing engine whose every
+    /// restart brings another configuration change is reported as failed after
+    /// this many changes in `configChangeWindow` seconds, rather than restarted
+    /// forever.
+    static let voiceProcessingConfigChangeLimit = 6
+    static let configChangeWindow: TimeInterval = 10
+    private var configChangeTimes: [TimeInterval] = []
     /// A tap is on the current engine.
     private var tapInstalled = false
     /// Between a successful `start()` and `stop()`.
@@ -182,14 +249,30 @@ final class MicrophoneSource: PCMSource {
         } catch {
             recordingLog.note("microphone did not start: \(AudioSessionController.describe(error))")
             discardEngine()
+            if engine.voiceProcessing == .on, let plain = makeEngineWithoutVoiceProcessing {
+                // EXPERIMENT: record without voice processing rather than not at all.
+                voiceProcessingDropped = "the engine with it did not start: \(AudioSessionController.describe(error))"
+                recordingLog.note("voice processing dropped (\(voiceProcessingDropped ?? "")); starting without it")
+                makeEngine = plain
+                makeEngineWithoutVoiceProcessing = nil
+                engine = makeEngine()
+                try start()
+                return
+            }
             throw error
         }
         active = true
         capturing = true
         clock.reset()
         recordingLog.note("microphone started: \(formatSummary)")
+        reportStarted("recording start")
         observeConfigurationChanges()
         startWatchdog()
+    }
+
+    /// Voice processing as the recording has it (EXPERIMENT).
+    var voiceProcessingState: VoiceProcessingState {
+        voiceProcessingDropped.map { .refused($0) } ?? engine.voiceProcessing
     }
 
     private var formatSummary: String {
@@ -197,14 +280,32 @@ final class MicrophoneSource: PCMSource {
         let output = formats.output, hardware = formats.hardware
         var summary = "\(Int(output.sampleRate)) Hz, \(output.channelCount) ch"
         if hardware.sampleRate != output.sampleRate { summary += " (hardware \(Int(hardware.sampleRate)) Hz)" }
-        return summary
+        return summary + ", voice processing \(voiceProcessingState)"
+    }
+
+    private func reportStarted(_ source: String) {
+        guard let onStarted, let formats = try? engine.inputFormats() else { return }
+        onStarted(RecordingMicrophoneFacts(hardwareSampleRate: formats.hardware.sampleRate,
+                                           tapSampleRate: formats.output.sampleRate,
+                                           channels: Int(formats.output.channelCount),
+                                           voiceProcessing: voiceProcessingState, buffersInCheck: nil,
+                                           source: source, at: Date()))
     }
 
     /// The format to tap with: the input node's output format, when the hardware
     /// has an input and the node agrees with it. AVFAudio raises an exception
     /// for a tap with no channels or whose sample rate differs from the
     /// hardware's.
-    static func tapFormat(hardware: AVAudioFormat, output: AVAudioFormat) throws -> AVAudioFormat {
+    /// - Parameter voiceProcessing: EXPERIMENT. With voice processing on, the
+    ///   input node's output format is the voice processor's, which may differ
+    ///   from what its input side reports: the output format is taken as long as
+    ///   it has a rate and channels (a refused tap still throws, caught).
+    static func tapFormat(hardware: AVAudioFormat, output: AVAudioFormat,
+                          voiceProcessing: Bool = false) throws -> AVAudioFormat {
+        if voiceProcessing {
+            guard output.sampleRate > 0, output.channelCount > 0 else { throw SourceError.noInput }
+            return output
+        }
         guard hardware.sampleRate > 0, hardware.channelCount > 0 else { throw SourceError.noInput }
         guard output.sampleRate == hardware.sampleRate, output.channelCount > 0 else {
             throw SourceError.formatMismatch(hardware: hardware.sampleRate, output: output.sampleRate)
@@ -214,7 +315,8 @@ final class MicrophoneSource: PCMSource {
 
     private func installTap() throws {
         let formats = try engine.inputFormats()
-        let format = try Self.tapFormat(hardware: formats.hardware, output: formats.output)
+        let format = try Self.tapFormat(hardware: formats.hardware, output: formats.output,
+                                        voiceProcessing: engine.voiceProcessing == .on)
         if tapInstalled {
             engine.removeTap()
             tapInstalled = false
@@ -242,6 +344,19 @@ final class MicrophoneSource: PCMSource {
         guard active else { return }
         log.info("engine configuration changed; restarting input")
         recordingLog.note("engine configuration changed (running: \(engine.isRunning))")
+        if engine.voiceProcessing == .on {
+            let now = ProcessInfo.processInfo.systemUptime
+            configChangeTimes = configChangeTimes.filter { now - $0 < Self.configChangeWindow } + [now]
+            if configChangeTimes.count > Self.voiceProcessingConfigChangeLimit {
+                recordingLog.note("voice processing: \(configChangeTimes.count) configuration changes in "
+                                  + "\(Int(Self.configChangeWindow)) s: reporting a failure")
+                configChangeTimes = []
+                restartGeneration += 1
+                capturing = false
+                onFailure?(SourceError.stalled)
+                return
+            }
+        }
         restart()
     }
 
@@ -265,6 +380,7 @@ final class MicrophoneSource: PCMSource {
             capturing = true
             clock.reset()
             recordingLog.note("microphone restarted (attempt \(attempt + 1)): \(formatSummary)")
+            reportStarted("microphone restart")
         } catch {
             recordingLog.note("microphone restart failed (attempt \(attempt + 1)): \(AudioSessionController.describe(error))")
             guard attempt < retryDelays.count else {
@@ -357,6 +473,7 @@ final class MicrophoneSource: PCMSource {
         stallRestarts = 0
         clock.reset()
         recordingLog.note("microphone resumed: \(formatSummary)")
+        reportStarted("microphone resume")
     }
 
     func stop() {

@@ -399,7 +399,8 @@ final class AudioCenter {
             resumeAfterInterruption = false
         case .routeChanged(let reason, let from, let to):
             if reason == .oldDeviceUnavailable && player.isPlaying { player.pause() }
-            if AudioRoute.headsetMicLost(from: from, to: to) {
+            // EXPERIMENT: not when the chosen setup records from the phone's own mic.
+            if session.pausesWhenHeadsetMicLost && AudioRoute.headsetMicLost(from: from, to: to) {
                 // Also at every Stop (the switch to playback drops the input): only
                 // a recording that was paused gets a line.
                 let voiceHeld = voiceActive && voiceController?.headsetMicLost() == true

@@ -171,7 +171,14 @@ final class VoiceRecorder: VoiceRecording {
         #if DEBUG
         if let debugFile { return AudioFileSource(url: debugFile) }
         #endif
-        let mic = MicrophoneSource()
+        // EXPERIMENT: voice processing when the setup this recording's session
+        // was activated with asks for it (`RecordingSetup`).
+        let voiceProcessing = RecordingSetupMonitor.shared.activeSetup.configuration().voiceProcessing
+        let mic = MicrophoneSource(makeEngine: { AVCaptureEngine(voiceProcessing: voiceProcessing) })
+        if voiceProcessing { mic.makeEngineWithoutVoiceProcessing = { AVCaptureEngine() } }
+        mic.onStarted = { facts in
+            MainActor.assumeIsolated { RecordingSetupMonitor.shared.update(microphone: facts) }
+        }
         mic.onFailure = { [weak self] _ in
             self?.interrupt()
             self?.onSourceFailed?()

@@ -15,6 +15,8 @@ struct MoreView: View {
     @State private var confirmLogout = false
     /// Logout would delete recorded audio that has not reached Loore (#763).
     @State private var logoutDeletesAudio = false
+    /// EXPERIMENT build only: the recording-setup test screen.
+    @State private var showRecordingSetup = false
 
     var body: some View {
         let caps = app.capabilities
@@ -57,6 +59,14 @@ struct MoreView: View {
                         .transition(.opacity)
                     }
                 }
+
+                #if LOORE_RECORDING_SETUP_EXPERIMENT
+                // EXPERIMENT build only (see RecordingSetup.swift).
+                MenuGroup(label: "Test build") {
+                    MenuRow(title: "Recording setup (test)") { showRecordingSetup = true }
+                        .accessibilityIdentifier("more.recordingSetup")
+                }
+                #endif
 
                 MenuGroup(label: "About") {
                     MenuRow(title: "Why Loore") { app.open(.webPage(path: "/why-loore")) }
@@ -104,6 +114,9 @@ struct MoreView: View {
                 try? FileManager.default.removeItem(at: file.url)
             }
         }
+        #if LOORE_RECORDING_SETUP_EXPERIMENT
+        .sheet(isPresented: $showRecordingSetup) { RecordingSetupTestView() }
+        #endif
     }
 
     private var lightModeRow: some View {

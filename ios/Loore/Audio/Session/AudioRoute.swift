@@ -7,15 +7,29 @@ struct AudioRoute: Equatable, Sendable {
         var type: AVAudioSession.Port
         var name: String
         var uid: String
+        /// iOS 26 describes the port as a Bluetooth microphone
+        /// (`bluetoothMicrophoneExtension`). EXPERIMENT: the high-quality
+        /// Bluetooth route may not be typed `.bluetoothHFP`; it is still a
+        /// headset's mic.
+        var isBluetoothMicrophone: Bool
 
-        init(type: AVAudioSession.Port, name: String, uid: String) {
+        init(type: AVAudioSession.Port, name: String, uid: String, isBluetoothMicrophone: Bool = false) {
             self.type = type
             self.name = name
             self.uid = uid
+            self.isBluetoothMicrophone = isBluetoothMicrophone
         }
 
         init(_ description: AVAudioSessionPortDescription) {
-            self.init(type: description.portType, name: description.portName, uid: description.uid)
+            var bluetoothMicrophone = false
+            if #available(iOS 26.0, *) { bluetoothMicrophone = description.bluetoothMicrophoneExtension != nil }
+            self.init(type: description.portType, name: description.portName, uid: description.uid,
+                      isBluetoothMicrophone: bluetoothMicrophone)
+        }
+
+        /// A mic the user wears or plugs in.
+        var isHeadsetInput: Bool {
+            AudioRoute.headsetInputTypes.contains(type) || isBluetoothMicrophone
         }
 
         /// Bluetooth ports of one device share the address before the profile suffix
@@ -46,7 +60,7 @@ struct AudioRoute: Equatable, Sendable {
     var input: Port? { inputs.first }
 
     var hasHeadsetInput: Bool {
-        input.map { Self.headsetInputTypes.contains($0.type) } ?? false
+        input?.isHeadsetInput ?? false
     }
 
     /// The recording's mic was a headset's and no longer is.
@@ -59,7 +73,7 @@ struct AudioRoute: Equatable, Sendable {
     /// it is a headset's, else the hands-free mic of the Bluetooth device that plays
     /// the audio (right after activation iOS may not have moved the input yet).
     static func preferredHeadsetInput(current: AudioRoute, available: [Port]) -> Port? {
-        if let input = current.input, headsetInputTypes.contains(input.type) {
+        if let input = current.input, input.isHeadsetInput {
             return available.first { $0.uid == input.uid } ?? input
         }
         guard let output = current.outputs.first(where: { bluetoothOutputTypes.contains($0.type) }) else { return nil }

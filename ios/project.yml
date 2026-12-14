@@ -77,6 +77,12 @@ targets:
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+      configs:
+        # EXPERIMENT branch exp/ios-recording-setup-chooser (not for merging):
+        # the recording-setup chooser in More. Debug only, so a Release or
+        # TestFlight archive never contains it.
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) LOORE_RECORDING_SETUP_EXPERIMENT
     info:
       path: Loore/Info.plist
       properties:
