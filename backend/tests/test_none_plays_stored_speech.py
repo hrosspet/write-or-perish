@@ -32,6 +32,8 @@ ACCOUNT_SENTENCE = (
     "Your Default AI usage is set to None, so no speech can be generated. "
     "You can change it in Account settings.")
 ROW_SENTENCE = "AI usage is set to none here, so no speech can be generated."
+# Another person's account refused it: words that name no setting.
+NOT_SENT_SENTENCE = "Loore can't read this entry aloud."
 
 
 def _set_account(user, value):
@@ -72,7 +74,7 @@ class TestSpeechRule:
         ("chat", "none", "owner", False, ACCOUNT_SENTENCE),
         ("chat", "chat", "none", False, ACCOUNT_SENTENCE),
         # Another person's account refused it: their setting is not named.
-        ("chat", "none", "chat", False, ROW_SENTENCE),
+        ("chat", "none", "chat", False, NOT_SENT_SENTENCE),
     ])
     def test_row_owner_and_asker(self, app, data, row, owner, asker,
                                  allowed, sentence):
@@ -151,7 +153,7 @@ class TestNoNewSpeech:
                       privacy_level="public")
         resp = _call(app, data.bob, "POST", f"/api/nodes/{entry.id}/tts")
         assert resp.status_code == 403
-        assert resp.get_json() == {"error": ROW_SENTENCE}
+        assert resp.get_json() == {"error": NOT_SENT_SENTENCE}
         fake_tasks.tts.generate_tts_audio.delay.assert_not_called()
 
     def test_a_profile_of_an_account_set_to_none(self, app, data,
@@ -403,3 +405,38 @@ class TestNothingLeavesForNone:
                      "/api/voice/refusal/ai_usage_none.mp3")
         assert resp.status_code == 200
         assert resp.data == b"ID3 stored"
+
+
+# ── Another person's account setting stays theirs ────────────────────────
+
+class TestOwnersSettingStaysPrivate:
+
+    def test_the_quote_route_says_nothing_of_the_owners_account(
+            self, app, data):
+        """What a reader gets for a quoted entry of someone else is the
+        same whether that person's account is set to None or not."""
+        import json
+        theirs = _node(data.alice, "ALICE PUBLIC WORDS",
+                       privacy_level="public")
+        mine = _node(data.bob, f"Bob quotes {{quote:{theirs.id}}}")
+        answers = []
+        for account in ("chat", "none"):
+            _set_account(data.alice, account)
+            resp = _call(app, data.bob, "GET",
+                         f"/api/nodes/{mine.id}/resolve-quotes")
+            assert resp.status_code == 200, resp.get_json()
+            body = resp.get_json()
+            assert "owner_ai_off" not in json.dumps(body)
+            answers.append(body)
+        assert answers[0] == answers[1]
+        assert "ALICE PUBLIC WORDS" in json.dumps(answers[1])
+
+    def test_a_refusal_names_no_setting_of_theirs(self, app, data):
+        from backend.utils.llm_nodes import NOT_SENT_CODE, reply_refusal
+        _set_account(data.alice, "none")
+        theirs = _node(data.alice, "ALICE PUBLIC WORDS",
+                       privacy_level="public")
+        refused = reply_refusal(theirs, data.bob.id, "chat")
+        assert refused.code == NOT_SENT_CODE
+        assert "None" not in refused.message
+        assert "AI usage" not in refused.message

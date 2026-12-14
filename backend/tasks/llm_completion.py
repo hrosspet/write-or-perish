@@ -1288,12 +1288,18 @@ def _quotable_for_thread(node):
 
 def _turn_still_readable(node_ids):
     """True while every alive node in *node_ids* lets AI read it (chat /
-    train), read from the database rather than the session's copies: the
-    owner can change a setting while a turn runs."""
-    rows = (db.session.query(Node.ai_usage)
+    train) and its owner's account allows AI, read from the database
+    rather than the session's copies: an owner can change either setting
+    while a turn runs (the account's None also holds for its entries when
+    someone else asks in the same thread)."""
+    from backend.utils.privacy import node_owner_id, owners_without_ai
+    rows = (db.session.query(Node.ai_usage, Node.human_owner_id,
+                             Node.user_id, Node.node_type)
             .filter(Node.id.in_(list(node_ids)), Node.deleted_at.is_(None))
             .all())
-    return all(ai_usage in AI_ALLOWED for (ai_usage,) in rows)
+    if not all(row.ai_usage in AI_ALLOWED for row in rows):
+        return False
+    return not owners_without_ai({node_owner_id(row) for row in rows})
 
 
 def _get_previous_source_mode(node_chain, user_id=None):
@@ -4341,8 +4347,12 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
             # The warm sends the prompt (and a fresh thread's transcript,
             # which shares its ai_usage) to the model: not for an entry or
             # an account set to None (asked again now, after the dispatch).
+            from backend.utils.privacy import (
+                node_owner_id, owners_without_ai,
+            )
             if (system_node.ai_usage not in AI_ALLOWED
-                    or not account_allows_ai(User.query.get(user_id))):
+                    or not account_allows_ai(User.query.get(user_id))
+                    or owners_without_ai({node_owner_id(system_node)})):
                 return {"status": "skipped", "reason": "ai_usage"}
             sys_content = system_node.get_content() or ""
             from backend.utils.news_glean import NEWS_ITEMS_PATTERN

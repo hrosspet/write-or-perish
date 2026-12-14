@@ -570,13 +570,22 @@ SPEECH_REFUSED_ACCOUNT_MESSAGE = (
     "You can change it in Account settings.")
 
 
+# Another person's account refused it: words that name no setting (an
+# entry's mark is shown to readers, so "AI usage is set to none" on an
+# entry marked Chat would tell them about the account).
+SPEECH_NOT_SENT_MESSAGE = "Loore can't read this entry aloud."
+
+
 def speech_refused_message(entity, requester=None) -> str:
     """The sentence for a refused ``speech_allowed(entity, requester)``:
-    the account's when the asking account's setting refused it, else the
-    row's (also when another person's account refused it: their setting
-    is not named to someone else)."""
-    if _speech_refusal(entity, requester) == "account":
+    the account's when the asking account's setting refused it, the row's
+    when its own mark did, and one that names no setting when another
+    person's account did."""
+    reason = _speech_refusal(entity, requester)
+    if reason == "account":
         return SPEECH_REFUSED_ACCOUNT_MESSAGE
+    if reason == "owner":
+        return SPEECH_NOT_SENT_MESSAGE
     return SPEECH_REFUSED_MESSAGE
 
 
