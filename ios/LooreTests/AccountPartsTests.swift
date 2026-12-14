@@ -32,9 +32,11 @@ class AccountPartsTestCase: StubbedAppTestCase {
     }
 
     /// Waits for work the code started without awaiting it (a 401's sign-out,
-    /// the user read again in the background).
+    /// the user read again in the background): at most 10 s (500 × 20 ms).
+    /// 2 s was too short on the CI's simulator, which runs the suite about
+    /// three times slower than a Mac (the combined train of 14 December).
     func waitUntil(_ condition: @escaping () -> Bool) async {
-        for _ in 0..<100 {
+        for _ in 0..<500 {
             if condition() { return }
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
