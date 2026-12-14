@@ -622,9 +622,12 @@ def owners_without_ai(owner_ids):
     from backend.extensions import db
     from backend.models import User
     from backend.utils.system_accounts import SYSTEM_USERNAMES
-    # Not counted: an account in its deletion grace period, whose nodes
-    # are sent as "deleted" notices without their text (#269), and the
-    # system accounts (Loore's polls; the placeholders a purge leaves).
+    # Not counted here: an account in its deletion grace period, whose
+    # nodes a thread already holds as "deleted" notices without their text
+    # (#269; shown_as_deleted, and a continuation refuses an owner who
+    # started deleting after the thread was read: llm_completion
+    # ._turn_still_readable), and the system accounts (Loore's polls; the
+    # placeholders a purge leaves).
     return {uid for (uid,) in db.session.query(User.id).filter(
         User.id.in_(ids), ~User.default_ai_usage.in_(AI_ALLOWED),
         User.deleted_at.is_(None), ~User.username.in_(SYSTEM_USERNAMES))}

@@ -1286,20 +1286,30 @@ def _quotable_for_thread(node):
     return ok
 
 
-def _turn_still_readable(node_ids):
+def _turn_still_readable(node_ids, placeholder_ids=()):
     """True while every alive node in *node_ids* lets AI read it (chat /
     train) and its owner's account allows AI, read from the database
     rather than the session's copies: an owner can change either setting
     while a turn runs (the account's None also holds for its entries when
-    someone else asks in the same thread)."""
+    someone else asks in the same thread). An owner who started deleting
+    the account since the thread was read (#269) is refused too: their
+    entry was read with its text. *placeholder_ids*: the nodes the thread
+    already held as "deleted" notices when it was read (no text sent)."""
+    from backend.models import User
     from backend.utils.privacy import node_owner_id, owners_without_ai
-    rows = (db.session.query(Node.ai_usage, Node.human_owner_id,
+    rows = (db.session.query(Node.id, Node.ai_usage, Node.human_owner_id,
                              Node.user_id, Node.node_type)
             .filter(Node.id.in_(list(node_ids)), Node.deleted_at.is_(None))
             .all())
     if not all(row.ai_usage in AI_ALLOWED for row in rows):
         return False
-    return not owners_without_ai({node_owner_id(row) for row in rows})
+    owners = {node_owner_id(row) for row in rows}
+    if owners_without_ai(owners):
+        return False
+    with_text = {node_owner_id(row) for row in rows
+                 if row.id not in placeholder_ids} - {None}
+    return not with_text or db.session.query(User.id).filter(
+        User.id.in_(with_text), User.deleted_at.isnot(None)).first() is None
 
 
 def _get_previous_source_mode(node_chain, user_id=None):
@@ -4648,6 +4658,12 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             db.session.commit()
 
             node_chain = _load_node_chain(parent_node, user_id)
+            # The nodes read as "deleted" notices, without their text
+            # (#269): a continuation's re-check (_turn_still_readable)
+            # does not count their owners' deletion again.
+            from backend.utils.privacy import shown_as_deleted
+            chain_placeholder_ids = {n.id for n in node_chain
+                                     if shown_as_deleted(n, user_id)}
             # The artifact texts the model is given this turn, from the
             # prompt built below on (utils/artifact_copies): a write based
             # on a version edited in place since is refused.
@@ -7355,7 +7371,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     # continuation node through the handler below; the
                     # interim step stays as it is.
                     if not _turn_still_readable(
-                            [n.id for n in node_chain] + [llm_node.id]):
+                            [n.id for n in node_chain] + [llm_node.id],
+                            chain_placeholder_ids):
                         from backend.utils.llm_nodes import AIUsageRefused
                         raise AIUsageRefused()
 

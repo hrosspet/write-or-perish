@@ -78,6 +78,88 @@ def test_asking_on_that_entry_itself_is_refused(app):  # noqa: F811
     assert reply_refusal(root, ben.id, "chat") is None
 
 
+def _continuation_after(change):
+    """Ben's Text-mode turn under Anna's public entry, with a tool call, so
+    a continuation follows; *change*(anna_id) runs after the first model
+    call. Returns the calls made."""
+    from backend.models import NodeContextArtifact, User, UserPrompt
+    from backend.tests.test_retrieval_loop import _mk_artifact
+    from backend.utils.llm_nodes import AIUsageRefused
+    import pytest
+    anna, ben, root, _mine, _placeholder = _thread("chat")
+    prompt = UserPrompt(user_id=ben.id, prompt_key="textmode", title="P",
+                        generated_by="default")
+    prompt.set_content("system prompt body")
+    _db.session.add(prompt)
+    _db.session.flush()
+    system = Node(user_id=ben.id, human_owner_id=ben.id, parent_id=root.id,
+                  node_type="system", privacy_level="public", ai_usage="chat")
+    system.set_content("(system)")
+    _db.session.add(system)
+    _db.session.flush()
+    _db.session.add(NodeContextArtifact(
+        node_id=system.id, artifact_type="prompt", artifact_id=prompt.id))
+    ask = Node(user_id=ben.id, human_owner_id=ben.id, parent_id=system.id,
+               node_type="user", privacy_level="public", ai_usage="chat")
+    ask.set_content("BEN ASKS FOR HIS LIST")
+    _db.session.add(ask)
+    _db.session.flush()
+    llm = User.query.filter_by(username="gpt-5").one()
+    pending = Node(user_id=llm.id, human_owner_id=ben.id, parent_id=ask.id,
+                   node_type="llm", llm_model="gpt-5", llm_task_status="pending",
+                   privacy_level="private", ai_usage="chat")
+    pending.set_content("[LLM response generation pending...]")
+    _db.session.add(pending)
+    _mk_artifact(ben.id, "reading-list", "1. Dune", title="Reading List")
+    _db.session.commit()
+    anna_id = anna.id
+    _ScriptedProvider.reset([
+        _resp("Let me pull that up.", tool_calls=[{
+            "id": "t1", "name": "read_artifact",
+            "input": {"kind": "reading-list"}}]),
+        _resp("Start with Dune."),
+    ])
+    original = _ScriptedProvider.get_completion.__func__
+
+    def change_after_first(cls, *args, **kwargs):
+        answer = original(cls, *args, **kwargs)
+        if len(cls.calls) == 1:
+            change(anna_id)
+        return answer
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(_ScriptedProvider, "get_completion",
+                   classmethod(change_after_first))
+        try:
+            generate_llm_response(_FakeSelf(), ask.id, pending.id, "gpt-5",
+                                  ben.id, source_mode="textmode")
+        except AIUsageRefused:
+            pass   # the task fails the refused continuation and re-raises
+    return _ScriptedProvider.calls
+
+
+def test_an_owner_who_starts_deleting_mid_turn_is_not_sent_on(app):  # noqa: F811
+    """Anna starts deleting her account (#269) after the thread was read
+    and before the continuation: nothing more is sent."""
+    from datetime import datetime
+    from backend.models import User
+
+    def start_deleting(anna_id):
+        User.query.filter_by(id=anna_id).update(
+            {"deleted_at": datetime.utcnow()})
+        _db.session.commit()
+
+    calls = _continuation_after(start_deleting)
+    first = "\n".join(m["text"] for m in calls[0]["messages"])
+    assert "ANNA'S PUBLIC ENTRY" in first
+    assert len(calls) == 1, "the continuation is not sent"
+
+
+def test_control_nothing_changes_and_the_continuation_goes_out(app):  # noqa: F811
+    calls = _continuation_after(lambda _anna_id: None)
+    assert len(calls) == 2
+
+
 def test_an_owner_switched_to_none_mid_turn_is_not_sent_on(app):  # noqa: F811
     """The thread was read while Anna's account allowed AI; she sets it to
     None after the first model call and before the continuation: the
