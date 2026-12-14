@@ -301,7 +301,7 @@ test('once the period runs, everything opens, and three days before its end a qu
   expect(dialog()).toBeNull();
   expect(screen.getByText('log-page')).toBeInTheDocument();
   const line = screen.getByRole('status');
-  expect(line).toHaveTextContent(/^Your free period ends on \d{1,2} [A-Z][a-z]+\./);
+  expect(line).toHaveTextContent(/^Your free period ends on [A-Z][a-z]+ \d{1,2}\./);
   expect(screen.getByRole('link', { name: 'Subscription' })).toHaveAttribute('href', '/account#subscription');
   fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
   expect(screen.queryByRole('link', { name: 'Subscription' })).toBeNull();
