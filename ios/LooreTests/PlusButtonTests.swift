@@ -488,6 +488,49 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         XCTAssertNil(NodeFormModel(config: textMode, app: app, defaults: defaults).hiddenReplyNotice)
     }
 
+    /// Review of PR 912: with an audio file attached the line promised a reply
+    /// that never came, since the upload sent neither decision. As the web's
+    /// NodeForm (#342), the file goes with `agentic` and `auto_generate`, and
+    /// the entry opens waiting for the reply the transcript starts.
+    func testAnUploadedFileAsksForTheReplyTheLinePromises() async throws {
+        try signIn(privacy: "private", aiUsage: "chat")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("loore-upload-\(UUID().uuidString).m4a")
+        try Data(repeating: 1, count: 2_048).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        StubURLProtocol.install { request in
+            switch request.url?.path(percentEncoded: true) ?? "" {
+            case "/api/nodes/": return .json(201, #"{"id":40,"privacy_level":"private"}"#)
+            case "/api/nodes/40/transcription-status":
+                return .json(200, #"{"status":"completed","progress":100,"node_id":40,"tip_id":40,"llm_node_id":41}"#)
+            default: return .json(404, "{}")
+            }
+        }
+        let form = model(craftMode: false)
+        XCTAssertEqual(form.hiddenReplyNotice, "Loore will reply to this entry.")
+        XCTAssertTrue(form.uploadReplyOptions == (true, true))
+        var opened: NodeFormResult?
+        form.onSuccess = { opened = $0 }
+        form.uploadedFile = PickedAudioFile(url: file, name: "walk.m4a", size: 2_048)
+        await form.submit()
+        let upload = try XCTUnwrap(StubURLProtocol.requests.first { $0.url?.path(percentEncoded: true) == "/api/nodes/" })
+        let body = String(decoding: upload.httpBody ?? Data(), as: UTF8.self)
+        XCTAssertTrue(body.contains("name=\"agentic\"\r\n\r\ntrue\r\n"), "Agentic Reply, as the web sends it")
+        XCTAssertTrue(body.contains("name=\"auto_generate\"\r\n\r\ntrue\r\n"), "Auto-generate, as the web sends it")
+        XCTAssertEqual(opened?.awaitLLM, 41, "the entry opens waiting for the reply")
+
+        // Auto-generate off: no reply asked, and no line.
+        defaults.set(false, forKey: DefaultsKey.autoGenerate)
+        let off = model(craftMode: false)
+        XCTAssertNil(off.hiddenReplyNotice)
+        XCTAssertTrue(off.uploadReplyOptions == (true, false))
+        // A reply in a thread, or AI usage None: neither decision.
+        defaults.removeObject(forKey: DefaultsKey.autoGenerate)
+        let reply = NodeFormModel(config: NodeFormConfig(parentId: 7, hidePowerFeatures: true), app: app, defaults: defaults)
+        XCTAssertTrue(reply.uploadReplyOptions == (false, false))
+        try signIn(privacy: "private", aiUsage: "none")
+        XCTAssertTrue(model(craftMode: false).uploadReplyOptions == (false, false))
+    }
+
     /// The craft form's selector lists Circles but does not offer it (web PR 885).
     func testCirclesIsListedButNotSelectable() {
         XCTAssertTrue(PrivacySelectorView.privacyOptions.contains { $0.0 == .circles })

@@ -432,6 +432,16 @@ final class NodeFormModel {
 
     static let looreWillReplyNotice = "Loore will reply to this entry."
 
+    /// An uploaded audio file's two reply decisions (#342, the web's NodeForm):
+    /// for a new top-level entry with AI usage not None, Agentic Reply (a
+    /// textmode system node) and Auto-generate (a reply once the transcript
+    /// exists), as a typed or recorded entry makes them. Sent as `agentic` and
+    /// `auto_generate` with the file or the chunked upload's init.
+    var uploadReplyOptions: (agentic: Bool, autoGenerate: Bool) {
+        let topLevelWithAI = config.parentId == nil && aiUsage != .off
+        return (topLevelWithAI && useAgenticPrompt, topLevelWithAI && autoGenerateOn && config.allowAgenticPrompt)
+    }
+
     var showsAgenticToggles: Bool {
         config.allowAgenticPrompt && !config.isEdit && config.parentId == nil && !config.hidePowerFeatures
             && aiUsage != .off
@@ -884,6 +894,9 @@ final class NodeFormModel {
         if let parentId = config.parentId { form.addField("parent_id", String(parentId)) }
         form.addField("privacy_level", privacy.rawString)
         form.addField("ai_usage", aiUsage.rawString)
+        let options = uploadReplyOptions
+        if options.agentic { form.addField("agentic", "true") }
+        if options.autoGenerate { form.addField("auto_generate", "true") }
         var request = form.request(.post, APIPath.nodes)
         request.timeout = 300
         let created: NodeCreateResponse = try await app.api.send(request)
@@ -905,6 +918,9 @@ final class NodeFormModel {
                 "privacy_level": .string(privacy.rawString), "ai_usage": .string(aiUsage.rawString),
             ]
             initBody["parent_id"] = .optional(config.parentId)
+            let options = uploadReplyOptions
+            if options.agentic { initBody["agentic"] = .bool(true) }
+            if options.autoGenerate { initBody["auto_generate"] = .bool(true) }
             struct InitAnswer: Decodable { var node_id: Int }
             let started: InitAnswer = try await app.api.post(APIPath.uploadInit, json: .object(initBody))
             // From the accepted init to the finalize, a recording in progress: the
@@ -962,7 +978,11 @@ final class NodeFormModel {
         if case .finished(let status) = outcome, status.status == .completed {
             await clearAfterSend()
             uploadedFile = nil
-            onSuccess(NodeFormResult(id: status.nodeId ?? nodeId, tipId: status.tipId, privacy: privacy))
+            // An uploaded entry's reply (#342): the entry opens waiting for it,
+            // as a typed or recorded one; or the server says why it was skipped.
+            for warning in status.warnings { app.toasts.show(warning, duration: 10) }
+            onSuccess(NodeFormResult(id: status.nodeId ?? nodeId, awaitLLM: status.llmNodeId, tipId: status.tipId,
+                                     privacy: privacy))
         } else if case .finished(let status) = outcome {
             error = status.error ?? "Transcription failed"
         }
