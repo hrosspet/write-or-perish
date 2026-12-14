@@ -210,7 +210,7 @@ test('the byline: display name, handle and date; no "Saved from" line, no avatar
   render(<ExternalQuoteBubble quote={quote({ author_name: 'Tara Vacha', source: 'read_pick' })} />);
   expect(screen.getByText('Tara Vacha')).toBeInTheDocument();
   expect(screen.getByText('@TVachaW')).toBeInTheDocument();
-  expect(screen.getByText(/· Dec 24, 2025/)).toBeInTheDocument();
+  expect(screen.getByText(/· 24 Dec 2025/)).toBeInTheDocument();
   expect(screen.queryByText(/Saved from/)).toBeNull();
   expect(document.querySelector('img')).toBeNull();
 });

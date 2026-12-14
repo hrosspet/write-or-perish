@@ -3,6 +3,7 @@ import api from '../api';
 import { useUser } from '../contexts/UserContext';
 import NewTokenDialog from './NewTokenDialog';
 import { Link, useLocation } from 'react-router-dom';
+import { formatDay } from '../utils/date';
 
 /**
  * "Add from other sources" on the References page (#155 / Download
@@ -352,7 +353,7 @@ export default function ExternalImport({ onItemsChanged }) {
           <>
             <p style={helpStyle}>
               Connected as @{xStatus.handle}
-              {xStatus.last_synced_at ? ` · last synced ${xStatus.last_synced_at.slice(0, 10)}` : ''}
+              {xStatus.last_synced_at ? ` · last synced ${formatDay(xStatus.last_synced_at)}` : ''}
             </p>
             <button onClick={syncX} disabled={busy} style={buttonStyle}>
               {syncing ? 'Syncing\u2026' : 'Sync bookmarks'}
@@ -471,9 +472,9 @@ export default function ExternalImport({ onItemsChanged }) {
               <div key={t.id} style={tokenRowStyle}>
                 <span style={{ color: 'var(--text-primary)' }}>{t.name}</span>
                 <code style={codeStyle}>loore_{t.prefix}…</code>
-                <span>created {t.created_at ? t.created_at.slice(0, 10) : '?'}</span>
+                <span>created {formatDay(t.created_at, '?')}</span>
                 <span>
-                  {t.last_used_at ? `last used ${t.last_used_at.slice(0, 10)}` : 'never used'}
+                  {t.last_used_at ? `last used ${formatDay(t.last_used_at)}` : 'never used'}
                 </span>
                 <button
                   onClick={() => revokeToken(t.id)}
