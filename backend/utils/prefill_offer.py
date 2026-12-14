@@ -247,6 +247,9 @@ def _look(x_id):
                         int(counts.get("intentions") or 0) > 0, None)
         except Exception as e:  # noqa: BLE001 - the archive may still answer
             errors.append(f"bundle:{type(e).__name__}")
+    if not archive_reachable():
+        return ("failed" if errors else "none"), None, False, False, (
+            ";".join(errors)[:64] or None)
     in_export = None
     try:
         in_export = ca.snapshot_holds_account(x_id, _snapshot_dir())
@@ -572,21 +575,30 @@ def starting_point(user):
 
 
 def prefill_refused(user):
-    """Why the person's Yes did not load their bundle, when they must be
-    told: "own_writing" (the account holds writing of its own, and the
-    person's writing wins over a snapshot) or None. Only while the answer
-    is Yes and nothing was loaded."""
+    """Why the person's Yes brought nothing in, when they must be told
+    (problems show): "own_writing" (a bundle was found, but the account
+    holds writing of its own, and the person's writing wins over a
+    snapshot) or "nothing_found" (the check found neither a bundle nor the
+    tweets in the Community Archive, or the archive had no own tweets);
+    else None. Only while the answer is Yes and nothing was brought in."""
     from backend.utils.prefill_bundles import bundles_enabled
-    if user is None or user.prefill_consent != "yes" or not bundles_enabled():
+    if user is None or user.prefill_consent != "yes":
         return None
-    newest = PrefillBundleLoad.query.filter(
-        PrefillBundleLoad.user_id == user.id,
-        PrefillBundleLoad.origin == "self",
-    ).order_by(PrefillBundleLoad.id.desc()).first()
-    if newest is None or newest.status != "refused":
+    if bundles_enabled():
+        newest = PrefillBundleLoad.query.filter(
+            PrefillBundleLoad.user_id == user.id,
+            PrefillBundleLoad.origin == "self",
+        ).order_by(PrefillBundleLoad.id.desc()).first()
+        if newest is not None and newest.status == "refused" \
+                and newest.error in ("own_writing", "unlabelled_tweets"):
+            return "own_writing"
+    offer = offer_of(user.id)
+    if offer is None or offer.x_id != proven_x_id(user):
         return None
-    if newest.error in ("own_writing", "unlabelled_tweets"):
-        return "own_writing"
+    if (offer.status == "none" and offer.error != "excluded") \
+            or offer.fill_status == "none":
+        if offer.fill_status != "done" and not _bundle_load_taken(user.id):
+            return "nothing_found"
     return None
 
 

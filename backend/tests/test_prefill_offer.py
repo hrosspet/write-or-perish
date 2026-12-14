@@ -301,3 +301,25 @@ def test_no_empty_notice_while_the_question_or_the_load_comes_first(world, monke
         _login(client, other)
         client.put("/api/dashboard/user", json={"prefill_consent": "no"})
         assert _me(client, other)["empty_account_notice"] is True
+
+
+def test_a_yes_that_finds_nothing_says_so(world, monkeypatch):
+    """A Yes from the Account page for an X id with no bundle and nothing
+    in the archive: nothing is loaded, and the person is told
+    ("nothing_found") instead of nothing happening."""
+    _bundle(world, monkeypatch)
+    _no_archive(monkeypatch)
+    prod = world.prod()
+    with prod.app_context():
+        user_id = _x_user(username="bo", twitter_id="3003",
+                          twitter_handle="bo", approved=True).id
+        client = prod.test_client()
+        _me(client, user_id)
+        assert po.run_check(world.checks[0]) == "none"
+        _login(client, user_id)
+        _yes(client)
+        for load_id in list(world.dispatched):
+            assert _run_until_done(load_id) == "no_bundle"
+        me = _me(client, user_id)
+        assert me["prefill_refused"] == "nothing_found"
+        assert me["starting_point"] is None and world.fills == []
