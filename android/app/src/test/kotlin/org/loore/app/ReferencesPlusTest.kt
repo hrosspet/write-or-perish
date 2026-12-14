@@ -6,6 +6,9 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.isHeading
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -93,6 +96,31 @@ class ReferencesPlusTest {
     }
 
     private fun label(text: String) = SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf(text))
+
+    private val isNotHeading = SemanticsMatcher.keyNotDefined(SemanticsProperties.Heading)
+
+    /**
+     * Peter, 2026-12-14: the web's two-part header, "Log | References". On References,
+     * References is the heading and the Log beside it opens the Log tab at its root; Search
+     * and the plus stay where they were. Opened from More too.
+     */
+    @Test
+    fun theHeaderNamesTheLogBesideReferencesAndTheLogOpensIt() {
+        val app = app()
+        app.open(AppRoute.References())
+        assertEquals(AppTab.MORE, app.router.selectedTab.value)
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { ReferencesScreen(app) } }
+        compose.onNodeWithTag("records.references").assertTextEquals("References").assert(isHeading()).assert(isSelected())
+        compose.onNodeWithTag("records.log").assertTextEquals("Log").assert(hasClickAction()).assert(isNotHeading)
+        compose.onNodeWithTag("references.search").assertExists()
+        compose.onNodeWithTag("references.add").assertExists()
+        compose.onNodeWithTag("records.log").performClick()
+        compose.waitForIdle()
+        assertEquals(AppTab.LOG, app.router.selectedTab.value)
+        assertEquals(emptyList<AppRoute>(), app.router.path(AppTab.LOG))
+        // More keeps its own page, as with any tab switch.
+        assertEquals(listOf<AppRoute>(AppRoute.References()), app.router.path(AppTab.MORE))
+    }
 
     @Test
     fun thePlusOpensSaveAReferenceWithTheLinkFirstAndThePdfBelow() {

@@ -6,6 +6,9 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.isHeading
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -14,6 +17,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,6 +33,8 @@ import org.loore.core.auth.InMemorySecureStore
 import org.loore.core.model.AIUsage
 import org.loore.core.model.CurrentUser
 import org.loore.core.model.PrivacyLevel
+import org.loore.core.nav.AppRoute
+import org.loore.core.nav.AppTab
 import org.loore.core.net.ApiClient
 import org.loore.core.state.AppEnvironment
 import org.loore.core.state.AppState
@@ -66,6 +73,40 @@ class LogPlusTest {
     }
 
     private fun label(text: String) = SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf(text))
+
+    private val isNotHeading = SemanticsMatcher.keyNotDefined(SemanticsProperties.Heading)
+
+    /**
+     * Peter, 2026-12-14: the web's two-part header, "Log | References", always in that order.
+     * On the Log, Log is the heading; References beside it opens References on the Log's own
+     * tab, and the Log in References' header comes back to the Log.
+     */
+    @Test
+    fun theHeaderNamesReferencesBesideTheLogAndSwitchesBetweenThem() {
+        val app = app(craftMode = false)
+        val models = SessionModels(app)
+        app.router.select(AppTab.LOG)
+        showLog(app, models)
+        compose.onNodeWithTag("records.log").assertTextEquals("Log").assert(isHeading()).assert(isSelected())
+        compose.onNodeWithTag("records.references").assertTextEquals("References").assert(hasClickAction()).assert(isNotHeading)
+        assertTrue(
+            "Log stands left of References",
+            compose.onNodeWithTag("records.log").fetchSemanticsNode().boundsInRoot.left <
+                compose.onNodeWithTag("records.references").fetchSemanticsNode().boundsInRoot.left,
+        )
+        // Search and the plus stay at the right end of the row.
+        compose.onNodeWithTag("log.search").assertExists()
+        compose.onNodeWithTag("log.write").assertExists()
+        compose.onNodeWithTag("records.references").performClick()
+        compose.waitForIdle()
+        assertEquals(AppTab.LOG, app.router.selectedTab.value)
+        assertEquals(listOf<AppRoute>(AppRoute.References()), app.router.path(AppTab.LOG))
+        // References' "Log" (ReferencesPlusTest) opens the Log tab at its root: here, the Log it came from.
+        org.loore.app.feature.log.openRecords(app, org.loore.app.feature.log.Records.LOG)
+        assertEquals(AppTab.LOG, app.router.selectedTab.value)
+        assertEquals(emptyList<AppRoute>(), app.router.path(AppTab.LOG))
+        models.close()
+    }
 
     @Test
     fun withoutCraftModeThePlusOpensTheFormWithoutItsFourControls() {

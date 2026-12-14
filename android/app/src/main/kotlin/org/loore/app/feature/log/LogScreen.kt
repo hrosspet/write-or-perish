@@ -40,7 +40,6 @@ import org.loore.app.designsystem.LoadingLine
 import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreType
 import org.loore.app.designsystem.HeaderPlus
-import org.loore.app.designsystem.PageHeader
 import org.loore.app.feature.write.WriteNewEntrySheet
 import org.loore.app.state.SessionModels
 import org.loore.core.feature.LogModel
@@ -50,8 +49,9 @@ import org.loore.core.state.AppState
 /**
  * The Log (`LogView.swift`; web `Log.js`): the person's threads, newest
  * first, paged as the last card appears, pull to refresh. A card opens the
- * thread's newest node. The header holds Search and the plus that opens
- * Write New Entry ([WriteNewEntry]).
+ * thread's newest node. The header names the Log and References side by
+ * side ([RecordsHeader]) and holds Search and the plus that opens Write New
+ * Entry ([WriteNewEntry]).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -118,7 +118,8 @@ fun LogScreen(app: AppState, model: LogModel, models: SessionModels, onOpenNode:
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             item(key = "header") {
-                PageHeader("Log", Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(bottom = 24.dp), trailing = {
+                // "Log | References" (web `RecordsHeader`), in every state of the page.
+                RecordsHeader(app, Records.LOG, Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(bottom = 24.dp), trailing = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "⌕",

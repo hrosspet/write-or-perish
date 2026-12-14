@@ -53,7 +53,6 @@ import org.loore.app.designsystem.LooreButton
 import org.loore.app.designsystem.LooreDialog
 import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreType
-import org.loore.app.designsystem.PageHeader
 import org.loore.app.feature.log.BubbleAction
 import org.loore.app.feature.log.BubbleCard
 import org.loore.app.feature.log.BubbleData
@@ -199,7 +198,11 @@ fun ReferencesScreen(app: AppState, anchor: String? = null) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item(key = "header") {
-            PageHeader("References", Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(bottom = 16.dp), trailing = {
+            // "Log | References" (web `RecordsHeader`): the Log beside it opens the Log.
+            org.loore.app.feature.log.RecordsHeader(
+                app, org.loore.app.feature.log.Records.REFERENCES,
+                Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(bottom = 16.dp),
+            ) {
                 // Search and the same plus as the Log's, in the same places; both work in every state of the list.
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -211,7 +214,7 @@ fun ReferencesScreen(app: AppState, anchor: String? = null) {
                     )
                     HeaderPlus(SaveLinkCopy.TITLE, "references.add") { save.open() }
                 }
-            })
+            }
         }
         when {
             state.loading -> item { LoadingLine("Loading references...") }
