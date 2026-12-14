@@ -477,23 +477,6 @@ class NodeFormModel(
             null
         }
 
-    /**
-     * With Auto-generate hidden (craft mode off), a new top-level entry that
-     * Send will make Loore reply to says so above Send (web `LOORE_WILL_REPLY`,
-     * the first-visit stories, 2026-12-14). The condition is the one under
-     * which craft mode's toggle says "AI will reply automatically after you
-     * submit." ([showsAgenticToggles] and [autoGenerateOn]); nothing when no
-     * reply will come (AI usage None, Auto-generate off, a public entry).
-     */
-    val hiddenReplyNotice: String?
-        get() = if (config.hidePowerFeatures && config.allowAgenticPrompt && !config.isEdit && config.parentId == null &&
-            aiUsage != AIUsage.OFF && autoGenerateOn
-        ) {
-            LOORE_WILL_REPLY_NOTICE
-        } else {
-            null
-        }
-
     val sendLabel: String get() = if (loading) "Sending..." else "Send"
 
     // Typing
@@ -937,7 +920,6 @@ class NodeFormModel(
 
         /** The line near Send of a form without the privacy control when the entry will be public. */
         const val PUBLIC_ENTRY_NOTICE = "This entry will be public."
-        const val LOORE_WILL_REPLY_NOTICE = "Loore will reply to this entry."
 
         const val AI_OFF_REASON = "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access."
         const val AI_OFF_REASON_ACCOUNT =

@@ -134,8 +134,6 @@ class LogPlusTest {
         showLog(app, models)
         compose.onNodeWithTag("log.write").performClick()
         compose.onNodeWithTag("nodeForm.privacyNotice").assertTextEquals("This entry will be public.")
-        // A public entry gets no automatic reply: no reply line (2026-12-14).
-        compose.onNodeWithTag("nodeForm.replyNotice").assertDoesNotExist()
         models.close()
     }
 
@@ -147,29 +145,6 @@ class LogPlusTest {
         compose.onNodeWithTag("log.write").performClick()
         compose.onNodeWithTag("nodeForm.send.new").assertExists()
         compose.onNodeWithTag("nodeForm.privacyNotice").assertDoesNotExist()
-        models.close()
-    }
-
-    /** The first-visit stories (2026-12-14, the web's PR 910): Send will make Loore reply, and the form says so. */
-    @Test
-    fun withoutCraftModeAnAutomaticReplyIsSaidAboveSend() {
-        val app = app(craftMode = false)
-        val models = SessionModels(app)
-        showLog(app, models)
-        compose.onNodeWithTag("log.write").performClick()
-        compose.onNodeWithTag("nodeForm.replyNotice").assertTextEquals("Loore will reply to this entry.")
-        models.close()
-    }
-
-    /** With craft mode the Auto-generate toggle says it: no extra line. */
-    @Test
-    fun withCraftModeTheToggleSaysItInstead() {
-        val app = app(craftMode = true)
-        val models = SessionModels(app)
-        showLog(app, models)
-        compose.onNodeWithTag("log.write").performClick()
-        compose.onNodeWithTag("nodeForm.send.new").assertExists()
-        compose.onNodeWithTag("nodeForm.replyNotice").assertDoesNotExist()
         models.close()
     }
 

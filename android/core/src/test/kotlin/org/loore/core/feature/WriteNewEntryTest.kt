@@ -278,40 +278,6 @@ class WriteNewEntryTest : StubbedAppTest() {
         assertEquals("This entry will be public.", form(craftMode = false).hiddenPrivacyNotice)
     }
 
-    /**
-     * The first-visit stories (2026-12-14, the web's PR 910): with Auto-generate hidden,
-     * "Loore will reply to this entry." above Send exactly when craft mode's toggle would say
-     * "AI will reply automatically after you submit.", and when Send does start a reply.
-     */
-    @Test
-    fun aHiddenAutomaticReplyIsSaidInOneLine() = test {
-        stubWriting()
-        defaults(PrivacyLevel.PRIVATE, AIUsage.CHAT)
-        assertEquals("Loore will reply to this entry.", form(craftMode = false).hiddenReplyNotice)
-        val craft = form(craftMode = true)
-        assertNull("the toggle shows it", craft.hiddenReplyNotice)
-        assertTrue("the same condition the toggle's 'on' text has", craft.showsAgenticToggles && craft.autoGenerateOn)
-        // What Send does with that line: the reply is asked for.
-        assertEquals(true, send(craftMode = false).single().second!!["auto_generate"]?.jsonPrimitive?.boolean)
-
-        // No reply will come: no line.
-        prefs.setBool(PrefKey.AUTO_GENERATE, false)
-        assertNull("Auto-generate off", form(craftMode = false).hiddenReplyNotice)
-        assertEquals(false, send(craftMode = false).single().second!!["auto_generate"]?.jsonPrimitive?.boolean)
-        prefs.remove(PrefKey.AUTO_GENERATE)
-        defaults(PrivacyLevel.PUBLIC, AIUsage.CHAT)
-        assertNull("a public entry gets no automatic reply", form(craftMode = false).hiddenReplyNotice)
-        assertEquals("This entry will be public.", form(craftMode = false).hiddenPrivacyNotice)
-        defaults(PrivacyLevel.PRIVATE, AIUsage.OFF)
-        assertNull("AI usage None", form(craftMode = false).hiddenReplyNotice)
-
-        // A reply, an edit and Text mode (no Agentic Reply or Auto-generate of its own): no line.
-        defaults(PrivacyLevel.PRIVATE, AIUsage.CHAT)
-        assertNull(NodeFormModel(NodeFormConfig(parentId = 7, hidePowerFeatures = true), app, scope).hiddenReplyNotice)
-        assertNull(NodeFormModel(NodeFormConfig(edit = NodeFormConfig.Edit(9, "x"), hidePowerFeatures = true), app, scope).hiddenReplyNotice)
-        assertNull(NodeFormModel(TextMode.config(false, false, app), app, scope).hiddenReplyNotice)
-    }
-
     /** Review finding 3: with AI usage None and no AI usage control, Record names a place the person can reach. */
     @Test
     fun recordsReasonNamesAccountOrCraftMode() {
