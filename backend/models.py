@@ -480,7 +480,7 @@ class User(db.Model, UserMixin):
     prepared_notice_seen_at = db.Column(db.DateTime, nullable=True)
     # The owner's first sign-in to an account prepared ahead of them
     # (prefilled_handle set, nobody signed in before: prepared_accounts.
-    # is_prepared), recorded by every sign-in finisher since A.209
+    # is_prepared), recorded by every sign-in finisher since A.210
     # (prefill_offer.mark_prepared_claimed). Only such an account is owed
     # that notice: one its owner used before the column existed is never
     # marked, so it is never told.

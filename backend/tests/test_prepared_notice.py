@@ -38,7 +38,7 @@ def _prepared(username="pia", twitter_id="2002", tweets=3, profile=True,
               intentions=True, claimed_now=True, **kw):
     """An account the admin's pre-fill made ready (its marks, its tweets,
     the profile and intentions drafted from them), whose owner has now
-    signed in with X for the first time (``claimed_now``: after A.209
+    signed in with X for the first time (``claimed_now``: after A.210
     shipped) and was let in."""
     fields = dict(username=username, twitter_id=twitter_id,
                   twitter_handle=None, prefilled_handle=username,
@@ -185,7 +185,7 @@ def test_who_is_not_told(world, monkeypatch):
 
 def test_an_account_its_owner_used_before_is_never_told(world, monkeypatch):
     """Review of PR 929: an account pre-filled months ago that its owner
-    has used since (signed in before A.209 shipped, so never marked) is
+    has used since (signed in before A.210 shipped, so never marked) is
     not told, with writing of its own or without; a later sign-in does
     not mark it either. On deploy day nobody is told."""
     _no_archive(monkeypatch)

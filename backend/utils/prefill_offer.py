@@ -864,7 +864,7 @@ def prepared_notice(user):
     - the account was prepared ahead of its owner (``prefilled_handle``:
       an admin's pre-fill, a bundle load or load_user.py set it; a
       person's own Yes does not, and "Delete all my content" clears it),
-      and its owner first signed in to it after A.209 shipped, while it
+      and its owner first signed in to it after A.210 shipped, while it
       was still unclaimed (``prepared_claimed_at``, mark_prepared_claimed):
       an account its owner used before is never told ("started your
       account" would be false, and "Delete all my content" would take
