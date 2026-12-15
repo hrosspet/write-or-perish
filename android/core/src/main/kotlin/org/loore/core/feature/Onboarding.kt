@@ -62,6 +62,10 @@ object PrefillText {
             "$START, together with a profile and a list of intentions Loore has drafted from them. $ASK"
         offer != null && offer.kind == "bundle" && offer.profile ->
             "$START, together with a profile Loore has drafted from them. $ASK"
+        // The tweets alone into an account that has a profile already (it holds writing of its own;
+        // Peter, 2026-12-15): the import's hand-off rebuilds the profile, reading them with the rest.
+        offer != null && offer.hasProfile ->
+            "$START. Loore takes them into account when it next updates your profile. $ASK"
         else -> "$START, and Loore drafts your profile from them. $ASK"
     }
 

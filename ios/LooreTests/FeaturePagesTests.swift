@@ -341,6 +341,11 @@ final class AccountModelTests: StubbedAppTestCase {
                        "Loore can start from them. Your tweets come into your account as private entries that only "
                        + "you can read, and Loore drafts your profile from them. Should Loore fill your account with "
                        + "them?")
+        // The tweets alone into an account with a profile (Peter, 2026-12-15).
+        XCTAssertEqual(PrefillText.body(PrefillOffer(state: "ask", kind: "tweets", hasProfile: true)),
+                       "Loore can start from them. Your tweets come into your account as private entries that only "
+                       + "you can read. Loore takes them into account when it next updates your profile. Should "
+                       + "Loore fill your account with them?")
         XCTAssertEqual(PrefillText.accountLabel, "Fill your account from your tweets")
         XCTAssertEqual(PrefillText.refused("nothing_found"),
                        "Loore did not find your tweets in the Community Archive. To bring them in, upload your X "

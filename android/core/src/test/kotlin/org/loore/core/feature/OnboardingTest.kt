@@ -156,6 +156,17 @@ class OnboardingTest : StubbedAppTest() {
                 "them?",
             PrefillText.body(org.loore.core.model.PrefillOffer("ask", "tweets")),
         )
+        // The tweets alone into an account with a profile (Peter, 2026-12-15), as the server says it.
+        assertEquals(
+            "Loore can start from them. Your tweets come into your account as private entries that only " +
+                "you can read. Loore takes them into account when it next updates your profile. Should " +
+                "Loore fill your account with them?",
+            PrefillText.body(
+                org.loore.core.model.PrefillOffer.from(
+                    buildJsonObject { put("state", "ask"); put("kind", "tweets"); put("has_profile", true) },
+                ),
+            ),
+        )
         assertEquals("Fill your account from your tweets", PrefillText.ACCOUNT_LABEL)
         assertEquals(
             "Loore did not find your tweets in the Community Archive. To bring them in, upload your X " +

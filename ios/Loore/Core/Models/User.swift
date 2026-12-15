@@ -498,23 +498,30 @@ extension StartingPoint: Decodable {
 /// `prefill_offer` in the user (A.202): asked only when Loore found the
 /// person's tweets. `state` "checking" (still looking, a few seconds) or
 /// "ask", with what a Yes brings in: kind "bundle" (with a profile, perhaps
-/// intentions) or "tweets".
+/// intentions) or "tweets" (`hasProfile`: the account has a profile already,
+/// which takes the tweets in when it is next updated).
 struct PrefillOffer: Decodable, Equatable, Sendable {
     var state: String
     var kind: String? = nil
     var profile: Bool = false
     var intentions: Bool = false
+    var hasProfile: Bool = false
 
     var asks: Bool { state == "ask" }
     var checking: Bool { state == "checking" }
 
-    enum CodingKeys: String, CodingKey { case state, kind, profile, intentions }
+    enum CodingKeys: String, CodingKey {
+        case state, kind, profile, intentions
+        case hasProfile = "has_profile"
+    }
 
-    init(state: String, kind: String? = nil, profile: Bool = false, intentions: Bool = false) {
+    init(state: String, kind: String? = nil, profile: Bool = false, intentions: Bool = false,
+         hasProfile: Bool = false) {
         self.state = state
         self.kind = kind
         self.profile = profile
         self.intentions = intentions
+        self.hasProfile = hasProfile
     }
 
     init(from decoder: Decoder) throws {
@@ -523,6 +530,7 @@ struct PrefillOffer: Decodable, Equatable, Sendable {
         kind = c.tolerant(.kind)
         profile = c.tolerant(.profile, default: false)
         intentions = c.tolerant(.intentions, default: false)
+        hasProfile = c.tolerant(.hasProfile, default: false)
     }
 }
 

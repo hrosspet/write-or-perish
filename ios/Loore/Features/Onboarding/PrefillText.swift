@@ -37,6 +37,11 @@ enum PrefillText {
         if let offer, offer.kind == "bundle", offer.profile {
             return "\(start), together with a profile Loore has drafted from them. \(ask)"
         }
+        // The tweets alone into an account that has a profile already (it holds writing of its own;
+        // Peter, 2026-12-15): the import's hand-off rebuilds the profile, reading them with the rest.
+        if let offer, offer.hasProfile {
+            return "\(start). Loore takes them into account when it next updates your profile. \(ask)"
+        }
         return "\(start), and Loore drafts your profile from them. \(ask)"
     }
 

@@ -693,6 +693,10 @@ def _import_prefill_rows(user_id, handle, rows, options, state, seed_now,
             provenance=provenance,
             batch_size=BATCH_SIZE,
             on_progress=lambda done: state("importing", done, total),
+            # Loore's own fetch: tweets already in the account (an earlier
+            # pre-fill, the person's own X archive) are matched on the
+            # tweet id and keep the settings they have.
+            settings_to_matched=False,
         )
     except Exception:
         db.session.rollback()
