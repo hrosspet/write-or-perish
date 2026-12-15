@@ -12,8 +12,7 @@ on:
       - ".github/workflows/android.yml"
       - "ios/LooreTests/Fixtures/**"
       - "ios/Loore/Resources/Fonts/**"
-      - "frontend/src/components/TermsModal.js"
-      - "frontend/src/components/TermsText.js"
+      - "frontend/src/legal/terms.json"
   workflow_dispatch:
 
 concurrency:
@@ -33,7 +32,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Terms text matches the web
+      - name: Terms text matches terms.json
         run: python3 android/scripts/check_terms_text.py
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0

@@ -493,14 +493,18 @@ final class AppState {
 
     // MARK: Terms and account
 
-    /// `POST /api/terms/accept`. On success the user's terms are current; an
-    /// unapproved user then sees the waitlist screen. The user is then read
-    /// again: the server offers what it could not before the terms (an
-    /// uninvited account's free period, Peter 2026-12-11, is offered only once
-    /// they are accepted, so the first who-am-I had none and the no-subscription
-    /// screen would stay until the next launch).
+    /// `POST /api/terms/accept {"version": <the version shown>}` (#440). On
+    /// success the user's terms are current; an unapproved user then sees the
+    /// waitlist screen. When the server's Terms are newer than the ones this
+    /// build bundles, it records nothing and answers 409
+    /// `terms_version_mismatch` (see `TermsAcceptance.isOutdated`). The user is
+    /// then read again: the server offers what it could not before the terms
+    /// (an uninvited account's free period, Peter 2026-12-11, is offered only
+    /// once they are accepted, so the first who-am-I had none and the
+    /// no-subscription screen would stay until the next launch).
     func acceptTerms() async throws {
-        let _: TermsAcceptResponse = try await api.post(APIPath.termsAccept)
+        let _: TermsAcceptResponse = try await api.post(
+            APIPath.termsAccept, json: ["version": .string(TermsText.version)])
         user?.termsUpToDate = true
         fetchUpdatesIfNeeded()
         openLaunchRouteIfReady()
@@ -799,6 +803,11 @@ final class AppState {
 
     // MARK: API events
 
+    /// The sign-out the last 401 started (`handle(.unauthorized)`), so tests
+    /// can wait for it to finish. It empties the web views' data stores before
+    /// the phase changes, and a CI simulator has taken over 100 s to do that.
+    @ObservationIgnored private(set) var unauthorizedSignOut: Task<Void, Never>?
+
     private func installEventHandler() {
         api.setEventHandler { [weak self] event in
             Task { @MainActor in self?.handle(event) }
@@ -814,7 +823,7 @@ final class AppState {
                 if let deleted { audio.uploader.accountDeleted(deleted) }
                 return
             }
-            Task { await signOutLocally(deleted: deleted) }
+            unauthorizedSignOut = Task { await signOutLocally(deleted: deleted) }
         case .spendCapped(let message):
             spendCapped = true
             spendCapBannerMessage = message

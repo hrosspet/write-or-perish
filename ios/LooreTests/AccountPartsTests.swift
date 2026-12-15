@@ -31,8 +31,9 @@ class AccountPartsTestCase: StubbedAppTestCase {
         app.useForTesting(api: app.api, user: try decode(CurrentUser.self, jsonText(user)))
     }
 
-    /// Waits for work the code started without awaiting it (a 401's sign-out,
-    /// the user read again in the background): at most 10 s (500 × 20 ms).
+    /// Waits for work the code started without awaiting it (the user read again
+    /// in the background; a 401's sign-out has its own wait,
+    /// `waitForTheSignOutA401Started`): at most 10 s (500 × 20 ms).
     /// 2 s was too short on the CI's simulator, which runs the suite about
     /// three times slower than a Mac (the combined train of 14 December).
     func waitUntil(_ condition: @escaping () -> Bool) async {
@@ -136,7 +137,7 @@ final class SignOutEverywhereTests: AccountPartsTestCase {
         StubURLProtocol.install { _ in .json(401, #"{"error":"Unauthorized"}"#) }
         let model = AccountModel(app: app)
         await model.signOutEverywhere()
-        await waitUntil { [self] in app.phase == .signedOut }
+        await waitForTheSignOutA401Started()
         XCTAssertEqual(app.phase, .signedOut)
         XCTAssertNil(app.user)
     }
@@ -477,7 +478,7 @@ final class DeleteContentTests: AccountPartsTestCase {
         let model = model()
         model.typed = "seowriter"
         _ = await model.requestDeletion()
-        await waitUntil { [self] in app.phase == .signedOut }
+        await waitForTheSignOutA401Started()
         XCTAssertEqual(app.phase, .signedOut)
     }
 

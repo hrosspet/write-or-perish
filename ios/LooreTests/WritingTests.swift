@@ -27,6 +27,22 @@ class StubbedAppTestCase: XCTestCase {
         StubURLProtocol.reset()
     }
 
+    /// Waits until the sign-out a 401 started (`AppState.handle(.unauthorized)`)
+    /// has finished, however long that takes. It empties the web views' data
+    /// stores before the phase changes, which the CI's simulator has taken from
+    /// under a second to over 100 s to do (15 December: 106 s in one test, and a
+    /// 10 s wait for the phase ran out in another), so a fixed wait for the phase
+    /// depends on the simulator's speed. Only the start has a limit (10 s): it
+    /// is one hop to the main actor, without WebKit.
+    func waitForTheSignOutA401Started() async {
+        var waited = 0
+        while app.unauthorizedSignOut == nil && waited < 500 {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            waited += 1
+        }
+        await app.unauthorizedSignOut?.value
+    }
+
     /// Requests seen so far as "METHOD /path".
     var calls: [String] {
         StubURLProtocol.requests.map { "\($0.httpMethod ?? "") \($0.url?.path(percentEncoded: true) ?? "")" }

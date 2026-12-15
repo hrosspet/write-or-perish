@@ -41,9 +41,6 @@ struct SignInView: View {
                     .padding(.top, 28)
                     .looreFadeIn(delay: 0.4, offset: 16)
 
-                termsLink
-                    .padding(.top, 18)
-                    .looreFadeIn(delay: 0.4, offset: 16)
             }
             .padding(.horizontal, LooreSpacing.lg)
             .padding(.vertical, 40)
@@ -94,33 +91,26 @@ struct SignInView: View {
     }
 
     /// The web NavBar's "About" dropdown for signed-out visitors (Why Loore, Vision,
-    /// How To), opened as web pages.
+    /// How To), opened as web pages; under it the login page's "Terms · Privacy" (#440).
     private var aboutLinks: some View {
-        HStack(spacing: 20) {
-            Button("Why Loore") { app.open(.webPage(path: "/why-loore")) }
-            Button("Vision") { app.open(.webPage(path: "/vision")) }
-            Button("How To") { app.open(.webPage(path: "/how-to")) }
+        VStack(spacing: 14) {
+            HStack(spacing: 20) {
+                Button("Why Loore") { app.open(.webPage(path: "/why-loore")) }
+                Button("Vision") { app.open(.webPage(path: "/vision")) }
+                Button("How To") { app.open(.webPage(path: "/how-to")) }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("signIn.about")
+            HStack(spacing: 20) {
+                Button("Terms") { app.open(.webPage(path: "/terms")) }
+                Button("Privacy") { app.open(.webPage(path: "/privacy")) }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("signIn.legal")
         }
         .buttonStyle(.plain)
         .font(LooreFont.sans(13.6, .light))
         .foregroundStyle(LooreColor.textMuted)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("signIn.about")
-    }
-
-    /// The web login card's "Terms & privacy" (`LoginPage.js`, a link to
-    /// `/terms`, the public terms and privacy page), in the sheet the About
-    /// links open.
-    static let termsLabel = "Terms & privacy"
-    static let termsPath = "/terms"
-
-    private var termsLink: some View {
-        Button(Self.termsLabel) { app.open(.webPage(path: Self.termsPath)) }
-            .buttonStyle(.plain)
-            .font(LooreFont.sans(12.5, .light))
-            .foregroundStyle(LooreColor.textMuted)
-            .underline()
-            .accessibilityIdentifier("signIn.terms")
     }
 
     /// The card's heading and sub-line, the web login card's (PR 910, the
